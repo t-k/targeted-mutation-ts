@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.3
+
+- Treat subdirectories inside the current project that have no `package.json`, `tsconfig.json`, runner/tool config, or standalone `src/` + test-root layout (such as feature directories with colocated `*.test.tsx` files) as target paths under `.` in `targeted-mutation analyze [PROJECT] [FILE...]`, and emit an actionable `baseline.hints` suggestion when an explicit non-project subdirectory fails baseline import resolution.
+- Include the running `targeted-mutation <version>` in unknown configuration key warnings so stale or mismatched binaries in shared `node_modules` are immediately obvious.
+- Make `tmt:ignore` accurate across JSX, multiline logical chains, comparison rules, and single-mutant scoping:
+  - Detect standalone JSX `{/* tmt:ignore[...] */}` comments and trailing comments after punctuation tokens via full AST token traversal while excluding `JsxText` display text.
+  - Honor `tmt:ignore[rule]` across `comparison-boundary/v1`, `comparison-threshold/v1`, `comparison-margin/v1`, and `comparison-tighten/v1` consistently in Vitest, Playwright, `--runner node`, and `--list`, without suppressing sibling threshold trials when only `comparison-boundary/v1` is ignored.
+  - Report multiline logical chain operand-drop (`ignored-operand/v1`) and `nullish-fallback/v1` mutations at their operand/operator location so ignoring one branch does not hide killable siblings, while preserving backward compatibility for `// Stryker disable next-line` and bare `// tmt:ignore`.
+  - Support fine-grained selectors (`tmt:ignore[rule@col]`, `tmt:ignore[rule:mutation]`, and inline `/* tmt:ignore[rule] */ expr`) and warn on `stderr` for unused `tmt:ignore` comments or unknown rule names.
+- Surface per-lane `worker-stopped` sub-reasons (`control-failed`, `control-timeout`, `control-unhandled`, `control-errors`, `control-hits-changed`, `control-tests-changed`, `runner-error`) in `trials.workerStopReasons` and text `Isolated fallback` summaries.
+- Track active in-worker and isolated trial mutants (including synthesized `extra:N` threshold shifts) in Vitest sessions, record `sessionFailure.activeMutants` on unhandled rejections, uncaught exceptions, or runner errors, render them in `Session failure:` text output, and document `--checkpoint` resumption for `unevaluated` mutants and JSX/multiline `tmt:ignore` usage in `README.md`.
+
 ## 0.10.2
 
 - Add opt-in `--require-exercised` (and `"requireExercised": true` in `targeted-mutation.config.json`) so CI can fail with exit code `1` when a selected scope has no edit sites or zero edits are exercised by tests (counting `killed`/`survived` on coverage-instrumented runners and `killed` on `--runner node`), and attach a `statusReason` when a focused edit is `unevaluated` because its source file was not loaded by baseline tests.

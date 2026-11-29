@@ -448,7 +448,8 @@ export function summarizeReport(report) {
 }
 
 export function formatSessionFailure({ runnerLabel = 'Session', events = [], run = {} } = {}) {
-  const explicitError = events.findLast(event => event.error)?.error;
+  const lastErrorEvent = events.findLast(event => event.error);
+  const explicitError = lastErrorEvent?.error;
   const fallbackReason = `${runnerLabel} session stopped (exit ${run.status ?? run.signal ?? 'unknown'})`;
   const rawReason = explicitError ?? run.error?.message ?? fallbackReason;
   const reason = firstLine(rawReason).slice(0, 240) || fallbackReason;
@@ -457,10 +458,14 @@ export function formatSessionFailure({ runnerLabel = 'Session', events = [], run
   const stderr = rawStderr.length > maxStderrChars
     ? `...(truncated)...\n${rawStderr.slice(-maxStderrChars)}`
     : rawStderr;
+  const activeMutants = Array.isArray(lastErrorEvent?.activeMutants) && lastErrorEvent.activeMutants.length
+    ? lastErrorEvent.activeMutants
+    : undefined;
   return {
     reason,
     ...(run.status !== null && run.status !== undefined ? { exitCode: run.status } : {}),
     ...(run.signal ? { signal: run.signal } : {}),
+    ...(activeMutants ? { activeMutants } : {}),
     ...(stderr ? { stderr } : {}),
   };
 }
@@ -534,9 +539,17 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     lines.push(`Verified ${plural(verified.sampled, 'session trial')} in isolated runs (${plural(mismatchCount, 'mismatch', 'mismatches')}).`);
   }
   if (report.trials?.isolated > 0 && report.trials?.fallbackReasons && Object.keys(report.trials.fallbackReasons).length > 0) {
+    const workerStopSub = report.trials.workerStopReasons && Object.keys(report.trials.workerStopReasons).length > 0
+      ? Object.entries(report.trials.workerStopReasons)
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([detail, count]) => `${count} ${printable(detail)}`)
+        .join(', ')
+      : '';
     const breakdown = Object.entries(report.trials.fallbackReasons)
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([reason, count]) => `${count} ${printable(reason)}`)
+      .map(([reason, count]) => reason === 'worker-stopped' && workerStopSub
+        ? `${count} ${printable(reason)} (${workerStopSub})`
+        : `${count} ${printable(reason)}`)
       .join(', ');
     lines.push(`Isolated fallback (${report.trials.isolated}): ${breakdown}.`);
   }
@@ -549,7 +562,12 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     lines.push("Note: no test reached any selected edit. If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.");
   }
   if (report.sessionFailure?.reason) {
-    lines.push(`Session failure: ${firstLine(report.sessionFailure.reason)}`);
+    const activeNote = report.sessionFailure.activeMutants?.length
+      ? ` (while evaluating: ${report.sessionFailure.activeMutants.slice(0, 3).map(m =>
+        m.file && m.line ? `${printable(m.file)}:${m.line} [${printable(m.id)}]` : printable(m.id)).join(', ')}` +
+        `${report.sessionFailure.activeMutants.length > 3 ? `, +${report.sessionFailure.activeMutants.length - 3} more` : ''})`
+      : '';
+    lines.push(`Session failure: ${firstLine(report.sessionFailure.reason)}${activeNote}`);
   }
   lines.push(`${report.runner}${size === undefined ? '' : `, ${plural(size, 'baseline test')}`}: ` +
     `${plural(mutants.length, 'edit')} (${tally}), ${gapSummary}` +

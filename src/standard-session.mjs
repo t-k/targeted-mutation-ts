@@ -3,7 +3,7 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, sampleSettled, settleInThread, sharePlans, unanswered, withoutMutations } from './standard-plan.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, sampleSettled, settleInThread, sharePlans, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
@@ -20,6 +20,42 @@ let trialSeq = 0;
 let freshLaneSeq = 0;
 
 const shiftSwitches = new Map(mutants.filter(mutant => mutant.parametric).map(mutant => [`${mutant.parametric.file}:${mutant.parametric.at}`, mutant.id]));
+const mutantSummaryById = new Map(mutants.map(mutant => [mutant.id, {
+  id: mutant.id,
+  ...(mutant.location?.file ? { file: mutant.location.file } : {}),
+  ...(mutant.location?.line ? { line: mutant.location.line } : {}),
+}]));
+const activeInWorker = new Map();
+const activeFresh = new Map();
+const snapshotActiveMutants = () => {
+  const seen = new Set();
+  const list = [];
+  for (const entry of [...activeFresh.values(), ...activeInWorker.values()]) {
+    if (!entry?.id || seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    list.push(mutantSummaryById.get(entry.id) ?? { id: entry.id });
+  }
+  return list;
+};
+
+let fatalHandled = false;
+const handleFatalSessionError = (label, err) => {
+  if (fatalHandled) return;
+  fatalHandled = true;
+  const activeMutants = snapshotActiveMutants();
+  const message = String(err?.message ?? err ?? label);
+  try {
+    record({
+      error: `${label}: ${message}`,
+      ...(activeMutants.length ? { activeMutants } : {}),
+    });
+  } catch {
+    // Best-effort flush before exiting.
+  }
+  process.exit(1);
+};
+process.on('uncaughtException', err => handleFatalSessionError('Uncaught exception in Vitest session', err));
+process.on('unhandledRejection', err => handleFatalSessionError('Unhandled rejection in Vitest session', err));
 
 // The parent writes the list when the focused analysis has planned its trials, or an empty one when it has none.
 async function extrasFromParent() {
@@ -62,10 +98,18 @@ function filterSelectedSpecs(allSpecs) {
 
 // A lane is one Vitest instance with its own worker. The first lane also runs the baseline and the isolated trials.
 async function openLane(index, serial = false, workerOverride = undefined) {
-  const lane = { snapshot: null, events: resolve(temporary, `trials-${index}.jsonl`), serial, workerOverride };
+  const lane = { id: String(index), snapshot: null, events: resolve(temporary, `trials-${index}.jsonl`), serial, workerOverride };
   lane.context = await createContext(lane);
   lane.specs = filterSelectedSpecs(await lane.context.globTestSpecifications(files));
   return lane;
+}
+
+function clearLaneActive(lane) {
+  if (!lane) return;
+  const prefix = JSON.stringify([lane.id, '']).slice(0, -3);
+  for (const key of [...activeInWorker.keys()]) {
+    if (key.startsWith(prefix)) activeInWorker.delete(key);
+  }
 }
 
 function clearVitestState(lane) {
@@ -103,15 +147,28 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
       for (const event of read()) {
         round.push(event);
         onEvent?.(event);
-        if (event.start !== undefined) started.set(event.module, { id: event.start, at: Date.now() });
-        else if (event.control !== undefined) started.set(event.module, { id: event.control, at: Date.now(), control: true });
-        else started.delete(event.module);
+        const activeKey = JSON.stringify([lane.id, event.module]);
+        if (event.start !== undefined) {
+          started.set(event.module, { id: event.start, at: Date.now() });
+          activeInWorker.set(activeKey, { id: event.start });
+        } else if (event.control !== undefined) {
+          started.set(event.module, { id: event.control, at: Date.now(), control: true });
+          activeInWorker.set(activeKey, { id: event.control });
+        } else {
+          started.delete(event.module);
+          activeInWorker.delete(activeKey);
+        }
       }
       onTick?.();
       if (ended) break;
       stuck = [...started].find(([, { at }]) => Date.now() - at > limit);
       if (!stuck) await Promise.race([running, new Promise(resolvePoll => setTimeout(resolvePoll, 50))]);
     }
+    clearLaneActive(lane);
+    const annotateStops = list => list.map(event =>
+      event.stop !== undefined && remaining[event.module]?.length
+        ? { ...event, laneIds: remaining[event.module].map(plan => plan.id) }
+        : event);
     if (!stuck) {
       const flagged = round.reduce((sum, event) => sum + (event.unhandled ?? 0), 0);
       // An unhandled error nobody attributed to a mutation leaves this round's verdicts without a clean environment.
@@ -120,11 +177,11 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
       // passed their control.
       const stopped = new Set(round.filter(event => event.stop !== undefined).map(event => event.module));
       const distrusted = new Set((lane.failedModules ?? []).filter(module => !stopped.has(module)));
-      if (lane.snapshot && lane.unhandled <= flagged) events.push(...round.filter(event => !distrusted.has(event.module)));
+      if (lane.snapshot && lane.unhandled <= flagged) events.push(...annotateStops(round.filter(event => !distrusted.has(event.module))));
       break;
     }
     // A worker that hangs in the control run says nothing about the mutation, which then gets a fresh run.
-    events.push(...round, { module: stuck[0], id: stuck[1].id, ...(stuck[1].control ? { stuckControl: true } : { stuck: true }) });
+    events.push(...annotateStops(round), { module: stuck[0], id: stuck[1].id, ...(stuck[1].control ? { stuckControl: true } : { stuck: true }) });
     const answered = new Set(round.filter(event => event.id !== undefined).map(event => JSON.stringify([event.module, event.id])));
     const stopped = new Set(round.filter(event => event.stop !== undefined).map(event => event.module));
     remaining = Object.fromEntries(Object.entries(remaining).filter(([module]) => !stopped.has(module))
@@ -139,6 +196,7 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
 
 async function disposeLane(lane) {
   if (!lane) return true;
+  clearLaneActive(lane);
   const idx = lanes.indexOf(lane);
   if (idx !== -1) lanes.splice(idx, 1);
   // Trigger cancellation without blocking on an unsettled cancel promise; enforce one shared deadline across close().
@@ -346,8 +404,13 @@ try {
     }
     let hadRunnerError = false;
     let lastRunnerError = null;
+    const failedMutants = [];
+    const recordFailedMutant = id => {
+      if (!id || failedMutants.some(m => m.id === id)) return;
+      failedMutants.push(mutantSummaryById.get(id) ?? { id });
+    };
     let abortSession = false;
-    const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], inWorkerUsed: false, fallbackReasons: Object.create(null) };
+    const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], inWorkerUsed: false, fallbackReasons: Object.create(null), workerStopReasons: Object.create(null) };
     // Decides a list of reached trials: inside workers where that holds, in fresh runs for the rest.
     // What a surviving edit changed in the code its tests run, with the tests by name.
     const effectsOf = runs => {
@@ -359,6 +422,7 @@ try {
       const plans = isolatedTrials ? null : planInThread(baseline.records, tests, pending, workspace, baselineTiming);
       let settled = new Map();
       let reasons = new Map();
+      let stopDetails = new Map();
       const effects = new Map();
       // A sample of the workers' verdicts is run again in fresh runs when asked for. A difference is reported and
       // the fresh run's verdict is the one kept.
@@ -448,6 +512,7 @@ try {
           [module, list.filter(plan => !killed.has(plan.id) || first[module]?.includes(plan))]).filter(([, list]) => list.length));
         settled = settleInThread(decisive, [...firstEvents, ...restEvents], tests);
         reasons = openReasons(decisive, [...firstEvents, ...restEvents]);
+        stopDetails = workerStopDetails(decisive, [...firstEvents, ...restEvents]);
         // What each surviving edit of the targeted rules changed in the code its tests run.
         const runs = new Map();
         for (const event of [...firstEvents, ...restEvents]) {
@@ -503,6 +568,10 @@ try {
               totals.isolated++;
               if (fallbackReason) {
                 totals.fallbackReasons[fallbackReason] = (totals.fallbackReasons[fallbackReason] ?? 0) + 1;
+                if (fallbackReason === 'worker-stopped') {
+                  const detail = stopDetails.get(id) ?? 'unknown';
+                  totals.workerStopReasons[detail] = (totals.workerStopReasons[detail] ?? 0) + 1;
+                }
               }
             }
             if (trackProgress) {
@@ -517,6 +586,7 @@ try {
             }
             let assessed;
             let changed = {};
+            activeFresh.set(workerSlot, { id });
             try {
               workerLane ??= await acquireFreshLane(workerSlot);
               const selected = chooseTests(workerLane.specs, tests, plan);
@@ -529,6 +599,7 @@ try {
                 if (!trial.disposed) {
                   hadRunnerError = true;
                   lastRunnerError = 'Timed-out Vitest lane did not close cleanly before recovery';
+                  recordFailedMutant(id);
                   abortSession = true;
                 }
               } else {
@@ -536,6 +607,7 @@ try {
                 if (assessed.status === 'error') {
                   hadRunnerError = true;
                   lastRunnerError ??= assessed.statusReason ?? 'Vitest fresh trial error';
+                  recordFailedMutant(id);
                 }
                 if (mutant.effects && assessed.status === 'survived') {
                   changed = { effects: effectsOf(reachOfRecords(trial.records, expected.keys())) };
@@ -546,8 +618,11 @@ try {
               workerLane = null;
               hadRunnerError = true;
               lastRunnerError = String(trialError?.message ?? trialError);
+              recordFailedMutant(id);
               assessed = { status: 'error', statusReason: lastRunnerError };
               if (!disposed) abortSession = true;
+            } finally {
+              activeFresh.delete(workerSlot);
             }
             if (sampled.has(id) && assessed.status !== settled.get(id).status) totals.mismatches.push({ id, worker: settled.get(id).status, fresh: assessed.status });
             report(mutant, { ...assessed, ...changed, ...(fallbackReason ? { fallback: fallbackReason } : {}) });
@@ -575,24 +650,36 @@ try {
         const plan = active === undefined ? null : baselineCoverage(active);
         if (!plan) record({ extra: index, status: 'unsupported' });
         else if (!plan.hits) record({ extra: index, status: 'unreached' });
-        else extras.push({ mutant: { id: `extra:${index}`, index, active, shift: extra.shift }, plan });
+        else {
+          const extraId = `extra:${index}`;
+          mutantSummaryById.set(extraId, {
+            id: extraId,
+            ...(extra.file ? { file: extra.file } : {}),
+            ...(extra.line ? { line: extra.line } : {}),
+          });
+          extras.push({ mutant: { id: extraId, index, active, shift: extra.shift }, plan });
+        }
       }
       await decide(extras, (mutant, result) => record({ extra: mutant.index, ...result }));
     }
     const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;
+    const workerStopReasons = Object.keys(totals.workerStopReasons).length ? { ...totals.workerStopReasons } : undefined;
     record({ trials: { workers: totals.inWorkerUsed ? Math.max(1, lanes.filter(lane => !lane.serial).length) : 1, inWorker: totals.inWorker,
       isolated: totals.isolated,
       ...(fallbackReasons ? { fallbackReasons } : {}),
+      ...(workerStopReasons ? { workerStopReasons } : {}),
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}) } });
     if (hadRunnerError) {
-      record({ error: lastRunnerError ?? 'Vitest fresh trial runner error' });
+      const activeMutants = [...failedMutants, ...snapshotActiveMutants().filter(m => !failedMutants.some(f => f.id === m.id))];
+      record({ error: lastRunnerError ?? 'Vitest fresh trial runner error', ...(activeMutants.length ? { activeMutants } : {}) });
     } else {
       record({ complete: true });
     }
   }
   exitStatus = 0;
 } catch (error) {
-  record({ error: error.message });
+  const activeMutants = snapshotActiveMutants();
+  record({ error: error.message, ...(activeMutants.length ? { activeMutants } : {}) });
 } finally {
   await Promise.race([Promise.all(lanes.map(lane => Promise.resolve().then(() => lane.context?.close?.()).catch(() => {}))), new Promise(resolveClose => setTimeout(resolveClose, 5_000))]);
   // Vitest sets the exit code of a run with failures, and a worker caught in an endless loop outlives its

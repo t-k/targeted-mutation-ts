@@ -1,0 +1,6 @@
+Placement: StandaloneAbove, TrailingLine, JsxStandaloneBlock, InlineExprBlock
+Selector: BareAll, RuleName, RuleAtCol, RuleColonMutation
+RuleFamily: ComparisonBoundary, ComparisonThreshold, LogicalChainOperand, NullishFallback, BuiltinSyntax
+
+IF [Placement] = "JsxStandaloneBlock" THEN [RuleFamily] IN {"LogicalChainOperand", "NullishFallback", "BuiltinSyntax"};
+IF [Placement] = "InlineExprBlock" THEN [RuleFamily] IN {"LogicalChainOperand", "NullishFallback", "BuiltinSyntax"};

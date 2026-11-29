@@ -309,6 +309,39 @@ export function openReasons(plans, events) {
   return reasons;
 }
 
+// Specific sub-reason why a module's worker stopped (e.g., `control-failed`, `control-timeout`, `runner-error`),
+// keyed by mutation id for entries whose openReason is `worker-stopped`.
+export function workerStopDetails(plans, events) {
+  const answers = new Map(events.filter(event => event.id !== undefined).map(event => [JSON.stringify([event.module, event.id]), event]));
+  const stops = new Map();
+  const detailById = new Map();
+  const lastStopDetail = new Map();
+  for (const event of events) {
+    if (event.stop === undefined) continue;
+    stops.set(event.module, (stops.get(event.module) ?? new Set()).add(event.stop));
+    const detail = event.detail ?? (event.reason === 'control' ? 'control-differs' : 'runner-error');
+    lastStopDetail.set(event.module, detail);
+    if (Array.isArray(event.laneIds)) {
+      for (const id of event.laneIds) {
+        if (id !== event.stop) detailById.set(id, detail);
+      }
+    }
+  }
+  const details = new Map();
+  for (const [module, list] of Object.entries(plans)) {
+    const moduleStops = stops.get(module);
+    if (!moduleStops) continue;
+    const fallbackDetail = lastStopDetail.get(module) ?? 'unknown';
+    for (const plan of list) {
+      if (details.has(plan.id)) continue;
+      if (!answers.has(JSON.stringify([module, plan.id])) && !moduleStops.has(plan.id)) {
+        details.set(plan.id, detailById.get(plan.id) ?? fallbackDetail);
+      }
+    }
+  }
+  return details;
+}
+
 // Evenly spaced picks from the mutations a worker settled, for checking them against fresh runs.
 export function sampleSettled(ids, count) {
   if (!(count > 0) || !ids.length) return [];

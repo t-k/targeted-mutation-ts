@@ -4,6 +4,9 @@ import { loadTypeScript } from './typescript-compiler.mjs';
 
 const BASELINE_VERSION = 2;
 const TMT_IGNORE_RE = /^\s*tmt:ignore(?:\[([^\]]+)\])?(?:\s+(.*))?$/i;
+const TMT_IGNORE_RULE_SPEC_RE = /^([^@:]+?)(?:@([1-9]\d*))?(?::(.+))?$/;
+
+export const tmtIgnoreLineSymbol = Symbol.for('targeted-mutation-ts/tmt-ignore-line');
 
 function computeLineStarts(text) {
   const starts = [0];
@@ -24,8 +27,22 @@ function lineOfOffset(starts, offset) {
   return low;
 }
 
-// Parse `// tmt:ignore [reason]`, `// tmt:ignore[rule1, rule2] [reason]`, and block-comment forms
-// using the TypeScript AST so occurrences inside strings, template literals, or after regex literals are handled accurately.
+export function parseTmtIgnoreRuleSpec(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  const match = TMT_IGNORE_RULE_SPEC_RE.exec(trimmed);
+  if (!match) return null;
+  const rule = match[1].trim().toLowerCase();
+  if (!rule) return null;
+  const column = match[2] !== undefined ? Number(match[2]) : null;
+  const mutation = match[3] !== undefined ? match[3].trim() : null;
+  return { raw: trimmed, rule, column, mutation };
+}
+
+// Parse `// tmt:ignore [reason]`, `// tmt:ignore[rule1, rule2] [reason]`,
+// fine-grained `rule@col` / `rule:mutation` selectors, JSX `{/* tmt:ignore[...] */}`,
+// and inline expression-preceding `/* tmt:ignore[...] */ expr` comments using the TypeScript AST
+// so occurrences inside strings, template literals, or regex literals are ignored accurately.
 export function tmtIgnoreDirectives(text, ts = loadTypeScript(), file = 'source.tsx') {
   const ignored = new Map();
   if (!/tmt:ignore/i.test(text)) return ignored;
@@ -33,31 +50,61 @@ export function tmtIgnoreDirectives(text, ts = loadTypeScript(), file = 'source.
   const starts = computeLineStarts(text);
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const seenRanges = new Set();
+  const jsxTextRanges = [];
+  (function collectJsxText(node) {
+    if (ts.isJsxText(node)) {
+      jsxTextRanges.push([node.pos, node.end]);
+      return;
+    }
+    ts.forEachChild(node, collectJsxText);
+  })(sf);
+
+  const isInsideJsxText = range =>
+    jsxTextRanges.some(([start, end]) => range.pos >= start && range.end <= end);
 
   const handleRange = range => {
     const key = `${range.pos}:${range.end}`;
     if (seenRanges.has(key)) return;
     seenRanges.add(key);
+    if (isInsideJsxText(range)) return;
     const raw = range.kind === ts.SyntaxKind.SingleLineCommentTrivia
       ? text.slice(range.pos + 2, range.end)
       : text.slice(range.pos + 2, range.end - 2);
     const match = TMT_IGNORE_RE.exec(raw.trim());
     if (!match) return;
     const rawRules = match[1];
-    const rules = rawRules
-      ? rawRules.split(',').map(r => r.trim().toLowerCase()).filter(Boolean)
+    const rules = rawRules !== undefined
+      ? rawRules.split(',').map(parseTmtIgnoreRuleSpec).filter(Boolean)
       : null;
-    if (rawRules && !rules.length) return;
+    if (rawRules !== undefined && !rules.length) return;
     const reason = (match[2] ?? '').trim() || 'Ignored using tmt:ignore';
     const startLine = lineOfOffset(starts, range.pos);
     const endLine = lineOfOffset(starts, Math.max(range.pos, range.end - 1));
-    const linePrefix = text.slice(starts[startLine], range.pos);
+    const linePrefix = text.slice(starts[startLine], range.pos).trim();
     const nextLineStart = endLine + 1 < starts.length ? starts[endLine + 1] : text.length;
-    const lineSuffix = text.slice(range.end, nextLineStart).replace(/\r?\n$/, '');
-    const standalone = linePrefix.trim().length === 0 && lineSuffix.trim().length === 0;
+    const lineSuffix = text.slice(range.end, nextLineStart).replace(/\r?\n$/, '').trim();
+    const isJsxStandalone = range.kind === ts.SyntaxKind.MultiLineCommentTrivia &&
+      linePrefix === '{' && lineSuffix === '}';
+    const standalone = (linePrefix.length === 0 && lineSuffix.length === 0) || isJsxStandalone;
     const targetLine = standalone ? endLine + 1 : endLine;
+    // A block comment placed mid-line directly before a subexpression (e.g. `a || /* tmt:ignore[...] */ b`)
+    // scopes itself to the immediately following expression instead of the whole line.
+    let inlineOffset = null;
+    if (!standalone && range.kind === ts.SyntaxKind.MultiLineCommentTrivia && linePrefix.length > 0 && lineSuffix.length > 0) {
+      let cursor = range.end;
+      while (cursor < nextLineStart && /\s/.test(text[cursor])) cursor++;
+      if (cursor < nextLineStart) inlineOffset = cursor;
+    }
     const list = ignored.get(targetLine) ?? [];
-    list.push({ rules, reason });
+    list.push({
+      key,
+      rules,
+      reason,
+      sourceLine: startLine + 1,
+      targetLine,
+      inlineOffset,
+      matched: 0,
+    });
     ignored.set(targetLine, list);
   };
 
@@ -66,27 +113,175 @@ export function tmtIgnoreDirectives(text, ts = loadTypeScript(), file = 'source.
     for (const range of ts.getTrailingCommentRanges(text, pos) ?? []) handleRange(range);
   };
 
+  // Walk all tokens via getChildren(sf) as well as AST nodes so comments inside JSX `{/* ... */}`
+  // expressions and trailing comments after punctuation tokens are never missed.
   (function walk(node) {
     inspectPosition(node.pos);
     inspectPosition(node.end);
-    ts.forEachChild(node, walk);
+    if (ts.isJsxExpression(node) && !node.expression) {
+      const openBraceEnd = node.getStart(sf) + 1;
+      if (openBraceEnd < node.end) inspectPosition(openBraceEnd);
+    }
+    const children = node.getChildren?.(sf);
+    if (children?.length) {
+      for (const child of children) walk(child);
+    } else {
+      ts.forEachChild(node, walk);
+    }
   })(sf);
 
   return ignored;
 }
 
-export function matchTmtIgnore(directives, line, ruleName) {
+function matchesRuleSpec(spec, full, base, context) {
+  const ruleMatches = spec.rule === 'all' || spec.rule === full || (base && spec.rule === base);
+  if (!ruleMatches) return false;
+  if (spec.column !== null) {
+    const cols = context.columns ?? (context.column !== undefined ? [context.column] : []);
+    if (!cols.includes(spec.column)) return false;
+  }
+  if (spec.mutation !== null) {
+    const want = spec.mutation.toLowerCase();
+    const formMatch = typeof context.form === 'string' && context.form.toLowerCase() === want;
+    const replacementMatch = context.replacement !== undefined && String(context.replacement).trim().toLowerCase() === want;
+    if (!formMatch && !replacementMatch) return false;
+  }
+  return true;
+}
+
+export function matchTmtIgnoreDetail(directives, line, ruleName, context = {}) {
   const list = directives?.get?.(line);
   if (!list?.length) return undefined;
   const full = String(ruleName ?? '').toLowerCase();
   const base = full.replace(/\/v\d+$/, '');
+  const candidateOffsets = context.offsets ?? [
+    ...(context.offset !== undefined ? [context.offset] : []),
+    ...(context.spanStart !== undefined ? [context.spanStart] : []),
+  ];
   for (const entry of list) {
-    if (entry.rules === null) return entry.reason;
-    if (entry.rules.includes('all') || entry.rules.includes(full) || (base && entry.rules.includes(base))) {
-      return entry.reason;
+    if (context.bareOnly && (entry.rules !== null || entry.inlineOffset !== null)) continue;
+    if (entry.inlineOffset !== null && entry.inlineOffset !== undefined) {
+      if (!candidateOffsets.includes(entry.inlineOffset)) continue;
+    }
+    if (entry.rules === null) {
+      entry.matched = (entry.matched ?? 0) + 1;
+      return { reason: entry.reason, sourceLine: entry.sourceLine, key: entry.key };
+    }
+    if (entry.rules.some(spec => matchesRuleSpec(spec, full, base, context))) {
+      entry.matched = (entry.matched ?? 0) + 1;
+      return { reason: entry.reason, sourceLine: entry.sourceLine, key: entry.key };
     }
   }
   return undefined;
+}
+
+export function matchTmtIgnore(directives, line, ruleName, context = {}) {
+  return matchTmtIgnoreDetail(directives, line, ruleName, context)?.reason;
+}
+
+const RUNTIME_SYNTHESIZED_RULES = new Set([
+  'comparison-threshold',
+  'comparison-threshold/v1',
+  'comparison-margin',
+  'comparison-margin/v1',
+  'comparison-tighten',
+  'comparison-tighten/v1',
+]);
+
+export function collectReportUnusedTmtIgnores(fileTexts, report, { isListed = false, knownRules = null, partialScope = false } = {}) {
+  const warnings = [];
+  const ignoredByFile = new Map();
+  const matchedSourceLinesByFile = new Map();
+  let hasTrackedLines = false;
+  for (const mutant of report?.mutants ?? []) {
+    if (mutant.status !== 'ignored') continue;
+    const file = mutant.location?.file;
+    if (!file) continue;
+    let list = ignoredByFile.get(file);
+    if (!list) {
+      list = [];
+      ignoredByFile.set(file, list);
+    }
+    list.push(mutant);
+    const trackedKey = mutant[tmtIgnoreLineSymbol];
+    if (trackedKey !== undefined) {
+      hasTrackedLines = true;
+      let set = matchedSourceLinesByFile.get(file);
+      if (!set) {
+        set = new Set();
+        matchedSourceLinesByFile.set(file, set);
+      }
+      set.add(trackedKey);
+    }
+  }
+  for (const [file, text] of fileTexts) {
+    if (!text || !/tmt:ignore/i.test(text)) continue;
+    const directives = tmtIgnoreDirectives(text, undefined, file);
+    if (!directives.size) continue;
+    const fileMutants = ignoredByFile.get(file) ?? [];
+    const trackedLines = matchedSourceLinesByFile.get(file);
+    for (const [targetLine, list] of directives) {
+      const lineMutants = fileMutants.filter(m => m.location?.line === targetLine + 1);
+      for (const entry of list) {
+        const unknown = knownRules && entry.rules
+          ? entry.rules.filter(spec => spec.rule !== 'all' && !knownRules.has(spec.rule)).map(spec => spec.raw)
+          : [];
+        if (unknown.length) {
+          warnings.push(`tmt:ignore at ${file}:${entry.sourceLine} references unknown rule(s): ${unknown.map(r => `"${r}"`).join(', ')}`);
+          continue;
+        }
+        if (partialScope) continue;
+        if (isListed && entry.rules?.some(spec => RUNTIME_SYNTHESIZED_RULES.has(spec.rule))) {
+          continue;
+        }
+        let matched = false;
+        if (hasTrackedLines) {
+          matched = Boolean(trackedLines?.has(entry.key) || trackedLines?.has(entry.sourceLine));
+        } else {
+          matched = lineMutants.some(m => {
+            if (m.statusReason !== entry.reason) return false;
+            if (entry.rules === null) return true;
+            const ruleName = m.rule ?? m.mutatorName ?? '';
+            const full = String(ruleName).toLowerCase();
+            const base = full.replace(/\/v\d+$/, '');
+            return entry.rules.some(spec => {
+              const ruleOk = spec.rule === 'all' || spec.rule === full || (base && spec.rule === base);
+              if (!ruleOk) return false;
+              if (spec.column !== null && m.location?.column !== spec.column) return false;
+              return true;
+            });
+          });
+        }
+        if (!matched) {
+          const specDesc = entry.rules ? `[${entry.rules.map(r => r.raw).join(', ')}]` : '';
+          warnings.push(`Unused tmt:ignore${specDesc} at ${file}:${entry.sourceLine}: matched no mutation on line ${targetLine + 1}`);
+        }
+      }
+    }
+  }
+  return warnings;
+}
+
+export function collectUnusedTmtIgnores(directives, { file = '', selected = () => true, knownRules = null } = {}) {
+  const warnings = [];
+  if (!directives?.size) return warnings;
+  for (const [targetLine, list] of directives) {
+    if (!selected(targetLine + 1)) continue;
+    for (const entry of list) {
+      if ((entry.matched ?? 0) > 0) continue;
+      const unknown = knownRules && entry.rules
+        ? entry.rules.filter(spec => spec.rule !== 'all' && !knownRules.has(spec.rule)).map(spec => spec.raw)
+        : [];
+      const where = file ? `${file}:${entry.sourceLine}` : `line ${entry.sourceLine}`;
+      if (unknown.length) {
+        warnings.push(`Unused tmt:ignore at ${where}: unknown rule(s) ${unknown.map(r => `"${r}"`).join(', ')}`);
+      } else {
+        const specDesc = entry.rules ? `[${entry.rules.map(r => r.raw).join(', ')}]` : '';
+        warnings.push(`Unused tmt:ignore${specDesc} at ${where}: matched no mutation on line ${targetLine + 1}`);
+      }
+    }
+  }
+  return warnings;
 }
 
 export function tmtIgnoreLines(text, ts = loadTypeScript(), file = 'source.tsx') {

@@ -204,8 +204,9 @@ export async function analyzeConventional(project, files, options) {
     const totalRunnable = sessionRunnable.filter(mutant => !mutant.parametric).length;
     writeFileSync(manifest, JSON.stringify({
       workspace, setup, workerRunner, output, temporary: temp, awaitsExtras,
-      mutants: sessionRunnable.map(({ id, parametric, targeted }) => ({
+      mutants: sessionRunnable.map(({ id, location, parametric, targeted }) => ({
         id,
+        ...(location ? { location: { file: location.file, line: location.line } } : {}),
         ...(parametric ? { parametric } : {}),
         ...(targeted?.evidence ? { evidence: true } : {}),
         ...(targeted?.operator === 'idx0' ? { sequenceIndex: true } : {}),
@@ -372,8 +373,9 @@ export async function analyzeConventional(project, files, options) {
     });
     const diagnostics = [];
     for (const mutant of judged) {
-      const gap = mutant._cachedDiagnostic ??
-        withEffects(targetedGap(mutant, observed[mutant.id]) ?? fullBuiltinGap(mutant, observed[mutant.id]), mutant);
+      const gap = mutant._cachedDiagnostic
+        ? { ...mutant._cachedDiagnostic, ...(mutant.location ? { location: mutant.location } : {}) }
+        : withEffects(targetedGap(mutant, observed[mutant.id]) ?? fullBuiltinGap(mutant, observed[mutant.id]), mutant);
       if (gap) diagnostics.push(gap);
       if (ckpt && !cachedById.has(mutant.id) && (results.has(mutant.id) || (mutant.sharedWith && results.has(mutant.sharedWith)))) {
         ckpt.record(checkpointKeyForTrial(mutant), mutant, gap ?? undefined);

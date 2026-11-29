@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { tmtIgnoreLineSymbol } from './baseline.mjs';
 import { collectMutations, relPlaceholder, shiftPlaceholder } from './builtin-mutations.mjs';
 import { byteOffsets } from './source-text.mjs';
 
@@ -980,11 +981,12 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
   const reported = [...rawMutants, ...found.filter(mutation => mutation.ignored !== undefined).map(identified)]
     .sort((a, b) => a.start - b.start || b.end - a.end);
   return { output, mutants: reported.map(mutant => {
-    const line = lineOf(mutant.start);
+    const reportStart = mutant.reportOffset ?? mutant.start;
+    const line = lineOf(reportStart);
     const edit = [bytes[mutant.start], bytes[mutant.end]];
     return {
       id: mutant.id, mutatorName: mutant.name,
-      location: { file, line: line + 1, column: mutant.start - lineStarts[line] + 1, start: edit[0], end: edit[1] },
+      location: { file, line: line + 1, column: reportStart - lineStarts[line] + 1, start: edit[0], end: edit[1] },
       edit, original: text.slice(mutant.start, mutant.end), replacement: mutant.replacement,
       // The same mutation as a plain source edit, for runners that cannot use switches.
       source: { edit: [bytes[mutant.placement[0]], bytes[mutant.placement[1]]], replacement: asStatementStart(mutant, text) },
@@ -993,6 +995,7 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
       ...(mutant.fullDiagnostic ? { fullDiagnostic: mutant.fullDiagnostic } : {}),
       ...(mutant.sharedWith ? { sharedWith: mutant.sharedWith } : {}),
       ...(mutant.ignored === undefined ? {} : { status: 'ignored', statusReason: mutant.ignored }),
+      ...(mutant.ignoredSourceLine === undefined ? {} : { [tmtIgnoreLineSymbol]: mutant.ignoredSourceLine }),
       // A shift switch is driven by the focused analysis and is not a mutation of its own.
       ...(mutant.shift === undefined ? {} : { parametric: { file, at: bytes[mutant.shift] } }),
     };
@@ -1006,8 +1009,16 @@ export const boundarySwap = (mutation, text) => mutation.shift !== undefined || 
 // The boundary swaps that a `// Stryker disable` or `// tmt:ignore` comment covers, as `offset:replacement` keys in UTF-8 bytes.
 export function ignoredSwaps(input, file, options = {}) {
   const text = Buffer.isBuffer(input) ? input.toString('utf8') : String(input);
-  if (!text.includes('Stryker ') && !/tmt:ignore/i.test(text)) return new Set();
-  return new Set(renderBuiltinSwitches(input, file, () => true, { ...options, keep: boundarySwap }).mutants
+  if (options.strykerOnly) {
+    if (!text.includes('Stryker ')) return new Set();
+  } else if (!text.includes('Stryker ') && !/tmt:ignore/i.test(text)) {
+    return new Set();
+  }
+  return new Set(renderBuiltinSwitches(input, file, () => true, {
+    ...options,
+    skipTmtIgnore: options.strykerOnly === true,
+    keep: boundarySwap,
+  }).mutants
     .filter(mutant => mutant.status === 'ignored' && mutant.operatorSwap).map(mutant => mutant.operatorSwap.join(':')));
 }
 

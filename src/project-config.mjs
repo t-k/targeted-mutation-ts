@@ -57,13 +57,33 @@ function isRelativeInsideCurrentDir(rawPath) {
 const PROJECT_CONFIG_FILE_RE = /^(?:vite|vitest|playwright|stryker)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 
-function hasProjectMarkers(dir) {
-  for (const marker of ['package.json', 'tsconfig.json', CONFIG_JSON, CONFIG_MJS, 'test', 'tests', 'e2e', '__tests__']) {
+function hasProjectConfigMarkers(dir) {
+  for (const marker of ['package.json', 'tsconfig.json', CONFIG_JSON, CONFIG_MJS]) {
     if (existsSync(resolve(dir, marker))) return true;
   }
   try {
     for (const entry of readdirSync(dir)) {
-      if (PROJECT_CONFIG_FILE_RE.test(entry) || TEST_FILE_RE.test(entry)) return true;
+      if (PROJECT_CONFIG_FILE_RE.test(entry)) return true;
+    }
+  } catch {}
+  // A standalone directory with both `src/` and a sibling test root (`test/`, `tests/`, `e2e/`, `__tests__/`)
+  // is a self-contained project layout (e.g., fixture projects without package.json), unlike a colocated source
+  // feature directory such as `src/features/tags` containing `*.test.tsx`.
+  if (existsSync(resolve(dir, 'src')) &&
+      ['test', 'tests', 'e2e', '__tests__'].some(testDir => existsSync(resolve(dir, testDir)))) {
+    return true;
+  }
+  return false;
+}
+
+function hasProjectMarkers(dir) {
+  if (hasProjectConfigMarkers(dir)) return true;
+  for (const marker of ['test', 'tests', 'e2e', '__tests__']) {
+    if (existsSync(resolve(dir, marker))) return true;
+  }
+  try {
+    for (const entry of readdirSync(dir)) {
+      if (TEST_FILE_RE.test(entry)) return true;
     }
   } catch {}
   return false;
@@ -113,16 +133,24 @@ export function resolveAnalyzePositionals(positionals = [], cwd = '.') {
       }
       return { project: first, files: rest };
     }
-    // Existing directory: if it is a subdirectory inside cwd without its own project markers
-    // while cwd itself is a project root, treat it as a FILE/directory target inside "."
+    // Existing directory: if it is a subdirectory inside cwd without its own project config markers
+    // (package.json, tsconfig.json, or runner/tool config) while cwd itself is a project root,
+    // treat it as a FILE/directory target inside "." even if it contains colocated test files,
     // unless trailing args explicitly resolve inside that directory (preserving `analyze DIR FILE|GLOB`).
-    if (isInsideCwd(first) && !hasProjectMarkers(canonicalPath(firstCandidate)) && hasProjectMarkers(cwdRoot)) {
+    if (isInsideCwd(first) && !hasProjectConfigMarkers(canonicalPath(firstCandidate)) && hasProjectMarkers(cwdRoot)) {
+      const firstCanonical = canonicalPath(firstCandidate);
+      const isInsideFirst = candidatePath => {
+        const relToFirst = relative(firstCanonical, candidatePath);
+        return Boolean(relToFirst) && !isAbsolute(relToFirst) && relToFirst !== '..' && !relToFirst.startsWith('..' + sep);
+      };
       const restResolvesInsideFirst = rest.length > 0 && rest.some(arg => {
         const clean = typeof arg === 'string' && arg.startsWith('!') && arg.length > 1 ? arg.slice(1) : String(arg ?? '');
         if (!clean || isAbsolute(clean)) return false;
-        return hasGlobPattern(clean)
-          ? expandProjectGlob(firstCandidate, clean).length > 0
-          : existsSync(resolve(firstCandidate, clean));
+        if (hasGlobPattern(clean)) {
+          return expandProjectGlob(firstCandidate, clean).some(match => isInsideFirst(resolve(firstCanonical, match)));
+        }
+        const resolvedArg = resolve(firstCanonical, clean);
+        return isInsideFirst(resolvedArg) && existsSync(resolvedArg);
       });
       if (!restResolvesInsideFirst) {
         return { project: '.', files: positionals };
@@ -236,6 +264,49 @@ export function detectGitignoreBaselineHints(baseline, gitignoredExclusions = []
     }
   }
   return hints;
+}
+
+// Check baseline failure messages for unresolved imports when an explicit subdirectory without
+// project config markers was copied as a standalone project inside a parent project root.
+export function detectSubdirProjectBaselineHints(baseline, project, files = [], cwd = '.') {
+  if (!baseline || !project || project === '.' || project === './' || project === '.\\') return [];
+  const cwdRoot = canonicalPath(cwd);
+  const projectAbs = resolve(cwdRoot, project);
+  const rel = relative(cwdRoot, projectAbs);
+  if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return [];
+  if (hasProjectConfigMarkers(projectAbs) || !hasProjectConfigMarkers(cwdRoot)) return [];
+  const texts = [];
+  for (const err of baseline.fileErrors ?? []) {
+    if (err?.message) texts.push(String(err.message));
+  }
+  for (const err of baseline.errors ?? []) {
+    if (err) texts.push(String(err));
+  }
+  for (const failed of baseline.failedTests ?? []) {
+    for (const failure of failed?.failures ?? []) {
+      if (failure) texts.push(String(failure));
+    }
+  }
+  if (baseline.output) texts.push(String(baseline.output));
+  const hasImportError = texts.some(text => IMPORT_RESOLUTION_RE.some(re => {
+    re.lastIndex = 0;
+    return re.test(text);
+  }));
+  if (!hasImportError) return [];
+  const hintedFiles = files.length
+    ? files.map(f => {
+      const raw = String(f ?? '');
+      if (raw.startsWith('!') && raw.length > 1) {
+        const inner = raw.slice(1);
+        return isAbsolute(inner) ? raw : `!${join(rel, inner).replaceAll('\\', '/')}`;
+      }
+      return isAbsolute(raw) ? raw : join(rel, raw).replaceAll('\\', '/');
+    })
+    : [rel.replaceAll('\\', '/')];
+  return [
+    `"${sanitizeText(rel.replaceAll('\\', '/'))}" was copied as a standalone project, but has no package.json or config file. ` +
+    `If you meant to analyze it inside the current project, run: ${formatCurrentProjectHint(hintedFiles[0], hintedFiles.slice(1))}`,
+  ];
 }
 
 // Validate CLI/config source, test, config, and spec paths on the real project root
@@ -482,14 +553,27 @@ const CONFIG_KEY_HINTS = {
   copyIncludes: 'did you mean "copyInclude"?',
 };
 
-export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName = CONFIG_JSON, onWarning } = {}) {
+let cachedToolVersion;
+function toolVersion() {
+  if (cachedToolVersion === undefined) {
+    try {
+      cachedToolVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '';
+    } catch {
+      cachedToolVersion = '';
+    }
+  }
+  return cachedToolVersion;
+}
+
+export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName = CONFIG_JSON, onWarning, version = toolVersion() } = {}) {
   if (!configObj) return { files: cliFiles, values: cliValues };
   if (onWarning) {
+    const versionNote = version ? ` (targeted-mutation ${sanitizeText(version)})` : '';
     for (const key of Object.keys(configObj)) {
       if (!KNOWN_CONFIG_KEYS.has(key)) {
         const cleanKey = sanitizeText(key);
         const hint = Object.hasOwn(CONFIG_KEY_HINTS, key) ? ` (${CONFIG_KEY_HINTS[key]})` : '';
-        onWarning(`Unknown key "${cleanKey}" in ${sourceName} is ignored${hint}`);
+        onWarning(`Unknown key "${cleanKey}" in ${sourceName} is ignored${versionNote}${hint}`);
       }
     }
   }

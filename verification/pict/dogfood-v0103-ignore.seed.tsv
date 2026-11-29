@@ -1,0 +1,9 @@
+Placement	Selector	RuleFamily
+StandaloneAbove	BareAll	ComparisonBoundary
+StandaloneAbove	RuleName	ComparisonBoundary
+StandaloneAbove	RuleName	ComparisonThreshold
+TrailingLine	RuleName	LogicalChainOperand
+TrailingLine	RuleAtCol	LogicalChainOperand
+TrailingLine	RuleColonMutation	BuiltinSyntax
+JsxStandaloneBlock	RuleName	NullishFallback
+InlineExprBlock	RuleName	LogicalChainOperand

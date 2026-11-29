@@ -1,5 +1,5 @@
 import { mutatePattern } from './regex-mutations.mjs';
-import { matchTmtIgnore, tmtIgnoreDirectives } from './baseline.mjs';
+import { matchTmtIgnoreDetail, tmtIgnoreDirectives } from './baseline.mjs';
 import { classifyRoundingEquivalence } from './reachability.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 
@@ -110,6 +110,8 @@ function suggestRuleName(input) {
   return best && bestDist <= threshold ? best : null;
 }
 
+export const KNOWN_RULE_NAMES_LOWER = new Set(KNOWN_RULE_CANONICAL.keys());
+
 export function validateExcludeRules(rules = []) {
   const normalized = [];
   for (const raw of rules) {
@@ -133,7 +135,7 @@ const endSwaps = new Map([['find', 'findLast'], ['findLast', 'find'], ['findInde
   ['indexOf', 'lastIndexOf'], ['lastIndexOf', 'indexOf']]);
 const ignoredValue = { '&&': 'true', '||': 'false', '??': 'undefined' };
 
-export function collectMutations(text, file, { dialect, selected = () => true, shifts = false, recordComparisons = false, targeted = false, excludeRules = [], typeEquivalence = null, ts = loadTypeScript() } = {}) {
+export function collectMutations(text, file, { dialect, selected = () => true, shifts = false, recordComparisons = false, targeted = false, excludeRules = [], typeEquivalence = null, skipTmtIgnore = false, ts = loadTypeScript() } = {}) {
   const excludedRuleSet = new Set((excludeRules ?? []).map(r => String(r).trim()).filter(Boolean));
   const kind = dialect === 'tsx' ? ts.ScriptKind.TSX : dialect === 'ts' ? ts.ScriptKind.TS : undefined;
   const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
@@ -209,7 +211,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   // that node's line. The newest matching rule decides.
   const directive = /^\s?Stryker (disable|restore)(?: (next-line))? ([a-zA-Z, ]+)(?::(.+)?)?/;
   const hasDirectives = text.includes('Stryker ');
-  const tmtIgnored = tmtIgnoreDirectives(text, ts);
+  const tmtIgnored = skipTmtIgnore ? new Map() : tmtIgnoreDirectives(text, ts, file);
   let rule = null;
   let directivesReadTo = 0;
   function readDirectives(node) {
@@ -225,13 +227,23 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         reason: type === 'disable' ? (reason ?? 'Ignored using a comment').trim() : undefined, previous: rule };
     }
   }
-  function ignoreReason(name, line, from = rule) {
-    const tmtReason = matchTmtIgnore(tmtIgnored, line, name);
-    if (tmtReason !== undefined) return tmtReason;
+  function strykerIgnoreReason(name, line, from = rule) {
     for (let current = from; current; current = current.previous) {
       if ((current.line === undefined || current.line === line) && (current.names.includes(name.toLowerCase()) || current.names.includes('all'))) {
         return current.reason;
       }
+    }
+    return undefined;
+  }
+  function ignoreReason(name, line, from = rule) {
+    return matchTmtIgnoreDetail(tmtIgnored, line, name)?.reason ?? strykerIgnoreReason(name, line, from);
+  }
+  function tmtIgnoreMatch(name, line, context = {}, extraRuleNames = []) {
+    const direct = matchTmtIgnoreDetail(tmtIgnored, line, name, context);
+    if (direct !== undefined) return direct;
+    for (const extraRule of extraRuleNames) {
+      const extraMatch = matchTmtIgnoreDetail(tmtIgnored, line, extraRule, context);
+      if (extraMatch !== undefined) return extraMatch;
     }
     return undefined;
   }
@@ -245,11 +257,70 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const start = begin(node);
     if (extra?.targeted && unprobed.some(([from, to]) => from <= start && node.end <= to)) return;
     for (let line = lineOf(start); line <= lineOf(node.end); line++) if (!selected(line + 1)) return;
-    const ignored = extra?.ignored ?? ignoreReason(name, lineOf(start), from);
+    const exprLine = lineOf(start);
+    const exprCol = start - starts[exprLine] + 1;
+    const reportStart = extra?.reportOffset ?? start;
+    const reportLine = lineOf(reportStart);
+    const reportCol = reportStart - starts[reportLine] + 1;
+    const opOffset = extra?.operator?.[0];
+    const opLine = opOffset !== undefined ? lineOf(opOffset) : undefined;
+    const opCol = opOffset !== undefined ? opOffset - starts[opLine] + 1 : undefined;
+    const columns = [reportCol];
+    const offsets = [reportStart];
+    if (reportLine === exprLine && !columns.includes(exprCol)) columns.push(exprCol);
+    if (reportLine === exprLine && !offsets.includes(start)) offsets.push(start);
+    if (opOffset !== undefined && opLine === reportLine) {
+      if (!columns.includes(opCol)) columns.push(opCol);
+      if (!offsets.includes(opOffset)) offsets.push(opOffset);
+    }
+    const ignoreContext = {
+      column: reportCol,
+      columns,
+      replacement: extra?.operator?.[1] ?? replacement,
+      form: extra?.targeted?.form,
+      offset: reportStart,
+      offsets,
+      spanStart: start,
+    };
+    const extraRuleNames = extra?.boundaryRule ? [extra.boundaryRule] : [];
+    let ignored = extra?.ignored;
+    let ignoredSourceLine;
+    if (ignored === undefined) {
+      let tmtMatch = tmtIgnoreMatch(name, reportLine, ignoreContext, extraRuleNames);
+      if (!tmtMatch && opOffset !== undefined && opLine !== reportLine) {
+        tmtMatch = tmtIgnoreMatch(name, opLine, {
+          ...ignoreContext,
+          column: opCol,
+          columns: [opCol],
+          offset: opOffset,
+          offsets: [opOffset],
+        }, extraRuleNames);
+      }
+      // Preserve backward compatibility for bare `// tmt:ignore` placed on the expression's starting line
+      // when a multiline logical chain reports an operand mutation on a later line.
+      if (!tmtMatch && reportLine !== exprLine) {
+        tmtMatch = tmtIgnoreMatch(name, exprLine, {
+          ...ignoreContext,
+          column: exprCol,
+          columns: [exprCol],
+          offset: start,
+          offsets: [start],
+          bareOnly: true,
+        }, extraRuleNames);
+      }
+      if (tmtMatch) {
+        ignored = tmtMatch.reason;
+        ignoredSourceLine = tmtMatch.key;
+      } else {
+        // Stryker disable/restore directives always match the expression's starting line.
+        ignored = strykerIgnoreReason(name, exprLine, from);
+      }
+    }
     // A shift switch is not a mutation of the set, so it does not count for the rules about statement removals.
     if (ignored === undefined && extra?.shift === undefined && extra?.targeted === undefined) live++;
     mutations.push({ name, start, end: node.end, replacement, ...(placement ?? expressionPlacement(node, replacement)), ...extra,
-      ...(ignored === undefined ? {} : { ignored }) });
+      ...(ignored === undefined ? {} : { ignored }),
+      ...(ignoredSourceLine === undefined ? {} : { ignoredSourceLine }) });
   }
 
   let statementStart;
@@ -290,7 +361,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const boundarySwap = { '<': '<=', '<=': '<', '>': '>=', '>=': '>' }[operator];
       for (const replacement of equality.get(operator) ?? []) {
         if (replacement === boundarySwap && excludedRuleSet.has('comparison-boundary/v1')) continue;
-        add('EqualityOperator', node, swapToken(node, token, replacement), undefined, { operator: [begin(token), replacement] });
+        add('EqualityOperator', node, swapToken(node, token, replacement), undefined, {
+          operator: [begin(token), replacement],
+          ...(replacement === boundarySwap ? { boundaryRule: 'comparison-boundary/v1' } : {}),
+        });
       }
       // The focused analysis moves a comparison's right side by an integer it only knows after a recorded run:
       // another threshold, or one step tighter. One switch per comparison takes that amount at run time.
@@ -653,10 +727,11 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const canAbsorb = ['===', '!==', '==', '!='].includes(operator) || Boolean(shared.pureRightGuard);
     const guardInfo = enclosingPureGuard(node, canAbsorb);
     return (rule, form, replacement, more) => {
-      const { ignored, ...targetedMore } = more ?? {};
+      const { ignored, reportOffset, ...targetedMore } = more ?? {};
       return add(rule, node, replacement, { kind: 'observed', placement: [begin(node), node.end], statement,
         leading: !statement && begin(node) === statementStart, mutated: ` ${replacement} ` },
       { targeted: { operator, form, boolean, left: source(operands[0]), ...(guardInfo ?? {}), ...shared, ...targetedMore }, operands: spans,
+        ...(reportOffset === undefined ? {} : { reportOffset }),
         ...(ignored === undefined ? {} : { ignored }) });
     };
   }
@@ -718,8 +793,17 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const operand = grouped;
       const isPureRight = written(node.right);
       const more = { thunk: true, ...(isPureRight ? { pureRight: true, rightText: right } : {}) };
-      edit(targetedRules.ignored, 'left', `(${left}, ${right})`, more);
-      edit(targetedRules.ignored, 'right', `(${left} ${operator} (${right}, ${ignoredValue[operator]}))`, more);
+      const leftStripped = strip(node.left);
+      const isChainedLeft = isLogical(leftStripped) && operatorOf(leftStripped) === operator &&
+        lineOf(begin(node.left)) !== lineOf(begin(token));
+      edit(targetedRules.ignored, 'left', `(${left}, ${right})`, {
+        ...more,
+        ...(isChainedLeft ? { reportOffset: begin(token) } : {}),
+      });
+      edit(targetedRules.ignored, 'right', `(${left} ${operator} (${right}, ${ignoredValue[operator]}))`, {
+        ...more,
+        reportOffset: begin(node.right),
+      });
       // Only `??` and non-boolean `||` can emit `nullish-fallback/v1`; avoid triggering lazy type-checking for `&&`.
       const canEmitFallback = operator === '??' || (operator === '||' && !boolean);
       if (!canEmitFallback) return;
@@ -733,7 +817,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const leftNode = strip(node.left);
       if (typeEquivalence?.isNullishFallbackEquivalent(begin(leftNode), leftNode.end, rightFalsy)) return;
       const possibleFalsy = typeEquivalence?.possibleNullishFallbackFalsy?.(begin(leftNode), leftNode.end) ?? null;
-      const fallbackMore = { ...more, ...(rightFalsy ? { rightFalsy } : {}), ...(possibleFalsy?.length ? { possibleFalsy } : {}), evidence: true };
+      const fallbackMore = { ...more, ...(rightFalsy ? { rightFalsy } : {}), ...(possibleFalsy?.length ? { possibleFalsy } : {}), evidence: true, reportOffset: begin(token) };
       if (operator === '??') edit(targetedRules.fallback, 'or', `(${operand(node.left)} || ${operand(node.right)})`, fallbackMore);
       else edit(targetedRules.fallback, 'nullish', `(${operand(node.left)} ?? ${operand(node.right)})`, fallbackMore);
     }

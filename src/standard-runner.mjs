@@ -118,14 +118,21 @@ export default class StandardMutationRunner extends VitestTestRunner {
           const controlHits = globalThis.__stryker__.mutantCoverage?.static?.[active] ?? 0;
           if (control.timeout || control.unhandled || control.errors.length || control.failed.length || control.foreign || control.missing || control.passed !== expected ||
               controlHits !== plan.hits) {
-            emit({ stop: plan.id, reason: 'control' });
+            const detail = control.timeout ? 'control-timeout'
+              : control.unhandled ? 'control-unhandled'
+                : control.errors.length ? 'control-errors'
+                  : control.failed.length ? 'control-failed'
+                    : (control.foreign || control.missing || control.passed !== expected) ? 'control-tests-changed'
+                      : controlHits !== plan.hits ? 'control-hits-changed'
+                        : 'control-differs';
+            emit({ stop: plan.id, reason: 'control', detail });
             break;
           }
           emit({ id: plan.id, expected, ...trial, hits, elapsed: Date.now() - began, ...(reached ? { reached } : {}) });
         }
         await inner.reset();
       } catch (error) {
-        emit({ stop: null, reason: String(error?.message ?? error) });
+        emit({ stop: null, reason: String(error?.message ?? error), detail: 'runner-error' });
       } finally {
         delete globalThis[trialKey];
       }

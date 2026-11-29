@@ -46,9 +46,15 @@ const shiftKey = (trial, shift) => `${trial.site.location.file}:${(trial.site.op
 export function shiftTrials(prepared) {
   const listed = new Map();
   for (const [index, trial] of (prepared.trials ?? []).entries()) {
+    if (trial.ignored !== undefined) continue;
     const shift = shiftOf(trial);
     if (shift === undefined || prepared.skips?.has(index)) continue;
-    listed.set(shiftKey(trial, shift), { file: trial.site.location.file, at: (trial.site.operatorEdit ?? trial.site.edit)[0], shift });
+    listed.set(shiftKey(trial, shift), {
+      file: trial.site.location.file,
+      ...(trial.site.location?.line !== undefined ? { line: trial.site.location.line } : {}),
+      at: (trial.site.operatorEdit ?? trial.site.edit)[0],
+      shift,
+    });
   }
   return [...listed.values()];
 }

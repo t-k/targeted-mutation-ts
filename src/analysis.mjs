@@ -7,6 +7,7 @@ import { callableComparisonSites } from './prototype.mjs';
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial } from './checkpoint.mjs';
+import { matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
@@ -49,6 +50,7 @@ function builtInSites(comparisons, input, file, dialect, selected, options = {})
       !(mutant.operatorSwap && focused.has(mutant.operatorSwap.join(':'))) &&
       !(mutant.targeted?.form === 'left' && droppedLeft.has(`${mutant.edit[0]}:${mutant.edit[1]}`)))
     .map(mutant => ({ rule: mutant.mutatorName, original: mutant.original, replacement: mutant.replacement, edit: mutant.edit,
+      reportLocation: mutant.location,
       left: [mutant.edit[0], mutant.edit[0]], right: [mutant.edit[1], mutant.edit[1]], source: mutant.source, unobserved: true,
       ...(mutant.targeted?.equivalenceHint ? {
         equivalenceHint: mutant.targeted.equivalenceHint,
@@ -83,9 +85,10 @@ export function collectComparisons(root, files, options) {
     if (path === 'diagnostic') continue;
     const excludedRules = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
     // A boundary under a `// Stryker disable` comment is not edited by any profile.
-    // Keep comparison-boundary/v1 sites during extraction so runtime observations can still synthesize
-    // comparison-threshold/v1, comparison-margin/v1, and comparison-tighten/v1 when only boundary is excluded.
-    const disabled = ignoredSwaps(input, file, { dialect: options.dialect });
+    // Rule-scoped and bare `// tmt:ignore` comments are resolved per rule in `planFocusedTrials`
+    // so ignoring `comparison-boundary/v1` does not suppress sibling `comparison-threshold/v1` trials,
+    // and ignoring `comparison-threshold/v1` is honored directly.
+    const disabled = ignoredSwaps(input, file, { dialect: options.dialect, strykerOnly: true });
     const kept = comparisons.filter(candidate =>
       !disabled.has(`${candidate.edit[0]}:${candidate.replacement}`) &&
       !(candidate.rule !== 'comparison-boundary/v1' && excludedRules.has(candidate.rule)));
@@ -107,14 +110,17 @@ export function collectComparisons(root, files, options) {
     let digest;
     const sites = candidates.flatMap((candidate, index) => {
       const [start, end] = candidate.operatorEdit ?? candidate.edit;
-      const location = { file, line: positions[index * 2], column: positions[index * 2 + 1], start, end };
+      const location = candidate.reportLocation
+        ? { ...candidate.reportLocation, start, end }
+        : { file, line: positions[index * 2], column: positions[index * 2 + 1], start, end };
       let inScope = false;
       for (let line = lineAt.get(reach[index][0]); line <= lineAt.get(reach[index][1]) && !inScope; line++) inScope = selected(line);
       if (!inScope) return [];
       digest ??= sha(input);
-      return [{ ...candidate, location, id: sha(JSON.stringify([
+      const { reportLocation: _rl, ...stableCandidate } = candidate;
+      return [{ ...stableCandidate, location, id: sha(JSON.stringify([
         file, digest, options.mode ?? 'module', options.dialect ?? sourceDialect(file),
-        candidate,
+        stableCandidate,
       ])) }];
     });
     if (sites.length) subjects.push({ file, input, sites, digest });
@@ -328,6 +334,60 @@ function variableMargin(site, observation, constant) {
 const isBoundaryEquivalentShift = (operator, threshold, alternate) =>
   (operator === '>=' || operator === '<') ? alternate === threshold + 1 : alternate === threshold - 1;
 
+export function matchComparisonSiteIgnore(subject, site, ruleName, replacement, directivesByFile = new Map()) {
+  let directives = directivesByFile.get(subject.file);
+  if (!directives) {
+    directives = tmtIgnoreDirectives(subject.input.toString('utf8'), undefined, subject.file);
+    directivesByFile.set(subject.file, directives);
+  }
+  if (!directives.size) return undefined;
+  const isRhsRule = ruleName === 'comparison-threshold/v1' || ruleName === 'comparison-margin/v1' || ruleName === 'comparison-tighten/v1';
+  const charOffsetOf = byteOff => byteOff !== undefined
+    ? subject.input.subarray(0, byteOff).toString('utf8').length
+    : undefined;
+  const opByte = (site.operatorEdit ?? site.edit)?.[0] ?? site.location.start;
+  const opLine = site.location.line - 1;
+  const opCol = site.location.column;
+  const opChar = charOffsetOf(opByte);
+  const leftByte = site.left?.[0];
+  const rightByte = site.right?.[0];
+  const locBytes = [];
+  if (leftByte !== undefined) locBytes.push(leftByte);
+  if (isRhsRule && rightByte !== undefined) locBytes.push(rightByte);
+  const locs = locBytes.length ? byteLocations(subject.input, locBytes) : [];
+  let cursor = 0;
+  const leftLoc = leftByte !== undefined ? { line: locs[cursor++] - 1, col: locs[cursor++], char: charOffsetOf(leftByte) } : null;
+  const rightLoc = isRhsRule && rightByte !== undefined ? { line: locs[cursor++] - 1, col: locs[cursor++], char: charOffsetOf(rightByte) } : null;
+
+  // Group candidate columns & offsets per target line so `@col` and inline `/* tmt:ignore[...] */`
+  // work consistently across operator, expression-start, and RHS-start positions.
+  const perLine = new Map();
+  const addPoint = (line, col, charOff) => {
+    let bucket = perLine.get(line);
+    if (!bucket) {
+      bucket = { columns: [], offsets: [] };
+      perLine.set(line, bucket);
+    }
+    if (col !== undefined && !bucket.columns.includes(col)) bucket.columns.push(col);
+    if (charOff !== undefined && !bucket.offsets.includes(charOff)) bucket.offsets.push(charOff);
+  };
+  addPoint(opLine, opCol, opChar);
+  if (leftLoc) addPoint(leftLoc.line, leftLoc.col, leftLoc.char);
+  if (rightLoc) addPoint(rightLoc.line, rightLoc.col, rightLoc.char);
+
+  for (const [line, bucket] of perLine) {
+    const matched = matchTmtIgnoreDetail(directives, line, ruleName, {
+      column: bucket.columns[0],
+      columns: bucket.columns,
+      replacement,
+      offset: bucket.offsets[0],
+      offsets: bucket.offsets,
+    });
+    if (matched !== undefined) return matched;
+  }
+  return undefined;
+}
+
 export function planFocusedTrials(subjects, trace, baseline, specification, displaceThresholds, excludeRules = []) {
   const excludedRuleSet = new Set((excludeRules ?? []).map(r => String(r).trim()).filter(Boolean));
   const sites = [];
@@ -365,13 +425,19 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
   const mGaps = marginGaps(marginRequests.map(({ operator, pairs }) => ({ operator, pairs })));
   marginRequests.forEach((entry, index) => { entry.gap = mGaps[index]; });
 
+  const directivesByFile = new Map();
+  const ignoreForTrial = (subject, site, ruleName, replacement) =>
+    matchComparisonSiteIgnore(subject, site, ruleName, replacement, directivesByFile);
+
   const trials = [];
   for (const { subject, site, observation, tightened, callable, constant, margin, reachability } of sites) {
     if (callable && constant) callable.gap = constant.gap;
+    const boundaryIgnored = ignoreForTrial(subject, site, site.rule, site.replacement);
     const boundary = {
       site, edit: site.edit, replacement: site.replacement, source: site.source, rule: site.rule,
       observation, threshold: callable, thresholdGap: constant?.gap ?? null, marginGap: margin?.gap ?? null,
       reachability,
+      ...(boundaryIgnored !== undefined ? { ignored: boundaryIgnored.reason, ignoredSourceLine: boundaryIgnored.key } : {}),
     };
     if (!excludedRuleSet.has(site.rule)) {
       trials.push(boundary);
@@ -386,10 +452,12 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
       } else {
         thresholdAdjustment = alternate - constant.value;
         const replacement = isLiteral ? String(alternate) : shiftedReplacement(subject.input, site, thresholdAdjustment);
+        const ignored = ignoreForTrial(subject, site, 'comparison-threshold/v1', replacement);
         trials.push({
           site, edit: site.right, replacement, rule: 'comparison-threshold/v1', observation,
           adjustment: thresholdAdjustment, thresholdValue: constant.value, isLiteralThreshold: isLiteral,
           thresholdGap: constant.gap, threshold: callable,
+          ...(ignored !== undefined ? { ignored: ignored.reason, ignoredSourceLine: ignored.key } : {}),
         });
       }
     }
@@ -398,14 +466,22 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
       const { alternate } = margin.gap;
       if (!isBoundaryEquivalentShift(site.operator, 0, alternate)) {
         marginAdjustment = alternate;
+        const replacement = shiftedReplacement(subject.input, site, alternate);
+        const ignored = ignoreForTrial(subject, site, 'comparison-margin/v1', replacement);
         trials.push({
-          site, edit: site.right, replacement: shiftedReplacement(subject.input, site, alternate),
+          site, edit: site.right, replacement,
           rule: 'comparison-margin/v1', observation, adjustment: alternate, marginGap: margin.gap,
+          ...(ignored !== undefined ? { ignored: ignored.reason, ignoredSourceLine: ignored.key } : {}),
         });
       }
     }
     if (tightened && !excludedRuleSet.has('comparison-tighten/v1') && tightened.adjustment !== thresholdAdjustment && tightened.adjustment !== marginAdjustment) {
-      trials.push({ ...tightened, threshold: callable });
+      const ignored = ignoreForTrial(subject, site, 'comparison-tighten/v1', tightened.replacement);
+      trials.push({
+        ...tightened,
+        threshold: callable,
+        ...(ignored !== undefined ? { ignored: ignored.reason, ignoredSourceLine: ignored.key } : {}),
+      });
     }
   }
   return trials;
@@ -607,11 +683,23 @@ function analyzePlaywright(root, subjects, report, options, specification) {
   report.evaluation = 'evaluated';
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
   report.instrumented = { status: 'unavailable', reason: 'browser-observations-unavailable' };
+  const directivesByFile = new Map();
   for (const subject of subjects) {
     for (const site of subject.sites) {
       if (options.shardKeys && !options.shardKeys.has(
         `${site.location.file}:${site.location.start}:${site.location.end}:${site.rule}:${site.replacement}`,
       )) continue;
+      const ignored = matchComparisonSiteIgnore(subject, site, site.rule, site.replacement, directivesByFile);
+      if (ignored !== undefined) {
+        report.mutants.push({
+          id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+          original: site.original ?? site.operator,
+          edit: site.edit, replacement: site.replacement, status: 'ignored', statusReason: ignored.reason,
+          evidence: 'ignored',
+          [tmtIgnoreLineSymbol]: ignored.key,
+        });
+        continue;
+      }
       const trial = { site, edit: site.edit, replacement: site.replacement, source: site.source };
       const mutant = attempt({ trial });
       const result = {
@@ -743,15 +831,42 @@ function buildNodeTrialResult(site, mutant, baseline) {
 
 function collectNodeSites(subjects, options) {
   const entries = [];
+  const directivesByFile = new Map();
   for (const subject of subjects) {
     for (const site of subject.sites) {
       if (options.shardKeys && !options.shardKeys.has(
         `${site.location.file}:${site.location.start}:${site.location.end}:${site.rule}:${site.replacement}`,
       )) continue;
-      entries.push({ subject, site, trial: { site, edit: site.edit, replacement: site.replacement, source: site.source } });
+      const ignored = matchComparisonSiteIgnore(subject, site, site.rule, site.replacement, directivesByFile);
+      entries.push({
+        subject,
+        site,
+        trial: { site, edit: site.edit, replacement: site.replacement, source: site.source },
+        ...(ignored !== undefined ? { ignored } : {}),
+      });
     }
   }
   return entries;
+}
+
+function buildNodeIgnoredResult(site, ignored) {
+  return {
+    result: {
+      id: site.id,
+      site: site.id,
+      location: site.location,
+      rule: site.rule,
+      operator: site.operator,
+      original: site.original ?? site.operator,
+      edit: site.edit,
+      replacement: site.replacement,
+      status: 'ignored',
+      statusReason: ignored.reason,
+      evidence: 'ignored',
+      [tmtIgnoreLineSymbol]: ignored.key,
+    },
+    diagnostic: null,
+  };
 }
 
 function analyzeNode(root, subjects, report, options) {
@@ -768,7 +883,12 @@ function analyzeNode(root, subjects, report, options) {
   const entries = collectNodeSites(subjects, options);
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests). Running ${entries.length} mutant(s)...`);
   let done = 0;
-  for (const { site, trial } of entries) {
+  for (const { site, trial, ignored } of entries) {
+    if (ignored !== undefined) {
+      report.mutants.push(buildNodeIgnoredResult(site, ignored).result);
+      done++;
+      continue;
+    }
     const cached = options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }));
     if (cached) {
       const { result, diagnostic } = restoreNodeCheckpointMutant(site, cached);
@@ -820,7 +940,11 @@ export async function analyzeNodeAsync(project, files, options) {
   const concurrency = options.concurrency ?? Math.max(1, Math.min(4, availableParallelism() - 1));
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests). Running ${entries.length} mutant(s)...`);
   let done = 0;
-  const outcomes = await inParallel(entries, concurrency, async ({ site, trial }) => {
+  const outcomes = await inParallel(entries, concurrency, async ({ site, trial, ignored }) => {
+    if (ignored !== undefined) {
+      done++;
+      return buildNodeIgnoredResult(site, ignored);
+    }
     const cached = options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }));
     if (cached) {
       const restored = restoreNodeCheckpointMutant(site, cached);
@@ -1048,8 +1172,15 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
       id: mutantId, site: site.id, location: site.location, rule: trial.rule, operator: site.operator,
       original: editOriginal,
       edit: trial.edit, replacement: trial.replacement, equivalentOnSafeIntegers: trial.equivalentOnSafeIntegers,
-      status: predicted ? 'survived' : 'unevaluated', evidence: predicted ? 'predicted' : 'reexecuted',
+      status: trial.ignored !== undefined ? 'ignored' : predicted ? 'survived' : 'unevaluated',
+      evidence: trial.ignored !== undefined ? 'ignored' : predicted ? 'predicted' : 'reexecuted',
+      ...(trial.ignored !== undefined ? { statusReason: trial.ignored } : {}),
+      ...(trial.ignoredSourceLine !== undefined ? { [tmtIgnoreLineSymbol]: trial.ignoredSourceLine } : {}),
     };
+    if (trial.ignored !== undefined) {
+      report.mutants.push(result);
+      continue;
+    }
     let audit;
     if (!predicted || options.audit) {
       const known = options.audit ? undefined : settled(trial);

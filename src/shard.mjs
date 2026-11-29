@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { collectComparisons } from './analysis.mjs';
+import { collectComparisons, matchComparisonSiteIgnore } from './analysis.mjs';
+import { tmtIgnoreLineSymbol } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -78,10 +79,12 @@ export function listCandidates(project, files, options = {}) {
   const { subjects, extraction } = collectComparisons(root, files, { ...options, mutators: undefined });
   const boundaryKeys = new Set();
   const candidates = [];
+  const directivesByFile = new Map();
   for (const subject of subjects) {
     for (const site of subject.sites) {
       if (excludedRuleSet.has(site.rule)) continue;
       boundaryKeys.add(`${site.location.file}:${site.edit[0]}:${site.replacement}`);
+      const ignored = matchComparisonSiteIgnore(subject, site, site.rule, site.replacement, directivesByFile);
       candidates.push({
         id: site.id,
         site: site.id,
@@ -91,7 +94,8 @@ export function listCandidates(project, files, options = {}) {
         original: site.original ?? site.operator,
         edit: site.edit,
         replacement: site.replacement,
-        status: 'listed',
+        status: ignored !== undefined ? 'ignored' : 'listed',
+        ...(ignored !== undefined ? { statusReason: ignored.reason, [tmtIgnoreLineSymbol]: ignored.key } : {}),
       });
     }
   }

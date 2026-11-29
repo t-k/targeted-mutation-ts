@@ -75,6 +75,7 @@ try {
   } else if (command === 'analyze') {
     const {
       detectGitignoreBaselineHints,
+      detectSubdirProjectBaselineHints,
       gitignoredCopyExclusions,
       loadProjectConfig,
       mergeProjectConfig,
@@ -204,7 +205,7 @@ try {
     const { parseShard, parseShardingStrategy, listCandidates } = await import('../src/shard.mjs');
     const shard = parseShard(runValues.shard);
     const sharding = parseShardingStrategy(runValues.sharding);
-    const { loadBaselineWithReasons, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
+    const { collectReportUnusedTmtIgnores, loadBaselineWithReasons, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
     const baselineData = runValues.baseline ? loadBaselineWithReasons(runValues.baseline) : null;
     // Validate project paths and expand any globs before copying the project to a temporary directory.
     const validated = validateAndExpandInputs(project, merged.files, runValues);
@@ -351,10 +352,15 @@ try {
       const { detectWeakenedTests } = await import('../src/weakened-tests.mjs');
       result = await detectWeakenedTests(project, result, runValues);
     }
-    if (result.evaluation === 'baseline_error' && gitignoredExclusions.length) {
-      const hints = detectGitignoreBaselineHints(result.baseline, gitignoredExclusions, runValues['copy-include'] ?? []);
+    if (result.evaluation === 'baseline_error') {
+      const hints = [
+        ...(gitignoredExclusions.length
+          ? detectGitignoreBaselineHints(result.baseline, gitignoredExclusions, runValues['copy-include'] ?? [])
+          : []),
+        ...detectSubdirProjectBaselineHints(result.baseline, project, rawFiles),
+      ];
       if (hints.length) {
-        result = { ...result, baseline: { ...result.baseline, hints } };
+        result = { ...result, baseline: { ...result.baseline, hints: [...(result.baseline?.hints ?? []), ...hints] } };
       }
     }
     const hasAnalysisError = ['baseline_error', 'incomplete'].includes(result.evaluation) ||
@@ -394,6 +400,29 @@ try {
     }
     if (!runValues.list && baselineData) {
       result = applyBaseline(result, baselineData);
+    }
+    if (result.evaluation !== 'baseline_error' && !runValues.witnesses) {
+      const extractedFiles = [...new Set((result.extraction ?? []).filter(entry => entry.path !== 'diagnostic' && entry.file).map(entry => entry.file))];
+      const fileTexts = [];
+      for (const relFile of extractedFiles) {
+        try {
+          const text = readFileSync(resolve(validated.root, relFile), 'utf8');
+          if (/tmt:ignore/i.test(text)) fileTexts.push([relFile, text]);
+        } catch {
+          // Best-effort warning check only.
+        }
+      }
+      if (fileTexts.length) {
+        const { KNOWN_RULE_NAMES_LOWER } = await import('../src/builtin-mutations.mjs');
+        const partialScope = Boolean(runValues.lines?.length || runValues.since !== undefined || runValues.shard !== undefined || runValues['exclude-rule']?.length);
+        for (const msg of collectReportUnusedTmtIgnores(fileTexts, result, {
+          isListed: runValues.list === true,
+          knownRules: KNOWN_RULE_NAMES_LOWER,
+          partialScope,
+        })) {
+          process.stderr.write(`Warning: ${msg}\n`);
+        }
+      }
     }
     logProgress(formatProgressSummary(result));
     const jsonPayload = (format === 'json' || runValues['json-out']) ? JSON.stringify(result, null, 2) : null;
