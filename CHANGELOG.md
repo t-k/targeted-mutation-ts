@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.5
+
+- Support runner-specific configuration sections (`"vitest"`, `"playwright"`, `"node"`) in `targeted-mutation.config.json`, `targeted-mutation.config.mjs`, and `package.json#targetedMutation` (precedence: top-level < active runner section < CLI), with prototype-safe merging. When CLI `--runner` overrides the config's top-level `runner`, runner-scoped top-level keys (`config`, `projects`, `tests`, `related`, `concurrency`) and inapplicable config-file options emit a warning to `stderr` and are ignored (while explicit CLI flags still error).
+- Handle `SIGINT` and `SIGTERM` (including `timeout`) gracefully on the first signal: abort active runners cleanly, flush partial JSON/SARIF/text reports with `"evaluation": "incomplete"`, `"interrupted": true`, and `"unevaluatedCount"`, clean up temporary copies, and exit non-zero (`130`/`143`).
+- Add `--after-failed-trial <cmd>` (`"afterFailedTrial"` in config) to run a cleanup command after failed, timed-out, or errored trials (before the post-trial control run in warm Playwright and Vitest sessions, and after isolated/Node trials), passing `TMT_FAILED_TRIAL_REASON`, `TMT_MUTANT_ID`, `TMT_WORKSPACE`, and `TMT_ORIGINAL`, and forcing isolated recovery when the reset hook itself fails.
+- Include phase timing breakdown (`server stop`, `webServer start`, `tests`, `active test`, `completed`, `cleanup`) in Playwright timeout and startup-failure `statusReason` messages.
+- Add `--audit-ignores` (`"auditIgnores": true` in config) to evaluate `tmt:ignore`-matched mutants (without mixing in `// Stryker disable`), preserving `status: "ignored"` with `auditStatus`/`auditTests` and emitting a `stderr` warning when a `tmt:ignore` also hides killed mutations.
+- Add repeatable `--skip-killed-from <report.json>` (`"skipKilledFrom"` in config) to skip mutations already killed in a prior JSON report (verified against `sourceDigests` so modified source files are never skipped with stale verdicts), marking skipped edits `evidence: "prior-report"`, keeping them out of checkpoints, and excluding them from `--require-exercised` counts of the current run.
+- Apply `--baseline-timeout` to instrumented baseline and replay runs in focused analysis and record `timeoutSeconds` or `differingTests` in `report.instrumented` when instrumented recording does not match the plain baseline.
+- Clarify `trials.workerStops[].count` (stop events vs per-mutant `workerStopReasons`) in `docs/analysis.md`, add `--progress`/`--checkpoint` and external-state idempotency notes to Playwright documentation, and note inline `/* tmt:ignore[...] */` placement for code formatters in `README.md`.
+
 ## 0.10.4
 
 - Record per-location Vitest worker stop diagnostics in `trials.workerStops` (up to the top 10 offending locations sorted by frequency, keyed by Vitest project/module, test ID or test-ID subset, and hit-count transition) with the failing or executed test name(s), sample triggering mutant IDs (including in-flight `activeMutant` on `runner-error`), and `expectedHits`/`actualHits` for `control-hits-changed`.
