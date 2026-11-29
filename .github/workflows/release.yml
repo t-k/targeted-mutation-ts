@@ -65,7 +65,7 @@ jobs:
           name: packages-${{ matrix.target }}
           path: build/packages/*.tgz
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
   publish:
     name: Publish to npm
