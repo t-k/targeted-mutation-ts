@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 
 export function indexCoverage(records, tests) {
   const plans = new Map();
@@ -340,6 +340,94 @@ export function workerStopDetails(plans, events) {
     }
   }
   return details;
+}
+
+function moduleFileOf(moduleKey, workspace) {
+  if (typeof moduleKey !== 'string') return '';
+  try {
+    const parsed = JSON.parse(moduleKey);
+    const raw = Array.isArray(parsed) ? parsed[1] : moduleKey;
+    if (typeof raw !== 'string') return '';
+    return workspace ? relative(workspace, raw).replaceAll('\\', '/') : raw.replaceAll('\\', '/');
+  } catch {
+    return moduleKey.replaceAll('\\', '/');
+  }
+}
+
+// Summarizes worker stop events by sub-reason, test location, and hit-count signature, ordered by
+// descending frequency (capped at `maxEntries`, default 10), so users can pinpoint which test leaked
+// state or changed hit counts during control checks.
+export function summarizeWorkerStops(events, tests = new Map(), workspace = '', maxEntries = 10) {
+  const buckets = new Map();
+  const touch = (key, init, mutantId, hits) => {
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { ...init, count: 0, mutants: [] };
+      buckets.set(key, bucket);
+    }
+    bucket.count++;
+    if (mutantId && !bucket.mutants.includes(mutantId) && bucket.mutants.length < 5) {
+      bucket.mutants.push(mutantId);
+    }
+    if (hits && bucket.expectedHits === undefined) {
+      bucket.expectedHits = hits.expected;
+      bucket.actualHits = hits.actual;
+    }
+    return bucket;
+  };
+  for (const event of events) {
+    if (event.stop === undefined) continue;
+    const detail = event.detail ?? (event.reason === 'control' ? 'control-differs' : 'runner-error');
+    const moduleKey = typeof event.module === 'string' ? event.module : '';
+    const moduleFile = moduleFileOf(event.module, workspace);
+    const mutantId = typeof event.stop === 'string' && event.stop.length
+      ? event.stop
+      : (typeof event.activeMutant === 'string' && event.activeMutant.length ? event.activeMutant : null);
+    const hits = detail === 'control-hits-changed' && Number.isFinite(event.expectedHits) && Number.isFinite(event.actualHits)
+      ? { expected: event.expectedHits, actual: event.actualHits }
+      : null;
+    const hitsKey = hits ? `${hits.expected}->${hits.actual}` : '';
+    if (Array.isArray(event.failedTests) && event.failedTests.length > 0) {
+      for (const testId of event.failedTests) {
+        const info = tests?.get?.(testId);
+        const file = info?.file ?? moduleFile;
+        const test = info?.name ?? testId;
+        touch(JSON.stringify([detail, moduleKey, 'single', testId, hitsKey]), { detail, file, test }, mutantId, hits);
+      }
+    } else if (Array.isArray(event.tests) && event.tests.length === 1) {
+      const testId = event.tests[0];
+      const info = tests?.get?.(testId);
+      const file = info?.file ?? moduleFile;
+      const test = info?.name ?? testId;
+      touch(JSON.stringify([detail, moduleKey, 'single', testId, hitsKey]), { detail, file, test }, mutantId, hits);
+    } else if (Array.isArray(event.tests) && event.tests.length > 1) {
+      const firstInfo = tests?.get?.(event.tests[0]);
+      const file = firstInfo?.file ?? moduleFile;
+      const uniqueIds = [...new Set(event.tests)];
+      const subsetKey = [...uniqueIds].sort().join('\0');
+      const sampleTests = uniqueIds.slice(0, 3).map(testId => tests?.get?.(testId)?.name ?? testId);
+      touch(
+        JSON.stringify([detail, moduleKey, 'multi', subsetKey, hitsKey]),
+        { detail, file, sampleTests, testCount: uniqueIds.length },
+        mutantId,
+        hits,
+      );
+    } else {
+      touch(JSON.stringify([detail, moduleKey, 'file', hitsKey]), { detail, file: moduleFile }, mutantId, hits);
+    }
+  }
+  return [...buckets.values()]
+    .sort((a, b) => b.count - a.count || a.detail.localeCompare(b.detail) || a.file.localeCompare(b.file) || (a.test ?? '').localeCompare(b.test ?? '') || (a.sampleTests?.[0] ?? '').localeCompare(b.sampleTests?.[0] ?? '') || (a.expectedHits ?? -1) - (b.expectedHits ?? -1) || (a.actualHits ?? -1) - (b.actualHits ?? -1))
+    .slice(0, maxEntries)
+    .map(bucket => ({
+      detail: bucket.detail,
+      file: bucket.file,
+      ...(bucket.test !== undefined ? { test: bucket.test } : {}),
+      ...(bucket.sampleTests?.length ? { tests: bucket.sampleTests, testCount: bucket.testCount } : {}),
+      count: bucket.count,
+      ...(bucket.mutants.length ? { mutants: bucket.mutants } : {}),
+      ...(bucket.expectedHits !== undefined ? { expectedHits: bucket.expectedHits, actualHits: bucket.actualHits } : {}),
+    }));
 }
 
 // Evenly spaced picks from the mutations a worker settled, for checking them against fresh runs.

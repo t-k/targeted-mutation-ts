@@ -1,0 +1,11 @@
+StopDetail: control-failed, control-hits-changed, control-timeout, control-unhandled, control-errors, control-tests-changed, runner-error
+TestAttribution: failed-single, failed-multiple, tests-single, tests-multiple, none
+TestLookup: resolved, unknown-id, not-applicable
+VerboseMode: default, verbose
+EntryVolume: within-limit, exceeds-default-3, exceeds-cap-10
+
+IF [StopDetail] = "control-failed" THEN [TestAttribution] IN {"failed-single", "failed-multiple"};
+IF [StopDetail] = "runner-error" THEN [TestAttribution] = "none";
+IF [StopDetail] IN {"control-hits-changed", "control-timeout", "control-unhandled", "control-errors", "control-tests-changed"} THEN [TestAttribution] IN {"tests-single", "tests-multiple"};
+IF [TestAttribution] = "none" THEN [TestLookup] = "not-applicable";
+IF [TestAttribution] <> "none" THEN [TestLookup] <> "not-applicable";

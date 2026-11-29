@@ -87,6 +87,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
       const plans = state.plans[module] ?? [];
       const emit = event => appendFileSync(state.events, JSON.stringify({ module, ...event }) + '\n');
       if (!plans.length) continue;
+      let currentMutant = null;
       try {
         const { startTests } = await import(state.runnerEntry);
         const inner = this.#engine(startTests, path);
@@ -96,6 +97,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
             emit({ yielded: true });
             break;
           }
+          currentMutant = plan.id;
           const began = Date.now();
           emit({ start: plan.id });
           const expected = plan.tests.length;
@@ -125,14 +127,23 @@ export default class StandardMutationRunner extends VitestTestRunner {
                     : (control.foreign || control.missing || control.passed !== expected) ? 'control-tests-changed'
                       : controlHits !== plan.hits ? 'control-hits-changed'
                         : 'control-differs';
-            emit({ stop: plan.id, reason: 'control', detail });
+            emit({
+              stop: plan.id,
+              reason: 'control',
+              detail,
+              ...(control.failed.length ? { failedTests: control.failed } : {}),
+              ...(plan.tests?.length ? { tests: plan.tests } : {}),
+              ...(detail === 'control-hits-changed' ? { expectedHits: plan.hits, actualHits: controlHits } : {}),
+            });
             break;
           }
           emit({ id: plan.id, expected, ...trial, hits, elapsed: Date.now() - began, ...(reached ? { reached } : {}) });
+          currentMutant = null;
         }
+        currentMutant = null;
         await inner.reset();
       } catch (error) {
-        emit({ stop: null, reason: String(error?.message ?? error), detail: 'runner-error' });
+        emit({ stop: null, reason: String(error?.message ?? error), detail: 'runner-error', ...(currentMutant ? { activeMutant: currentMutant } : {}) });
       } finally {
         delete globalThis[trialKey];
       }

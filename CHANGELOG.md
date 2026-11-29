@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.4
+
+- Record per-location Vitest worker stop diagnostics in `trials.workerStops` (up to the top 10 offending locations sorted by frequency, keyed by Vitest project/module, test ID or test-ID subset, and hit-count transition) with the failing or executed test name(s), sample triggering mutant IDs (including in-flight `activeMutant` on `runner-error`), and `expectedHits`/`actualHits` for `control-hits-changed`.
+- Render the top 3 recorded `trials.workerStops` locations in text output (even when `trials.isolated` is `0`) and all recorded locations with `--verbose`.
+- Clarify in `docs/analysis.md` how `trials.inWorker`, `trials.isolated`, `trials.fallbackReasons`, `trials.workerStopReasons`, and `trials.workerStops` relate to per-edit `mutants[].fallback` counts (including shared trials and checkpoint-restored edits).
+
 ## 0.10.3
 
 - Treat subdirectories inside the current project that have no `package.json`, `tsconfig.json`, runner/tool config, or standalone `src/` + test-root layout (such as feature directories with colocated `*.test.tsx` files) as target paths under `.` in `targeted-mutation analyze [PROJECT] [FILE...]`, and emit an actionable `baseline.hints` suggestion when an explicit non-project subdirectory fails baseline import resolution.

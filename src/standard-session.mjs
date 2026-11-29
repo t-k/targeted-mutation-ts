@@ -3,7 +3,7 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, sampleSettled, settleInThread, sharePlans, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
@@ -410,7 +410,7 @@ try {
       failedMutants.push(mutantSummaryById.get(id) ?? { id });
     };
     let abortSession = false;
-    const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], inWorkerUsed: false, fallbackReasons: Object.create(null), workerStopReasons: Object.create(null) };
+    const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], inWorkerUsed: false, fallbackReasons: Object.create(null), workerStopReasons: Object.create(null), stopEvents: [] };
     // Decides a list of reached trials: inside workers where that holds, in fresh runs for the rest.
     // What a surviving edit changed in the code its tests run, with the tests by name.
     const effectsOf = runs => {
@@ -510,9 +510,24 @@ try {
         // A mutation killed in the first step is settled by that step alone. The others need every test file's answer.
         const decisive = Object.fromEntries(Object.entries(plans).map(([module, list]) =>
           [module, list.filter(plan => !killed.has(plan.id) || first[module]?.includes(plan))]).filter(([, list]) => list.length));
-        settled = settleInThread(decisive, [...firstEvents, ...restEvents], tests);
-        reasons = openReasons(decisive, [...firstEvents, ...restEvents]);
-        stopDetails = workerStopDetails(decisive, [...firstEvents, ...restEvents]);
+        const allEvents = [...firstEvents, ...restEvents];
+        settled = settleInThread(decisive, allEvents, tests);
+        reasons = openReasons(decisive, allEvents);
+        stopDetails = workerStopDetails(decisive, allEvents);
+        for (const event of allEvents) {
+          if (event.stop === undefined) continue;
+          totals.stopEvents.push({
+            module: event.module,
+            stop: event.stop,
+            ...(event.activeMutant !== undefined ? { activeMutant: event.activeMutant } : {}),
+            reason: event.reason,
+            detail: event.detail,
+            ...(event.failedTests ? { failedTests: event.failedTests } : {}),
+            ...(event.tests ? { tests: event.tests } : {}),
+            ...(event.expectedHits !== undefined ? { expectedHits: event.expectedHits } : {}),
+            ...(event.actualHits !== undefined ? { actualHits: event.actualHits } : {}),
+          });
+        }
         // What each surviving edit of the targeted rules changed in the code its tests run.
         const runs = new Map();
         for (const event of [...firstEvents, ...restEvents]) {
@@ -664,10 +679,12 @@ try {
     }
     const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;
     const workerStopReasons = Object.keys(totals.workerStopReasons).length ? { ...totals.workerStopReasons } : undefined;
+    const workerStops = summarizeWorkerStops(totals.stopEvents, tests, workspace);
     record({ trials: { workers: totals.inWorkerUsed ? Math.max(1, lanes.filter(lane => !lane.serial).length) : 1, inWorker: totals.inWorker,
       isolated: totals.isolated,
       ...(fallbackReasons ? { fallbackReasons } : {}),
       ...(workerStopReasons ? { workerStopReasons } : {}),
+      ...(workerStops.length ? { workerStops } : {}),
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}) } });
     if (hadRunnerError) {
       const activeMutants = [...failedMutants, ...snapshotActiveMutants().filter(m => !failedMutants.some(f => f.id === m.id))];

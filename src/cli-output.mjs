@@ -538,7 +538,8 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     const mismatchCount = verified.mismatches?.length ?? 0;
     lines.push(`Verified ${plural(verified.sampled, 'session trial')} in isolated runs (${plural(mismatchCount, 'mismatch', 'mismatches')}).`);
   }
-  if (report.trials?.isolated > 0 && report.trials?.fallbackReasons && Object.keys(report.trials.fallbackReasons).length > 0) {
+  const hasFallbackBreakdown = report.trials?.isolated > 0 && report.trials?.fallbackReasons && Object.keys(report.trials.fallbackReasons).length > 0;
+  if (hasFallbackBreakdown) {
     const workerStopSub = report.trials.workerStopReasons && Object.keys(report.trials.workerStopReasons).length > 0
       ? Object.entries(report.trials.workerStopReasons)
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -552,6 +553,29 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
         : `${count} ${printable(reason)}`)
       .join(', ');
     lines.push(`Isolated fallback (${report.trials.isolated}): ${breakdown}.`);
+  }
+  const stops = report.trials?.workerStops ?? [];
+  if (stops.length > 0) {
+    if (!hasFallbackBreakdown) lines.push('Worker stops:');
+    const limit = verbose ? stops.length : 3;
+    const shown = stops.slice(0, limit);
+    for (const stop of shown) {
+      const where = stop.test
+        ? `${printable(stop.file)} > ${printable(stop.test)}`
+        : stop.tests?.length
+          ? `${printable(stop.file)} (${stop.tests.map(printable).join('; ')}${(stop.testCount ?? stop.tests.length) > stop.tests.length ? `, +${stop.testCount - stop.tests.length} more` : ''})`
+          : printable(stop.file);
+      const hitsNote = stop.expectedHits !== undefined && stop.actualHits !== undefined
+        ? ` [hits: ${stop.expectedHits} -> ${stop.actualHits}]`
+        : '';
+      const mutantNote = stop.mutants?.length
+        ? ` (after: ${stop.mutants.slice(0, 3).map(printable).join(', ')}${stop.mutants.length > 3 ? `, +${stop.mutants.length - 3} more` : ''})`
+        : '';
+      lines.push(`  ${printable(stop.detail)} x${stop.count}: ${where}${hitsNote}${mutantNote}`);
+    }
+    if (stops.length > shown.length) {
+      lines.push(`  ... +${stops.length - shown.length} more worker stop location(s) (pass --verbose to list all ${stops.length})`);
+    }
   }
   if (isListed && mutants.some(m => (m.rule ?? m.mutatorName) === 'comparison-boundary/v1' || m.operatorSwap)) {
     lines.push('Note: integer threshold and margin edits synthesized from runtime observations are added during analysis.');
