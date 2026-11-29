@@ -658,10 +658,10 @@ async function runSession() {
 
   let serverRestarts = 0;
   const MAX_SERVER_RESTARTS = 4;
-  const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], fallbackReasons: Object.create(null), afterFailedTrialRuns: 0 };
+  const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], fallbackReasons: Object.create(null), afterFailedTrialRuns: 0, afterFailedTrialFailures: 0 };
 
   const invokeAfterFailedTrial = (reason, mutantId) => {
-    if (!afterFailedTrial) return;
+    if (!afterFailedTrial) return { ran: false, ok: true };
     const res = runAfterFailedTrialHook(afterFailedTrial, {
       cwd: originalRoot || workspace,
       reason,
@@ -670,7 +670,13 @@ async function runSession() {
       originalRoot,
       timeoutMs: runTimeout,
     });
-    if (res.ran) totals.afterFailedTrialRuns++;
+    if (res.ran) {
+      totals.afterFailedTrialRuns++;
+      const ok = res.status === 0 && !res.error;
+      if (!ok) totals.afterFailedTrialFailures++;
+      return { ...res, ok };
+    }
+    return { ran: false, ok: true };
   };
 
   // Run an isolated trial with a freshly booted webServer (activating the mutant BEFORE webServer boot so
@@ -812,7 +818,20 @@ async function runSession() {
         });
 
         if (trialPass.status !== 'passed') {
-          invokeAfterFailedTrial(trialPass.status, mutant.id);
+          const hook = invokeAfterFailedTrial(trialPass.status, mutant.id);
+          if (hook.ran && !hook.ok) {
+            serverRestarts++;
+            const stoppedOk = await stopManagedServer();
+            if (stoppedOk && serverRestarts <= MAX_SERVER_RESTARTS) {
+              setSessionMode({ phase: 'control' });
+              const restarted = await startManagedServer();
+              if (restarted.status !== 'passed') serverRestarts = MAX_SERVER_RESTARTS + 1;
+            } else {
+              serverRestarts = MAX_SERVER_RESTARTS + 1;
+            }
+            fallbackQueue.push({ ...item, reason: 'after-failed-trial-error' });
+            continue;
+          }
         }
 
         const ranIds = trialPass.tests.map(t => t.id).filter(id => passedTests.has(id));
@@ -935,6 +954,7 @@ async function runSession() {
       isolated: totals.isolated,
       ...(fallbackReasons ? { fallbackReasons } : {}),
       ...(totals.afterFailedTrialRuns ? { afterFailedTrialRuns: totals.afterFailedTrialRuns } : {}),
+      ...(totals.afterFailedTrialFailures ? { afterFailedTrialFailures: totals.afterFailedTrialFailures } : {}),
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}),
     },
   });

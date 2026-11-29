@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { loadTypeScript } from './typescript-compiler.mjs';
 
 const BASELINE_VERSION = 2;
@@ -499,7 +500,7 @@ export function writeBaseline(path, diagnostics, options = {}) {
 export function collectAuditedKilledTmtIgnores(fileTexts, report) {
   const warnings = [];
   const mutants = report?.mutants ?? [];
-  const auditedKilled = mutants.filter(m => m.status === 'ignored' && m.auditStatus === 'killed');
+  const auditedKilled = mutants.filter(m => m.status === 'ignored' && m.auditStatus === 'killed' && m[tmtIgnoreLineSymbol] !== undefined);
   if (!auditedKilled.length) return warnings;
 
   const ts = loadTypeScript();
@@ -525,7 +526,7 @@ export function collectAuditedKilledTmtIgnores(fileTexts, report) {
         }
       }
     }
-    if (sourceLine === null) sourceLine = m.location?.line ?? 0;
+    if (sourceLine === null) continue;
     const groupKey = `${file}:${sourceLine}`;
     const list = grouped.get(groupKey) ?? [];
     list.push(m);
@@ -547,28 +548,43 @@ function priorKilledKeysForMutant(mutant) {
   const file = normalizePosixPath(mutant.location?.file ?? '');
   if (!file) return [];
   const rule = String(mutant.rule ?? mutant.mutatorName ?? '').toLowerCase();
+  const original = String(mutant.original ?? mutant.operator ?? '');
   const replacement = String(mutant.replacement ?? '');
   const keys = [];
   const editStart = Array.isArray(mutant.edit) ? mutant.edit[0] : mutant.location?.start;
   const editEnd = Array.isArray(mutant.edit) ? mutant.edit[1] : mutant.location?.end;
   if (editStart !== undefined && editEnd !== undefined) {
-    keys.push(`${file}:${editStart}:${editEnd}:${rule}:${replacement}`);
+    keys.push(`${file}:${editStart}:${editEnd}:${rule}:${original}:${replacement}`);
   }
   if (mutant.location?.start !== undefined && mutant.location?.end !== undefined) {
-    const locKey = `${file}:${mutant.location.start}:${mutant.location.end}:${rule}:${replacement}`;
+    const locKey = `${file}:${mutant.location.start}:${mutant.location.end}:${rule}:${original}:${replacement}`;
     if (!keys.includes(locKey)) keys.push(locKey);
   }
   if (Array.isArray(mutant.operatorSwap)) {
-    keys.push(`${file}:swap:${mutant.operatorSwap[0]}:${mutant.operatorSwap[1]}`);
+    keys.push(`${file}:swap:${mutant.operatorSwap[0]}:${original}:${mutant.operatorSwap[1]}`);
   }
   if (rule === 'comparison-boundary/v1' && editStart !== undefined) {
-    keys.push(`${file}:swap:${editStart}:${replacement}`);
+    keys.push(`${file}:swap:${editStart}:${original}:${replacement}`);
   }
   return keys;
 }
 
-export function loadKilledMutantsFromReports(paths = []) {
+export function loadKilledMutantsFromReports(paths = [], { root = null } = {}) {
   const map = new Map();
+  const currentHashes = new Map();
+  const currentSha = relFile => {
+    if (!root || !relFile) return null;
+    if (currentHashes.has(relFile)) return currentHashes.get(relFile);
+    try {
+      const target = resolve(root, relFile);
+      const digest = createHash('sha256').update(readFileSync(target)).digest('hex');
+      currentHashes.set(relFile, digest);
+      return digest;
+    } catch {
+      currentHashes.set(relFile, null);
+      return null;
+    }
+  };
   for (const filePath of paths) {
     if (!existsSync(filePath)) {
       throw new Error(`Prior report file not found: ${filePath}`);
@@ -582,8 +598,26 @@ export function loadKilledMutantsFromReports(paths = []) {
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.mutants)) {
       throw new Error(`Invalid report in --skip-killed-from ${filePath}: expected a JSON object with a "mutants" array`);
     }
+    const reportHashes = new Map();
+    if (parsed.sourceDigests && typeof parsed.sourceDigests === 'object') {
+      for (const [f, digest] of Object.entries(parsed.sourceDigests)) {
+        if (typeof digest === 'string') reportHashes.set(normalizePosixPath(f), digest);
+      }
+    }
+    for (const entry of parsed.extraction ?? []) {
+      const digest = entry?.sha256 ?? entry?.digest;
+      if (entry?.file && typeof digest === 'string') {
+        reportHashes.set(normalizePosixPath(entry.file), digest);
+      }
+    }
     for (const mutant of parsed.mutants) {
       if (mutant?.status !== 'killed') continue;
+      const relFile = normalizePosixPath(mutant.location?.file ?? '');
+      const priorHash = reportHashes.get(relFile);
+      if (priorHash && root) {
+        const nowHash = currentSha(relFile);
+        if (nowHash && nowHash !== priorHash) continue;
+      }
       const entry = {
         tests: Array.isArray(mutant.tests) ? mutant.tests : undefined,
         source: filePath,

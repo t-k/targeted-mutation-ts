@@ -266,7 +266,11 @@ export function runNodeTest(root, temp, settings) {
 export async function runNodeTestAsync(root, temp, settings) {
   const command = nodeTestCommand(root, temp, settings);
   const result = await new Promise(settle => {
-    const child = spawn(process.execPath, command.args, { ...command.options, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, command.args, {
+      ...command.options,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      ...(settings?.signal ? { signal: settings.signal } : {}),
+    });
     const output = { stdout: '', stderr: '' };
     for (const stream of ['stdout', 'stderr']) {
       child[stream].setEncoding('utf8');

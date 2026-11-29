@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -229,11 +230,11 @@ try {
     const sharding = parseShardingStrategy(runValues.sharding);
     const { collectAuditedKilledTmtIgnores, collectReportUnusedTmtIgnores, loadBaselineWithReasons, loadKilledMutantsFromReports, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
     const baselineData = runValues.baseline ? loadBaselineWithReasons(runValues.baseline) : null;
-    if (runValues['skip-killed-from']?.length) {
-      runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from']);
-    }
     // Validate project paths and expand any globs before copying the project to a temporary directory.
     const validated = validateAndExpandInputs(project, merged.files, runValues);
+    if (runValues['skip-killed-from']?.length) {
+      runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
+    }
     const files = validated.files;
     if (validated.exclude?.length) runValues.exclude = validated.exclude;
     if (validated.tests) runValues.test = validated.tests;
@@ -488,6 +489,21 @@ try {
             process.stderr.write(`Warning: ${msg}\n`);
           }
         }
+      }
+    }
+    if (!runValues.list && result.mutants?.length) {
+      const sourceDigests = {};
+      for (const m of result.mutants) {
+        const relFile = m.location?.file;
+        if (!relFile) continue;
+        const posixFile = relFile.replaceAll('\\', '/');
+        if (Object.hasOwn(sourceDigests, posixFile)) continue;
+        try {
+          sourceDigests[posixFile] = createHash('sha256').update(readFileSync(resolve(validated.root, relFile))).digest('hex');
+        } catch {}
+      }
+      if (Object.keys(sourceDigests).length) {
+        result = { ...result, sourceDigests };
       }
     }
     logProgress(formatProgressSummary(result));

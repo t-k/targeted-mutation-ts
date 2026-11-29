@@ -217,6 +217,7 @@ export function sourceTrialsAsync(root, subjects, options) {
     ? (workspace, temp, settings) => runNodeTestAsync(workspace, temp, {
       testFiles: options.test,
       timeout: ((settings?.isBaseline ? (options['baseline-timeout'] ?? options.timeout) : options.timeout) ?? 60) * 1000,
+      ...(options.signal ? { signal: options.signal } : {}),
     })
     : (workspace, temp, settings) => runVitestAsync(workspace, temp, {
       ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, ...(options.timeout ? { timeout: options.timeout * 1000 } : {}) });
@@ -691,7 +692,8 @@ function analyzePlaywright(root, subjects, report, options, specification) {
         `${site.location.file}:${site.location.start}:${site.location.end}:${site.rule}:${site.replacement}`,
       )) continue;
       const ignored = matchComparisonSiteIgnore(subject, site, site.rule, site.replacement, directivesByFile);
-      if (ignored !== undefined) {
+      const auditIgnored = ignored !== undefined && options['audit-ignores'] === true;
+      if (ignored !== undefined && !auditIgnored) {
         report.mutants.push({
           id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
           original: site.original ?? site.operator,
@@ -703,11 +705,24 @@ function analyzePlaywright(root, subjects, report, options, specification) {
       }
       const trial = { site, edit: site.edit, replacement: site.replacement, source: site.source };
       const mutant = attempt({ trial });
+      const actualStatus = verdict(mutant, baseline);
+      if (auditIgnored) {
+        report.mutants.push({
+          id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+          original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
+          edit: site.edit, replacement: site.replacement, status: 'ignored', statusReason: ignored.reason,
+          evidence: 'ignored',
+          auditStatus: actualStatus,
+          ...(actualStatus === 'killed' ? { auditTests: mutant.tests.filter(test => test.status === 'failed').map(testcase) } : {}),
+          [tmtIgnoreLineSymbol]: ignored.key,
+        });
+        continue;
+      }
       const result = {
         id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
         original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
         edit: site.edit,
-        replacement: site.replacement, status: verdict(mutant, baseline), evidence: 'reexecuted', run: playwrightSummary(mutant),
+        replacement: site.replacement, status: actualStatus, evidence: 'reexecuted', run: playwrightSummary(mutant),
         ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
       };
       if (result.status === 'killed') result.tests = mutant.tests.filter(test => test.status === 'failed').map(testcase);

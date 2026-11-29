@@ -690,7 +690,8 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
   const all = collectMutations(text, file, { ...options, selected });
   const found = options.keep ? all.filter(mutation => options.keep(mutation, text)) : all;
   if (!found.length) return { output: text, mutants: [] };
-  const live = options.auditIgnores ? found : found.filter(mutation => mutation.ignored === undefined);
+  const shouldAuditIgnore = mutation => Boolean(options.auditIgnores && mutation.ignored !== undefined && mutation.ignoredSourceLine !== undefined);
+  const live = found.filter(mutation => mutation.ignored === undefined || shouldAuditIgnore(mutation));
   const bytes = byteOffsets(text);
   const lineStarts = [0];
   for (const match of text.matchAll(/\r\n|[\n\r\u2028\u2029]/g)) lineStarts.push(match.index + match[0].length);
@@ -977,10 +978,8 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
     ? rendered + helpers(on, cover, shift, scope, cmp, loadedComparisons, options.trackLoadedFile ? file : '',
       usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '') + (probed.length ? probe(see, table, cover, scope, probed) : '')
     : text;
-  // Ignored mutations are reported in source order with the others and get no switch unless auditing ignores.
-  const reported = (options.auditIgnores
-    ? [...rawMutants]
-    : [...rawMutants, ...found.filter(mutation => mutation.ignored !== undefined).map(identified)])
+  // Ignored mutations are reported in source order with the others and get no switch unless auditing tmt:ignore.
+  const reported = [...rawMutants, ...found.filter(mutation => mutation.ignored !== undefined && !shouldAuditIgnore(mutation)).map(identified)]
     .sort((a, b) => a.start - b.start || b.end - a.end);
   return { output, mutants: reported.map(mutant => {
     const reportStart = mutant.reportOffset ?? mutant.start;
@@ -998,7 +997,7 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
       ...(mutant.sharedWith ? { sharedWith: mutant.sharedWith } : {}),
       ...(mutant.ignored === undefined
         ? {}
-        : options.auditIgnores
+        : shouldAuditIgnore(mutant)
           ? { auditIgnoreReason: mutant.ignored }
           : { status: 'ignored', statusReason: mutant.ignored }),
       ...(mutant.ignoredSourceLine === undefined ? {} : { [tmtIgnoreLineSymbol]: mutant.ignoredSourceLine }),

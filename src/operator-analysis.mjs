@@ -397,22 +397,27 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
 
   const baseSettled = sessionVerdicts(session, extras);
   const settled = trial => {
-    const prior = matchPriorKilled(runOptions.skipKilledMap, {
-      location: trial.site.location,
-      edit: trial.edit,
-      rule: trial.rule,
-      replacement: trial.replacement,
-    });
-    if (prior) return { status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
-    if (runOptions.checkpointStore) {
-      const hit = runOptions.checkpointStore.get(checkpointKeyForTrial(trial));
-      if (hit) return hit;
+    const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
+    if (!isAuditIgnore) {
+      const prior = matchPriorKilled(runOptions.skipKilledMap, {
+        location: trial.site.location,
+        edit: trial.edit,
+        rule: trial.rule,
+        original: trial.site.original,
+        replacement: trial.replacement,
+      });
+      if (prior) return { status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
+      if (runOptions.checkpointStore) {
+        const hit = runOptions.checkpointStore.get(checkpointKeyForTrial(trial));
+        if (hit) return hit;
+      }
     }
     return baseSettled(trial);
   };
   const completed = prepared.trials ? completeFn(prepared, settled) : prepared.report;
   if (runOptions.checkpointStore) {
     for (const mutant of completed.mutants ?? []) {
+      if (mutant.evidence === 'prior-report' || mutant.status === 'ignored') continue;
       runOptions.checkpointStore.record(checkpointKeyForTrial(mutant), mutant);
     }
   }
@@ -571,22 +576,27 @@ export async function analyzeOperators(
   if (session.evaluation === 'baseline_error') return rewriting();
   const baseSettled = sessionVerdicts(session, extras);
   const settled = trial => {
-    const prior = matchPriorKilled(runOptions.skipKilledMap, {
-      location: trial.site.location,
-      edit: trial.edit,
-      rule: trial.rule,
-      replacement: trial.replacement,
-    });
-    if (prior) return { status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
-    if (checkpointStore) {
-      const hit = checkpointStore.get(checkpointKeyForTrial(trial));
-      if (hit) return hit;
+    const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
+    if (!isAuditIgnore) {
+      const prior = matchPriorKilled(runOptions.skipKilledMap, {
+        location: trial.site.location,
+        edit: trial.edit,
+        rule: trial.rule,
+        original: trial.site.original,
+        replacement: trial.replacement,
+      });
+      if (prior) return { status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
+      if (checkpointStore) {
+        const hit = checkpointStore.get(checkpointKeyForTrial(trial));
+        if (hit) return hit;
+      }
     }
     return baseSettled(trial);
   };
   const completed = ended ?? run.completeAnalysis(prepared, settled);
   if (checkpointStore) {
     for (const mutant of completed.mutants ?? []) {
+      if (mutant.evidence === 'prior-report' || mutant.status === 'ignored') continue;
       checkpointStore.record(checkpointKeyForTrial(mutant), mutant);
     }
   }

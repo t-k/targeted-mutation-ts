@@ -351,7 +351,52 @@ test('Proposal: --skip-killed-from skips mutants killed in a prior JSON report a
     ], { encoding: 'utf8', timeout: 30_000 });
     assert.equal(reqEx.status, 1);
     assert.match(reqEx.stderr, /--require-exercised failed/);
+
+    // Same-length edit to src/bounds.mjs (`10` -> `20`) must invalidate prior report via sourceDigests.
+    writeFileSync(
+      join(dir, 'src/bounds.mjs'),
+      [
+        'export function classify(x) {',
+        '  if (x >= 20) return "high";',
+        '  if (x >= 5) return "mid";',
+        '  return "low";',
+        '}',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const staleLoaded = loadKilledMutantsFromReports([priorPath], { root: dir });
+    assert.equal(staleLoaded.size, 0, 'stale prior report for modified file must be ignored');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Codex review regressions: prototype safety, runner section tests vs top-level related, and Stryker disable isolation', () => {
+  const malicious = JSON.parse('{"__proto__":{"afterFailedTrial":"echo pwn","runner":"node"},"related":true,"vitest":{"tests":["test/a.test.ts"]}}');
+  const warnings = [];
+  const merged = mergeProjectConfig(malicious, {}, [], {
+    sourceName: 'targeted-mutation.config.json',
+    onWarning: msg => warnings.push(msg),
+  });
+  assert.equal(merged.values['after-failed-trial'], undefined);
+  assert.equal(merged.values.runner, undefined);
+  assert.equal(merged.values.related, undefined, 'vitest.tests should override top-level related: true');
+  assert.deepEqual(merged.values.test, ['test/a.test.ts']);
+
+  // Stryker disable (without tmtIgnoreLineSymbol) must not emit tmt:ignore warnings.
+  const warningsNoSymbol = collectAuditedKilledTmtIgnores(
+    [['src/a.ts', '// Stryker disable next-line\nconst x = a >= 1;\n']],
+    {
+      mutants: [{
+        status: 'ignored',
+        auditStatus: 'killed',
+        rule: 'comparison-boundary/v1',
+        original: '>=',
+        replacement: '>',
+        location: { file: 'src/a.ts', line: 2 },
+      }],
+    },
+  );
+  assert.equal(warningsNoSymbol.length, 0);
 });

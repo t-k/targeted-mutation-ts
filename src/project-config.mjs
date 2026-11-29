@@ -610,9 +610,9 @@ export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName 
     : null;
   const runnerOverridden = cliValues.runner !== undefined && typeof configObj.runner === 'string' && cliValues.runner !== configObj.runner;
 
-  const effectiveConfig = {};
+  const effectiveConfig = Object.create(null);
   for (const [key, val] of Object.entries(configObj)) {
-    if (RUNNER_SECTION_KEYS.has(key)) continue;
+    if (RUNNER_SECTION_KEYS.has(key) || !KNOWN_CONFIG_KEYS.has(key)) continue;
     if (runnerOverridden && RUNNER_SCOPED_TOP_LEVEL_KEYS.has(key) && activeSection?.[key] === undefined) {
       const cliAlreadySet = (key === 'config' && cliValues.config !== undefined) ||
         (key === 'projects' && Boolean(cliValues.project?.length)) ||
@@ -630,6 +630,11 @@ export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName 
     effectiveConfig[key] = val;
   }
   if (activeSection) {
+    if (Array.isArray(activeSection.tests) && activeSection.related !== true) {
+      delete effectiveConfig.related;
+    } else if (activeSection.related === true && !Array.isArray(activeSection.tests)) {
+      delete effectiveConfig.tests;
+    }
     for (const [key, val] of Object.entries(activeSection)) {
       if (SHARED_CONFIG_KEYS.has(key)) effectiveConfig[key] = val;
     }
