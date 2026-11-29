@@ -2,6 +2,7 @@ import { appendFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import * as vitestApi from 'vitest';
+import { runAfterFailedTrialHook } from './standard-plan.mjs';
 
 const { vi } = vitestApi;
 function canonicalRunnerPath(path) {
@@ -113,6 +114,26 @@ export default class StandardMutationRunner extends VitestTestRunner {
             ...Object.fromEntries(Object.entries(coverage?.perTest ?? {}).map(([test, counts]) => [test, reachedIds(counts)])),
             '': reachedIds(coverage?.static) } : undefined;
           // From here on a silent worker is a failed control, not a mutation that never returns.
+          if (state.afterFailedTrial && (trial.failed.length || trial.timeout || trial.unhandled || trial.errors.length)) {
+            const hookReason = trial.timeout ? 'timeout' : trial.failed.length ? 'failed' : 'error';
+            const hookRes = runAfterFailedTrialHook(state.afterFailedTrial, {
+              cwd: state.originalRoot || state.workspace,
+              reason: hookReason,
+              mutantId: plan.id,
+              workspace: state.workspace ?? '',
+              originalRoot: state.originalRoot ?? '',
+              timeoutMs: state.runTimeout ?? 60_000,
+            });
+            if (hookRes.ran && (hookRes.status !== 0 || hookRes.error)) {
+              emit({
+                stop: plan.id,
+                reason: 'control',
+                detail: 'after-failed-trial-error',
+                ...(plan.tests?.length ? { tests: plan.tests } : {}),
+              });
+              break;
+            }
+          }
           emit({ control: plan.id });
           // The same tests without the mutation, directly afterwards. They must behave as in the baseline, or the
           // trial ran in an environment that an earlier run, or the trial itself, had changed.

@@ -133,7 +133,14 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
     rmSync(lane.events, { force: true });
     lane.snapshot = null;
     clearVitestState(lane);
-    lane.context.provide('tmtSession', { phase: 'trials', plans: remaining, events: lane.events, runnerEntry, deadline });
+    lane.context.provide('tmtSession', {
+      phase: 'trials',
+      plans: remaining,
+      events: lane.events,
+      runnerEntry,
+      deadline,
+      ...(afterFailedTrial ? { afterFailedTrial, originalRoot, workspace, runTimeout } : {}),
+    });
     const chosen = lane.specs.filter(spec => remaining[JSON.stringify([spec.project.name, spec.moduleId])]);
     if (!chosen.length) break;
     const read = follow(lane.events);
