@@ -6,7 +6,7 @@
 
 **Targeted mutation testing for JavaScript and TypeScript**: `targeted-mutation` finds the tests your suite is missing. It watches the values your tests actually pass through comparisons, tries the smallest wrong implementation those values cannot tell apart from yours, and prints the test that would catch it.
 
-> Other languages: [Rust](https://github.com/t-k/targeted-mutation) · [Go](https://github.com/t-k/targeted-mutation-go) · [Swift](https://github.com/t-k/targeted-mutation-swift) · [Python](https://github.com/t-k/targeted-mutation-python)
+> Other languages: [Rust](https://github.com/t-k/targeted-mutation) · [Go](https://github.com/t-k/targeted-mutation-go) · [Kotlin](https://github.com/t-k/targeted-mutation-kotlin) · [F\* and Pulse](https://github.com/t-k/targeted-mutation-fstar) · [Python](https://github.com/t-k/targeted-mutation-python) · [Swift](https://github.com/t-k/targeted-mutation-swift)
 
 ```ts
 export const isAdult = (age: number) => age >= 18;
@@ -147,6 +147,8 @@ The idea of generating mutants from test observations is known as *test-aware mu
 
 - **Rust**: [t-k/targeted-mutation](https://github.com/t-k/targeted-mutation)
 - **Go**: [t-k/targeted-mutation-go](https://github.com/t-k/targeted-mutation-go)
+- **Kotlin**: [t-k/targeted-mutation-kotlin](https://github.com/t-k/targeted-mutation-kotlin)
+- **F\* and Pulse**: [t-k/targeted-mutation-fstar](https://github.com/t-k/targeted-mutation-fstar)
 - **Python**: [t-k/targeted-mutation-python](https://github.com/t-k/targeted-mutation-python)
 - **Swift**: [t-k/targeted-mutation-swift](https://github.com/t-k/targeted-mutation-swift)
 
