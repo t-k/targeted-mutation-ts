@@ -1,8 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { appendFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import * as vitestApi from 'vitest';
-import { runAfterFailedTrialHook } from './standard-plan.mjs';
 
 const { vi } = vitestApi;
 function canonicalRunnerPath(path) {
@@ -116,15 +116,21 @@ export default class StandardMutationRunner extends VitestTestRunner {
           // From here on a silent worker is a failed control, not a mutation that never returns.
           if (state.afterFailedTrial && (trial.failed.length || trial.timeout || trial.unhandled || trial.errors.length)) {
             const hookReason = trial.timeout ? 'timeout' : trial.failed.length ? 'failed' : 'error';
-            const hookRes = runAfterFailedTrialHook(state.afterFailedTrial, {
-              cwd: state.originalRoot || state.workspace,
-              reason: hookReason,
-              mutantId: plan.id,
-              workspace: state.workspace ?? '',
-              originalRoot: state.originalRoot ?? '',
-              timeoutMs: state.runTimeout ?? 60_000,
+            const hookTimeout = Math.max(1_000, Math.min(Number(state.runTimeout) || 60_000, 60_000));
+            const hookRes = spawnSync(state.afterFailedTrial, {
+              shell: true,
+              cwd: state.originalRoot || state.workspace || process.cwd(),
+              timeout: hookTimeout,
+              encoding: 'utf8',
+              env: {
+                ...process.env,
+                TMT_FAILED_TRIAL_REASON: hookReason,
+                TMT_MUTANT_ID: String(plan.id ?? ''),
+                TMT_WORKSPACE: String(state.workspace ?? ''),
+                TMT_ORIGINAL: String(state.originalRoot ?? ''),
+              },
             });
-            if (hookRes.ran && (hookRes.status !== 0 || hookRes.error)) {
+            if (hookRes.status !== 0 || hookRes.error) {
               emit({
                 stop: plan.id,
                 reason: 'control',
