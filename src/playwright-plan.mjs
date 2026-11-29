@@ -608,7 +608,35 @@ export function simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavior, ex
   }
 }
 
-export function classifyIsolatedStartupFailure({ plan, started, startupHitCount, passedTests, fallbackReason }) {
+export function formatPlaywrightTimeoutReason(timeoutMs, timing = {}) {
+  const seconds = Math.round(timeoutMs / 1000);
+  const parts = [];
+  if (Number.isFinite(timing.serverStopMs) && timing.serverStopMs >= 500) {
+    parts.push(`server stop: ${(timing.serverStopMs / 1000).toFixed(1)}s`);
+  }
+  if (Number.isFinite(timing.serverStartMs) && timing.serverStartMs >= 500) {
+    parts.push(`webServer start: ${(timing.serverStartMs / 1000).toFixed(1)}s`);
+  }
+  if (Number.isFinite(timing.testMs) && timing.testMs >= 0) {
+    parts.push(`tests: ${(timing.testMs / 1000).toFixed(1)}s`);
+  }
+  if (timing.startedTests === 0) {
+    parts.push('no test started');
+  } else if (timing.activeTest) {
+    parts.push(`active test: "${timing.activeTest}"`);
+  }
+  if (Number.isFinite(timing.completedTests) && timing.completedTests > 0) {
+    parts.push(`completed: ${timing.completedTests}`);
+  }
+  if (Number.isFinite(timing.cleanupMs) && timing.cleanupMs >= 500) {
+    parts.push(`cleanup: ${(timing.cleanupMs / 1000).toFixed(1)}s`);
+  }
+  return parts.length
+    ? `Playwright timed out after ${seconds}s (${parts.join(', ')})`
+    : `Playwright timed out after ${seconds}s`;
+}
+
+export function classifyIsolatedStartupFailure({ plan, started, startupHitCount, passedTests, fallbackReason, serverStartMs }) {
   if (plan?.serverStatic && Number(startupHitCount ?? 0) > 0) {
     return {
       status: 'killed',
@@ -617,9 +645,13 @@ export function classifyIsolatedStartupFailure({ plan, started, startupHitCount,
       ...(fallbackReason ? { fallback: fallbackReason } : {}),
     };
   }
+  const baseReason = started?.errors?.[0] ?? 'Playwright webServer failed to start for isolated trial';
+  const elapsedNote = Number.isFinite(serverStartMs) && serverStartMs >= 500
+    ? ` (webServer start: ${(serverStartMs / 1000).toFixed(1)}s)`
+    : '';
   return {
     status: 'error',
-    statusReason: started?.errors?.[0] ?? 'Playwright webServer failed to start for isolated trial',
+    statusReason: `${baseReason}${elapsedNote}`,
     ...(fallbackReason ? { fallback: fallbackReason } : {}),
   };
 }

@@ -8,6 +8,7 @@ import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.m
 import { formatSessionFailure } from './cli-output.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { checkpointKeyForTrial } from './checkpoint.mjs';
+import { matchPriorKilled } from './baseline.mjs';
 import { candidateKey } from './shard.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -71,6 +72,7 @@ export async function analyzeConventional(project, files, options) {
     excludeRules: options['exclude-rule'],
     typeContext,
     targeted: true,
+    auditIgnores: options['audit-ignores'] === true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
   const report = {
@@ -101,13 +103,25 @@ export async function analyzeConventional(project, files, options) {
       if (hit) cachedById.set(mutant.id, hit);
     }
   }
-  const runnable = prepared.filter(mutant => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id));
+  const priorKilledById = new Map();
+  if (options.skipKilledMap?.size) {
+    for (const mutant of mutants) {
+      if (mutant.status !== undefined || cachedById.has(mutant.id)) continue;
+      const hit = matchPriorKilled(options.skipKilledMap, mutant);
+      if (hit) priorKilledById.set(mutant.id, hit);
+    }
+  }
+  const runnable = prepared.filter(mutant => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id) && !priorKilledById.has(mutant.id));
   const runnableIds = new Set(runnable.map(mutant => mutant.id));
   const sessionRunnable = runnable.filter(mutant => !(mutant.sharedWith && runnableIds.has(mutant.sharedWith)));
   if (!mutants.length) return report;
   if (!sessionRunnable.length) {
     const cachedDiagnostics = [];
-    const mapped = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, ...mutant }) => {
+    const mapped = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, auditIgnoreReason: _air, ...mutant }) => {
+      const prior = priorKilledById.get(mutant.id);
+      if (prior) {
+        return { ...mutant, status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
+      }
       const cached = cachedById.get(mutant.id);
       if (cached?.diagnostic) cachedDiagnostics.push(cached.diagnostic);
       if (!cached) return mutant;
@@ -203,7 +217,8 @@ export async function analyzeConventional(project, files, options) {
     const baselineTimeoutMs = options['baseline-timeout'] ? options['baseline-timeout'] * 1000 : runTimeoutMs;
     const totalRunnable = sessionRunnable.filter(mutant => !mutant.parametric).length;
     writeFileSync(manifest, JSON.stringify({
-      workspace, setup, workerRunner, output, temporary: temp, awaitsExtras,
+      workspace, originalRoot: root, setup, workerRunner, output, temporary: temp, awaitsExtras,
+      ...(options['after-failed-trial'] ? { afterFailedTrial: options['after-failed-trial'] } : {}),
       mutants: sessionRunnable.map(({ id, location, parametric, targeted }) => ({
         id,
         ...(location ? { location: { file: location.file, line: location.line } } : {}),
@@ -348,15 +363,38 @@ export async function analyzeConventional(project, files, options) {
     if (extrasError) throw extrasError;
     if (checkpointError) throw checkpointError;
     const events = readEvents(output);
-    const completed = run.status === 0 && events.at(-1)?.complete === true;
+    const interrupted = Boolean(options.signal?.aborted);
+    const completed = !interrupted && run.status === 0 && events.at(-1)?.complete === true;
     const sessionFailure = completed ? undefined : formatSessionFailure({ runnerLabel: 'Vitest', events, run });
     const baselineErrorText = events.findLast(event => event.error)?.error ?? run.error?.message ??
       (run.stderr?.trim() || `Vitest session stopped (exit ${run.status ?? run.signal})`);
     const baseline = events.find(event => event.baseline)?.baseline ?? { status: 'error', output: baselineErrorText };
-    if (baseline.status !== 'passed') return { ...report, evaluation: 'baseline_error', baseline };
+    if (baseline.status !== 'passed') {
+      if (interrupted) {
+        const reason = `Interrupted by signal (${options.signal?.reason || 'SIGTERM'})`;
+        const partialMutants = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, ...mutant }) => (
+          mutant.status ? mutant : { ...mutant, status: 'unevaluated', statusReason: reason }
+        ));
+        return {
+          ...report,
+          baseline,
+          evaluation: 'incomplete',
+          interrupted: true,
+          unevaluatedCount: partialMutants.filter(m => m.status === 'unevaluated').length,
+          ...(sessionFailure ? { sessionFailure } : {}),
+          mutants: partialMutants,
+          diagnostics: [],
+        };
+      }
+      return { ...report, evaluation: 'baseline_error', baseline };
+    }
     const results = new Map(events.filter(event => event.id !== undefined).map(event => [event.id, event]));
     const observed = events.find(event => event.observed)?.observed ?? {};
     const judged = mutants.map(mutant => {
+      const prior = priorKilledById.get(mutant.id);
+      if (prior) {
+        return { ...mutant, status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
+      }
       const cached = cachedById.get(mutant.id);
       if (cached) {
         const { diagnostic: _diag, ...outcome } = cached;
@@ -364,15 +402,30 @@ export async function analyzeConventional(project, files, options) {
       }
       const rawResult = results.get(mutant.id) ?? (mutant.sharedWith ? results.get(mutant.sharedWith) : undefined);
       const result = rawResult ? { ...rawResult, id: mutant.id } : undefined;
+      if (mutant.auditIgnoreReason !== undefined) {
+        const auditStatus = result?.status ?? 'unevaluated';
+        return {
+          ...mutant,
+          status: 'ignored',
+          statusReason: mutant.auditIgnoreReason,
+          evidence: 'ignored',
+          auditStatus,
+          ...(auditStatus === 'killed' && result?.tests ? { auditTests: result.tests } : {}),
+        };
+      }
       // An edit the session left out was not run.
       if (result?.status === 'ignored') return { ...mutant, ...result };
       if (result) {
         return { ...mutant, ...result, evidence: result.evidence ?? (result.status === 'unreached' ? 'coverage' : 'reexecuted') };
       }
-      return mutant.status ? mutant : { ...mutant, status: 'unevaluated', statusReason: sessionFailure?.reason || 'Mutation session ended early' };
+      const unevaluatedReason = interrupted
+        ? `Interrupted by signal (${options.signal?.reason || 'SIGTERM'})`
+        : (sessionFailure?.reason || 'Mutation session ended early');
+      return mutant.status ? mutant : { ...mutant, status: 'unevaluated', statusReason: unevaluatedReason };
     });
     const diagnostics = [];
     for (const mutant of judged) {
+      if (mutant.status === 'ignored' || mutant.evidence === 'prior-report') continue;
       const gap = mutant._cachedDiagnostic
         ? { ...mutant._cachedDiagnostic, ...(mutant.location ? { location: mutant.location } : {}) }
         : withEffects(targetedGap(mutant, observed[mutant.id]) ?? fullBuiltinGap(mutant, observed[mutant.id]), mutant);
@@ -381,11 +434,13 @@ export async function analyzeConventional(project, files, options) {
         ckpt.record(checkpointKeyForTrial(mutant), mutant, gap ?? undefined);
       }
     }
+    const unevaluatedCount = judged.filter(m => m.status === 'unevaluated').length;
     return {
       ...report, baseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: events.find(event => event.trials)?.trials,
+      ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
       ...(sessionFailure ? { sessionFailure } : {}),
       ...(awaitsExtras ? { extras: events.filter(event => event.extra !== undefined) } : {}),
-      mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, ...mutant }) => mutant),
+      mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, auditIgnoreReason: _air, ...mutant }) => mutant),
       diagnostics,
     };
   }, {

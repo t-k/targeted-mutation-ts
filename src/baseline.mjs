@@ -496,6 +496,115 @@ export function writeBaseline(path, diagnostics, options = {}) {
   };
 }
 
+export function collectAuditedKilledTmtIgnores(fileTexts, report) {
+  const warnings = [];
+  const mutants = report?.mutants ?? [];
+  const auditedKilled = mutants.filter(m => m.status === 'ignored' && m.auditStatus === 'killed');
+  if (!auditedKilled.length) return warnings;
+
+  const ts = loadTypeScript();
+  const directivesByFile = new Map();
+  for (const [file, text] of fileTexts ?? []) {
+    directivesByFile.set(file, tmtIgnoreDirectives(text, ts, file));
+  }
+
+  const grouped = new Map();
+  for (const m of auditedKilled) {
+    const file = m.location?.file ?? '';
+    const trackedKey = m[tmtIgnoreLineSymbol];
+    let sourceLine = typeof trackedKey === 'number' ? trackedKey : null;
+    if (sourceLine === null && typeof trackedKey === 'string') {
+      const directives = directivesByFile.get(file);
+      if (directives) {
+        for (const list of directives.values()) {
+          const hit = list.find(entry => entry.key === trackedKey);
+          if (hit) {
+            sourceLine = hit.sourceLine;
+            break;
+          }
+        }
+      }
+    }
+    if (sourceLine === null) sourceLine = m.location?.line ?? 0;
+    const groupKey = `${file}:${sourceLine}`;
+    const list = grouped.get(groupKey) ?? [];
+    list.push(m);
+    grouped.set(groupKey, list);
+  }
+
+  for (const [where, list] of grouped) {
+    const sample = list.slice(0, 3).map(m => {
+      const rule = m.rule ?? m.mutatorName ?? 'mutation';
+      return `${rule} (${m.original ?? ''} -> ${m.replacement ?? ''})`;
+    }).join(', ');
+    const more = list.length > 3 ? `, +${list.length - 3} more` : '';
+    warnings.push(`tmt:ignore at ${where} also matched ${list.length} killed mutation(s): ${sample}${more}`);
+  }
+  return warnings;
+}
+
+function priorKilledKeysForMutant(mutant) {
+  const file = normalizePosixPath(mutant.location?.file ?? '');
+  if (!file) return [];
+  const rule = String(mutant.rule ?? mutant.mutatorName ?? '').toLowerCase();
+  const replacement = String(mutant.replacement ?? '');
+  const keys = [];
+  const editStart = Array.isArray(mutant.edit) ? mutant.edit[0] : mutant.location?.start;
+  const editEnd = Array.isArray(mutant.edit) ? mutant.edit[1] : mutant.location?.end;
+  if (editStart !== undefined && editEnd !== undefined) {
+    keys.push(`${file}:${editStart}:${editEnd}:${rule}:${replacement}`);
+  }
+  if (mutant.location?.start !== undefined && mutant.location?.end !== undefined) {
+    const locKey = `${file}:${mutant.location.start}:${mutant.location.end}:${rule}:${replacement}`;
+    if (!keys.includes(locKey)) keys.push(locKey);
+  }
+  if (Array.isArray(mutant.operatorSwap)) {
+    keys.push(`${file}:swap:${mutant.operatorSwap[0]}:${mutant.operatorSwap[1]}`);
+  }
+  if (rule === 'comparison-boundary/v1' && editStart !== undefined) {
+    keys.push(`${file}:swap:${editStart}:${replacement}`);
+  }
+  return keys;
+}
+
+export function loadKilledMutantsFromReports(paths = []) {
+  const map = new Map();
+  for (const filePath of paths) {
+    if (!existsSync(filePath)) {
+      throw new Error(`Prior report file not found: ${filePath}`);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    } catch (err) {
+      throw new Error(`Invalid JSON in --skip-killed-from ${filePath}: ${err.message}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.mutants)) {
+      throw new Error(`Invalid report in --skip-killed-from ${filePath}: expected a JSON object with a "mutants" array`);
+    }
+    for (const mutant of parsed.mutants) {
+      if (mutant?.status !== 'killed') continue;
+      const entry = {
+        tests: Array.isArray(mutant.tests) ? mutant.tests : undefined,
+        source: filePath,
+      };
+      for (const key of priorKilledKeysForMutant(mutant)) {
+        if (!map.has(key)) map.set(key, entry);
+      }
+    }
+  }
+  return map;
+}
+
+export function matchPriorKilled(priorKilledMap, mutant) {
+  if (!priorKilledMap || !priorKilledMap.size || !mutant) return null;
+  for (const key of priorKilledKeysForMutant(mutant)) {
+    const found = priorKilledMap.get(key);
+    if (found) return found;
+  }
+  return null;
+}
+
 export function applyBaseline(report, baseline) {
   const annotated = annotateFindingIds(report.diagnostics ?? []);
   const baselineIds = baseline instanceof Set ? baseline : baseline?.ids;

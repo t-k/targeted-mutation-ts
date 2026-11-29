@@ -537,11 +537,21 @@ export async function loadProjectConfig(project, { allowCodeConfig = true } = {}
   return null;
 }
 
-const KNOWN_CONFIG_KEYS = new Set([
-  'runner', 'files', 'exclude', 'tests', 'projects', 'mutators', 'timeout', 'baselineTimeout', 'baselineWorkers',
+const RUNNER_SECTION_KEYS = new Set(['vitest', 'playwright', 'node']);
+const RUNNER_SCOPED_TOP_LEVEL_KEYS = new Set(['config', 'projects', 'tests', 'related', 'concurrency']);
+
+const SHARED_CONFIG_KEYS = new Set([
+  'files', 'exclude', 'tests', 'projects', 'mutators', 'timeout', 'baselineTimeout', 'baselineWorkers',
   'concurrency', 'config', 'tsconfig', 'spec', 'baseline', 'related', 'copyExclude', 'copyInclude', 'copyExcludeGitignore',
   'excludeRules', 'typeCheck', 'deterministic', 'displaceThresholds', 'isolatedTrials', 'verifyTrials',
   'progress', 'failOnGaps', 'requireExercised', 'verbose', 'onlyGaps',
+  'afterFailedTrial', 'auditIgnores', 'skipKilledFrom',
+]);
+
+const KNOWN_CONFIG_KEYS = new Set([
+  'runner',
+  ...RUNNER_SECTION_KEYS,
+  ...SHARED_CONFIG_KEYS,
 ]);
 
 const CONFIG_KEY_HINTS = {
@@ -566,9 +576,9 @@ function toolVersion() {
 }
 
 export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName = CONFIG_JSON, onWarning, version = toolVersion() } = {}) {
-  if (!configObj) return { files: cliFiles, values: cliValues };
+  if (!configObj) return { files: cliFiles, values: cliValues, configSourcedKeys: new Set(), sourceName };
+  const versionNote = version ? ` (targeted-mutation ${sanitizeText(version)})` : '';
   if (onWarning) {
-    const versionNote = version ? ` (targeted-mutation ${sanitizeText(version)})` : '';
     for (const key of Object.keys(configObj)) {
       if (!KNOWN_CONFIG_KEYS.has(key)) {
         const cleanKey = sanitizeText(key);
@@ -577,41 +587,97 @@ export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName 
       }
     }
   }
+  for (const runnerSection of RUNNER_SECTION_KEYS) {
+    if (configObj[runnerSection] === undefined) continue;
+    const section = configObj[runnerSection];
+    if (!section || typeof section !== 'object' || Array.isArray(section)) {
+      throw new Error(`Invalid "${runnerSection}" section in ${sourceName}: expected an object`);
+    }
+    if (onWarning) {
+      for (const key of Object.keys(section)) {
+        if (!SHARED_CONFIG_KEYS.has(key)) {
+          const cleanKey = sanitizeText(key);
+          const hint = Object.hasOwn(CONFIG_KEY_HINTS, key) ? ` (${CONFIG_KEY_HINTS[key]})` : '';
+          onWarning(`Unknown key "${runnerSection}.${cleanKey}" in ${sourceName} is ignored${versionNote}${hint}`);
+        }
+      }
+    }
+  }
+
+  const effectiveRunner = cliValues.runner ?? (typeof configObj.runner === 'string' ? configObj.runner : 'vitest');
+  const activeSection = RUNNER_SECTION_KEYS.has(effectiveRunner) && configObj[effectiveRunner] && typeof configObj[effectiveRunner] === 'object'
+    ? configObj[effectiveRunner]
+    : null;
+  const runnerOverridden = cliValues.runner !== undefined && typeof configObj.runner === 'string' && cliValues.runner !== configObj.runner;
+
+  const effectiveConfig = {};
+  for (const [key, val] of Object.entries(configObj)) {
+    if (RUNNER_SECTION_KEYS.has(key)) continue;
+    if (runnerOverridden && RUNNER_SCOPED_TOP_LEVEL_KEYS.has(key) && activeSection?.[key] === undefined) {
+      const cliAlreadySet = (key === 'config' && cliValues.config !== undefined) ||
+        (key === 'projects' && Boolean(cliValues.project?.length)) ||
+        (key === 'tests' && Boolean(cliValues.test?.length)) ||
+        (key === 'related' && cliValues.related !== undefined) ||
+        (key === 'concurrency' && cliValues.concurrency !== undefined);
+      if (!cliAlreadySet && onWarning) {
+        onWarning(
+          `Ignoring top-level "${key}" from ${sourceName} because --runner ${sanitizeText(effectiveRunner)} overrides runner "${sanitizeText(configObj.runner)}"; ` +
+          `configure it under "${sanitizeText(effectiveRunner)}" or pass the CLI flag`,
+        );
+      }
+      continue;
+    }
+    effectiveConfig[key] = val;
+  }
+  if (activeSection) {
+    for (const [key, val] of Object.entries(activeSection)) {
+      if (SHARED_CONFIG_KEYS.has(key)) effectiveConfig[key] = val;
+    }
+  }
+
   const values = { ...cliValues };
-  if (values.runner === undefined && typeof configObj.runner === 'string') values.runner = configObj.runner;
-  if (values.mutators === undefined && typeof configObj.mutators === 'string') values.mutators = configObj.mutators;
-  if (values.timeout === undefined && configObj.timeout !== undefined) values.timeout = String(configObj.timeout);
-  if (values['baseline-timeout'] === undefined && configObj.baselineTimeout !== undefined) values['baseline-timeout'] = String(configObj.baselineTimeout);
-  if (values['baseline-workers'] === undefined && configObj.baselineWorkers !== undefined) values['baseline-workers'] = String(configObj.baselineWorkers);
-  if (values.concurrency === undefined && configObj.concurrency !== undefined) values.concurrency = String(configObj.concurrency);
-  if (values.config === undefined && typeof configObj.config === 'string') values.config = configObj.config;
-  if (values.tsconfig === undefined && typeof configObj.tsconfig === 'string') values.tsconfig = configObj.tsconfig;
-  if (values.spec === undefined && typeof configObj.spec === 'string') values.spec = configObj.spec;
-  if (values.baseline === undefined && typeof configObj.baseline === 'string') values.baseline = configObj.baseline;
-  if (!values.project?.length && Array.isArray(configObj.projects)) values.project = configObj.projects.map(String);
-  if (values.related === undefined && !values.test?.length && configObj.related === true) values.related = true;
-  if (!values.test?.length && !values.related && Array.isArray(configObj.tests)) values.test = configObj.tests.map(String);
-  if (!values['copy-exclude']?.length && Array.isArray(configObj.copyExclude)) values['copy-exclude'] = configObj.copyExclude.map(String);
-  if (!values['copy-include']?.length && Array.isArray(configObj.copyInclude)) values['copy-include'] = configObj.copyInclude.map(String);
-  if (values['copy-exclude-gitignore'] === undefined && values['no-copy-exclude-gitignore'] !== true && typeof configObj.copyExcludeGitignore === 'boolean') {
-    values['copy-exclude-gitignore'] = configObj.copyExcludeGitignore;
+  const configSourcedKeys = new Set();
+  const assignFromConfig = (flag, value) => {
+    values[flag] = value;
+    configSourcedKeys.add(flag);
+  };
+  if (values.runner === undefined && typeof effectiveConfig.runner === 'string') assignFromConfig('runner', effectiveConfig.runner);
+  if (values.mutators === undefined && typeof effectiveConfig.mutators === 'string') assignFromConfig('mutators', effectiveConfig.mutators);
+  if (values.timeout === undefined && effectiveConfig.timeout !== undefined) assignFromConfig('timeout', String(effectiveConfig.timeout));
+  if (values['baseline-timeout'] === undefined && effectiveConfig.baselineTimeout !== undefined) assignFromConfig('baseline-timeout', String(effectiveConfig.baselineTimeout));
+  if (values['baseline-workers'] === undefined && effectiveConfig.baselineWorkers !== undefined) assignFromConfig('baseline-workers', String(effectiveConfig.baselineWorkers));
+  if (values.concurrency === undefined && effectiveConfig.concurrency !== undefined) assignFromConfig('concurrency', String(effectiveConfig.concurrency));
+  if (values.config === undefined && typeof effectiveConfig.config === 'string') assignFromConfig('config', effectiveConfig.config);
+  if (values.tsconfig === undefined && typeof effectiveConfig.tsconfig === 'string') assignFromConfig('tsconfig', effectiveConfig.tsconfig);
+  if (values.spec === undefined && typeof effectiveConfig.spec === 'string') assignFromConfig('spec', effectiveConfig.spec);
+  if (values.baseline === undefined && typeof effectiveConfig.baseline === 'string') assignFromConfig('baseline', effectiveConfig.baseline);
+  if (!values.project?.length && Array.isArray(effectiveConfig.projects)) assignFromConfig('project', effectiveConfig.projects.map(String));
+  if (values.related === undefined && !values.test?.length && effectiveConfig.related === true) assignFromConfig('related', true);
+  if (!values.test?.length && !values.related && Array.isArray(effectiveConfig.tests)) assignFromConfig('test', effectiveConfig.tests.map(String));
+  if (!values['copy-exclude']?.length && Array.isArray(effectiveConfig.copyExclude)) assignFromConfig('copy-exclude', effectiveConfig.copyExclude.map(String));
+  if (!values['copy-include']?.length && Array.isArray(effectiveConfig.copyInclude)) assignFromConfig('copy-include', effectiveConfig.copyInclude.map(String));
+  if (values['copy-exclude-gitignore'] === undefined && values['no-copy-exclude-gitignore'] !== true && typeof effectiveConfig.copyExcludeGitignore === 'boolean') {
+    assignFromConfig('copy-exclude-gitignore', effectiveConfig.copyExcludeGitignore);
   }
-  if (!values.exclude?.length && Array.isArray(configObj.exclude)) values.exclude = configObj.exclude.map(String);
-  if (!values['exclude-rule']?.length && Array.isArray(configObj.excludeRules)) values['exclude-rule'] = configObj.excludeRules.map(String);
-  if (values['type-check'] === undefined && values['no-type-check'] !== true && typeof configObj.typeCheck === 'boolean') {
-    values['type-check'] = configObj.typeCheck;
+  if (!values.exclude?.length && Array.isArray(effectiveConfig.exclude)) assignFromConfig('exclude', effectiveConfig.exclude.map(String));
+  if (!values['exclude-rule']?.length && Array.isArray(effectiveConfig.excludeRules)) assignFromConfig('exclude-rule', effectiveConfig.excludeRules.map(String));
+  if (values['type-check'] === undefined && values['no-type-check'] !== true && typeof effectiveConfig.typeCheck === 'boolean') {
+    assignFromConfig('type-check', effectiveConfig.typeCheck);
   }
-  if (values.deterministic === undefined && configObj.deterministic === true) values.deterministic = true;
-  if (values['displace-thresholds'] === undefined && configObj.displaceThresholds === true) values['displace-thresholds'] = true;
-  if (values['isolated-trials'] === undefined && configObj.isolatedTrials === true) values['isolated-trials'] = true;
-  if (values['verify-trials'] === undefined && configObj.verifyTrials !== undefined) values['verify-trials'] = String(configObj.verifyTrials);
-  if (values.progress === undefined && configObj.progress === true) values.progress = true;
-  if (values['fail-on-gaps'] === undefined && configObj.failOnGaps === true) values['fail-on-gaps'] = true;
-  if (values['require-exercised'] === undefined && configObj.requireExercised === true) values['require-exercised'] = true;
-  if (values.verbose === undefined && values['only-gaps'] !== true && configObj.verbose === true) values.verbose = true;
-  if (values['only-gaps'] === undefined && values.verbose !== true && configObj.onlyGaps === true) values['only-gaps'] = true;
-  const configFiles = Array.isArray(configObj.files) ? configObj.files.map(String) : [];
+  if (values.deterministic === undefined && effectiveConfig.deterministic === true) assignFromConfig('deterministic', true);
+  if (values['displace-thresholds'] === undefined && effectiveConfig.displaceThresholds === true) assignFromConfig('displace-thresholds', true);
+  if (values['isolated-trials'] === undefined && effectiveConfig.isolatedTrials === true) assignFromConfig('isolated-trials', true);
+  if (values['verify-trials'] === undefined && effectiveConfig.verifyTrials !== undefined) assignFromConfig('verify-trials', String(effectiveConfig.verifyTrials));
+  if (values.progress === undefined && effectiveConfig.progress === true) assignFromConfig('progress', true);
+  if (values['fail-on-gaps'] === undefined && effectiveConfig.failOnGaps === true) assignFromConfig('fail-on-gaps', true);
+  if (values['require-exercised'] === undefined && effectiveConfig.requireExercised === true) assignFromConfig('require-exercised', true);
+  if (values.verbose === undefined && values['only-gaps'] !== true && effectiveConfig.verbose === true) assignFromConfig('verbose', true);
+  if (values['only-gaps'] === undefined && values.verbose !== true && effectiveConfig.onlyGaps === true) assignFromConfig('only-gaps', true);
+  if (values['after-failed-trial'] === undefined && typeof effectiveConfig.afterFailedTrial === 'string') assignFromConfig('after-failed-trial', effectiveConfig.afterFailedTrial);
+  if (values['audit-ignores'] === undefined && effectiveConfig.auditIgnores === true) assignFromConfig('audit-ignores', true);
+  if (!values['skip-killed-from']?.length && Array.isArray(effectiveConfig.skipKilledFrom)) assignFromConfig('skip-killed-from', effectiveConfig.skipKilledFrom.map(String));
+  const configFiles = Array.isArray(effectiveConfig.files) ? effectiveConfig.files.map(String) : [];
   const hasPositiveCliFile = cliFiles.some(entry => !(typeof entry === 'string' && entry.startsWith('!') && entry.length > 1));
   const files = hasPositiveCliFile ? cliFiles : [...configFiles, ...cliFiles];
-  return { files, values };
+  return { files, values, configSourcedKeys, sourceName };
 }

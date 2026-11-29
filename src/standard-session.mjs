@@ -3,13 +3,13 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHook, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
 try { enableCompileCache?.(); } catch { /* The cache is an optimisation only. */ }
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const { workspace, config, files, selectedSpecs, mutants, setup, workerRunner, output, temporary, isolatedTrials, concurrency = 1, verifyTrials = 0, awaitsExtras = false, runTimeout = 60_000, baselineTimeout = runTimeout, baselineWorkers, progressIntervalMs } = input;
+const { workspace, originalRoot, config, files, selectedSpecs, mutants, setup, workerRunner, output, temporary, isolatedTrials, concurrency = 1, verifyTrials = 0, awaitsExtras = false, runTimeout = 60_000, baselineTimeout = runTimeout, baselineWorkers, progressIntervalMs, afterFailedTrial } = input;
 const destination = resolve(temporary, 'coverage.jsonl');
 const record = event => appendFileSync(output, JSON.stringify(event) + '\n');
 const lanes = [];
@@ -639,6 +639,17 @@ try {
             } finally {
               activeFresh.delete(workerSlot);
             }
+            if (afterFailedTrial && assessed?.status && assessed.status !== 'survived') {
+              const hookRes = runAfterFailedTrialHook(afterFailedTrial, {
+                cwd: originalRoot || workspace,
+                reason: assessed.status,
+                mutantId: id,
+                workspace,
+                originalRoot: originalRoot ?? '',
+                timeoutMs: runTimeout,
+              });
+              if (hookRes.ran) totals.afterFailedTrialRuns = (totals.afterFailedTrialRuns ?? 0) + 1;
+            }
             if (sampled.has(id) && assessed.status !== settled.get(id).status) totals.mismatches.push({ id, worker: settled.get(id).status, fresh: assessed.status });
             report(mutant, { ...assessed, ...changed, ...(fallbackReason ? { fallback: fallbackReason } : {}) });
             freshDone++;
@@ -685,6 +696,7 @@ try {
       ...(fallbackReasons ? { fallbackReasons } : {}),
       ...(workerStopReasons ? { workerStopReasons } : {}),
       ...(workerStops.length ? { workerStops } : {}),
+      ...(totals.afterFailedTrialRuns ? { afterFailedTrialRuns: totals.afterFailedTrialRuns } : {}),
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}) } });
     if (hadRunnerError) {
       const activeMutants = [...failedMutants, ...snapshotActiveMutants().filter(m => !failedMutants.some(f => f.id === m.id))];

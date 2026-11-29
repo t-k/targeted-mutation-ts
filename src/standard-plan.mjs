@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
 
 export function indexCoverage(records, tests) {
@@ -435,4 +436,29 @@ export function sampleSettled(ids, count) {
   if (!(count > 0) || !ids.length) return [];
   const step = Math.max(1, Math.floor(ids.length / count));
   return ids.filter((_, index) => index % step === 0).slice(0, count);
+}
+
+// Run a user-configured cleanup command after a failed/timed-out/errored trial (e.g. to reset external DB state).
+export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000 } = {}) {
+  if (typeof command !== 'string' || !command.trim()) return { ran: false };
+  const effectiveTimeout = Math.max(1_000, Math.min(Number(timeoutMs) || 60_000, 60_000));
+  const res = spawnSync(command, {
+    shell: true,
+    cwd: cwd || originalRoot || workspace || process.cwd(),
+    timeout: effectiveTimeout,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      TMT_FAILED_TRIAL_REASON: String(reason),
+      TMT_MUTANT_ID: String(mutantId),
+      TMT_WORKSPACE: String(workspace),
+      TMT_ORIGINAL: String(originalRoot),
+    },
+  });
+  return {
+    ran: true,
+    status: res.status,
+    error: res.error?.message,
+    stderr: res.stderr ?? '',
+  };
 }

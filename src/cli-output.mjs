@@ -49,6 +49,8 @@ Profiles (analyze):
   --shard K/N                   Run zero-based shard K of N total shards.
   --sharding slice|round-robin  Candidate distribution across shards (default: slice).
   --checkpoint [FILE]           Record and resume completed mutant outcomes via a JSONL checkpoint file.
+  --audit-ignores               Evaluate tmt:ignore-matched mutants and warn if any are killed by tests.
+  --skip-killed-from FILE       Skip mutants already killed in a prior JSON report (e.g. Vitest before Playwright). Repeatable.
   --deterministic               Declare a deterministic suite so recorded comparisons can decide a trial.
   --audit                       Re-run predicted trials against the rewritten source.
   --displace-thresholds         Also try displaced thresholds (Vitest and Playwright).
@@ -69,6 +71,7 @@ Runner (analyze):
   --timeout SECONDS             Time limit for one run of the suite (default: 60).
   --baseline-timeout SECONDS    Time limit for the baseline suite run (defaults to --timeout).
   --baseline-workers N          Vitest workers for the baseline run (default: 1 for focused trace; --concurrency for session).
+  --after-failed-trial CMD      Shell command run after a failed/timed-out/errored trial (before control) to reset external state.
   --project NAME                Playwright project. Repeatable.
 
 Output & Baselines:
@@ -584,6 +587,11 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     lines.push("Warning: no runtime switch observations were recorded and source-rewrite edits may not have reached the app. If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.");
   } else if (report.runner === 'playwright' && !isListed && mutants.length > 0 && mutants.every(m => m.status === 'unreached')) {
     lines.push("Note: no test reached any selected edit. If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.");
+  }
+  if (report.interrupted) {
+    const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
+    const evaluated = Math.max(0, mutants.length - uneval);
+    lines.push(`Interrupted: evaluated ${evaluated}/${mutants.length} mutant(s) (${uneval} unevaluated).`);
   }
   if (report.sessionFailure?.reason) {
     const activeNote = report.sessionFailure.activeMutants?.length

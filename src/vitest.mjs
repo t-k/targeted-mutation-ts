@@ -263,7 +263,24 @@ function cleanupActiveCopies() {
   }
 }
 
+let gracefulSignalHandler = null;
+
+export function setGracefulSignalHandler(handler) {
+  const prev = gracefulSignalHandler;
+  gracefulSignalHandler = typeof handler === 'function' ? handler : null;
+  return () => {
+    gracefulSignalHandler = prev;
+  };
+}
+
 function handleSignal(signal, code) {
+  if (gracefulSignalHandler) {
+    try {
+      if (gracefulSignalHandler(signal, code) === true) return;
+    } catch {
+      // Fall through to forced cleanup on handler error.
+    }
+  }
   if (activeCopies.size === 0) {
     process.off(signal, signal === 'SIGINT' ? handleSigint : handleSigterm);
     try {

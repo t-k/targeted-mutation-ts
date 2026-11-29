@@ -57,6 +57,9 @@ try {
       shard: { type: 'string' },
       sharding: { type: 'string' },
       checkpoint: { type: 'string' },
+      'after-failed-trial': { type: 'string' },
+      'audit-ignores': { type: 'boolean' },
+      'skip-killed-from': { type: 'string', multiple: true },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
     },
@@ -93,6 +96,16 @@ try {
       onWarning: msg => process.stderr.write(`Warning: ${msg}\n`),
     });
     const runValues = merged.values;
+    const configSourcedKeys = merged.configSourcedKeys ?? new Set();
+    const configSourceName = merged.sourceName ?? 'project config';
+    const warnOrThrowConfigOption = (flag, message) => {
+      if (configSourcedKeys.has(flag)) {
+        process.stderr.write(`Warning: Ignoring "${flag}" from ${configSourceName}: ${message}\n`);
+        delete runValues[flag];
+      } else {
+        throw new Error(message);
+      }
+    };
     if (runValues['no-copy-exclude-gitignore']) runValues['copy-exclude-gitignore'] = false;
     if (runValues['no-type-check']) {
       runValues['type-check'] = false;
@@ -104,25 +117,34 @@ try {
       runValues['type-check'] = 'auto';
     }
     if (runValues.runner !== undefined && !['vitest', 'playwright', 'node'].includes(runValues.runner)) throw new Error('Expected --runner vitest|playwright|node');
-    if (runValues.runner === 'node' && runValues.config !== undefined) throw new Error('--config does not apply to --runner node');
+    if (runValues.runner === 'node' && runValues.config !== undefined) {
+      warnOrThrowConfigOption('config', '--config does not apply to --runner node');
+    }
     if (runValues.runner === 'node' && runValues.audit) throw new Error('--audit does not apply to --runner node');
-    if (runValues.runner === 'node' && runValues['displace-thresholds']) throw new Error('--displace-thresholds does not apply to --runner node');
-    if (runValues.related && (runValues.runner === 'playwright' || runValues.runner === 'node')) throw new Error('--related requires Vitest');
+    if (runValues.runner === 'node' && runValues['displace-thresholds']) {
+      warnOrThrowConfigOption('displace-thresholds', '--displace-thresholds does not apply to --runner node');
+    }
+    if (runValues.related && (runValues.runner === 'playwright' || runValues.runner === 'node')) {
+      warnOrThrowConfigOption('related', '--related requires Vitest');
+    }
     if (runValues.verbose && runValues['only-gaps']) throw new Error('--verbose cannot be combined with --only-gaps');
     if (runValues.mutators !== undefined && !['targeted', 'full'].includes(runValues.mutators)) throw new Error('Expected --mutators targeted|full');
     const session = runValues.runner !== 'node' && !runValues.witnesses && !runValues.audit;
     const vitestSession = session && runValues.runner !== 'playwright';
-    if ((runValues['isolated-trials'] || runValues['verify-trials'] !== undefined) && !session) {
-      throw new Error('--isolated-trials and --verify-trials apply to Vitest and Playwright sessions, which --witnesses, --audit, and Node do not use');
+    if (!session && runValues['isolated-trials']) {
+      warnOrThrowConfigOption('isolated-trials', '--isolated-trials and --verify-trials apply to Vitest and Playwright sessions, which --witnesses, --audit, and Node do not use');
+    }
+    if (!session && runValues['verify-trials'] !== undefined) {
+      warnOrThrowConfigOption('verify-trials', '--isolated-trials and --verify-trials apply to Vitest and Playwright sessions, which --witnesses, --audit, and Node do not use');
     }
     if (runValues.concurrency !== undefined && !vitestSession && !runValues.witnesses && runValues.runner !== 'node') {
-      throw new Error('--concurrency applies to Vitest sessions, --runner node, and --witnesses, not to --audit or Playwright');
+      warnOrThrowConfigOption('concurrency', '--concurrency applies to Vitest sessions, --runner node, and --witnesses, not to --audit or Playwright');
     }
     if (runValues['undo-changes'] && (runValues.since === undefined || runValues.witnesses)) {
       throw new Error('--undo-changes requires --since REV and does not apply to --witnesses');
     }
     if (runValues['suggest-assertions'] && (runValues.runner === 'playwright' || runValues.runner === 'node' || runValues.witnesses)) {
-      throw new Error('--suggest-assertions applies to the targeted and full profiles on Vitest');
+      warnOrThrowConfigOption('suggest-assertions', '--suggest-assertions applies to the targeted and full profiles on Vitest');
     }
     if (runValues.timeout !== undefined) {
       if (!/^[1-9]\d{0,4}$/.test(runValues.timeout)) throw new Error('Expected --timeout to be a number of seconds');
@@ -205,8 +227,11 @@ try {
     const { parseShard, parseShardingStrategy, listCandidates } = await import('../src/shard.mjs');
     const shard = parseShard(runValues.shard);
     const sharding = parseShardingStrategy(runValues.sharding);
-    const { collectReportUnusedTmtIgnores, loadBaselineWithReasons, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
+    const { collectAuditedKilledTmtIgnores, collectReportUnusedTmtIgnores, loadBaselineWithReasons, loadKilledMutantsFromReports, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
     const baselineData = runValues.baseline ? loadBaselineWithReasons(runValues.baseline) : null;
+    if (runValues['skip-killed-from']?.length) {
+      runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from']);
+    }
     // Validate project paths and expand any globs before copying the project to a temporary directory.
     const validated = validateAndExpandInputs(project, merged.files, runValues);
     const files = validated.files;
@@ -265,6 +290,31 @@ try {
     if (runValues.progress) runValues.onProgress = logProgress;
     let relatedCopy = null;
     let result;
+    const shutdownController = new AbortController();
+    let interruptedSignal = null;
+    let signalCount = 0;
+    let restoreGracefulSignal = null;
+    const onCliSigint = () => onCliSignal('SIGINT', 130);
+    const onCliSigterm = () => onCliSignal('SIGTERM', 143);
+    const onCliSignal = (sig, code) => {
+      signalCount++;
+      if (signalCount === 1) {
+        interruptedSignal = sig;
+        if (runValues.progress) {
+          process.stderr.write(`[tmt] Received ${sig}, flushing partial results...\n`);
+        }
+        shutdownController.abort(sig);
+      } else {
+        setImmediate(() => process.exit(code)).unref?.();
+      }
+    };
+    if (!runValues.list) {
+      const { setGracefulSignalHandler } = await import('../src/vitest.mjs');
+      runValues.signal = shutdownController.signal;
+      process.on('SIGINT', onCliSigint);
+      process.on('SIGTERM', onCliSigterm);
+      restoreGracefulSignal = setGracefulSignalHandler(() => signalCount <= 1);
+    }
     try {
       if (runValues.related && !runValues.list) {
         const { selectScope } = await import('../src/scope.mjs');
@@ -335,13 +385,24 @@ try {
       }
     } finally {
       relatedCopy?.dispose();
+      restoreGracefulSignal?.();
+      process.off('SIGINT', onCliSigint);
+      process.off('SIGTERM', onCliSigterm);
+    }
+    if (interruptedSignal && result) {
+      result = {
+        ...result,
+        evaluation: result.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
+        interrupted: true,
+        unevaluatedCount: (result.mutants ?? []).filter(m => m.status === 'unevaluated').length,
+      };
     }
     if (!runValues.witnesses && !runValues.list) {
       const { strengthenAssertions, withoutSourceEdits } = await import('../src/assertion-strength.mjs');
       if (runValues['suggest-assertions'] && result.evaluation === 'evaluated') result = await strengthenAssertions(realpathSync(project), result, runValues);
       withoutSourceEdits(result);
     }
-    if (runValues['undo-changes'] && !runValues.list) {
+    if (runValues['undo-changes'] && !runValues.list && !interruptedSignal) {
       const { analyzeUndoneChangesAsync, withUndoneChanges } = await import('../src/change-undone.mjs');
       const { baselineRunSymbol } = await import('../src/analysis.mjs');
       if (result.evaluation !== 'baseline_error') {
@@ -422,6 +483,11 @@ try {
         })) {
           process.stderr.write(`Warning: ${msg}\n`);
         }
+        if (runValues['audit-ignores'] && !runValues.list) {
+          for (const msg of collectAuditedKilledTmtIgnores(fileTexts, result)) {
+            process.stderr.write(`Warning: ${msg}\n`);
+          }
+        }
       }
     }
     logProgress(formatProgressSummary(result));
@@ -450,13 +516,15 @@ try {
     } else {
       console.log(renderText(result, { verbose: runValues.verbose === true, onlyGaps: runValues['only-gaps'] === true }));
     }
-    if (hasAnalysisError) {
+    if (interruptedSignal) {
+      process.exitCode = interruptedSignal === 'SIGINT' ? 130 : 143;
+    } else if (hasAnalysisError) {
       process.exitCode = 1;
     } else if (!runValues.list && runValues['require-exercised']) {
       const mutants = result.mutants ?? [];
       const isNodeRunner = result.runner === 'node';
       const exercisedStatuses = isNodeRunner ? ['killed'] : ['killed', 'survived'];
-      const exercised = mutants.filter(m => exercisedStatuses.includes(m.status)).length;
+      const exercised = mutants.filter(m => exercisedStatuses.includes(m.status) && m.evidence !== 'prior-report').length;
       if (result.evaluation === 'no_sites' || mutants.length === 0) {
         process.stderr.write('Error: --require-exercised failed: no edit sites in the selected scope.\n');
         process.exitCode = 1;

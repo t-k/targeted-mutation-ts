@@ -7,7 +7,8 @@ import { callableComparisonSites } from './prototype.mjs';
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial } from './checkpoint.mjs';
-import { matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
+import { matchPriorKilled, matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
+import { runAfterFailedTrialHook } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
@@ -941,18 +942,80 @@ export async function analyzeNodeAsync(project, files, options) {
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests). Running ${entries.length} mutant(s)...`);
   let done = 0;
   const outcomes = await inParallel(entries, concurrency, async ({ site, trial, ignored }) => {
-    if (ignored !== undefined) {
+    if (ignored !== undefined && !options['audit-ignores']) {
       done++;
       return buildNodeIgnoredResult(site, ignored);
     }
+    const prior = matchPriorKilled(options.skipKilledMap, site);
+    if (prior && ignored === undefined) {
+      done++;
+      return {
+        result: {
+          id: site.id,
+          site: site.id,
+          location: site.location,
+          rule: site.rule,
+          operator: site.operator,
+          original: site.original,
+          edit: site.edit,
+          replacement: site.replacement,
+          status: 'killed',
+          evidence: 'prior-report',
+          ...(prior.tests ? { tests: prior.tests } : {}),
+        },
+        diagnostic: null,
+      };
+    }
     const cached = options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }));
-    if (cached) {
+    if (cached && ignored === undefined) {
       const restored = restoreNodeCheckpointMutant(site, cached);
       done++;
       return restored;
     }
+    if (options.signal?.aborted) {
+      done++;
+      return {
+        result: {
+          id: site.id,
+          site: site.id,
+          location: site.location,
+          rule: site.rule,
+          operator: site.operator,
+          original: site.original,
+          edit: site.edit,
+          replacement: site.replacement,
+          status: 'unevaluated',
+          statusReason: `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`,
+          evidence: 'reexecuted',
+        },
+        diagnostic: null,
+      };
+    }
     const mutant = await attempt({ trial });
     const built = buildNodeTrialResult(site, mutant, baseline);
+    if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(built.result.status)) {
+      runAfterFailedTrialHook(options['after-failed-trial'], {
+        cwd: root,
+        reason: built.result.status,
+        mutantId: site.id,
+        workspace: root,
+        originalRoot: root,
+        timeoutMs: (options.timeout ?? 60) * 1000,
+      });
+    }
+    if (ignored !== undefined) {
+      const auditStatus = built.result.status;
+      done++;
+      options.onProgress?.(`Mutants: ${done}/${entries.length} completed`);
+      return {
+        result: {
+          ...buildNodeIgnoredResult(site, ignored).result,
+          auditStatus,
+          ...(auditStatus === 'killed' && built.result.tests ? { auditTests: built.result.tests } : {}),
+        },
+        diagnostic: null,
+      };
+    }
     if (options.checkpointStore) {
       options.checkpointStore.record(checkpointKeyForTrial(built.result), built.result, built.diagnostic ?? undefined);
     }
@@ -962,8 +1025,13 @@ export async function analyzeNodeAsync(project, files, options) {
   });
   for (const { result, diagnostic } of outcomes) {
     report.mutants.push(result);
-    if (result.status === 'error') report.evaluation = 'incomplete';
+    if (result.status === 'error' || result.status === 'unevaluated') report.evaluation = 'incomplete';
     if (diagnostic) report.diagnostics.push(diagnostic);
+  }
+  if (options.signal?.aborted) {
+    report.evaluation = 'incomplete';
+    report.interrupted = true;
+    report.unevaluatedCount = report.mutants.filter(m => m.status === 'unevaluated').length;
   }
   return report;
 }
@@ -1040,14 +1108,31 @@ export function prepareAnalysis(project, files, options) {
     Object.defineProperty(report, baselineRunSymbol, { value: { status: plainBaseline.status, tests: plainBaseline.tests, plain: true }, enumerable: false, configurable: true });
   }
 
-  const traced = recorded?.status === 'passed' ? recorded : attempt({ tracing: true });
+  const traced = recorded?.status === 'passed' ? recorded : attempt({ tracing: true, isBaseline: true });
   const tracedStatus = verdict(traced, baseline);
-  report.instrumented = { status: tracedStatus === 'survived' ? 'passed' : tracedStatus };
+  const instrumentedSummary = { status: tracedStatus === 'survived' ? 'passed' : tracedStatus };
+  if (tracedStatus !== 'survived') {
+    if (traced?.status === 'timeout') {
+      instrumentedSummary.timeoutSeconds = baselineTimeoutSeconds;
+    } else if (Array.isArray(traced?.tests) && Array.isArray(baseline?.tests)) {
+      const baseMap = new Map(baseline.tests.map(t => [identity(t), `${t.file} > ${t.name}`]));
+      const tracedMap = new Map(traced.tests.map(t => [identity(t), `${t.file} > ${t.name}`]));
+      const missingTests = [...baseMap].filter(([k]) => !tracedMap.has(k)).map(([, label]) => label).slice(0, 5);
+      const extraTests = [...tracedMap].filter(([k]) => !baseMap.has(k)).map(([, label]) => label).slice(0, 5);
+      if (missingTests.length || extraTests.length) {
+        instrumentedSummary.differingTests = {
+          ...(missingTests.length ? { missing: missingTests } : {}),
+          ...(extraTests.length ? { extra: extraTests } : {}),
+        };
+      }
+    }
+  }
+  report.instrumented = instrumentedSummary;
   let trace = tracedStatus === 'survived' ? traced.trace : null;
   let coverage = new Map();
   if (trace && (options.deterministic || options.audit)) {
     const coverageSites = options.deterministic ? sitesForIndependentCoverage(subjects, trace, baseline) : new Set();
-    const replay = attempt({ tracing: true, coverageSites, synchronousTrace: traced.synchronousTrace });
+    const replay = attempt({ tracing: true, isBaseline: true, coverageSites, synchronousTrace: traced.synchronousTrace });
     report.instrumented.stable = verdict(replay, baseline) === 'survived' && sameObservations(trace, replay.trace);
     if (!report.instrumented.stable) trace = null;
     else if (coverageSites.size) coverage = indexFocusedCoverage(replay.trace, coverageSites);
@@ -1177,13 +1262,29 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
       ...(trial.ignored !== undefined ? { statusReason: trial.ignored } : {}),
       ...(trial.ignoredSourceLine !== undefined ? { [tmtIgnoreLineSymbol]: trial.ignoredSourceLine } : {}),
     };
-    if (trial.ignored !== undefined) {
+    const auditIgnored = trial.ignored !== undefined && options['audit-ignores'] === true;
+    if (trial.ignored !== undefined && !auditIgnored) {
       report.mutants.push(result);
       continue;
     }
     let audit;
-    if (!predicted || options.audit) {
+    if (!predicted || options.audit || auditIgnored) {
       const known = options.audit ? undefined : settled(trial);
+      if (known?.evidence === 'prior-report' && !auditIgnored) {
+        result.status = 'killed';
+        result.evidence = 'prior-report';
+        if (known.tests) result.tests = known.tests;
+        report.mutants.push(result);
+        continue;
+      }
+      if (!known && options.signal?.aborted) {
+        result.status = 'unevaluated';
+        result.statusReason = `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
+        report.evaluation = 'incomplete';
+        report.interrupted = true;
+        report.mutants.push(result);
+        continue;
+      }
       const source = known ? null : attempt({ trial });
       let referenceBaseline = baseline;
       if (!known && report.runner === 'playwright' && report[baselineRunSymbol]?.plain === false) {
@@ -1200,6 +1301,17 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
         if (plainFallbackBaseline?.status === 'passed') referenceBaseline = plainFallbackBaseline;
       }
       const actual = known ? known.status : verdict(source, referenceBaseline);
+      if (auditIgnored) {
+        result.status = 'ignored';
+        result.evidence = 'ignored';
+        result.statusReason = trial.ignored;
+        result.auditStatus = actual;
+        if (actual === 'killed') {
+          result.auditTests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);
+        }
+        report.mutants.push(result);
+        continue;
+      }
       if (!predicted) {
         result.status = actual;
         const reason = known?.statusReason ?? source?.statusReason;

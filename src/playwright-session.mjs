@@ -10,10 +10,11 @@ import {
   classifyIsolatedStartupFailure,
   classifyPlaywrightWarmTrial,
   effectsFromPlaywrightRecords,
+  formatPlaywrightTimeoutReason,
   indexPlaywrightBaseline,
 } from './playwright-plan.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
-import { sampleSettled } from './standard-plan.mjs';
+import { runAfterFailedTrialHook, sampleSettled } from './standard-plan.mjs';
 import { sameObservations } from './trace-buffer.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { runnerPackage } from './vitest.mjs';
@@ -37,6 +38,7 @@ const {
   verifyTrials = 0,
   runTimeout = 60_000,
   baselineTimeout = runTimeout,
+  afterFailedTrial,
   mutants = [],
 } = input;
 
@@ -320,6 +322,9 @@ async function runSession() {
     let timedOut = false;
     let unstable = false;
     let endStatus = 'passed';
+    const passStartedAt = Date.now();
+    let startedTests = 0;
+    let activeTest = null;
 
     const reporter = {
       version: () => 'v2',
@@ -338,7 +343,12 @@ async function runSession() {
           fileErrors.push({ file: relative(workspace, error.location.file), message: msg });
         }
       },
+      onTestBegin(testCase) {
+        startedTests++;
+        activeTest = formatTestName(testCase);
+      },
       onTestEnd(testCase, result) {
+        activeTest = null;
         const outcome = typeof testCase.outcome === 'function' ? testCase.outcome() : undefined;
         const rawStatus = result?.status;
         if (rawStatus === 'timedOut') timedOut = true;
@@ -415,10 +425,18 @@ async function runSession() {
               ? 'failed'
               : 'error';
 
+    const testMs = Date.now() - passStartedAt;
+    const timing = {
+      testMs,
+      startedTests,
+      completedTests: collectedTests.length,
+      ...(activeTest ? { activeTest } : {}),
+    };
     return {
       status,
-      ...(timedOut ? { statusReason: `Playwright timed out after ${Math.round(timeoutMs / 1000)}s` } : {}),
+      ...(timedOut ? { statusReason: formatPlaywrightTimeoutReason(timeoutMs, timing) } : {}),
       timedOut,
+      timing,
       unstable,
       tests: collectedTests,
       files,
@@ -640,7 +658,20 @@ async function runSession() {
 
   let serverRestarts = 0;
   const MAX_SERVER_RESTARTS = 4;
-  const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], fallbackReasons: Object.create(null) };
+  const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], fallbackReasons: Object.create(null), afterFailedTrialRuns: 0 };
+
+  const invokeAfterFailedTrial = (reason, mutantId) => {
+    if (!afterFailedTrial) return;
+    const res = runAfterFailedTrialHook(afterFailedTrial, {
+      cwd: originalRoot || workspace,
+      reason,
+      mutantId,
+      workspace,
+      originalRoot,
+      timeoutMs: runTimeout,
+    });
+    if (res.ran) totals.afterFailedTrialRuns++;
+  };
 
   // Run an isolated trial with a freshly booted webServer (activating the mutant BEFORE webServer boot so
   // `serverStatic` bindings evaluate with the mutant active) and full worker preload + inventory verification.
@@ -650,7 +681,9 @@ async function runSession() {
       totals.fallbackReasons[fallbackReason] = (totals.fallbackReasons[fallbackReason] ?? 0) + 1;
     }
     const activeId = mutant.active ?? mutant.id;
+    const stopStartedAt = Date.now();
     const stopped = await stopManagedServer();
+    const serverStopMs = Date.now() - stopStartedAt;
     if (!stopped) {
       return {
         status: 'error',
@@ -667,16 +700,20 @@ async function runSession() {
       hitLimit: plan.hitLimit,
     });
 
+    const startStartedAt = Date.now();
     const started = await startManagedServer();
+    const serverStartMs = Date.now() - startStartedAt;
     if (started.status !== 'passed') {
       const startupBucket = createEmptyBucket();
       drainSpoolDirectory(spoolDir, startupBucket);
+      invokeAfterFailedTrial('startup-failed', mutant.id);
       return classifyIsolatedStartupFailure({
         plan,
         started,
         startupHitCount: startupBucket.hitCount,
         passedTests,
         fallbackReason,
+        serverStartMs,
       });
     }
 
@@ -696,10 +733,28 @@ async function runSession() {
       timeoutMs: runTimeout,
     });
 
+    const cleanupStartedAt = Date.now();
     await stopManagedServer();
+    const cleanupMs = Date.now() - cleanupStartedAt;
+
+    if (isoPass.status !== 'passed') {
+      invokeAfterFailedTrial(isoPass.status, mutant.id);
+    }
+
+    const enrichedIsoPass = isoPass.timedOut
+      ? {
+        ...isoPass,
+        statusReason: formatPlaywrightTimeoutReason(runTimeout, {
+          ...(isoPass.timing ?? {}),
+          serverStopMs,
+          serverStartMs,
+          cleanupMs,
+        }),
+      }
+      : isoPass;
 
     const assessed = assessIsolatedPlaywrightPass({
-      isoPass,
+      isoPass: enrichedIsoPass,
       plan,
       expectedTestIds,
       passedTests,
@@ -755,6 +810,10 @@ async function runSession() {
           maxFailures: 1,
           timeoutMs: runTimeout,
         });
+
+        if (trialPass.status !== 'passed') {
+          invokeAfterFailedTrial(trialPass.status, mutant.id);
+        }
 
         const ranIds = trialPass.tests.map(t => t.id).filter(id => passedTests.has(id));
         const executedTestIds = ranIds.length ? ranIds : plan.orderedTestIds;
@@ -875,6 +934,7 @@ async function runSession() {
       inWorker: totals.inWorker,
       isolated: totals.isolated,
       ...(fallbackReasons ? { fallbackReasons } : {}),
+      ...(totals.afterFailedTrialRuns ? { afterFailedTrialRuns: totals.afterFailedTrialRuns } : {}),
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}),
     },
   });
