@@ -280,7 +280,8 @@ test('explain handles shared-site mutants, real mutant.tests, selector wrapping,
         site: sharedSite,
         rule: 'comparison-boundary/v1',
         location: { file: 'src/calc.ts', line: 5, column: 10 },
-        expression: 'x >= 10',
+        comparison: { expression: 'x >= 10', left: 'x', right: '10', operator: '>=' },
+        witness: { operands: [10, 10], original: true, mutant: false },
         ignoreSelector: 'comparison-boundary@10\x1b[31m',
       },
     ],
@@ -289,8 +290,14 @@ test('explain handles shared-site mutants, real mutant.tests, selector wrapping,
   const [annotated] = annotateFindingIds(report.diagnostics);
   const byFinding = renderExplain(report, annotated.findingId);
   assert.match(byFinding, /Gap: INPUT GAP/);
+  assert.match(byFinding, /Comparison: x >= 10/);
+  assert.match(byFinding, /Witness operands: \(10, 10\)/);
   assert.match(byFinding, /Ignore selector: \/\/ tmt:ignore\[comparison-boundary@10\?\[31m\] <reason>/);
   assert.doesNotMatch(byFinding, /\x1b/);
+  assert.doesNotMatch(byFinding, /\[object Object\]/);
+  const todos = renderTodos(report);
+  assert.match(todos, /cover x >= 10 with \(10, 10\)/);
+  assert.doesNotMatch(todos, /\[object Object\]/);
 
   const byKilled = renderExplain(report, 'm2');
   assert.match(byKilled, /Killed by:\n  - test\/calc\.test\.ts > checks boundary/);

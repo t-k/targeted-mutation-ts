@@ -7,6 +7,13 @@ function shortRuleName(rule) {
   return String(rule ?? '').replace(/\/v\d+$/, '');
 }
 
+function formatComparison(comparison) {
+  if (!comparison) return null;
+  if (typeof comparison === 'string') return singleLine(comparison);
+  if (typeof comparison === 'object' && comparison.expression) return singleLine(comparison.expression);
+  return null;
+}
+
 function defaultIgnoreSelector(mutant, diagnostic) {
   if (diagnostic?.ignoreSelector) {
     const raw = singleLine(diagnostic.ignoreSelector);
@@ -137,7 +144,11 @@ export function renderExplain(report, query) {
   for (const { diag } of diagnostics) {
     lines.push('');
     lines.push(`Gap: ${printable(diag.kind ?? 'GAP')}`);
-    if (diag.comparison) lines.push(`Comparison: ${singleLine(diag.comparison)}`);
+    const compText = formatComparison(diag.comparison);
+    if (compText) lines.push(`Comparison: ${compText}`);
+    if (diag.witness?.operands) {
+      lines.push(`Witness operands: (${diag.witness.operands.map(printable).join(', ')})`);
+    }
     if (diag.missing) lines.push(`Missing: ${singleLine(diag.missing)}`);
     if (diag.advice) lines.push(`Advice: ${singleLine(diag.advice)}`);
     if (diag.equivalenceHint) lines.push(`Equivalence hint: ${singleLine(diag.equivalenceHint)}`);
@@ -181,15 +192,19 @@ export function renderExplain(report, query) {
 function todoTitleForGap(diag) {
   const line = diag.location?.line !== undefined ? `L${diag.location.line}` : 'L?';
   const kind = singleLine(diag.kind ?? 'TEST GAP');
-  const rule = singleLine(shortRuleName(diag.rule ?? 'mutation'));
+  const rule = singleLine(shortRuleName(diag.rule ?? diag.mutations?.[0]?.rule ?? 'mutation'));
+  const compText = formatComparison(diag.comparison);
+  const witnessOps = Array.isArray(diag.witness?.operands)
+    ? ` with (${diag.witness.operands.map(printable).join(', ')})`
+    : '';
   const detail = diag.suggestedTest
     ? `add ${singleLine(diag.suggestedTest)}`
     : diag.exampleCall
       ? `test ${singleLine(diag.exampleCall)}`
       : diag.missing
         ? singleLine(diag.missing)
-        : diag.comparison
-          ? `cover ${singleLine(diag.comparison)}`
+        : compText
+          ? `cover ${compText}${witnessOps}`
           : diag.expression
             ? `cover ${singleLine(diag.expression)}`
             : diag.advice
