@@ -455,13 +455,17 @@ export async function analyzeConventional(project, files, options) {
       }
       if (unloaded.length) unloadedFiles = unloaded.sort();
     }
+    const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
     return {
       ...report, baseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: events.find(event => event.trials)?.trials,
       ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
       ...(sessionFailure ? { sessionFailure } : {}),
       ...(unloadedFiles ? { unloadedFiles } : {}),
       ...(awaitsExtras ? { extras: events.filter(event => event.extra !== undefined) } : {}),
-      mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, auditIgnoreReason: _air, ...mutant }) => mutant),
+      mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, auditIgnoreReason: _air, source, ...mutant }) => {
+        if (source) Object.defineProperty(mutant, sourceEditSymbol, { value: source, enumerable: false, configurable: true });
+        return mutant;
+      }),
       diagnostics,
     };
   }, {

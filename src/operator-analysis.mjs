@@ -15,22 +15,26 @@ import { canonicalPath, inside } from './vitest.mjs';
 const order = (a, b) => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
   b.location.end - a.location.end;
 
+const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
+
 function fromSession(mutant, profile) {
-  const { source: _source, operatorSwap: _swap, ...reported } = mutant;
-  if (profile === 'full') {
-    return {
+  const { source, operatorSwap: _swap, ...reported } = mutant;
+  const sourceEdit = source ?? mutant[sourceEditSymbol];
+  const out = profile === 'full'
+    ? {
       ...reported,
       rule: reported.rule ?? reported.mutatorName,
+    }
+    // A targeted edit replaces a whole expression, so the report keeps the text it replaced.
+    : {
+      id: reported.id,
+      site: reported.id,
+      rule: reported.mutatorName,
+      ...reported,
+      mutatorName: undefined,
     };
-  }
-  // A targeted edit replaces a whole expression, so the report keeps the text it replaced.
-  return {
-    id: reported.id,
-    site: reported.id,
-    rule: reported.mutatorName,
-    ...reported,
-    mutatorName: undefined,
-  };
+  if (sourceEdit) Object.defineProperty(out, sourceEditSymbol, { value: sourceEdit, enumerable: false, configurable: true });
+  return out;
 }
 
 const definitive = new Set(['killed', 'survived', 'timeout', 'unreached']);

@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { verdict } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { rewrite } from './probe.mjs';
@@ -9,6 +10,8 @@ import { canonicalPath, copyPathIsExcluded, inside, resolveCopyExclusions, resol
 
 const TEST_FILE_RE = /\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
 const MAX_WEAKENED_TRIALS = 32;
+const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
+const weakenedSessionScript = fileURLToPath(new URL('./weakened-session.mjs', import.meta.url));
 
 function git(root, args) {
   return execFileSync('git', ['--literal-pathspecs', '-C', root, ...args], {
@@ -118,8 +121,9 @@ export async function detectWeakenedTests(project, report, options = {}) {
     if (mutant) {
       const targetPath = inside(workspace, mutant.location.file);
       const originalBytes = readFileSync(targetPath);
-      const edit = mutant.source?.edit ?? mutant.edit;
-      const replacement = mutant.source?.replacement ?? mutant.replacement;
+      const srcEdit = mutant.source ?? mutant[sourceEditSymbol];
+      const edit = srcEdit?.edit ?? mutant.edit;
+      const replacement = srcEdit?.replacement ?? mutant.replacement;
       writeFileSync(targetPath, rewrite(originalBytes, edit, replacement));
     }
     return runVitestAsync(workspace, temp, {
@@ -130,18 +134,9 @@ export async function detectWeakenedTests(project, report, options = {}) {
     });
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
 
-  // Verify old tests compile and pass on the current production code before attributing weakened tests.
-  const oldBaseline = await runWithOldTests(null);
-  if (oldBaseline.status !== 'passed') {
-    return report;
-  }
-
-  const concurrency = Math.max(1, Math.min(options.concurrency ?? Math.max(1, availableParallelism() - 1), 8));
   const weakenedByKey = new Map();
   const weakenedBySite = new Map();
-
-  await inParallel(survivors, concurrency, async mutant => {
-    const run = await runWithOldTests(mutant);
+  const recordIfKilled = (mutant, run, oldBaseline) => {
     if (verdict(run, oldBaseline) === 'killed') {
       const killedByOldTests = (run.tests ?? [])
         .filter(t => t.status === 'failed')
@@ -150,7 +145,87 @@ export async function detectWeakenedTests(project, report, options = {}) {
       weakenedByKey.set(mutantKey(mutant), info);
       if (mutant.site) weakenedBySite.set(mutant.site, info);
     }
-  });
+  };
+
+  let handledWarm = false;
+  if (!options['isolated-trials']) {
+    handledWarm = await withCopy(root, async (workspace, temp) => {
+      for (const entry of oldTests) {
+        writeFileSync(safeWorkspaceTarget(workspace, entry.file), entry.oldContent);
+      }
+      const timeoutMs = (options.timeout ?? 60) * 1000;
+      const child = spawn(process.execPath, [weakenedSessionScript, workspace, options.config ?? ''], {
+        cwd: workspace,
+        env: { ...process.env, VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'fs-cache') },
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        detached: process.platform !== 'win32',
+      });
+      const killChild = () => {
+        try {
+          if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');
+          else child.kill('SIGKILL');
+        } catch {}
+      };
+      let nextId = 1;
+      const waitMessage = (predicate, ms) => new Promise((resolveMsg, rejectMsg) => {
+        const timer = setTimeout(() => { cleanup(); rejectMsg(new Error('timeout')); }, ms);
+        const onMsg = msg => { if (predicate(msg)) { cleanup(); resolveMsg(msg); } };
+        const onExit = () => { cleanup(); rejectMsg(new Error('exit')); };
+        const cleanup = () => { clearTimeout(timer); child.off('message', onMsg); child.off('exit', onExit); };
+        child.on('message', onMsg);
+        child.on('exit', onExit);
+      });
+      try {
+        const ready = await waitMessage(m => m && 'ready' in m, timeoutMs);
+        if (!ready.ready) return false;
+        const runWarm = async payload => {
+          const id = nextId++;
+          child.send({ id, testFiles: options.test, ...payload });
+          const res = await waitMessage(m => m && m.id === id, timeoutMs);
+          if (res.error) throw new Error(res.error);
+          return res.result;
+        };
+        const oldBaseline = await runWarm({});
+        if (oldBaseline.status !== 'passed') {
+          try { child.send({ close: true }); } catch {}
+          return true;
+        }
+        for (const mutant of survivors) {
+          const srcEdit = mutant.source ?? mutant[sourceEditSymbol];
+          const edit = srcEdit?.edit ?? mutant.edit;
+          const replacement = srcEdit?.replacement ?? mutant.replacement;
+          try {
+            const run = await runWarm({ file: mutant.location.file, edit, replacement });
+            recordIfKilled(mutant, run, oldBaseline);
+          } catch {
+            // Fall back to isolated trial for this survivor if warm session errors/times out.
+            const isolated = await runWithOldTests(mutant);
+            recordIfKilled(mutant, isolated, oldBaseline);
+          }
+        }
+        try { child.send({ close: true }); } catch {}
+        return true;
+      } catch {
+        return false;
+      } finally {
+        killChild();
+      }
+    }, { exclude: options['copy-exclude'], include: options['copy-include'] });
+  }
+
+  if (!handledWarm) {
+    // Verify old tests compile and pass on the current production code before attributing weakened tests.
+    const oldBaseline = await runWithOldTests(null);
+    if (oldBaseline.status !== 'passed') {
+      return report;
+    }
+
+    const concurrency = Math.max(1, Math.min(options.concurrency ?? Math.max(1, availableParallelism() - 1), 8));
+    await inParallel(survivors, concurrency, async mutant => {
+      const run = await runWithOldTests(mutant);
+      recordIfKilled(mutant, run, oldBaseline);
+    });
+  }
 
   if (!weakenedByKey.size) return report;
 
