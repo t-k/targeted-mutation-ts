@@ -169,7 +169,9 @@ try {
   await done;
   await queue;
   await vitest.close();
+  if (process.connected) process.disconnect();
 } catch (error) {
   try { await vitest?.close(); } catch {}
   reply({ ready: false, reason: error?.message ?? String(error) });
+  if (process.connected) process.disconnect();
 }

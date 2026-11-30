@@ -114,25 +114,29 @@ export async function detectWeakenedTests(project, report, options = {}) {
     return target;
   };
 
-  const runWithOldTests = mutant => withCopy(root, async (workspace, temp) => {
-    for (const entry of oldTests) {
-      writeFileSync(safeWorkspaceTarget(workspace, entry.file), entry.oldContent);
-    }
-    if (mutant) {
-      const targetPath = inside(workspace, mutant.location.file);
-      const originalBytes = readFileSync(targetPath);
-      const srcEdit = mutant.source ?? mutant[sourceEditSymbol];
-      const edit = srcEdit?.edit ?? mutant.edit;
-      const replacement = srcEdit?.replacement ?? mutant.replacement;
-      writeFileSync(targetPath, rewrite(originalBytes, edit, replacement));
-    }
-    return runVitestAsync(workspace, temp, {
-      product: true,
-      config: options.config,
-      testFiles: options.test,
-      ...(options.timeout ? { timeout: options.timeout * 1000 } : {}),
-    });
-  }, { exclude: options['copy-exclude'], include: options['copy-include'] });
+  const runWithOldTests = async mutant => {
+    if (options.signal?.aborted) return { status: 'error', tests: [], errors: ['aborted'] };
+    return withCopy(root, async (workspace, temp) => {
+      for (const entry of oldTests) {
+        writeFileSync(safeWorkspaceTarget(workspace, entry.file), entry.oldContent);
+      }
+      if (mutant) {
+        const targetPath = inside(workspace, mutant.location.file);
+        const originalBytes = readFileSync(targetPath);
+        const srcEdit = mutant.source ?? mutant[sourceEditSymbol];
+        const edit = srcEdit?.edit ?? mutant.edit;
+        const replacement = srcEdit?.replacement ?? mutant.replacement;
+        writeFileSync(targetPath, rewrite(originalBytes, edit, replacement));
+      }
+      return runVitestAsync(workspace, temp, {
+        product: true,
+        config: options.config,
+        testFiles: options.test,
+        signal: options.signal,
+        ...(options.timeout ? { timeout: options.timeout * 1000 } : {}),
+      });
+    }, { exclude: options['copy-exclude'], include: options['copy-include'] });
+  };
 
   const weakenedByKey = new Map();
   const weakenedBySite = new Map();
@@ -157,7 +161,12 @@ export async function detectWeakenedTests(project, report, options = {}) {
       const pidPath = resolve(temp, 'weakened.pid');
       const child = spawn(process.execPath, [weakenedSessionScript, workspace, options.config ?? ''], {
         cwd: workspace,
-        env: { ...process.env, VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'fs-cache') },
+        env: {
+          ...process.env,
+          CI: 'true',
+          VITEST_FS_MODULE_CACHE: 'false',
+          VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'fs-cache'),
+        },
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         detached: process.platform !== 'win32',
       });
@@ -170,13 +179,20 @@ export async function detectWeakenedTests(project, report, options = {}) {
         child.once('exit', () => { childExited = true; resolveExit(); });
         child.once('error', err => { childError = err; childExited = true; resolveExit(); });
       });
+      const waitExit = ms => {
+        let timer;
+        return Promise.race([
+          exitPromise,
+          new Promise(r => { timer = setTimeout(r, ms); timer.unref?.(); }),
+        ]).finally(() => clearTimeout(timer));
+      };
       const terminateChild = async () => {
         if (!childExited && child.pid) {
           try {
             if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL');
             else child.kill('SIGKILL');
           } catch {}
-          await Promise.race([exitPromise, new Promise(r => setTimeout(r, 2000))]);
+          await waitExit(2000);
         }
         rmSync(pidPath, { force: true });
       };
@@ -257,7 +273,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
         }
         if (warmUsable) {
           try { await sendIpc({ close: true }); } catch {}
-          await Promise.race([exitPromise, new Promise(r => setTimeout(r, 1500))]);
+          await waitExit(1500);
         }
         return true;
       } catch {
@@ -271,13 +287,15 @@ export async function detectWeakenedTests(project, report, options = {}) {
   if (!handledWarm && !options.signal?.aborted) {
     // Verify old tests compile and pass on the current production code before attributing weakened tests.
     const oldBaseline = await runWithOldTests(null);
-    if (oldBaseline.status !== 'passed') {
+    if (options.signal?.aborted || oldBaseline.status !== 'passed') {
       return report;
     }
 
     const concurrency = Math.max(1, Math.min(options.concurrency ?? Math.max(1, availableParallelism() - 1), 8));
     await inParallel(survivors, concurrency, async mutant => {
+      if (options.signal?.aborted) return;
       const run = await runWithOldTests(mutant);
+      if (options.signal?.aborted) return;
       recordIfKilled(mutant, run, oldBaseline);
     });
   }

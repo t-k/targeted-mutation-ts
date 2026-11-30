@@ -34,9 +34,41 @@ function locationLabel(loc) {
   return printable(loc.file);
 }
 
+function matchesDiagMutation(mutant, diagMut) {
+  if (!mutant || !diagMut) return false;
+  const mRule = mutant.rule ?? mutant.mutatorName;
+  if (diagMut.rule && mRule && diagMut.rule !== mRule) return false;
+  if (Array.isArray(diagMut.edit) && Array.isArray(mutant.edit)) {
+    if (diagMut.edit[0] !== mutant.edit[0] || diagMut.edit[1] !== mutant.edit[1]) return false;
+  }
+  if (diagMut.replacement !== undefined && mutant.replacement !== undefined && diagMut.replacement !== mutant.replacement) {
+    return false;
+  }
+  return true;
+}
+
 function findLinkedMutant(mutants, diag) {
+  const siteCandidates = diag?.site
+    ? mutants.filter(m => m.id === diag.site || m.site === diag.site || m.sharedWith === diag.site)
+    : mutants;
+  if (Array.isArray(diag?.mutations) && diag.mutations.length === 1) {
+    const exact = siteCandidates.find(m => matchesDiagMutation(m, diag.mutations[0]));
+    if (exact) return exact;
+  }
+  if (Array.isArray(diag?.mutations) && diag.mutations.length > 1) {
+    // Multi-mutant diagnostic: prefer diagnostic-level metadata instead of picking one arbitrary mutant.
+    return null;
+  }
   if (!diag?.site) return null;
-  return mutants.find(m => m.id === diag.site || m.site === diag.site || m.sharedWith === diag.site) ?? null;
+  const ruleMatched = diag.rule
+    ? siteCandidates.find(m => (m.rule ?? m.mutatorName) === diag.rule && m.status === 'survived')
+      ?? siteCandidates.find(m => (m.rule ?? m.mutatorName) === diag.rule)
+    : null;
+  return ruleMatched
+    ?? siteCandidates.find(m => m.status === 'survived')
+    ?? siteCandidates.find(m => m.id === diag.site)
+    ?? siteCandidates[0]
+    ?? null;
 }
 
 function collectExplainIndexes(report) {
@@ -53,10 +85,19 @@ function collectExplainIndexes(report) {
 
   const mutantEntries = mutants.map(mutant => {
     const linked = diagnostics
-      .filter(diag =>
-        (mutant.id && diag.site === mutant.id) ||
-        (mutant.site && diag.site === mutant.site) ||
-        (mutant.sharedWith && diag.site === mutant.sharedWith))
+      .filter(diag => {
+        const sameSite = (mutant.id && diag.site === mutant.id) ||
+          (mutant.site && diag.site === mutant.site) ||
+          (mutant.sharedWith && diag.site === mutant.sharedWith);
+        if (!sameSite) return false;
+        if (Array.isArray(diag.mutations) && diag.mutations.length) {
+          return diag.mutations.some(dm => matchesDiagMutation(mutant, dm));
+        }
+        if (diag.rule && (mutant.rule ?? mutant.mutatorName)) {
+          return diag.rule === (mutant.rule ?? mutant.mutatorName);
+        }
+        return true;
+      })
       .map(diag => ({ diag, findingId: diag.findingId }));
     const ids = new Set();
     if (mutant.id) ids.add(String(mutant.id));
@@ -64,6 +105,8 @@ function collectExplainIndexes(report) {
     return {
       kind: 'mutant',
       primaryId: String(mutant.id ?? mutant.site ?? ''),
+      mutantId: mutant.id ? String(mutant.id) : null,
+      siteId: mutant.site ? String(mutant.site) : null,
       ids: [...ids],
       mutant,
       diagnostics: linked,
@@ -86,15 +129,23 @@ export function resolveExplainTarget(report, query) {
     throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactFinding.length} findings: ${preview}.`);
   }
 
-  // 2. Exact match on mutant id / site.
-  const exactMutant = mutantEntries.filter(entry => entry.ids.includes(trimmed));
-  if (exactMutant.length === 1) return exactMutant[0];
-  if (exactMutant.length > 1) {
-    const preview = exactMutant.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
-    throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactMutant.length} mutants: ${preview}.`);
+  // 2. Exact match on mutant.id (takes precedence over mutant.site so boundary id === site.id never collides with derived threshold mutants).
+  const exactMutantId = mutantEntries.filter(entry => entry.mutantId === trimmed);
+  if (exactMutantId.length === 1) return exactMutantId[0];
+  if (exactMutantId.length > 1) {
+    const preview = exactMutantId.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
+    throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactMutantId.length} mutants: ${preview}.`);
   }
 
-  // 3. Unique prefix match across findingIds and mutant ids.
+  // 3. Exact match on mutant.site.
+  const exactMutantSite = mutantEntries.filter(entry => entry.siteId === trimmed);
+  if (exactMutantSite.length === 1) return exactMutantSite[0];
+  if (exactMutantSite.length > 1) {
+    const preview = exactMutantSite.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
+    throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactMutantSite.length} mutants: ${preview}.`);
+  }
+
+  // 4. Unique prefix match across findingIds and mutant ids.
   const prefixMatches = [
     ...findingEntries.filter(entry => entry.ids.some(id => id.startsWith(trimmed))),
     ...mutantEntries.filter(entry => entry.ids.some(id => id.startsWith(trimmed))),

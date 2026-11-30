@@ -301,6 +301,49 @@ test('explain handles shared-site mutants, real mutant.tests, selector wrapping,
 
   const byKilled = renderExplain(report, 'm2');
   assert.match(byKilled, /Killed by:\n  - test\/calc\.test\.ts > checks boundary/);
+
+  // Boundary mutant whose id === site.id alongside derived threshold mutant sharing site, in both array orders.
+  const boundaryMutant = {
+    id: sharedSite,
+    site: sharedSite,
+    rule: 'comparison-boundary/v1',
+    location: { file: 'src/calc.ts', line: 5, column: 10 },
+    edit: [40, 42],
+    original: '>=',
+    replacement: '>',
+    status: 'killed',
+    tests: [{ file: 'test/calc.test.ts', name: 'kills boundary' }],
+  };
+  const thresholdMutant = {
+    id: `${sharedSite}:threshold:9`,
+    site: sharedSite,
+    rule: 'comparison-threshold/v1',
+    location: { file: 'src/calc.ts', line: 5, column: 10 },
+    edit: [43, 45],
+    original: '10',
+    replacement: '9',
+    status: 'survived',
+  };
+  const thresholdDiag = {
+    kind: 'INPUT GAP',
+    site: sharedSite,
+    location: { file: 'src/calc.ts', line: 5, column: 10 },
+    comparison: { expression: 'x >= 10', left: 'x', right: '10', operator: '>=' },
+    mutations: [{ rule: 'comparison-threshold/v1', edit: [43, 45], replacement: '9' }],
+  };
+  for (const order of [[boundaryMutant, thresholdMutant], [thresholdMutant, boundaryMutant]]) {
+    const r = { schemaVersion: 1, runner: 'vitest', evaluation: 'evaluated', mutants: order, diagnostics: [thresholdDiag] };
+    // Exact boundary id === site.id resolves unambiguously to boundaryMutant.
+    const outBoundary = renderExplain(r, sharedSite);
+    assert.match(outBoundary, /Rule: comparison-boundary\/v1/);
+    assert.match(outBoundary, /Killed by:\n  - test\/calc\.test\.ts > kills boundary/);
+    // Threshold findingId resolves to thresholdMutant (survived), never boundaryMutant's Killed by.
+    const [tf] = annotateFindingIds(r.diagnostics);
+    const outThreshold = renderExplain(r, tf.findingId);
+    assert.match(outThreshold, /Rule: comparison-threshold\/v1/);
+    assert.match(outThreshold, /Status: survived/);
+    assert.doesNotMatch(outThreshold, /Killed by:/);
+  }
 });
 
 test('listCandidates with skipKilledMap preserves shard order and annotates priorKilled', () => {

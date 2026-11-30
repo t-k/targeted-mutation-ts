@@ -498,9 +498,17 @@ try {
         result = withUndoneChanges(result, await analyzeUndoneChangesAsync(project, files, { ...runValues, existingBaseline: result[baselineRunSymbol] }));
       }
     }
-    if (runValues.since && !runValues.list && !runValues.witnesses && result.evaluation === 'evaluated') {
+    if (runValues.since && !runValues.list && !runValues.witnesses && !interruptedSignal && result.evaluation === 'evaluated') {
       const { detectWeakenedTests } = await import('../src/weakened-tests.mjs');
       result = await detectWeakenedTests(project, result, runValues);
+    }
+    if (interruptedSignal && result && !result.interrupted) {
+      result = {
+        ...result,
+        evaluation: result.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
+        interrupted: true,
+        unevaluatedCount: (result.mutants ?? []).filter(m => m.status === 'unevaluated').length,
+      };
     }
     if (result.evaluation === 'baseline_error') {
       const hints = [
