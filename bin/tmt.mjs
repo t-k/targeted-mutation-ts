@@ -48,6 +48,8 @@ const CLI_OPTIONS = {
   'require-exercised': { type: 'boolean' },
   'json-out': { type: 'string' },
   'sarif-out': { type: 'string' },
+  'emit-todos': { type: 'string' },
+  from: { type: 'string' },
   baseline: { type: 'string' },
   'write-baseline': { type: 'string' },
   'replace-baseline': { type: 'boolean' },
@@ -111,6 +113,26 @@ try {
     console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   } else if (!command || ['help', '--help', '-h'].includes(command) || values.help) {
     console.log(usage);
+  } else if (command === 'explain' && positionals.length === 1) {
+    const { renderExplain } = await import('../src/explain.mjs');
+    let rawJson;
+    if (values.from !== undefined) {
+      if (!values.from.trim() || values.from.includes('\0')) {
+        throw new Error('Expected --from to be a valid JSON report file path');
+      }
+      rawJson = readFileSync(values.from, 'utf8');
+    } else if (!process.stdin.isTTY) {
+      rawJson = readFileSync(0, 'utf8');
+    } else {
+      throw new Error('Expected --from <report.json> or piped JSON report on stdin');
+    }
+    let report;
+    try {
+      report = JSON.parse(rawJson);
+    } catch (err) {
+      throw new Error(`Invalid JSON report: ${err.message}`);
+    }
+    console.log(renderExplain(report, positionals[0]));
   } else if (command === 'extract' && positionals.length === 1) {
     enablePreparedTypeScript();
     const { extract } = await import('../src/extract.mjs');
@@ -212,6 +234,9 @@ try {
     if (runValues['replace-baseline'] && !runValues['write-baseline']) {
       throw new Error('--replace-baseline requires --write-baseline');
     }
+    if (runValues['emit-todos'] !== undefined && runValues.list) {
+      throw new Error('--emit-todos cannot be combined with --list');
+    }
     if (runValues['exclude-rule']?.length) {
       const { validateExcludeRules } = await import('../src/builtin-mutations.mjs');
       const rawRules = runValues['exclude-rule'].flatMap(entry => entry.split(',')).map(s => s.trim()).filter(Boolean);
@@ -248,13 +273,13 @@ try {
         }
       }
     }
-    for (const flag of ['json-out', 'sarif-out', 'write-baseline', 'checkpoint']) {
+    for (const flag of ['json-out', 'sarif-out', 'write-baseline', 'checkpoint', 'emit-todos']) {
       if (runValues[flag] === undefined) continue;
       if (!runValues[flag].trim() || runValues[flag].includes('\0')) {
         throw new Error(`Expected --${flag} to be a valid file path`);
       }
       const outBase = basename(resolve(runValues[flag]));
-      if (PROTECTED_OUTPUT_NAME_RE.test(outBase) || SOURCE_OR_TEST_EXT_RE.test(outBase)) {
+      if (PROTECTED_OUTPUT_NAME_RE.test(outBase) || (flag !== 'emit-todos' && SOURCE_OR_TEST_EXT_RE.test(outBase))) {
         throw new Error(`Refusing to use project input file as --${flag} output: ${runValues[flag]}`);
       }
       for (const key of canonicalOutputKeys(runValues[flag])) {
@@ -278,6 +303,16 @@ try {
       runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
     }
     const files = validated.files;
+    if (runValues['emit-todos'] !== undefined && files?.length) {
+      const todoKeys = new Set(canonicalOutputKeys(runValues['emit-todos']));
+      for (const srcFile of files) {
+        for (const key of canonicalOutputKeys(resolve(validated.root, srcFile))) {
+          if (todoKeys.has(key)) {
+            throw new Error(`Refusing to overwrite analyzed source file with --emit-todos: ${runValues['emit-todos']}`);
+          }
+        }
+      }
+    }
     if (validated.exclude?.length) runValues.exclude = validated.exclude;
     if (validated.tests) runValues.test = validated.tests;
     let gitignoredExclusions = [];
@@ -572,6 +607,11 @@ try {
       mkdirSync(dirname(runValues['sarif-out']), { recursive: true });
       writeFileSync(runValues['sarif-out'], sarifPayload + '\n', 'utf8');
     }
+    if (runValues['emit-todos']) {
+      const { renderTodos } = await import('../src/explain.mjs');
+      mkdirSync(dirname(runValues['emit-todos']), { recursive: true });
+      writeFileSync(runValues['emit-todos'], renderTodos(result), 'utf8');
+    }
     if (format === 'json') {
       console.log(jsonPayload);
     } else if (format === 'jsonl') {
@@ -620,7 +660,7 @@ try {
     enablePreparedTypeScript();
     const { runPrototype } = await import('../src/prototype.mjs');
     console.log(JSON.stringify(runPrototype(...positionals, values), null, 2));
-  } else if (['extract', 'analyze', 'prototype'].includes(command)) {
+  } else if (['extract', 'analyze', 'explain', 'prototype'].includes(command)) {
     throw new Error(`Unexpected arguments for ${command}.\n\n${usage}`);
   } else {
     throw new Error(`Unknown command: ${command}\n\n${usage}`);

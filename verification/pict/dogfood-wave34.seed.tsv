@@ -1,0 +1,6 @@
+LookupBy	GapKind	HasEquivHint	Runner
+full_id	input_comparison	no	vitest
+prefix_id	assertion_targeted	yes	vitest
+finding_id	untested_change	no	vitest
+missing_id	input_comparison	no	playwright
+full_id	killed_only	no	node

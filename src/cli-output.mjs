@@ -8,6 +8,7 @@ Commands:
                                 pattern (e.g. '!src/**/sample.ts'). If the first argument is a file, glob,
                                 or non-project subdirectory inside ".", PROJECT defaults to ".".
   extract FILE                  Print the comparison candidates found in one source file as JSON.
+  explain ID [--from FILE]      Inspect one mutant or finding from a JSON report (or stdin) with ignore selector.
   prototype PROJECT FILE        Run the original threshold experiment on one file.
 
 Scope (analyze):
@@ -85,6 +86,8 @@ Output & Baselines:
   --require-exercised           Exit with code 1 when the selected scope has no edit sites or no edit is exercised by tests.
   --json-out FILE               Also write the JSON report to FILE (can be combined with --format text).
   --sarif-out FILE              Also write the SARIF report to FILE (can be combined with --format text).
+  --emit-todos FILE             Write a test-todo scaffold (it.todo / test.fixme) from reported gaps to FILE.
+  --from FILE                   explain: read the JSON report from FILE (defaults to stdin when piped).
   --baseline FILE               Suppress findings already recorded in FILE.
   --write-baseline FILE         Write this run's findings to FILE for future --baseline runs (preserves out-of-scope entries).
   --replace-baseline            With --write-baseline: replace an existing baseline file even on partial or empty scopes.

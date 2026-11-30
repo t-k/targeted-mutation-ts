@@ -1,0 +1,6 @@
+LookupBy: full_id, prefix_id, finding_id, missing_id
+GapKind: input_comparison, assertion_targeted, untested_change, killed_only
+HasEquivHint: yes, no
+Runner: vitest, playwright, node
+
+IF [GapKind] = "killed_only" THEN [LookupBy] <> "finding_id" AND [HasEquivHint] = "no";
