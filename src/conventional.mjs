@@ -72,6 +72,7 @@ export async function analyzeConventional(project, files, options) {
     excludeRules: options['exclude-rule'],
     typeContext,
     targeted: true,
+    trackLoadedFile: true,
     auditIgnores: options['audit-ignores'] === true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
@@ -435,10 +436,30 @@ export async function analyzeConventional(project, files, options) {
       }
     }
     const unevaluatedCount = judged.filter(m => m.status === 'unevaluated').length;
+    const loadedSet = new Set(events.flatMap(event => Array.isArray(event.loadedFiles) ? event.loadedFiles : []));
+    let unloadedFiles;
+    if (completed && !interrupted && loadedSet.size > 0) {
+      const byFile = new Map();
+      for (const m of judged) {
+        const f = m.location?.file;
+        if (!f || m.status === 'ignored') continue;
+        let list = byFile.get(f);
+        if (!list) { list = []; byFile.set(f, list); }
+        list.push(m);
+      }
+      const unloaded = [];
+      for (const [f, list] of byFile) {
+        if (!loadedSet.has(f) && list.length > 0 && list.every(m => m.status === 'unreached')) {
+          unloaded.push(f);
+        }
+      }
+      if (unloaded.length) unloadedFiles = unloaded.sort();
+    }
     return {
       ...report, baseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: events.find(event => event.trials)?.trials,
       ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
       ...(sessionFailure ? { sessionFailure } : {}),
+      ...(unloadedFiles ? { unloadedFiles } : {}),
       ...(awaitsExtras ? { extras: events.filter(event => event.extra !== undefined) } : {}),
       mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, auditIgnoreReason: _air, ...mutant }) => mutant),
       diagnostics,

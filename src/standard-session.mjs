@@ -380,6 +380,8 @@ try {
       failedTests: failed } });
   } else {
     record({ baseline: { status: 'passed', tests: baseline.snapshot.tests.length } });
+    const loadedFiles = [...new Set(baseline.records.flatMap(r => Array.isArray(r.loadedFiles) ? r.loadedFiles : []))];
+    if (loadedFiles.length) record({ loadedFiles });
     const baselineCoverage = indexCoverage(baseline.records, tests);
     const agreement = indexAgreement(baseline.records, tests);
     const reach = indexReach(baseline.records);

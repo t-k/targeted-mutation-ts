@@ -615,10 +615,16 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   const gaps = report.diagnostics ?? [];
   const diagnosedSites = new Set(gaps.map(gap => gap.site).filter(Boolean));
   const isListed = report.evaluation === 'listed';
+  const unloadedSet = new Set(!verbose && !isListed && Array.isArray(report.unloadedFiles) ? report.unloadedFiles : []);
+  const unloadedCounts = new Map();
   if (!onlyGaps || isListed) {
     for (const mutant of mutants) {
       const isBaselineSuppressed = Boolean(mutant[baselineSuppressedSymbol]);
       if (!verbose && !isListed && (mutant.status === 'killed' || isBaselineSuppressed)) continue;
+      if (mutant.status === 'unreached' && mutant.location?.file && unloadedSet.has(mutant.location.file)) {
+        unloadedCounts.set(mutant.location.file, (unloadedCounts.get(mutant.location.file) ?? 0) + 1);
+        continue;
+      }
       const hasRicherGap = diagnosedSites.has(mutant.id) ||
         diagnosedSites.has(mutant.site) ||
         Boolean(mutant.sharedWith && diagnosedSites.has(mutant.sharedWith));
@@ -649,6 +655,11 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
       }
     }
   }
+  if (unloadedCounts.size > 0) {
+    if (lines.length) lines.push('');
+    const parts = [...unloadedCounts].map(([file, count]) => `${printable(file)} (${plural(count, 'unreached edit')}; consider --exclude)`);
+    lines.push(`Unloaded by tests: ${parts.join(', ')}`);
+  }
   const fileRows = !isListed ? buildFileSummaryRows(mutants, renderedGaps) : [];
   if (fileRows.length >= 2) {
     if (lines.length) lines.push('');
@@ -665,6 +676,15 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   }
   if (lines.length) lines.push('');
   if (report.evaluation === 'no_sites') {
+    if (report.profile === 'witnesses') {
+      const ws = report.witnessSearch;
+      const scanned = report.extraction?.length ?? 0;
+      const detail = ws && ws.candidates > 0
+        ? `(${ws.candidates} candidate(s) found, ${ws.matched ?? 0} matched direct expect(fn(...)).toBe(...) seed tests)`
+        : `(scanned ${plural(scanned, 'file')}; --witnesses targets single-expression typed value/key/index/sort functions, paired DataView/batch-store contracts, or --spec witnessPlans)`;
+      lines.push(`No witness-eligible edit sites in the selected scope ${detail}. For general test gaps, run default \`targeted-mutation analyze\` with \`--suggest-assertions\`.`);
+      return lines.join('\n');
+    }
     lines.push('No edit sites in the selected scope.');
     return lines.join('\n');
   }

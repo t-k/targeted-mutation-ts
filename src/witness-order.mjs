@@ -36,10 +36,16 @@ export function orderRules(parameters, expression, constraints) {
   const [left, right] = comparator.parameters.map(param => param.name.text);
   const body = comparator.body;
   if (!ts.isBinaryExpression(body) || body.operatorToken.kind !== ts.SyntaxKind.MinusToken) return [];
-  const originalKey = member(body.left, left);
-  if (originalKey === null || fields[originalKey] !== 'number' || member(body.right, right) !== originalKey) return [];
+  const ascKey = member(body.left, left);
+  const descKey = member(body.left, right);
+  const descending = ascKey === null && descKey !== null;
+  const originalKey = descending ? descKey : ascKey;
+  const expectedRight = descending ? left : right;
+  if (originalKey === null || fields[originalKey] !== 'number' || member(body.right, expectedRight) !== originalKey) return [];
+  const firstParam = descending ? right : left;
+  const secondParam = descending ? left : right;
   return Object.keys(fields).filter(field => fields[field] === 'number' && field !== originalKey).map(alternate => ({
-    rule: 'substitute-sort-key/v1', node: body, replacement: `${left}.${alternate} - ${right}.${alternate}`,
+    rule: 'substitute-sort-key/v1', node: body, replacement: `${firstParam}.${alternate} - ${secondParam}.${alternate}`,
     order: true, constraints,
     propose(args, fixture) {
       const rows = args[index];
@@ -47,7 +53,7 @@ export function orderRules(parameters, expression, constraints) {
       if (!Object.hasOwn(fields, field) || field === originalKey || field === alternate || rows.length < 2 || rows.length > 16 ||
           new Set(rows.map(row => String(row[field]))).size !== rows.length ||
           rows.some(row => constraints.some(({ before, after }) => row[before] > row[after]))) return [];
-      const output = (key, records) => records.toSorted((a, b) => a[key] - b[key]).map(row => row[field]).join(separator);
+      const output = (key, records) => records.toSorted((a, b) => descending ? b[key] - a[key] : a[key] - b[key]).map(row => row[field]).join(separator);
       const seed = output(originalKey, rows);
       const proposals = [];
       for (const [at, row] of rows.entries()) {

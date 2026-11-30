@@ -10,6 +10,7 @@ import { collectMutations } from '../src/builtin-mutations.mjs';
 import { renderText } from '../src/cli-output.mjs';
 import { synthesizeExampleCall } from '../src/prototype.mjs';
 import { targetedGap } from '../src/targeted-gaps.mjs';
+import { discoverWitnessRules, parseSource } from '../src/witness-rules.mjs';
 
 test('W2-1 (OB-201, PICT): covers all 23 rows of verification/pict/dogfood-wave2.tsv for non-negative const propagation and rounding hints', () => {
   const pictPath = new URL('../verification/pict/dogfood-wave2.tsv', import.meta.url);
@@ -154,4 +155,49 @@ test('W2-2 (OB-207): synthesizeExampleCall builds multi-arg non-boolean call fro
   const cmpOffset = subjectSrc.indexOf('days <= 2');
   const call = synthesizeExampleCall(subjectSrc, 'src/fees.ts', cmpOffset, 'days', 3, [testSrc]);
   assert.equal(call, 'lateFee(3, "standard")');
+});
+
+test('W2-4 (OB-208, OB-209): discoverWitnessRules resolves named interface/type aliases and renderText explains 0-site --witnesses', () => {
+  const code = [
+    'export interface Book { isbn: string; year: number; pages: number; }',
+    'export function newestFirst(books: readonly Book[]) {',
+    '  return [...books].sort((a, b) => b.year - a.year);',
+    '}',
+  ].join('\n') + '\n';
+  const rules = discoverWitnessRules(parseSource('src/catalog.ts', code));
+  assert.ok(rules.some(r => r.name === 'newestFirst' && r.rule === 'substitute-sort-key/v1'),
+    `expected substitute-sort-key/v1 on named interface Book, got ${JSON.stringify(rules.map(r => [r.name, r.rule]))}`);
+
+  const noSitesText = renderText({
+    runner: 'vitest',
+    profile: 'witnesses',
+    evaluation: 'no_sites',
+    extraction: [{ file: 'src/a.ts' }, { file: 'src/b.ts' }],
+    mutants: [],
+    diagnostics: [],
+    witnessSearch: { candidates: 0, matched: 0, unmatched: 0, evaluated: 0, omitted: 0 },
+  });
+  assert.match(noSitesText, /No witness-eligible edit sites/);
+  assert.match(noSitesText, /--suggest-assertions/);
+});
+
+test('W2-5 (OB-211): renderText collapses unloadedFiles unreached edits into one summary line (and lists them in --verbose)', () => {
+  const report = {
+    runner: 'vitest',
+    evaluation: 'evaluated',
+    baseline: { tests: [{ id: 't1' }] },
+    unloadedFiles: ['src/main.ts'],
+    mutants: [
+      { id: 'u1', status: 'unreached', location: { file: 'src/main.ts', line: 3, column: 1 }, rule: 'StringLiteral', original: '"a"', replacement: '""' },
+      { id: 'u2', status: 'unreached', location: { file: 'src/main.ts', line: 5, column: 1 }, rule: 'StringLiteral', original: '"b"', replacement: '""' },
+      { id: 'k1', status: 'killed', location: { file: 'src/fees.ts', line: 1, column: 1 }, rule: 'comparison-boundary/v1', original: '<', replacement: '<=' },
+    ],
+    diagnostics: [],
+  };
+  const text = renderText(report);
+  assert.doesNotMatch(text, /^src\/main\.ts:3:1\s+unreached/m);
+  assert.match(text, /Unloaded by tests: src\/main\.ts \(2 unreached edits; consider --exclude\)/);
+
+  const verboseText = renderText(report, { verbose: true });
+  assert.match(verboseText, /^src\/main\.ts:3:1\s+unreached/m);
 });

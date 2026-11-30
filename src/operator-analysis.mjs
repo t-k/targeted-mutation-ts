@@ -63,7 +63,7 @@ export function shiftTrials(prepared) {
 
 // A comparison boundary is the same edit in both parts, so the session's run of it answers the focused trial.
 // A threshold or tightening trial is answered by the extra trial the session ran for the same comparison and shift.
-function sessionVerdicts(session, extras = []) {
+function sessionVerdicts(session, extras = [], { trustUnreached = false } = {}) {
   const effectiveStatus = mutant => (mutant.status === 'ignored' && mutant.auditStatus ? mutant.auditStatus : mutant.status);
   const effectiveTests = mutant => (mutant.status === 'ignored' && mutant.auditTests ? mutant.auditTests : mutant.tests);
   const shifted = new Map(extras.map((extra, index) => [`${extra.file}:${extra.at}:${extra.shift}`,
@@ -77,9 +77,12 @@ function sessionVerdicts(session, extras = []) {
         : swaps.get(`${trial.site.location.file}:${trial.edit[0]}:${trial.replacement}`);
     const status = mutant ? effectiveStatus(mutant) : undefined;
     if (mutant && !definitive.has(status)) return undefined;
-    // The focused analysis decides between unreached and survived from its own recorded comparisons.
+    const keepUnreached = trustUnreached && status === 'unreached' && mutant.evidence === 'coverage';
+    // The focused analysis decides between unreached and survived from its own recorded comparisons,
+    // unless a soundness-gated Playwright session already proved the edit was unreached by coverage.
     return mutant && {
-      status: status === 'unreached' ? 'survived' : status,
+      status: status === 'unreached' && !keepUnreached ? 'survived' : status,
+      ...(keepUnreached ? { evidence: 'coverage' } : {}),
       tests: effectiveTests(mutant),
       ...(mutant.reachedTests?.length ? { reachedTests: mutant.reachedTests } : {}),
       ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
@@ -395,7 +398,7 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
     });
   }
 
-  const baseSettled = sessionVerdicts(session, extras);
+  const baseSettled = sessionVerdicts(session, extras, { trustUnreached: session.sourceApplication !== 'unconfirmed' });
   const settled = trial => {
     const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
     if (!isAuditIgnore) {
@@ -450,6 +453,7 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
     trials: session.trials,
     ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
     ...(session.sessionFailure ? { sessionFailure: session.sessionFailure } : {}),
+    ...(session.unloadedFiles?.length ? { unloadedFiles: session.unloadedFiles } : {}),
     baseline: focused.baseline ?? session.baseline,
     evaluation: session.evaluation === 'incomplete' || focused.evaluation === 'incomplete' ? 'incomplete' : 'evaluated',
     mutants: mergedMutants,
@@ -617,6 +621,7 @@ export async function analyzeOperators(
     trials: session.trials,
     ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
     ...(session.sessionFailure ? { sessionFailure: session.sessionFailure } : {}),
+    ...(session.unloadedFiles?.length ? { unloadedFiles: session.unloadedFiles } : {}),
     baseline: focused.baseline ?? session.baseline,
     evaluation: interrupted || session.evaluation === 'incomplete' || focused.evaluation === 'incomplete' ? 'incomplete' : 'evaluated',
     mutants: mergedMutants,

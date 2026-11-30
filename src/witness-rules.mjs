@@ -28,22 +28,89 @@ const ordered = new Map([
   [ts.SyntaxKind.GreaterThanEqualsToken, (left, right) => left >= right],
 ]);
 
-function parameterShape(type) {
-  if (type?.kind === ts.SyntaxKind.StringKeyword) return 'string';
-  if (type?.kind === ts.SyntaxKind.NumberKeyword) return 'number';
-  if (type && ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword) type = type.type;
-  if (type && ts.isArrayTypeNode(type) && type.elementType.kind === ts.SyntaxKind.NumberKeyword) return 'array';
-  if (type && ts.isArrayTypeNode(type) && ts.isTypeLiteralNode(type.elementType)) {
-    const fields = [];
-    for (const member of type.elementType.members) {
-      if (!ts.isPropertySignature(member) || member.questionToken || !member.name || !ts.isIdentifier(member.name) ||
-          member.name.text === '__proto__' || ![ts.SyntaxKind.NumberKeyword, ts.SyntaxKind.StringKeyword].includes(member.type?.kind)) return null;
-      fields.push([member.name.text, member.type.kind === ts.SyntaxKind.NumberKeyword ? 'number' : 'string']);
+function collectTypeDecls(tree) {
+  const decls = new Map();
+  for (const stmt of tree.statements) {
+    if (ts.isInterfaceDeclaration(stmt) && stmt.name && !stmt.typeParameters?.length) {
+      decls.set(stmt.name.text, stmt);
+    } else if (ts.isTypeAliasDeclaration(stmt) && stmt.name && !stmt.typeParameters?.length) {
+      decls.set(stmt.name.text, stmt);
     }
-    return fields.length && new Set(fields.map(([name]) => name)).size === fields.length
-      ? { items: { record: Object.fromEntries(fields) } } : null;
   }
-  if (!type || !ts.isTypeLiteralNode(type)) return null;
+  return decls;
+}
+
+function recordMembersOf(node, typeDecls, seen) {
+  if (!node) return null;
+  if (ts.isTypeLiteralNode(node)) return node.members;
+  if (ts.isInterfaceDeclaration(node)) return node.members;
+  if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
+    const name = node.typeName.text;
+    if (seen.has(name)) return null;
+    const decl = typeDecls?.get(name);
+    if (!decl) return null;
+    const nextSeen = new Set(seen);
+    nextSeen.add(name);
+    if (ts.isInterfaceDeclaration(decl)) return decl.members;
+    if (ts.isTypeAliasDeclaration(decl)) return recordMembersOf(decl.type, typeDecls, nextSeen);
+  }
+  return null;
+}
+
+function parameterShape(type, typeDecls = null, seen = new Set()) {
+  if (!type) return null;
+  if (type.kind === ts.SyntaxKind.StringKeyword) return 'string';
+  if (type.kind === ts.SyntaxKind.NumberKeyword) return 'number';
+  if (ts.isTypeOperatorNode(type) && type.operator === ts.SyntaxKind.ReadonlyKeyword) {
+    return parameterShape(type.type, typeDecls, seen);
+  }
+  if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName)) {
+    const refName = type.typeName.text;
+    if ((refName === 'Array' || refName === 'ReadonlyArray') && type.typeArguments?.length === 1) {
+      const elem = type.typeArguments[0];
+      if (elem.kind === ts.SyntaxKind.NumberKeyword) return 'array';
+      const elemMembers = recordMembersOf(elem, typeDecls, seen);
+      if (elemMembers) {
+        const fields = [];
+        for (const member of elemMembers) {
+          if (!ts.isPropertySignature(member) || member.questionToken || !member.name || !ts.isIdentifier(member.name) ||
+              member.name.text === '__proto__' || ![ts.SyntaxKind.NumberKeyword, ts.SyntaxKind.StringKeyword].includes(member.type?.kind)) return null;
+          fields.push([member.name.text, member.type.kind === ts.SyntaxKind.NumberKeyword ? 'number' : 'string']);
+        }
+        return fields.length && new Set(fields.map(([name]) => name)).size === fields.length
+          ? { items: { record: Object.fromEntries(fields) } } : null;
+      }
+      return null;
+    }
+    if (!seen.has(refName) && typeDecls?.has(refName)) {
+      const decl = typeDecls.get(refName);
+      const nextSeen = new Set(seen);
+      nextSeen.add(refName);
+      if (ts.isTypeAliasDeclaration(decl)) return parameterShape(decl.type, typeDecls, nextSeen);
+      if (ts.isInterfaceDeclaration(decl)) {
+        const fields = decl.members.filter(member => ts.isPropertySignature(member) && !member.questionToken &&
+          member.name && ts.isIdentifier(member.name) && member.type?.kind === ts.SyntaxKind.NumberKeyword)
+          .map(member => member.name.text).filter(name => name !== '__proto__');
+        return fields.length ? fields : null;
+      }
+    }
+  }
+  if (ts.isArrayTypeNode(type) && type.elementType.kind === ts.SyntaxKind.NumberKeyword) return 'array';
+  if (ts.isArrayTypeNode(type)) {
+    const elemMembers = recordMembersOf(type.elementType, typeDecls, seen);
+    if (elemMembers) {
+      const fields = [];
+      for (const member of elemMembers) {
+        if (!ts.isPropertySignature(member) || member.questionToken || !member.name || !ts.isIdentifier(member.name) ||
+            member.name.text === '__proto__' || ![ts.SyntaxKind.NumberKeyword, ts.SyntaxKind.StringKeyword].includes(member.type?.kind)) return null;
+        fields.push([member.name.text, member.type.kind === ts.SyntaxKind.NumberKeyword ? 'number' : 'string']);
+      }
+      return fields.length && new Set(fields.map(([name]) => name)).size === fields.length
+        ? { items: { record: Object.fromEntries(fields) } } : null;
+    }
+    return null;
+  }
+  if (!ts.isTypeLiteralNode(type)) return null;
   const fields = type.members.filter(member => ts.isPropertySignature(member) && !member.questionToken &&
     member.name && ts.isIdentifier(member.name) && member.type?.kind === ts.SyntaxKind.NumberKeyword)
     .map(member => member.name.text).filter(name => name !== '__proto__');
@@ -353,6 +420,7 @@ function joinKeyRules(parameters, expression) {
 export function discoverWitnessRules(tree, sortConstraints = []) {
   if (tree.parseDiagnostics.length) return [];
   const javascript = tree.scriptKind === ts.ScriptKind.JS || tree.scriptKind === ts.ScriptKind.JSX;
+  const typeDecls = collectTypeDecls(tree);
   const result = [];
   for (const statement of tree.statements) {
     for (const [name, fn] of functionParts(statement)) {
@@ -366,7 +434,7 @@ export function discoverWitnessRules(tree, sortConstraints = []) {
       const parameters = fn.parameters.map(param => {
         const name = param.name.text;
         const type = param.type ?? (javascript ? ts.getJSDocType(param) : undefined);
-        return { name, shape: type ? parameterShape(type) : index?.get(name) };
+        return { name, shape: type ? parameterShape(type, typeDecls) : index?.get(name) };
       });
       if (parameters.some(param => !param.shape)) continue;
       const rules = ts.isBinaryExpression(expression) ? [...comparisonRules(parameters, expression), maskRule(parameters, expression)].filter(Boolean)
