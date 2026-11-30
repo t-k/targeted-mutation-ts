@@ -122,7 +122,9 @@ try {
       }
       rawJson = readFileSync(values.from, 'utf8');
     } else if (!process.stdin.isTTY) {
-      rawJson = readFileSync(0, 'utf8');
+      const chunks = [];
+      for await (const chunk of process.stdin) chunks.push(chunk);
+      rawJson = Buffer.concat(chunks).toString('utf8');
       if (!rawJson.trim()) {
         throw new Error('Expected --from <report.json> or piped JSON report on stdin');
       }

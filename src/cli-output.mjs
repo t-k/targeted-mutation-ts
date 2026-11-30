@@ -367,7 +367,9 @@ function formatAssertionDetails(gap) {
   if (where || operands) {
     lines.push(`  the edit gives another value in: ${where || '(unknown test)'}${operands}`);
   }
-  lines.push('  add an assertion on what this value decides');
+  if (!gap.equivalenceHint) {
+    lines.push('  add an assertion on what this value decides');
+  }
   return lines;
 }
 

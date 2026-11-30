@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -472,4 +472,55 @@ test('dogfood follow-up fixes: empty stdin explain, gap tally parity, zero-diff 
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /Redundant tmt:ignore\[rounding-swap:floor\].*already auto-suppressed/);
   assert.doesNotMatch(warnings[0], /available on line/);
+
+  // 7. ASSERTION GAP with equivalenceHint omits the redundant "add an assertion on what this value decides" advice.
+  const eqAssertionReport = {
+    schemaVersion: 1,
+    runner: 'vitest',
+    evaluation: 'evaluated',
+    baseline: { tests: 1 },
+    mutants: [{ id: 'eq1', site: 'eq1', rule: 'comparison-boundary/v1', location: { file: 'src/fees.ts', line: 38, column: 12 }, original: '<=', replacement: '<', status: 'survived' }],
+    diagnostics: [{
+      kind: 'ASSERTION GAP',
+      site: 'eq1',
+      rule: 'comparison-boundary/v1',
+      location: { file: 'src/fees.ts', line: 38, column: 12 },
+      comparison: { expression: 'days <= GRACE_DAYS', left: 'days', right: 'GRACE_DAYS', operator: '<=' },
+      tests: [{ file: 'test/fees.test.ts', name: 'grace boundary' }],
+      equivalenceHint: 'likely-equivalent',
+      equivalenceReason: 'likely equivalent: when both sides are equal, the difference is 0 either way',
+      ignoreSelector: 'comparison-boundary@12',
+    }],
+  };
+  const eqText = renderText(eqAssertionReport);
+  assert.match(eqText, /note: likely equivalent/);
+  assert.doesNotMatch(eqText, /add an assertion on what this value decides/);
+});
+
+test('explain reads chunked async stdin pipe without EAGAIN', async () => {
+  const payload = JSON.stringify({
+    schemaVersion: 1,
+    runner: 'vitest',
+    evaluation: 'evaluated',
+    mutants: [{ id: 'pipe-id-1', site: 'pipe-id-1', rule: 'arithmetic-swap/v1', location: { file: 'src/p.ts', line: 1, column: 5 }, original: 'a + b', replacement: 'a - b', status: 'survived' }],
+    diagnostics: [],
+  });
+  const half = Math.floor(payload.length / 2);
+  const out = await new Promise((resolveOut, rejectOut) => {
+    const child = spawn(process.execPath, [BIN, 'explain', 'pipe-id-1'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    child.once('error', rejectOut);
+    child.once('close', code => {
+      if (code !== 0) rejectOut(new Error(`exit ${code}: ${stderr}`));
+      else resolveOut(stdout);
+    });
+    child.stdin.write(payload.slice(0, half));
+    setTimeout(() => child.stdin.end(payload.slice(half)), 30);
+  });
+  assert.match(out, /Mutant: pipe-id-1/);
 });
