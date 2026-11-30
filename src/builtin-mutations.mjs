@@ -22,6 +22,7 @@ for (const [name, other] of [...methods]) if (other && name !== 'setUTCDate') me
 // Stands for the call that reads the active shift. The renderer puts the helper's name in its place.
 export const shiftPlaceholder = '\u0000shift\u0000';
 export const relPlaceholder = '\u0000rel\u0000';
+export const propPlaceholder = '\u0000prop\u0000';
 
 // The targeted rules: edits whose behaviour on the values a test passes can be told from the operands alone, so a
 // recording run knows in which tests an edit would have gone another way. `ignored-operand` drops what one side
@@ -632,6 +633,9 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     if (!inner) return false;
     if (written(inner)) return true;
     if (ts.isIdentifier(inner)) return isSafeGuardIdentifier(inner);
+    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken) {
+      return isPureRuntimeGuardExpr(inner.expression);
+    }
     if (ts.isTypeOfExpression(inner) || ts.isVoidExpression(inner)) return isPureRuntimeGuardExpr(inner.expression);
     if (ts.isPrefixUnaryExpression(inner) && inner.operator === K.ExclamationToken) return isPureRuntimeGuardExpr(inner.operand);
     if (ts.isBinaryExpression(inner)) {
@@ -657,6 +661,9 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   function renderPureRuntimeGuard(node) {
     const inner = strip(node);
     if (written(inner) || ts.isIdentifier(inner)) return source(inner);
+    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken) {
+      return `${propPlaceholder}((${renderPureRuntimeGuard(inner.expression)}), ${JSON.stringify(inner.name.text)})`;
+    }
     if (ts.isTypeOfExpression(inner)) return `typeof (${renderPureRuntimeGuard(inner.expression)})`;
     if (ts.isVoidExpression(inner)) return `void (${renderPureRuntimeGuard(inner.expression)})`;
     if (ts.isPrefixUnaryExpression(inner) && inner.operator === K.ExclamationToken) {

@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { tmtIgnoreLineSymbol } from './baseline.mjs';
-import { collectMutations, relPlaceholder, shiftPlaceholder } from './builtin-mutations.mjs';
+import { collectMutations, propPlaceholder, relPlaceholder, shiftPlaceholder } from './builtin-mutations.mjs';
 import { byteOffsets } from './source-text.mjs';
 
 // Runtime switches for the built-in mutation set. Expressions become `on(id) ? mutated : (cover(id), original)`;
 // blocks, case clauses and removable statements become `if (on(id)) mutated else { cover(id); original }`.
 // The helpers speak the test session's protocol: one active mutation and per-test hit counts.
-const helpers = (on, cover, shift, scope, cmp, loadedComparisons = [], fileId = '', opt = '', cond = '', rel = '') => `
+const helpers = (on, cover, shift, scope, cmp, loadedComparisons = [], fileId = '', opt = '', cond = '', rel = '', prop = '') => `
 function ${shift}() {
   var scope = ${scope};
   return (scope.__stryker__ && scope.__stryker__.shift) || 0;
@@ -156,6 +156,26 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
   var pb = b === null || b === void 0 || tb === 'number' || tb === 'string' || tb === 'boolean' || tb === 'bigint';
   if (!pa || !pb) throw { __tmtRelAbort: 1 };
   return op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : a >= b;
+}
+` : ''}${prop ? `function ${prop}(obj, key) {
+  var scope = ${scope};
+  if (obj === null || obj === void 0) throw { __tmtRelAbort: 1 };
+  var t = typeof obj;
+  if (t !== 'object' && t !== 'function') throw { __tmtRelAbort: 1 };
+  var ut = ${prop}.u !== void 0 ? ${prop}.u : (${prop}.u = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:util').types : null);
+  var isProxy = ut ? ut.isProxy : null;
+  if (!isProxy || isProxy(obj)) throw { __tmtRelAbort: 1 };
+  var d = scope.Object.getOwnPropertyDescriptor(obj, key);
+  if (!d) {
+    if (scope.Object.getPrototypeOf(obj) === scope.Object.prototype) {
+      var pd = scope.Object.getOwnPropertyDescriptor(scope.Object.prototype, key);
+      if (!pd) return void 0;
+      if ('value' in pd) return pd.value;
+    }
+    throw { __tmtRelAbort: 1 };
+  }
+  if ('value' in d) return d.value;
+  throw { __tmtRelAbort: 1 };
 }
 ` : ''}`;
 // The probe of the targeted rules. It takes the operands of one expression, the right one of a logical operator as a
@@ -586,7 +606,6 @@ function ${see}(i, l, r, r2, g) {
         if (same === false && gFn && (op === '===' || op === '!==' || site[9] || (plain(l) && plain(r)))) {
           var gEq = sameInGuard(value, altVal);
           if (gEq === 1) { same = true; absorbed = true; }
-          else if (gEq === -1) same = null;
         }
       } else if (!logical) {
         same = alike(f, value);
@@ -609,11 +628,17 @@ function ${see}(i, l, r, r2, g) {
             if (same === false && gFn) {
               var gLog = sameInGuard(value, other);
               if (gLog === 1) { same = true; absorbed = true; }
-              else if (gLog === -1) same = null;
             }
           }
         }
-      } else same = f === 'left' ? taken : missing || !!l;
+      } else if (f === 'left') {
+        same = taken ? true : null;
+      } else if (f === 'nullish') {
+        if (missing || !!l) same = true;
+        else same = (site[1] ? !value === !l : is(value, l)) ? null : false;
+      } else {
+        same = (missing || !!l) ? true : null;
+      }
       var entry = seen[edits[k][0]] || (seen[edits[k][0]] = { tests: {} }), counts = entry.tests[test] || (entry.tests[test] = [0, 0, 0]);
       if (absorbed) entry.absorbed = true;
       if (kind === 'c' && !threw) {
@@ -710,9 +735,11 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
   const opt = unusedName(text, '__tmtOpt');
   const cond = unusedName(text, '__tmtCond');
   const rel = unusedName(text, '__tmtRel');
+  const prop = unusedName(text, '__tmtProp');
   let usedOpt = false;
   let usedCond = false;
   let usedRel = false;
+  let usedProp = false;
   const probed = [];
   const loadedComparisons = [];
   const identified = mutation => ({ ...mutation,
@@ -932,9 +959,16 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
         if ((guardSteps || hasRawR) && argCount <= 3) {
           const pad = ', void 0'.repeat(3 - argCount);
           const bindRel = srcText => {
-            if (!srcText.includes(relPlaceholder)) return srcText;
-            usedRel = true;
-            return srcText.replaceAll(relPlaceholder, rel);
+            let outSrc = srcText;
+            if (outSrc.includes(relPlaceholder)) {
+              usedRel = true;
+              outSrc = outSrc.replaceAll(relPlaceholder, rel);
+            }
+            if (outSrc.includes(propPlaceholder)) {
+              usedProp = true;
+              outSrc = outSrc.replaceAll(propPlaceholder, prop);
+            }
+            return outSrc;
           };
           let guardFn = null;
           if (guardSteps) {
@@ -989,7 +1023,7 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
   const rendered = mutants.length ? render(0, text.length) : text;
   const output = mutants.length
     ? rendered + helpers(on, cover, shift, scope, cmp, loadedComparisons, options.trackLoadedFile ? file : '',
-      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '') + (probed.length ? probe(see, table, cover, scope, probed) : '')
+      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '') + (probed.length ? probe(see, table, cover, scope, probed) : '')
     : text;
   // Ignored mutations are reported in source order with the others and get no switch unless auditing tmt:ignore.
   const reported = [...rawMutants, ...found.filter(mutation => mutation.ignored !== undefined && !shouldAuditIgnore(mutation)).map(identified)]

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   collectReportUnusedTmtIgnores,
@@ -176,4 +177,179 @@ test('W1-2 (OB-06): unstable statusReason distinguishes 0 hits from test-invento
     },
   });
   assert.match(text, /src\/ui\/loan-panel\.ts:38/);
+});
+
+test('W1-3 (OB-07, OB-08): || -> ?? on (false, false) and unevaluated f===left never fabricate differ/ASSERTION GAP', () => {
+  const code = [
+    'let sideCalls = 0;',
+    'function check(x) { sideCalls++; return x === "yes"; }',
+    'export function search(a, b) { return a || check(b); }',
+    'export function guardCall(ok, b) { return ok && check(b); }',
+    'export function getSideCalls() { return sideCalls; }',
+  ].join('\n') + '\n';
+  const rendered = renderBuiltinSwitches(code, 'src/logic.js', () => true, { targeted: true });
+  const prevStryker = globalThis.__stryker__;
+  const sessionSym = Symbol.for('targeted-mutation-ts/session');
+  const prevSession = globalThis[sessionSym];
+  globalThis.__stryker__ = { currentTestId: 't1' };
+  globalThis[sessionSym] = { phase: 'baseline' };
+  try {
+    const fn = new Function(`${rendered.output.replace(/export /g, '')}\nreturn { search, guardCall, getSideCalls };`);
+    const { search, guardCall, getSideCalls } = fn();
+    assert.equal(search(false, 'no'), false);
+    assert.equal(guardCall(false, 'no'), false);
+    assert.equal(getSideCalls(), 1, 'guardCall(false, ...) must not evaluate check() during baseline');
+
+    const orToNullish = rendered.mutants.find(m => m.mutatorName === 'nullish-fallback/v1' && m.targeted?.form === 'nullish');
+    assert.ok(orToNullish);
+    const orCounts = globalThis.__stryker__.observed[orToNullish.id].tests.t1;
+    assert.equal(orCounts[1], 0, 'false || false with || -> ?? must NOT record differ (same value false)');
+    assert.equal(orCounts[2], 1, 'false || check(b) with same value must record unsure (side effect unknown)');
+
+    const andLeftDrop = rendered.mutants.find(m => m.mutatorName === 'ignored-operand/v1' && m.location.line === 4 && m.targeted?.form === 'left');
+    assert.ok(andLeftDrop);
+    const andCounts = globalThis.__stryker__.observed[andLeftDrop.id].tests.t1;
+    assert.equal(andCounts[1], 0, 'unevaluated && RHS on ignored-operand:left must NOT fabricate differ');
+    assert.equal(andCounts[2], 1, 'unevaluated && RHS on ignored-operand:left must record unsure');
+  } finally {
+    globalThis.__stryker__ = prevStryker;
+    globalThis[sessionSym] = prevSession;
+  }
+});
+
+test('W1-3 (OB-09): pure property guard absorbs member.suspendedUntil != null && member.suspendedUntil > today without firing Proxy/getter traps', () => {
+  const code = [
+    'export function isSuspended(member, today) {',
+    '  if (member.suspendedUntil != null && member.suspendedUntil > today) return true;',
+    '  return false;',
+    '}',
+  ].join('\n') + '\n';
+  const rendered = renderBuiltinSwitches(code, 'src/fees.js', () => true, { targeted: true });
+  const prevStryker = globalThis.__stryker__;
+  const sessionSym = Symbol.for('targeted-mutation-ts/session');
+  const prevSession = globalThis[sessionSym];
+  globalThis.__stryker__ = { currentTestId: 't1' };
+  globalThis[sessionSym] = { phase: 'baseline' };
+  try {
+    const fn = new Function(`${rendered.output.replace(/export /g, '')}\nreturn { isSuspended };`);
+    const { isSuspended } = fn();
+    // Plain object: null > "2026-11-30" is false, undefined > "2026-11-30" is false
+    assert.equal(isSuspended({ suspendedUntil: null }, '2026-11-30'), false);
+    assert.equal(isSuspended({}, '2026-11-30'), false);
+
+    const leftDrop = rendered.mutants.find(m => m.mutatorName === 'ignored-operand/v1' && m.targeted?.form === 'left');
+    const eqTrue = rendered.mutants.find(m => m.mutatorName === 'equality-constant/v1' && m.targeted?.form === 'true');
+    assert.ok(leftDrop && eqTrue);
+    assert.equal(globalThis.__stryker__.observed[leftDrop.id].tests.t1[1], 0, 'plain data property guard must absorb left-drop differ');
+    assert.equal(globalThis.__stryker__.observed[leftDrop.id].tests.t1[0], 2, 'plain data property guard must record agree for both calls');
+    assert.equal(globalThis.__stryker__.observed[eqTrue.id].tests.t1[1], 0, 'plain data property guard must absorb inner != null -> true differ');
+
+    // Proxy and getter must NEVER be triggered an extra time by guard absorption!
+    globalThis.__stryker__.currentTestId = 'tProxy';
+    let proxyGets = 0;
+    let proxyDescs = 0;
+    const proxied = new Proxy({ suspendedUntil: null }, {
+      get(target, prop) { proxyGets++; return target[prop]; },
+      getOwnPropertyDescriptor(target, prop) { proxyDescs++; return Reflect.getOwnPropertyDescriptor(target, prop); },
+    });
+    assert.equal(isSuspended(proxied, '2026-11-30'), false);
+    assert.equal(proxyGets, 1, 'Proxy get trap must run only once (the original left-side read)');
+    assert.equal(proxyDescs, 0, 'Proxy getOwnPropertyDescriptor trap must NEVER run');
+    assert.equal(globalThis.__stryker__.observed[leftDrop.id].tests.tProxy[1], 0, 'Proxy abort must record unsure, not differ');
+    assert.equal(globalThis.__stryker__.observed[leftDrop.id].tests.tProxy[2], 1, 'Proxy abort must record unsure');
+
+    globalThis.__stryker__.currentTestId = 'tGetter';
+    let getterCalls = 0;
+    const withGetter = {
+      get suspendedUntil() { getterCalls++; return null; },
+    };
+    assert.equal(isSuspended(withGetter, '2026-11-30'), false);
+    assert.equal(getterCalls, 1, 'Getter must run only once (the original left-side read)');
+    assert.equal(globalThis.__stryker__.observed[leftDrop.id].tests.tGetter[1], 0, 'Getter abort must record unsure, not differ');
+    assert.equal(globalThis.__stryker__.observed[leftDrop.id].tests.tGetter[2], 1, 'Getter abort must record unsure');
+  } finally {
+    globalThis.__stryker__ = prevStryker;
+    globalThis[sessionSym] = prevSession;
+  }
+});
+
+test('W1-3 (PICT): covers all 32 rows of feat+dogfood-wave1.pict.tsv for logical short-circuit probe soundness', () => {
+  const pictPath = new URL('../../../docs.local/coverage-ledger/feat+dogfood-wave1.pict.tsv', import.meta.url);
+  const rows = readFileSync(pictPath, 'utf8').trim().split(/\r?\n/).slice(1).map(line => {
+    const [Operator, Form, LeftValue, RightKind, Context] = line.split('\t');
+    return { Operator, Form, LeftValue, RightKind, Context };
+  });
+  assert.equal(rows.length, 32);
+
+  const opToken = { and: '&&', or: '||', nullish: '??' };
+  const formName = { left: 'left', right: 'right', or_to_nullish: 'nullish', nullish_to_or: 'or' };
+  const leftValOf = {
+    false: false, zero: 0, neg_zero: -0, empty_str: '', null: null, undefined: undefined, truthy: 'ok',
+  };
+
+  for (const row of rows) {
+    const op = opToken[row.Operator];
+    const rhsExpr = row.RightKind === 'pure_literal_switched' ? '"fallback"'
+      : row.RightKind === 'pure_data_prop' ? 'obj.v'
+        : row.RightKind === 'side_effect_call' ? 'rhsFn()'
+          : 'box.v';
+    const body = row.Context === 'boolean'
+      ? `if (l ${op} ${rhsExpr}) return 1; return 0;`
+      : `return l ${op} ${rhsExpr};`;
+    const code = `export function run(l, obj, box, rhsFn) { ${body} }\n`;
+    const rendered = renderBuiltinSwitches(code, 'src/pict.js', () => true, { targeted: true });
+
+    const prevStryker = globalThis.__stryker__;
+    const sessionSym = Symbol.for('targeted-mutation-ts/session');
+    const prevSession = globalThis[sessionSym];
+    globalThis.__stryker__ = { currentTestId: 't1' };
+    globalThis[sessionSym] = { phase: 'baseline' };
+    try {
+      const fn = new Function(`${rendered.output.replace(/export /g, '')}\nreturn run;`)();
+      const l = leftValOf[row.LeftValue];
+      const obj = { v: false };
+      let rhsCalls = 0;
+      const rhsFn = () => { rhsCalls++; return false; };
+      let getterCalls = 0;
+      const box = { get v() { getterCalls++; return false; } };
+
+      const taken = row.Operator === 'and' ? Boolean(l) : row.Operator === 'or' ? !l : (l === null || l === undefined);
+      const rhsVal = row.RightKind === 'pure_literal_switched' ? 'fallback' : false;
+      const expectedVal = row.Context === 'boolean'
+        ? ((taken ? rhsVal : l) ? 1 : 0)
+        : (taken ? rhsVal : l);
+      const actual = fn(l, obj, box, rhsFn);
+      assert.ok(Object.is(actual, expectedVal), `Row ${JSON.stringify(row)}: return value mismatch`);
+
+      // Invariant 1: RHS side effects / getters never run extra times when short-circuited
+      if (row.RightKind === 'side_effect_call') assert.equal(rhsCalls, taken ? 1 : 0, `Row ${JSON.stringify(row)}: rhsFn calls`);
+      if (row.RightKind === 'getter_or_proxy') assert.equal(getterCalls, taken ? 1 : 0, `Row ${JSON.stringify(row)}: getter calls`);
+
+      // Invariant 2: nested StringLiteral switch on pure_literal_switched has exact hit count (taken ? 1 : 0)
+      if (row.RightKind === 'pure_literal_switched') {
+        const strMut = rendered.mutants.find(m => m.mutatorName === 'StringLiteral' && m.original === '"fallback"');
+        assert.ok(strMut);
+        const cov = globalThis.__stryker__.mutantCoverage ?? { static: {}, perTest: {} };
+        const hits = (cov.perTest?.t1?.[strMut.id] ?? 0) + (cov.static?.[strMut.id] ?? 0);
+        assert.equal(hits, taken ? 1 : 0, `Row ${JSON.stringify(row)}: nested literal hits`);
+      }
+
+      // Invariant 3: target mutant never fabricates differ when value did not actually differ
+      const targetForm = formName[row.Form];
+      const targetRule = (row.Form === 'or_to_nullish' || row.Form === 'nullish_to_or') ? 'nullish-fallback/v1' : 'ignored-operand/v1';
+      const targetMut = rendered.mutants.find(m => m.mutatorName === targetRule && m.targeted?.form === targetForm);
+      if (targetMut) {
+        const counts = globalThis.__stryker__.observed[targetMut.id]?.tests?.t1 ?? [0, 0, 0];
+        if (row.Form === 'or_to_nullish' && row.LeftValue === 'false' && row.RightKind === 'side_effect_call') {
+          assert.equal(counts[1], 0, `Row ${JSON.stringify(row)}: false || rhsFn()=>false must not fabricate differ`);
+        }
+        if (row.Form === 'left' && !taken && (row.RightKind === 'side_effect_call' || row.RightKind === 'getter_or_proxy')) {
+          assert.equal(counts[1], 0, `Row ${JSON.stringify(row)}: unevaluated impure RHS must not fabricate differ`);
+        }
+      }
+    } finally {
+      globalThis.__stryker__ = prevStryker;
+      globalThis[sessionSym] = prevSession;
+    }
+  }
 });
