@@ -461,6 +461,7 @@ function describeGap(gap, { grouped = false } = {}) {
     lines.push(`${indent}to ignore: // tmt:ignore[${printable(gap.ignoreSelector)}] <reason>`);
   }
   if (gap.suggestedTest) lines.push(`${indent}suggested test: ${printable(gap.suggestedTest)}`);
+  else if (gap.exampleCall) lines.push(`${indent}example call: ${printable(gap.exampleCall)}`);
   if (gap.weakened) {
     lines.push(`${indent}the tests as they were at ${printable(String(gap.weakened.since).slice(0, 12))} caught this: a change to the tests lets it through`);
   }

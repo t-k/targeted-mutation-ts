@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import {
+  narrowSiblingPath,
+  testEndTargets,
+  weakExpectations,
+} from '../src/assertion-strength.mjs';
 import { collectMutations } from '../src/builtin-mutations.mjs';
 import { renderText } from '../src/cli-output.mjs';
+import { synthesizeExampleCall } from '../src/prototype.mjs';
 import { targetedGap } from '../src/targeted-gaps.mjs';
 
 test('W2-1 (OB-201, PICT): covers all 23 rows of verification/pict/dogfood-wave2.tsv for non-negative const propagation and rounding hints', () => {
@@ -99,4 +105,53 @@ test('W2-1 (OB-202, OB-203): const lookup table gets likely-equivalent hint, non
     diagnostics: [{ ...gap, location: { file: 'src/fees.ts', line: 3, column: 60 }, ignoreSelector: 'rounding-swap:ceil' }],
   });
   assert.match(text, /to ignore: \/\/ tmt:ignore\[rounding-swap:ceil\] <reason>/);
+});
+
+test('W2-3 (OB-204, OB-205): weakExpectations accepts DOM querySelector?.textContent and testEndTargets captures describe-scoped let root', () => {
+  const testCode = [
+    'import { beforeEach, describe, expect, it } from "vitest";',
+    'describe("loan panel", () => {',
+    '  let root: HTMLElement;',
+    '  beforeEach(() => { root = document.createElement("div"); });',
+    '  it("shows the total due", () => {',
+    '    mount(root, state());',
+    '    expect(root.querySelector(\'[data-testid="total-due"]\')?.textContent).toContain("Total due");',
+    '  });',
+    '});',
+  ].join('\n') + '\n';
+
+  const weak = weakExpectations(testCode, 'test/loan-panel.test.ts', ['loan panel > shows the total due']);
+  assert.equal(weak.length, 1);
+  assert.equal(weak[0].text, 'root.querySelector(\'[data-testid="total-due"]\')?.textContent');
+
+  const endTargets = testEndTargets(testCode, 'test/loan-panel.test.ts', ['loan panel > shows the total due']);
+  assert.equal(endTargets.length, 1);
+  assert.ok(endTargets[0].vars.includes('root'), 'must capture describe-scoped let root referenced inside it()');
+});
+
+test('W2-3 (OB-206): narrowSiblingPath narrows array order diffs to minimal [0].field path', () => {
+  const orig = '[{ isbn: "A", title: "New", year: 2020 }, { isbn: "B", title: "Old", year: 1990 }]';
+  const edit = '[{ isbn: "B", title: "Old", year: 1990 }, { isbn: "A", title: "New", year: 2020 }]';
+  const narrowed = narrowSiblingPath(orig, edit);
+  assert.ok(narrowed, 'expected array diff to narrow to a concrete element field');
+  assert.equal(narrowed.path[0], '0');
+  assert.equal(narrowed.path.length, 2);
+  assert.notEqual(narrowed.original, narrowed.edited);
+});
+
+test('W2-2 (OB-207): synthesizeExampleCall builds multi-arg non-boolean call from reaching test', () => {
+  const subjectSrc = [
+    'export function lateFee(days: number, tier: string): number {',
+    '  if (days <= 2) return 0;',
+    '  return (days - 2) * 25;',
+    '}',
+  ].join('\n') + '\n';
+  const testSrc = [
+    'import { expect, it } from "vitest";',
+    'import { lateFee } from "../src/fees.ts";',
+    'it("charges late fee", () => { expect(lateFee(5, "standard")).toBe(75); });',
+  ].join('\n') + '\n';
+  const cmpOffset = subjectSrc.indexOf('days <= 2');
+  const call = synthesizeExampleCall(subjectSrc, 'src/fees.ts', cmpOffset, 'days', 3, [testSrc]);
+  assert.equal(call, 'lateFee(3, "standard")');
 });

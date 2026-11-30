@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { availableParallelism } from 'node:os';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { byteLocations, byteOffsets, extract, sourceDialect } from './extract.mjs';
-import { callableComparisonSites } from './prototype.mjs';
+import { callableComparisonSites, synthesizeExampleCall } from './prototype.mjs';
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial } from './checkpoint.mjs';
@@ -494,12 +494,13 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
         operator: site.operator,
       }
       : undefined;
+    const subjectText = comparisonMeta ? subject.input.toString('utf8') : undefined;
     const boundaryIgnored = ignoreForTrial(subject, site, site.rule, site.replacement);
     const boundary = {
       site, edit: site.edit, replacement: site.replacement, source: site.source, rule: site.rule,
       observation, threshold: callable, thresholdGap: constant?.gap ?? null, marginGap: margin?.gap ?? null,
       reachability,
-      ...(comparisonMeta ? { comparison: comparisonMeta } : {}),
+      ...(comparisonMeta ? { comparison: comparisonMeta, subjectText } : {}),
       ...(boundaryIgnored !== undefined ? { ignored: boundaryIgnored.reason, ignoredSourceLine: boundaryIgnored.key } : {}),
     };
     if (!excludedRuleSet.has(site.rule)) {
@@ -611,7 +612,7 @@ function leanSkips(trials, baseline, deterministic, coverage) {
   return new Set(indices.filter((_, position) => accepted?.[position] === true));
 }
 
-function diagnose(trial, result) {
+function diagnose(trial, result, root) {
   if (result.status !== 'survived' || !trial.observation.complete) return null;
   const { site, threshold, observation } = trial;
   function values(lhs, rhs) {
@@ -655,6 +656,24 @@ function diagnose(trial, result) {
   const constantThreshold = threshold && threshold.meta.threshold === binary[1];
   const specified = constantThreshold && threshold.specified &&
     input >= (threshold.contract.min ?? Number.MIN_SAFE_INTEGER) && input <= (threshold.contract.max ?? Number.MAX_SAFE_INTEGER);
+  const suggestedTest = constantThreshold ? `expect(${threshold.meta.functionName}(${input})).toBe(${expected})` : undefined;
+  let exampleCall;
+  if (!suggestedTest && trial.comparison && trial.subjectText && root) {
+    const testSources = [];
+    const seenTestFiles = new Set();
+    for (const t of observation.tests?.values?.() ?? []) {
+      if (!t?.file || seenTestFiles.has(t.file)) continue;
+      seenTestFiles.add(t.file);
+      try {
+        const abs = inside(root, t.file);
+        if (existsSync(abs)) testSources.push(readFileSync(abs, 'utf8'));
+      } catch {}
+      if (testSources.length >= 4) break;
+    }
+    try {
+      exampleCall = synthesizeExampleCall(trial.subjectText, site.location?.file, site.left?.[0] ?? site.location?.start ?? 0, trial.comparison.left, input, testSources);
+    } catch {}
+  }
   return {
     kind: 'INPUT GAP', site: site.id, location: site.location,
     ...(mGap ? { rule: 'comparison-margin/v1' } : {}),
@@ -666,7 +685,8 @@ function diagnose(trial, result) {
       expectation: specified ? 'specification' : constantThreshold ? 'original' : 'hypothetical-operands',
     },
     observedInputs: constantThreshold ? [...new Set(threshold.inputs)].sort((a, b) => a - b) : undefined,
-    suggestedTest: constantThreshold ? `expect(${threshold.meta.functionName}(${input})).toBe(${expected})` : undefined,
+    suggestedTest,
+    ...(exampleCall ? { exampleCall } : {}),
     feasibleThresholds: gap?.interval ?? trial.thresholdGap?.interval ?? (constantThreshold ? threshold.gap?.interval : undefined),
     ...(mGap || trial.marginGap ? { feasibleMargins: (mGap ?? trial.marginGap).interval } : {}),
   };
@@ -1450,7 +1470,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
     report.mutants.push(result);
     // The runner broke down in this trial, which is neither a kill nor a survivor: the analysis is not complete.
     if (result.status === 'error') report.evaluation = 'incomplete';
-    const gap = diagnose(trial, result);
+    const gap = diagnose(trial, result, root);
     if (options.checkpointStore) {
       options.checkpointStore.record(checkpointKeyForTrial(result), result, gap ?? undefined);
     }

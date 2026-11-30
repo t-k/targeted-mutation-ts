@@ -91,6 +91,70 @@ function readThresholdSites(ts, source, file, operators, { allowNonLiteral = fal
   return { sites };
 }
 
+export function synthesizeExampleCall(subjectSource, subjectFile, cmpOffset, leftExpr, witnessValue, testSources = [], ts = null) {
+  if (typeof subjectSource !== 'string' || typeof leftExpr !== 'string' || witnessValue === undefined) return undefined;
+  const run = tsInstance => {
+    const tree = tsInstance.createSourceFile(subjectFile || 'subject.ts', subjectSource, tsInstance.ScriptTarget.Latest, true);
+    if (tree.parseDiagnostics.length) return undefined;
+    let fnName = null;
+    let params = null;
+    for (const stmt of tree.statements) {
+      if (!stmt.modifiers?.some(m => m.kind === tsInstance.SyntaxKind.ExportKeyword)) continue;
+      let candidateName = null;
+      let candidateFn = null;
+      if (tsInstance.isFunctionDeclaration(stmt) && stmt.name) {
+        candidateName = stmt.name.text;
+        candidateFn = stmt;
+      } else if (tsInstance.isVariableStatement(stmt) && (stmt.declarationList.flags & tsInstance.NodeFlags.Const)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (tsInstance.isIdentifier(decl.name) && decl.initializer && tsInstance.isArrowFunction(decl.initializer)) {
+            if (decl.initializer.pos <= cmpOffset && cmpOffset <= decl.initializer.end) {
+              candidateName = decl.name.text;
+              candidateFn = decl.initializer;
+              break;
+            }
+          }
+        }
+      }
+      if (candidateFn && candidateFn.pos <= cmpOffset && cmpOffset <= candidateFn.end) {
+        fnName = candidateName;
+        params = candidateFn.parameters.map(p => tsInstance.isIdentifier(p.name) ? p.name.text : null);
+        break;
+      }
+    }
+    if (!fnName || !params || !params.length) return undefined;
+    const trimmedLeft = leftExpr.trim();
+    const paramIndex = params.indexOf(trimmedLeft);
+    if (paramIndex < 0) return undefined;
+    const formattedWitness = typeof witnessValue === 'number' || typeof witnessValue === 'boolean'
+      ? String(witnessValue)
+      : JSON.stringify(witnessValue);
+    if (params.length === 1) return `${fnName}(${formattedWitness})`;
+    for (const testText of testSources) {
+      if (typeof testText !== 'string' || !testText.includes(fnName)) continue;
+      const testTree = tsInstance.createSourceFile('test.ts', testText, tsInstance.ScriptTarget.Latest, true);
+      let foundArgs = null;
+      const walk = node => {
+        if (foundArgs) return;
+        if (tsInstance.isCallExpression(node) && tsInstance.isIdentifier(node.expression) &&
+            node.expression.text === fnName && node.arguments.length >= paramIndex + 1 && node.arguments.length <= params.length) {
+          const argTexts = node.arguments.map(a => testText.slice(a.getStart(testTree), a.end).trim());
+          if (argTexts.every(t => t && !/[\n\r]/.test(t) && t.length <= 40)) {
+            argTexts[paramIndex] = formattedWitness;
+            foundArgs = argTexts;
+            return;
+          }
+        }
+        tsInstance.forEachChild(node, walk);
+      };
+      walk(testTree);
+      if (foundArgs) return `${fnName}(${foundArgs.join(', ')})`;
+    }
+    return undefined;
+  };
+  return ts ? run(ts) : withTypeScriptSyntax(run);
+}
+
 function scanThresholdSites(source, file, operators, options) {
   const { sites, error } = withTypeScriptSyntax(ts => readThresholdSites(ts, source, file, operators, options));
   if (error !== undefined) throw new Error(error);

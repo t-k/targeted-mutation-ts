@@ -497,9 +497,14 @@ function collectTestBlocks(tree, testNames, ts) {
     : testNames.some(name => !spelled.has(name) && (name === entry.title || name.endsWith(' > ' + entry.title)))));
 }
 
-// Only side-effect-free read expressions (identifiers, property/element accesses, and literal indices) are
-// eligible for weak `expect(<expr>)` wrapping, avoiding comma expressions, operator-precedence traps, and
-// stateful calls such as `iterator.next().value`.
+const DOM_QUERY_METHODS = new Set([
+  'querySelector', 'querySelectorAll', 'getElementById', 'getElementsByClassName',
+  'getElementsByTagName', 'getAttribute', 'hasAttribute', 'closest', 'matches',
+]);
+
+// Only side-effect-free read expressions (identifiers, property/element accesses, literal indices,
+// and read-only DOM query calls with literal arguments) are eligible for weak `expect(<expr>)` wrapping,
+// avoiding comma expressions, operator-precedence traps, and stateful calls such as `iterator.next().value`.
 function isSafeReadExpr(node, ts) {
   let inner = node;
   while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
@@ -511,6 +516,15 @@ function isSafeReadExpr(node, ts) {
     const safeIdx = ts.isNumericLiteral(idx) || ts.isStringLiteral(idx) || ts.isNoSubstitutionTemplateLiteral(idx) ||
       isSafeReadExpr(idx, ts);
     return safeIdx && isSafeReadExpr(inner.expression, ts);
+  }
+  if (ts.isCallExpression(inner) && ts.isPropertyAccessExpression(inner.expression) &&
+      ts.isIdentifier(inner.expression.name) && DOM_QUERY_METHODS.has(inner.expression.name.text) &&
+      isSafeReadExpr(inner.expression.expression, ts)) {
+    return inner.arguments.every(arg => {
+      let a = arg;
+      while (ts.isParenthesizedExpression(a)) a = a.expression;
+      return ts.isStringLiteral(a) || ts.isNumericLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a);
+    });
   }
   return false;
 }
@@ -569,6 +583,17 @@ export function testEndTargets(text, testFile, testNames, ts = loadTypeScript())
       for (const el of binding.elements) if (ts.isBindingElement(el)) collectNames(el.name, out);
     }
   };
+  const collectReferencedIds = (node, out) => {
+    if (!node) return;
+    if (ts.isIdentifier(node)) {
+      const p = node.parent;
+      if (!(ts.isPropertyAccessExpression(p) && p.name === node) &&
+          !(ts.isPropertyAssignment(p) && p.name === node)) {
+        out.add(node.text);
+      }
+    }
+    ts.forEachChild(node, child => collectReferencedIds(child, out));
+  };
   const targets = [];
   for (const { title, body } of blocks) {
     if (!body.statements.length) continue;
@@ -577,6 +602,21 @@ export function testEndTargets(text, testFile, testNames, ts = loadTypeScript())
     for (const stmt of body.statements) {
       if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) collectNames(decl.name, vars);
+      }
+    }
+    // Also capture outer describe-scoped variables (e.g. `let root: HTMLElement;`) referenced inside the test body.
+    const referenced = new Set();
+    collectReferencedIds(body, referenced);
+    for (let cur = body.parent; cur; cur = cur.parent) {
+      if (ts.isBlock(cur)) {
+        for (const stmt of cur.statements) {
+          if (!ts.isVariableStatement(stmt)) continue;
+          const outerNames = [];
+          for (const decl of stmt.declarationList.declarations) collectNames(decl.name, outerNames);
+          for (const name of outerNames) {
+            if (referenced.has(name)) vars.push(name);
+          }
+        }
       }
     }
     const uniqueVars = [...new Set(vars)].slice(0, 12);
@@ -616,7 +656,9 @@ function ${fnName}(locals) {
   function isDomElement(v) {
     try { return Boolean(v && typeof v === 'object' && v.nodeType === 1 && typeof v.tagName === 'string'); } catch (e) { return false; }
   }
-  function snapDom(el, depth) {
+  function snapDom(el, depth, budget) {
+    if (!budget) budget = { left: 40 };
+    budget.left--;
     var props = Object.create(null);
     var numProps = ['childElementCount', 'scrollTop', 'scrollLeft'];
     for (var i = 0; i < numProps.length; i++) {
@@ -686,13 +728,13 @@ function ${fnName}(locals) {
       }
     } catch (e) { styleTruncated = true; }
     var children = [];
-    if (depth === 0) {
+    if (depth < 3 && budget.left > 0) {
       try {
         var ch = el.children;
         if (ch && typeof ch.length === 'number') {
           var cLen = Math.min(ch.length, 8);
-          for (var c = 0; c < cLen; c++) {
-            if (isDomElement(ch[c])) children.push(snapDom(ch[c], 1));
+          for (var c = 0; c < cLen && budget.left > 0; c++) {
+            if (isDomElement(ch[c])) children.push(snapDom(ch[c], depth + 1, budget));
           }
         }
       } catch (e) {}
@@ -1018,7 +1060,51 @@ function parseFormattedObject(formatted, ts) {
   return entries;
 }
 
+function parseFormattedArray(formatted, ts) {
+  if (typeof formatted !== 'string' || !formatted.startsWith('[') || !formatted.endsWith(']')) return null;
+  const wrapped = `(${formatted})`;
+  const tree = ts.createSourceFile('value.js', wrapped, ts.ScriptTarget.Latest, false);
+  if (tree.parseDiagnostics.length || tree.statements.length !== 1 || !ts.isExpressionStatement(tree.statements[0])) return null;
+  let expr = tree.statements[0].expression;
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  if (!ts.isArrayLiteralExpression(expr)) return null;
+  return expr.elements.map(el => wrapped.slice(el.getStart(tree), el.end));
+}
+
 export function narrowSiblingPath(originalText, editedText, ts = loadTypeScript()) {
+  if (typeof originalText === 'string' && typeof editedText === 'string' &&
+      originalText.startsWith('[') && editedText.startsWith('[')) {
+    const origArr = parseFormattedArray(originalText, ts);
+    const editArr = parseFormattedArray(editedText, ts);
+    if (!origArr || !editArr || origArr.length === 0 || origArr.length !== editArr.length) return null;
+    const idx = origArr.findIndex((item, i) => item !== editArr[i]);
+    if (idx < 0) return null;
+    const origEl = origArr[idx];
+    const editEl = editArr[idx];
+    if (origEl.startsWith('{') && editEl.startsWith('{')) {
+      const deeper = narrowSiblingPath(origEl, editEl, ts);
+      if (deeper) return { path: [String(idx), ...deeper.path], original: deeper.original, edited: deeper.edited };
+      // When multiple keys differ (e.g. swapped objects in a sorted array), pick the first differing primitive key.
+      const om = parseFormattedObject(origEl, ts);
+      const em = parseFormattedObject(editEl, ts);
+      if (om && em) {
+        for (const [k, ov] of om) {
+          const ev = em.get(k);
+          if (ev !== undefined && ov !== ev && !ov.startsWith('{') && !ov.startsWith('[')) {
+            return { path: [String(idx), k], original: ov, edited: ev };
+          }
+        }
+      }
+    }
+    if (origEl.startsWith('[') && editEl.startsWith('[')) {
+      const deeper = narrowSiblingPath(origEl, editEl, ts);
+      if (deeper) return { path: [String(idx), ...deeper.path], original: deeper.original, edited: deeper.edited };
+    }
+    if (!origEl.startsWith('{') && !origEl.startsWith('[') && originalText.length > 48) {
+      return { path: [String(idx)], original: origEl, edited: editEl };
+    }
+    return null;
+  }
   const origMap = parseFormattedObject(originalText, ts);
   const editMap = parseFormattedObject(editedText, ts);
   if (!origMap || !editMap || origMap.size < 2) return null;
@@ -1032,7 +1118,7 @@ export function narrowSiblingPath(originalText, editedText, ts = loadTypeScript(
   if (!origMap.has(key) || !editMap.has(key)) return null;
   const origChild = origMap.get(key);
   const editChild = editMap.get(key);
-  if (origChild.startsWith('{') && editChild.startsWith('{')) {
+  if ((origChild.startsWith('{') && editChild.startsWith('{')) || (origChild.startsWith('[') && editChild.startsWith('['))) {
     const deeper = narrowSiblingPath(origChild, editChild, ts);
     if (deeper) return { path: [key, ...deeper.path], original: deeper.original, edited: deeper.edited };
   }
@@ -1043,7 +1129,8 @@ function formatTargetPath(base, path, awaited = false) {
   const needsParens = path.length > 0 && (awaited || /^\s*await\b/.test(base) || !/^[A-Za-z_$][\w$.[\]()]*$/.test(base.trim()));
   let expr = needsParens ? `(${base})` : base;
   for (const key of path) {
-    expr += /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+    if (/^\d+$/.test(key)) expr += `[${key}]`;
+    else expr += /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
   }
   return expr;
 }
