@@ -386,10 +386,25 @@ function prepareUndoPlan(project, files, options) {
   return { root, revision, subjects, trials, fileHunks };
 }
 
+function addedLinesSnippet(original, replacement) {
+  const origLines = String(original ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+  if (origLines.length <= 1) return undefined;
+  const replSet = new Set(String(replacement ?? '').split('\n').map(l => l.trim()).filter(Boolean));
+  const diffLines = origLines.filter(l => !replSet.has(l));
+  if (!diffLines.length) return undefined;
+  // Prefer a semantically new line (not just a modified line with trailing `&&`/`||`) when present.
+  const pureNew = diffLines.filter(l => ![...replSet].some(r => l.startsWith(r)));
+  return (pureNew[0] ?? diffLines[0]);
+}
+
 function classifyUndoOutcome(trial, result, baseline, options, revision) {
-  const mutant = { site: trial.site.id, location: trial.site.location, rule: undoneRule, original: trial.original, edit: trial.edit,
+  const snippet = addedLinesSnippet(trial.original, trial.replacement);
+  const addedOnly = Boolean(trial.subhunk || String(trial.replacement ?? '').trim() === '');
+  const mutant = { id: trial.site.id, site: trial.site.id, location: trial.site.location, rule: undoneRule, original: trial.original, edit: trial.edit,
     replacement: trial.replacement, since: revision, ...(trial.together ? { together: true } : {}),
-    ...(trial.subhunk ? { subhunk: trial.subhunk } : {}) };
+    ...(trial.subhunk ? { subhunk: trial.subhunk } : {}),
+    ...(snippet ? { snippet } : {}),
+    ...(addedOnly ? { addedOnly: true } : {}) };
   if (!trial.parses) {
     return { mutant: { ...mutant, status: 'unsupported', statusReason: 'Put back alone, this change does not parse' }, unloadable: false, diagnostic: null, incomplete: false };
   }
@@ -407,6 +422,7 @@ function classifyUndoOutcome(trial, result, baseline, options, revision) {
   const diagnostic = status === 'survived'
     ? { kind: 'UNTESTED CHANGE', site: trial.site.id, location: trial.site.location, rule: undoneRule, since: revision,
       ...(trial.together ? { together: true } : {}), ...(trial.subhunk ? { subhunk: trial.subhunk } : {}),
+      ...(snippet ? { snippet } : {}), ...(addedOnly ? { addedOnly: true } : {}),
       mutations: [{ rule: undoneRule, edit: trial.edit, replacement: trial.replacement, evidence: 'reexecuted' }] }
     : null;
   return { mutant: entry, unloadable, diagnostic, incomplete: status === 'error' };

@@ -486,11 +486,20 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
   const trials = [];
   for (const { subject, site, observation, tightened, callable, constant, margin, reachability } of sites) {
     if (callable && constant) callable.gap = constant.gap;
+    const comparisonMeta = site.left && site.right
+      ? {
+        expression: subject.input.subarray(site.left[0], site.right[1]).toString('utf8').replace(/\s+/g, ' ').trim(),
+        left: subject.input.subarray(...site.left).toString('utf8').replace(/\s+/g, ' ').trim(),
+        right: subject.input.subarray(...site.right).toString('utf8').replace(/\s+/g, ' ').trim(),
+        operator: site.operator,
+      }
+      : undefined;
     const boundaryIgnored = ignoreForTrial(subject, site, site.rule, site.replacement);
     const boundary = {
       site, edit: site.edit, replacement: site.replacement, source: site.source, rule: site.rule,
       observation, threshold: callable, thresholdGap: constant?.gap ?? null, marginGap: margin?.gap ?? null,
       reachability,
+      ...(comparisonMeta ? { comparison: comparisonMeta } : {}),
       ...(boundaryIgnored !== undefined ? { ignored: boundaryIgnored.reason, ignoredSourceLine: boundaryIgnored.key } : {}),
     };
     if (!excludedRuleSet.has(site.rule)) {
@@ -511,6 +520,7 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
           site, edit: site.right, replacement, rule: 'comparison-threshold/v1', observation,
           adjustment: thresholdAdjustment, thresholdValue: constant.value, isLiteralThreshold: isLiteral,
           thresholdGap: constant.gap, threshold: callable,
+          ...(comparisonMeta ? { comparison: comparisonMeta } : {}),
           ...(ignored !== undefined ? { ignored: ignored.reason, ignoredSourceLine: ignored.key } : {}),
         });
       }
@@ -525,6 +535,7 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
         trials.push({
           site, edit: site.right, replacement,
           rule: 'comparison-margin/v1', observation, adjustment: alternate, marginGap: margin.gap,
+          ...(comparisonMeta ? { comparison: comparisonMeta } : {}),
           ...(ignored !== undefined ? { ignored: ignored.reason, ignoredSourceLine: ignored.key } : {}),
         });
       }
@@ -534,6 +545,7 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
       trials.push({
         ...tightened,
         threshold: callable,
+        ...(comparisonMeta ? { comparison: comparisonMeta } : {}),
         ...(ignored !== undefined ? { ignored: ignored.reason, ignoredSourceLine: ignored.key } : {}),
       });
     }
@@ -621,6 +633,7 @@ function diagnose(trial, result) {
       site: site.id,
       rule: trial.rule,
       operator: site.operator,
+      ...(trial.comparison ? { comparison: trial.comparison } : {}),
       location: site.location,
       tests,
       ...(example ? { example: { operands: example, ...values(...example) } } : {}),
@@ -645,6 +658,7 @@ function diagnose(trial, result) {
   return {
     kind: 'INPUT GAP', site: site.id, location: site.location,
     ...(mGap ? { rule: 'comparison-margin/v1' } : {}),
+    ...(trial.comparison ? { comparison: trial.comparison } : {}),
     witness: {
       input: constantThreshold ? input : undefined, operands: [input, binary[1]],
       ...(mGap ? { margin: mGap.witness } : {}),

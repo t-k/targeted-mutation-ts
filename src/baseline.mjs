@@ -8,6 +8,7 @@ const TMT_IGNORE_RE = /^\s*tmt:ignore(?:\[([^\]]+)\])?(?:\s+(.*))?$/i;
 const TMT_IGNORE_RULE_SPEC_RE = /^([^@:]+?)(?:@([1-9]\d*))?(?::(.+))?$/;
 
 export const tmtIgnoreLineSymbol = Symbol.for('targeted-mutation-ts/tmt-ignore-line');
+export const baselineSuppressedSymbol = Symbol.for('targeted-mutation-ts/baseline-suppressed');
 
 function computeLineStarts(text) {
   const starts = [0];
@@ -453,8 +454,11 @@ export function serializeBaseline(diagnostics, existingReasons = new Map()) {
       id: item.findingId,
       kind: item.kind ?? 'GAP',
       file: normalizePosixPath(item.location?.file),
+      ...(item.location?.line !== undefined ? { line: item.location.line } : {}),
       rule: item.rule ?? item.mutations?.[0]?.rule ?? undefined,
       code: normalizeCodeSnippet(item),
+      ...(item.comparison?.expression ? { comparison: item.comparison.expression } : {}),
+      ...(item.mutations?.[0]?.replacement !== undefined ? { replacement: String(item.mutations[0].replacement) } : {}),
       reason: existingReasons.get(item.findingId) ?? '',
     })),
   };
@@ -502,8 +506,11 @@ export function parseBaselineWithReasons(text, label = 'baseline') {
           id,
           kind: entry.kind ?? 'GAP',
           file: normalizePosixPath(entry.file),
+          ...(entry.line !== undefined ? { line: entry.line } : {}),
           ...(entry.rule !== undefined ? { rule: entry.rule } : {}),
           code: String(entry.code ?? ''),
+          ...(entry.comparison !== undefined ? { comparison: String(entry.comparison) } : {}),
+          ...(entry.replacement !== undefined ? { replacement: String(entry.replacement) } : {}),
           reason,
         });
     }
@@ -757,9 +764,18 @@ export function applyBaseline(report, baseline) {
   const kept = [];
   const suppressedIds = [];
   const suppressedReasons = {};
+  const suppressedSites = new Set();
+  const suppressedEditKeys = new Set();
   for (const diagnostic of annotated) {
     if (baselineIds.has(diagnostic.findingId)) {
       suppressedIds.push(diagnostic.findingId);
+      if (diagnostic.site) suppressedSites.add(diagnostic.site);
+      const file = normalizePosixPath(diagnostic.location?.file);
+      for (const m of diagnostic.mutations ?? []) {
+        if (Array.isArray(m.edit)) {
+          suppressedEditKeys.add(`${file}:${m.edit[0]}:${m.edit[1]}:${String(m.replacement ?? '')}`);
+        }
+      }
       const reason = baselineReasons?.get?.(diagnostic.findingId);
       if (typeof reason === 'string' && reason.trim().length > 0) {
         suppressedReasons[diagnostic.findingId] = reason;
@@ -768,8 +784,23 @@ export function applyBaseline(report, baseline) {
       kept.push(diagnostic);
     }
   }
+  const keptSites = new Set(kept.map(d => d.site).filter(Boolean));
+  const mutants = Array.isArray(report.mutants)
+    ? report.mutants.map(mutant => {
+      const mid = mutant.id ?? mutant.site;
+      const file = normalizePosixPath(mutant.location?.file);
+      const editKey = Array.isArray(mutant.edit)
+        ? `${file}:${mutant.edit[0]}:${mutant.edit[1]}:${String(mutant.replacement ?? '')}`
+        : null;
+      const matchedSuppressed = (editKey && suppressedEditKeys.has(editKey)) ||
+        (mid && suppressedSites.has(mid) && !keptSites.has(mid));
+      if (!matchedSuppressed) return mutant;
+      return { ...mutant, [baselineSuppressedSymbol]: true };
+    })
+    : report.mutants;
   return {
     ...report,
+    ...(mutants !== undefined ? { mutants } : {}),
     diagnostics: kept,
     suppressed: {
       baseline: suppressedIds.length,

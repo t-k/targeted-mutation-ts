@@ -3,68 +3,110 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { chooseFormat, formatProgressSummary, renderText, usage } from '../src/cli-output.mjs';
+import { chooseFormat, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
+
+const CLI_OPTIONS = {
+  spec: { type: 'string' },
+  mode: { type: 'string' },
+  dialect: { type: 'string' },
+  lines: { type: 'string', multiple: true },
+  since: { type: 'string' },
+  deterministic: { type: 'boolean' },
+  audit: { type: 'boolean' },
+  'displace-thresholds': { type: 'boolean' },
+  'undo-changes': { type: 'boolean' },
+  'suggest-assertions': { type: 'boolean' },
+  witnesses: { type: 'boolean' },
+  mutators: { type: 'string' },
+  concurrency: { type: 'string' },
+  'isolated-trials': { type: 'boolean' },
+  'verify-trials': { type: 'string' },
+  timeout: { type: 'string' },
+  'baseline-timeout': { type: 'string' },
+  'baseline-workers': { type: 'string' },
+  runner: { type: 'string' },
+  project: { type: 'string', multiple: true },
+  config: { type: 'string' },
+  test: { type: 'string', multiple: true },
+  related: { type: 'boolean' },
+  exclude: { type: 'string', multiple: true },
+  'copy-exclude': { type: 'string', multiple: true },
+  'copy-include': { type: 'string', multiple: true },
+  'copy-exclude-gitignore': { type: 'boolean' },
+  'no-copy-exclude-gitignore': { type: 'boolean' },
+  'exclude-rule': { type: 'string', multiple: true },
+  'type-check': { type: 'boolean' },
+  'no-type-check': { type: 'boolean' },
+  tsconfig: { type: 'string' },
+  'no-config': { type: 'boolean' },
+  progress: { type: 'boolean' },
+  format: { type: 'string' },
+  verbose: { type: 'boolean' },
+  'only-gaps': { type: 'boolean' },
+  'fail-on-gaps': { type: 'boolean' },
+  'require-exercised': { type: 'boolean' },
+  'json-out': { type: 'string' },
+  'sarif-out': { type: 'string' },
+  baseline: { type: 'string' },
+  'write-baseline': { type: 'string' },
+  'replace-baseline': { type: 'boolean' },
+  list: { type: 'boolean' },
+  shard: { type: 'string' },
+  sharding: { type: 'string' },
+  checkpoint: { type: 'string' },
+  'after-failed-trial': { type: 'string' },
+  'audit-ignores': { type: 'boolean' },
+  'skip-killed-from': { type: 'string', multiple: true },
+  help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean', short: 'v' },
+};
+
+function flagEditDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+  }
+  return dp[m][n];
+}
+
+function suggestCliFlag(unknownFlag) {
+  const query = String(unknownFlag ?? '').replace(/^-+/, '').toLowerCase();
+  if (!query) return null;
+  let best = null;
+  let bestDist = Infinity;
+  for (const name of Object.keys(CLI_OPTIONS)) {
+    const d = flagEditDistance(query, name);
+    const limit = Math.max(2, Math.floor(Math.max(query.length, name.length) / 3));
+    if (d <= limit && d < bestDist) {
+      best = `--${name}`;
+      bestDist = d;
+    }
+  }
+  return best;
+}
 
 try {
   const [command, ...args] = process.argv.slice(2);
-  const { positionals, values } = parseArgs({
-    args, allowPositionals: true, options: {
-      spec: { type: 'string' },
-      mode: { type: 'string' },
-      dialect: { type: 'string' },
-      lines: { type: 'string', multiple: true },
-      since: { type: 'string' },
-      deterministic: { type: 'boolean' },
-      audit: { type: 'boolean' },
-      'displace-thresholds': { type: 'boolean' },
-      'undo-changes': { type: 'boolean' },
-      'suggest-assertions': { type: 'boolean' },
-      witnesses: { type: 'boolean' },
-      mutators: { type: 'string' },
-      concurrency: { type: 'string' },
-      'isolated-trials': { type: 'boolean' },
-      'verify-trials': { type: 'string' },
-      timeout: { type: 'string' },
-      'baseline-timeout': { type: 'string' },
-      'baseline-workers': { type: 'string' },
-      runner: { type: 'string' },
-      project: { type: 'string', multiple: true },
-      config: { type: 'string' },
-      test: { type: 'string', multiple: true },
-      related: { type: 'boolean' },
-      exclude: { type: 'string', multiple: true },
-      'copy-exclude': { type: 'string', multiple: true },
-      'copy-include': { type: 'string', multiple: true },
-      'copy-exclude-gitignore': { type: 'boolean' },
-      'no-copy-exclude-gitignore': { type: 'boolean' },
-      'exclude-rule': { type: 'string', multiple: true },
-      'type-check': { type: 'boolean' },
-      'no-type-check': { type: 'boolean' },
-      tsconfig: { type: 'string' },
-      'no-config': { type: 'boolean' },
-      progress: { type: 'boolean' },
-      format: { type: 'string' },
-      verbose: { type: 'boolean' },
-      'only-gaps': { type: 'boolean' },
-      'fail-on-gaps': { type: 'boolean' },
-      'require-exercised': { type: 'boolean' },
-      'json-out': { type: 'string' },
-      'sarif-out': { type: 'string' },
-      baseline: { type: 'string' },
-      'write-baseline': { type: 'string' },
-      'replace-baseline': { type: 'boolean' },
-      list: { type: 'boolean' },
-      shard: { type: 'string' },
-      sharding: { type: 'string' },
-      checkpoint: { type: 'string' },
-      'after-failed-trial': { type: 'string' },
-      'audit-ignores': { type: 'boolean' },
-      'skip-killed-from': { type: 'string', multiple: true },
-      help: { type: 'boolean', short: 'h' },
-      version: { type: 'boolean', short: 'v' },
-    },
-  });
+  let positionals;
+  let values;
+  try {
+    ({ positionals, values } = parseArgs({ args, allowPositionals: true, options: CLI_OPTIONS }));
+  } catch (parseErr) {
+    if (parseErr?.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+      const m = /Unknown option '([^']+)'/.exec(parseErr.message);
+      const badFlag = m ? m[1] : args.find(a => a.startsWith('-')) ?? '';
+      const suggestion = suggestCliFlag(badFlag);
+      throw new Error(`Unknown option "${badFlag}".${suggestion ? ` Did you mean "${suggestion}"?` : ' Run "targeted-mutation --help" for available options.'}`);
+    }
+    throw parseErr;
+  }
   if (['--version', '-v'].includes(command) || values.version) {
     console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   } else if (!command || ['help', '--help', '-h'].includes(command) || values.help) {
@@ -537,6 +579,8 @@ try {
       console.log(renderJsonl(result));
     } else if (format === 'sarif') {
       console.log(sarifPayload);
+    } else if (format === 'markdown') {
+      console.log(renderMarkdown(result));
     } else {
       console.log(renderText(result, { verbose: runValues.verbose === true, onlyGaps: runValues['only-gaps'] === true }));
     }

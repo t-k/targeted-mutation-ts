@@ -1,16 +1,24 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
+  applyBaseline,
   collectReportUnusedTmtIgnores,
+  findingId,
   matchTmtIgnore,
+  parseBaselineWithReasons,
+  serializeBaseline,
   tmtIgnoreDirectives,
 } from '../src/baseline.mjs';
 import { KNOWN_RULE_NAMES_LOWER, collectMutations } from '../src/builtin-mutations.mjs';
 import { renderBuiltinSwitches } from '../src/builtin-switches.mjs';
-import { renderText } from '../src/cli-output.mjs';
+import { chooseFormat, renderMarkdown, renderText } from '../src/cli-output.mjs';
 import { assessIsolatedPlaywrightPass } from '../src/playwright-plan.mjs';
 import { assessTrial } from '../src/standard-plan.mjs';
+
+const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
 
 test('W1-1 (OB-01): tmt:ignore[ignored-operand@leftCol] only ignores the left operand, not the sibling right operand', () => {
   const line2 = '  if (member.suspendedUntil != null && member.suspendedUntil > today) return false;';
@@ -352,4 +360,167 @@ test('W1-3 (PICT): covers all 32 rows of feat+dogfood-wave1.pict.tsv for logical
       globalThis[sessionSym] = prevSession;
     }
   }
+});
+
+test('W1-4 (OB-10, OB-11): comparison INPUT GAP renders expression/operands without changing findingId, and collapses duplicate witnesses', () => {
+  const legacyDiag = {
+    kind: 'INPUT GAP',
+    site: 'site-1',
+    location: { file: 'src/fees.ts', line: 36, column: 12 },
+    witness: { operands: [3, 2], original: false, mutant: true, expectation: 'hypothetical-operands' },
+    mutations: [{ rule: 'comparison-boundary/v1', original: '<=', replacement: '<', edit: [10, 12] }],
+  };
+  const enrichedDiag = {
+    ...legacyDiag,
+    comparison: { expression: 'days <= GRACE_DAYS', left: 'days', right: 'GRACE_DAYS', operator: '<=' },
+  };
+  assert.equal(findingId(enrichedDiag), findingId(legacyDiag), 'adding comparison display metadata must NOT change findingId');
+
+  const dupDiag = {
+    kind: 'INPUT GAP',
+    site: 'site-2',
+    location: { file: 'src/queue.ts', line: 37, column: 30 },
+    comparison: { expression: 'this.holds.length < before', left: 'this.holds.length', right: 'before', operator: '<' },
+    witness: { operands: [1, 1], original: false, mutant: true, expectation: 'hypothetical-operands' },
+    mutations: [{ rule: 'comparison-boundary/v1', original: '<', replacement: '<=', edit: [20, 21] }],
+  };
+  const dupDiag2 = {
+    ...dupDiag,
+    mutations: [{ rule: 'comparison-threshold/v1', original: 'before', replacement: '((before) + 1)', edit: [22, 28] }],
+  };
+  const text = renderText({
+    runner: 'vitest',
+    baseline: { tests: [{ id: 't1' }] },
+    mutants: [
+      { id: 'site-1', site: 'site-1', status: 'survived', location: { file: 'src/fees.ts', line: 36, column: 12 }, rule: 'comparison-boundary/v1', original: '<=', replacement: '<' },
+      { id: 'site-2', site: 'site-2', status: 'survived', location: { file: 'src/queue.ts', line: 37, column: 30 }, rule: 'comparison-boundary/v1', original: '<', replacement: '<=' },
+    ],
+    diagnostics: [enrichedDiag, dupDiag, dupDiag2],
+  });
+  assert.match(text, /days <= GRACE_DAYS/);
+  assert.match(text, /days = 3, GRACE_DAYS = 2/);
+  const queueOccurrences = text.split('this.holds.length < before').length - 1;
+  assert.equal(queueOccurrences, 1, 'duplicate witness at same site must be collapsed to 1 rendered entry');
+});
+
+test('W1-4 (OB-12): default renderText hides diagnosed/baseline-suppressed survivors, groups same-location gaps, shows per-file table, and supports --format markdown', () => {
+  const rawReport = {
+    runner: 'vitest',
+    baseline: { tests: [{ id: 't1' }] },
+    mutants: [
+      { id: 'm1', site: 'm1', status: 'survived', location: { file: 'src/fees.ts', line: 50, column: 7 }, rule: 'ignored-operand/v1', original: 'a && b', replacement: '(a, b)' },
+      { id: 'm2', site: 'm2', status: 'survived', location: { file: 'src/fees.ts', line: 50, column: 7 }, rule: 'equality-constant/v1', original: 'a != null', replacement: '(a, null, true)' },
+      { id: 'm3', site: 'm3', status: 'survived', location: { file: 'src/catalog.ts', line: 10, column: 5 }, rule: 'nullish-fallback/v1', original: 'x ?? 1', replacement: '(x || 1)' },
+      { id: 'm4', site: 'm4', status: 'killed', location: { file: 'src/catalog.ts', line: 12, column: 5 }, rule: 'comparison-boundary/v1', original: '<', replacement: '<=' },
+    ],
+    diagnostics: [
+      { kind: 'INPUT GAP', site: 'm1', location: { file: 'src/fees.ts', line: 50, column: 7 }, rule: 'ignored-operand/v1', expression: 'a && b', missing: 'a test where a is falsy', mutations: [{ rule: 'ignored-operand/v1', edit: [1, 7], replacement: '(a, b)' }] },
+      { kind: 'INPUT GAP', site: 'm2', location: { file: 'src/fees.ts', line: 50, column: 7 }, rule: 'equality-constant/v1', expression: 'a != null', missing: 'a test where a is null', mutations: [{ rule: 'equality-constant/v1', edit: [1, 10], replacement: '(a, null, true)' }] },
+      { kind: 'INPUT GAP', site: 'm3', location: { file: 'src/catalog.ts', line: 10, column: 5 }, rule: 'nullish-fallback/v1', expression: 'x ?? 1', missing: 'a test where x is 0', mutations: [{ rule: 'nullish-fallback/v1', edit: [10, 16], replacement: '(x || 1)' }] },
+    ],
+  };
+  const base = serializeBaseline([rawReport.diagnostics[2]]);
+  const filtered = applyBaseline(rawReport, parseBaselineWithReasons(JSON.stringify(base)));
+
+  const text = renderText(filtered);
+  // Diagnosed survivors (m1, m2) and baseline-suppressed survivor (m3) must NOT be listed as top `survived` lines in default text!
+  assert.doesNotMatch(text, /^src\/fees\.ts:50:7\s+survived/m);
+  assert.doesNotMatch(text, /^src\/catalog\.ts:10:5\s+survived/m);
+  // Per-file summary table when >= 2 files
+  assert.match(text, /src\/fees\.ts/);
+  assert.match(text, /src\/catalog\.ts/);
+
+  // Verbose mode shows baseline-suppressed mutant as `suppressed`
+  const verboseText = renderText(filtered, { verbose: true });
+  assert.match(verboseText, /src\/catalog\.ts:10:5\s+suppressed/);
+
+  // Markdown format
+  assert.equal(chooseFormat('markdown', false), 'markdown');
+  const md = renderMarkdown(filtered);
+  assert.match(md, /^# targeted-mutation/m);
+  assert.match(md, /\| File \|/);
+  assert.match(md, /src\/fees\.ts:50:7/);
+});
+
+test('W1-4 (OB-14, OB-15): baseline preserves informational line/replacement, prior-killed is separated in summary, and CLI suggests flag typos', () => {
+  const diag = {
+    kind: 'INPUT GAP',
+    site: 's1',
+    location: { file: 'src/fees.ts', line: 36, column: 12 },
+    comparison: { expression: 'days <= GRACE_DAYS', left: 'days', right: 'GRACE_DAYS', operator: '<=' },
+    mutations: [{ rule: 'comparison-boundary/v1', original: '<=', replacement: '<', edit: [10, 12] }],
+  };
+  const serialized = serializeBaseline([diag]);
+  assert.equal(serialized.findings[0].line, 36);
+  assert.equal(serialized.findings[0].replacement, '<');
+  assert.equal(serialized.findings[0].comparison, 'days <= GRACE_DAYS');
+  const parsed = parseBaselineWithReasons(JSON.stringify(serialized));
+  assert.equal(parsed.entries[0].line, 36);
+  assert.equal(parsed.entries[0].replacement, '<');
+  assert.equal(parsed.entries[0].comparison, 'days <= GRACE_DAYS');
+
+  const priorText = renderText({
+    runner: 'playwright',
+    baseline: { tests: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }] },
+    mutants: [
+      { id: 'k1', status: 'killed', evidence: 'prior-report', location: { file: 'src/a.ts', line: 1, column: 1 }, rule: 'comparison-boundary/v1', original: '<', replacement: '<=' },
+      { id: 'k2', status: 'killed', evidence: 'prior-report', location: { file: 'src/a.ts', line: 2, column: 1 }, rule: 'comparison-boundary/v1', original: '<', replacement: '<=' },
+      { id: 's1', status: 'unreached', location: { file: 'src/a.ts', line: 3, column: 1 }, rule: 'comparison-boundary/v1', original: '<', replacement: '<=' },
+    ],
+    diagnostics: [],
+  });
+  assert.match(priorText, /2 skipped \(prior report\)/);
+  assert.doesNotMatch(priorText, /\b2 killed\b/);
+
+  const res = spawnSync(process.execPath, [cli, 'analyze', '--mutator', 'full'], { encoding: 'utf8' });
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /Unknown option "--mutator"\. Did you mean "--mutators"\?/);
+});
+
+test('W1-4 (OB-13): UNTESTED CHANGE shows semantic added line and added-only wording instead of unchanged line 1', () => {
+  const report = {
+    runner: 'vitest',
+    baseline: { tests: [{ id: 't1' }] },
+    mutants: [
+      {
+        id: 'u1', site: 'u1', status: 'survived', rule: 'change-undone/v1',
+        location: { file: 'src/fees.ts', line: 66, column: 1 },
+        original: '    member.activeLoans < loanLimit(member.tier) &&\n    !member.id.startsWith("GUEST-")\n',
+        replacement: '    member.activeLoans < loanLimit(member.tier)\n',
+        since: '288e0b77aae40000',
+        snippet: '!member.id.startsWith("GUEST-")',
+      },
+      {
+        id: 'u2', site: 'u2', status: 'survived', rule: 'change-undone/v1',
+        location: { file: 'src/fees.ts', line: 51, column: 34 },
+        original: '&& severity !== "lost"',
+        replacement: '',
+        since: '288e0b77aae40000',
+        subhunk: 'logical-term',
+        snippet: '&& severity !== "lost"',
+        addedOnly: true,
+      },
+    ],
+    diagnostics: [
+      {
+        kind: 'UNTESTED CHANGE', site: 'u1', location: { file: 'src/fees.ts', line: 66, column: 1 },
+        rule: 'change-undone/v1', since: '288e0b77aae40000',
+        snippet: '!member.id.startsWith("GUEST-")',
+        mutations: [{ rule: 'change-undone/v1', edit: [1, 10], replacement: '' }],
+      },
+      {
+        kind: 'UNTESTED CHANGE', site: 'u2', location: { file: 'src/fees.ts', line: 51, column: 34 },
+        rule: 'change-undone/v1', since: '288e0b77aae40000',
+        subhunk: 'logical-term',
+        snippet: '&& severity !== "lost"',
+        addedOnly: true,
+        mutations: [{ rule: 'change-undone/v1', edit: [20, 42], replacement: '' }],
+      },
+    ],
+  };
+  const text = renderText(report);
+  assert.match(text, /!member\.id\.startsWith\("GUEST-"\)/);
+  assert.match(text, /without added `&& severity !== "lost"` \(since 288e0b77aae4\)/);
+  const verboseText = renderText(report, { verbose: true });
+  assert.match(verboseText, /without `&& severity !== "lost"` \(added since 288e0b77aae4\)/);
 });

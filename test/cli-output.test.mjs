@@ -31,7 +31,7 @@ for (const [format, terminal, outcome] of scenarios) {
     assert.equal(chosen, format === 'Json' || (format === 'Unset' && terminal === 'Pipe') ? 'json' : 'text');
     const text = renderText(reports[outcome]);
     if (outcome === 'Gaps') {
-      assert.match(text, /^src\/cart\.ts:4:13 {2}survived {2}comparison-boundary\/v1: >= -> >$/m);
+      assert.doesNotMatch(text, /^src\/cart\.ts:4:13 {2}survived/m);
       assert.match(text, /^INPUT GAP src\/cart\.ts:4:13$/m);
       assert.match(text, /^ {2}operands \(5000, 5000\): original true, edited false$/m);
       assert.match(text, /^ {2}suggested test: expect\(shippingFee\(5000\)\)\.toBe\(0\)$/m);
@@ -96,8 +96,6 @@ test('help starts with usage and names every option the CLI parses', () => {
 
 test('the text report has an exact layout', () => {
   assert.equal(renderText(reports.Gaps), [
-    'src/cart.ts:4:13  survived  comparison-boundary/v1: >= -> >',
-    '',
     'Test gaps:',
     'INPUT GAP src/cart.ts:4:13',
     '  operands (5000, 5000): original true, edited false',

@@ -145,9 +145,11 @@ test('each change since a revision is put back alone, and a change the tests pas
   const second = analyzeUndoneChanges(root, [], { since: 'HEAD' });
   assert.deepEqual(second.mutants.map(mutant => [mutant.location.line, mutant.location.column, mutant.status]), [[2, 1, 'survived']]);
   assert.deepEqual(second.diagnostics.map(entry => [entry.kind, entry.location.file, entry.location.line]), [['UNTESTED CHANGE', 'subject.ts', 2]]);
-  const text = renderText({ runner: 'vitest', ...withUndoneChanges({ evaluation: 'no_sites', mutants: [], diagnostics: [] }, second) });
-  assert.match(text, /subject\.ts:2:1 {2}survived {2}change-undone\/v1: export const label = .* as it was at [0-9a-f]{12}/);
-  assert.match(text, /UNTESTED CHANGE subject\.ts:2:1 {2}change-undone\/v1\n {2}the tests pass with this change put back as it was at [0-9a-f]{12}\n {2}add a test that fails without the change/);
+  const undoneReport = { runner: 'vitest', ...withUndoneChanges({ evaluation: 'no_sites', mutants: [], diagnostics: [] }, second) };
+  const text = renderText(undoneReport);
+  assert.match(text, /UNTESTED CHANGE subject\.ts:2:1 {2}change-undone\/v1\n {2}the tests pass with .*put back as it was at [0-9a-f]{12}\n {2}add a test that fails without the change/);
+  const verboseText = renderText(undoneReport, { verbose: true });
+  assert.match(verboseText, /subject\.ts:2:1 {2}survived {2}change-undone\/v1: export const label = .* as it was at [0-9a-f]{12}/);
   // A line scope leaves the change out.
   assert.equal(analyzeUndoneChanges(root, [], { since: 'HEAD', lines: ['subject.ts:1-1'] }).evaluation, 'no_sites');
 }));

@@ -1,3 +1,5 @@
+import { baselineSuppressedSymbol } from './baseline.mjs';
+
 export const usage = `Usage: targeted-mutation <command> [options]   (alias: tmts)
 
 Commands:
@@ -93,8 +95,8 @@ Output & Baselines:
 
 export function chooseFormat(requested, terminal) {
   if (requested === undefined) return terminal ? 'text' : 'json';
-  if (!['text', 'json', 'jsonl', 'sarif'].includes(requested)) {
-    throw new Error('Expected --format text|json|jsonl|sarif');
+  if (!['text', 'json', 'jsonl', 'sarif', 'markdown'].includes(requested)) {
+    throw new Error('Expected --format text|json|jsonl|sarif|markdown');
   }
   return requested;
 }
@@ -279,7 +281,13 @@ const at = location => location ? `${printable(location.file)}:${location.line}:
 
 function describeEdit(mutant) {
   const name = mutant.mutatorName ?? mutant.rule ?? 'edit';
-  if (mutant.since !== undefined) return `${name}: ${mutant.together ? 'the changes of the file together' : firstLine(mutant.original) || '(removed lines)'} as it was at ${printable(mutant.since.slice(0, 12))}`;
+  if (mutant.since !== undefined) {
+    const rev = printable(mutant.since.slice(0, 12));
+    if (mutant.together) return `${name}: the changes of the file together as it was at ${rev}`;
+    const shown = mutant.snippet ? printable(mutant.snippet) : (firstLine(mutant.original) || '(removed lines)');
+    if (mutant.addedOnly) return `${name}: without \`${shown}\` (added since ${rev})`;
+    return `${name}: ${shown} as it was at ${rev}`;
+  }
   if (mutant.original !== undefined) {
     const [shownOrig, shownRepl] = formatEditPair(mutant.original, mutant.replacement);
     return `${name}: ${shownOrig} -> ${shownRepl}`;
@@ -359,12 +367,27 @@ function formatAssertionDetails(gap) {
   return lines;
 }
 
-function describeGap(gap) {
-  const lines = [`${gap.kind ?? 'GAP'} ${at(gap.location)}${gap.rule ? `  ${gap.rule}` : ''}`];
+function describeGap(gap, { grouped = false } = {}) {
+  const ruleLabel = gap.rule ?? (gap.comparison ? gap.mutations?.[0]?.rule : undefined);
+  const header = grouped
+    ? `  ${gap.kind ?? 'GAP'}${ruleLabel ? `  ${ruleLabel}` : ''}`
+    : `${gap.kind ?? 'GAP'} ${at(gap.location)}${ruleLabel ? `  ${ruleLabel}` : ''}`;
+  const indent = grouped ? '    ' : '  ';
+  const lines = [header];
   const witness = gap.witness;
   const inputs = witness?.arguments ?? witness?.operands;
-  if (inputs) {
-    lines.push(`  ${witness.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
+  if (gap.comparison && gap.expression === undefined) {
+    lines.push(`${indent}\`${printable(gap.comparison.expression)}\``);
+    if (inputs && !witness.arguments && inputs.length === 2) {
+      lines.push(`${indent}this comparison never saw ${printable(gap.comparison.left)} = ${printable(inputs[0])}, ` +
+        `${printable(gap.comparison.right)} = ${printable(inputs[1])} ` +
+        `(original ${printable(witness.original)}, edited ${printable(witness.mutant)})`);
+    } else if (inputs) {
+      lines.push(`${indent}${witness.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
+        `original ${printable(witness.original)}, edited ${printable(witness.mutant)}`);
+    }
+  } else if (inputs) {
+    lines.push(`${indent}${witness.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
       `original ${printable(witness.original)}, edited ${printable(witness.mutant)}`);
   }
   if (gap.expression !== undefined) {
@@ -372,13 +395,13 @@ function describeGap(gap) {
     const [shownExpr, shownEdit] = edit !== undefined
       ? formatEditPair(gap.expression, edit)
       : [firstLine(gap.expression), ''];
-    lines.push(`  \`${shownExpr}\` passes every test as \`${shownEdit}\`` +
+    lines.push(`${indent}\`${shownExpr}\` passes every test as \`${shownEdit}\`` +
       (gap.reachedBy === undefined ? '' : ` (${gap.reachedBy} ${gap.reachedBy === 1 ? 'test reaches' : 'tests reach'} it)`));
-    if (gap.advice) lines.push(`  ${printable(gap.advice)}`);
+    if (gap.advice) lines.push(`${indent}${printable(gap.advice)}`);
     else if (gap.missing && gap.uncertain) {
-      lines.push(`  add ${printable(gap.missing)}, or an assertion that tells them apart: the recording cannot tell whether a test has such an input`);
-    } else if (gap.missing) lines.push(`  add ${printable(gap.missing)}`);
-    else if (gap.kind !== 'SURVIVED') lines.push(...formatAssertionDetails(gap));
+      lines.push(`${indent}add ${printable(gap.missing)}, or an assertion that tells them apart: the recording cannot tell whether a test has such an input`);
+    } else if (gap.missing) lines.push(`${indent}add ${printable(gap.missing)}`);
+    else if (gap.kind !== 'SURVIVED') lines.push(...formatAssertionDetails(gap).map(l => grouped ? `  ${l}` : l));
   } else if (gap.kind === 'ASSERTION GAP') {
     const edit = gap.mutations?.[0];
     if (edit) {
@@ -392,45 +415,127 @@ function describeGap(gap) {
       } else {
         detail = `replace with \`${firstLine(edit.replacement)}\``;
       }
-      lines.push(`  edit ${detail} survived`);
+      lines.push(`${indent}edit ${detail} survived`);
     }
-    if (gap.advice) lines.push(`  ${printable(gap.advice)}`);
-    else lines.push(...formatAssertionDetails(gap));
+    if (gap.advice) lines.push(`${indent}${printable(gap.advice)}`);
+    else lines.push(...formatAssertionDetails(gap).map(l => grouped ? `  ${l}` : l));
   }
   if (gap.kind === 'UNTESTED CHANGE') {
-    lines.push(`  the tests pass with ${gap.together ? 'these changes of the file put back together as they were' : 'this change put back as it was'} at ${printable(String(gap.since).slice(0, 12))}`,
-      '  add a test that fails without the change');
+    const rev = printable(String(gap.since).slice(0, 12));
+    if (gap.together) {
+      lines.push(`${indent}the tests pass with these changes of the file put back together as they were at ${rev}`,
+        `${indent}add a test that fails without the change`);
+    } else if (gap.addedOnly && gap.snippet) {
+      lines.push(`${indent}the tests pass without added \`${printable(gap.snippet)}\` (since ${rev})`,
+        `${indent}add a test that fails without the change`);
+    } else if (gap.snippet) {
+      lines.push(`${indent}the tests pass with \`${printable(gap.snippet)}\` put back as it was at ${rev}`,
+        `${indent}add a test that fails without the change`);
+    } else {
+      lines.push(`${indent}the tests pass with this change put back as it was at ${rev}`,
+        `${indent}add a test that fails without the change`);
+    }
   }
   for (const [label, list] of [['also evaluates', gap.effects?.nowRuns], ['no longer evaluates', gap.effects?.noLongerRuns]]) {
     for (const entry of list ?? []) {
-      lines.push(`  with the edit, ${entry.test === undefined ? 'loading the file' : `\`${printable(entry.test)}\``} ${label} ` +
+      lines.push(`${indent}with the edit, ${entry.test === undefined ? 'loading the file' : `\`${printable(entry.test)}\``} ${label} ` +
         `\`${firstLine(entry.expression)}\` (${printable(entry.location.file)}:${entry.location.line})`);
     }
   }
   if (gap.strengthens) {
     if (gap.strengthens.kind === 'state') {
-      lines.push(`  ${printable(gap.strengthens.file)} > ${printable(gap.strengthens.test)} leaves \`${printable(gap.strengthens.expression)}\` unasserted: ` +
+      lines.push(`${indent}${printable(gap.strengthens.file)} > ${printable(gap.strengthens.test)} leaves \`${printable(gap.strengthens.expression)}\` unasserted: ` +
         `it is ${printable(gap.strengthens.original)}, and ${printable(gap.strengthens.edited)} with the edit`);
     } else {
-      lines.push(`  ${printable(gap.strengthens.file)} > ${printable(gap.strengthens.test)} calls \`${printable(gap.strengthens.call)}\` without pinning its result: ` +
+      lines.push(`${indent}${printable(gap.strengthens.file)} > ${printable(gap.strengthens.test)} calls \`${printable(gap.strengthens.call)}\` without pinning its result: ` +
         `it gives ${printable(gap.strengthens.original)}, and ${printable(gap.strengthens.edited)} with the edit`);
     }
   }
   if (gap.equivalenceHint) {
-    lines.push(`  note: ${printable(gap.equivalenceReason ?? gap.equivalenceHint)}`);
+    lines.push(`${indent}note: ${printable(gap.equivalenceReason ?? gap.equivalenceHint)}`);
   }
-  if (gap.suggestedTest) lines.push(`  suggested test: ${printable(gap.suggestedTest)}`);
+  if (gap.suggestedTest) lines.push(`${indent}suggested test: ${printable(gap.suggestedTest)}`);
   if (gap.weakened) {
-    lines.push(`  the tests as they were at ${printable(String(gap.weakened.since).slice(0, 12))} caught this: a change to the tests lets it through`);
+    lines.push(`${indent}the tests as they were at ${printable(String(gap.weakened.since).slice(0, 12))} caught this: a change to the tests lets it through`);
   }
-  if (gap.seed) lines.push(`  based on: ${printable(gap.seed.file)} > ${printable(gap.seed.test)}`);
-  if (gap.requirement) lines.push(`  requirement: ${firstLine(gap.requirement)}`);
-  if (gap.suggestedTestFile) lines.push(`  suggested test file: ${printable(gap.suggestedTestFile)}`);
-  if (gap.verification?.status) lines.push(`  verification: ${printable(gap.verification.status)}`);
+  if (gap.seed) lines.push(`${indent}based on: ${printable(gap.seed.file)} > ${printable(gap.seed.test)}`);
+  if (gap.requirement) lines.push(`${indent}requirement: ${firstLine(gap.requirement)}`);
+  if (gap.suggestedTestFile) lines.push(`${indent}suggested test file: ${printable(gap.suggestedTestFile)}`);
+  if (gap.verification?.status) lines.push(`${indent}verification: ${printable(gap.verification.status)}`);
   if (gap.verification?.baselineWithWitness) {
-    lines.push(`  verification: original ${printable(gap.verification.baselineWithWitness)}, edited ${printable(gap.verification.rewriteWithWitness)}`);
+    lines.push(`${indent}verification: original ${printable(gap.verification.baselineWithWitness)}, edited ${printable(gap.verification.rewriteWithWitness)}`);
   }
   return lines;
+}
+
+function dedupeRenderedGaps(gaps) {
+  const seen = new Set();
+  const out = [];
+  for (const gap of gaps) {
+    if (gap.kind === 'INPUT GAP' && gap.site && Array.isArray(gap.witness?.operands)) {
+      const key = JSON.stringify([gap.site, gap.witness.operands, gap.witness.original, gap.witness.mutant]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    out.push(gap);
+  }
+  return out;
+}
+
+function groupGapsByLocation(gaps) {
+  const order = [];
+  const byLoc = new Map();
+  for (const gap of gaps) {
+    const loc = at(gap.location);
+    let list = byLoc.get(loc);
+    if (!list) {
+      list = [];
+      byLoc.set(loc, list);
+      order.push(loc);
+    }
+    list.push(gap);
+  }
+  return order.map(loc => ({ loc, gaps: byLoc.get(loc) }));
+}
+
+function buildFileSummaryRows(mutants, gaps) {
+  const rows = new Map();
+  const getRow = file => {
+    const key = printable(file || '(unknown)');
+    let row = rows.get(key);
+    if (!row) {
+      row = { file: key, edits: 0, killed: 0, priorKilled: 0, gaps: 0, unreached: 0, other: 0 };
+      rows.set(key, row);
+    }
+    return row;
+  };
+  for (const m of mutants) {
+    const row = getRow(m.location?.file);
+    row.edits++;
+    if (m.status === 'killed') {
+      if (m.evidence === 'prior-report') row.priorKilled++;
+      else row.killed++;
+    } else if (m.status === 'unreached') {
+      row.unreached++;
+    } else if (m.status !== 'survived') {
+      row.other++;
+    }
+  }
+  for (const g of gaps) {
+    getRow(g.location?.file).gaps++;
+  }
+  return [...rows.values()];
+}
+
+function formatTally(mutants) {
+  const counts = new Map();
+  for (const mutant of mutants) {
+    const key = mutant.status === 'killed' && mutant.evidence === 'prior-report'
+      ? 'skipped (prior report)'
+      : mutant.status;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts].map(([status, count]) => `${count} ${status}`).join(', ') || 'none';
 }
 
 const plural = (count, singular, pluralForm = singular + 's') => `${count} ${count === 1 ? singular : pluralForm}`;
@@ -505,31 +610,57 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   const isListed = report.evaluation === 'listed';
   if (!onlyGaps || isListed) {
     for (const mutant of mutants) {
-      if (!verbose && !isListed && mutant.status === 'killed') continue;
+      const isBaselineSuppressed = Boolean(mutant[baselineSuppressedSymbol]);
+      if (!verbose && !isListed && (mutant.status === 'killed' || isBaselineSuppressed)) continue;
+      const hasRicherGap = diagnosedSites.has(mutant.id ?? mutant.site) ||
+        Boolean(mutant.sharedWith && diagnosedSites.has(mutant.sharedWith));
+      if (!verbose && !isListed && mutant.status === 'survived' && hasRicherGap) continue;
+      const shownStatus = isBaselineSuppressed ? 'suppressed' : mutant.status;
       const reason = mutant.statusReason && ['timeout', 'error', 'unstable', 'ignored', 'load_error', 'unsupported', 'unevaluated'].includes(mutant.status)
         ? `  (${firstLine(mutant.statusReason)})`
         : '';
-      const hasRicherGap = diagnosedSites.has(mutant.id ?? mutant.site) ||
-        Boolean(mutant.sharedWith && diagnosedSites.has(mutant.sharedWith));
-      const reachedHint = !isListed && mutant.status === 'survived' && !hasRicherGap
+      const priorNote = verbose && mutant.status === 'killed' && mutant.evidence === 'prior-report'
+        ? '  (prior report)'
+        : '';
+      const reachedHint = !isListed && !isBaselineSuppressed && mutant.status === 'survived' && !hasRicherGap
         ? formatReachedHint(mutant.reachedTests)
         : '';
-      lines.push(`${at(mutant.location)}  ${mutant.status}  ${describeEdit(mutant)}${reason}${reachedHint}`);
+      lines.push(`${at(mutant.location)}  ${shownStatus}  ${describeEdit(mutant)}${reason}${priorNote}${reachedHint}`);
     }
   }
-  if (gaps.length) {
+  const renderedGaps = dedupeRenderedGaps(gaps);
+  if (renderedGaps.length) {
     if (lines.length) lines.push('');
     lines.push('Test gaps:');
+    for (const group of groupGapsByLocation(renderedGaps)) {
+      if (group.gaps.length > 1) {
+        lines.push(`${group.loc} (${group.gaps.length} gaps):`);
+        for (const gap of group.gaps) lines.push(...describeGap(gap, { grouped: true }));
+      } else {
+        lines.push(...describeGap(group.gaps[0]));
+      }
+    }
   }
-  for (const gap of gaps) lines.push(...describeGap(gap));
+  const fileRows = !isListed ? buildFileSummaryRows(mutants, renderedGaps) : [];
+  if (fileRows.length >= 2) {
+    if (lines.length) lines.push('');
+    lines.push('Files:');
+    const maxFileLen = Math.max(...fileRows.map(r => r.file.length));
+    for (const r of fileRows) {
+      const parts = [`${r.killed} killed`];
+      if (r.priorKilled > 0) parts.push(`${r.priorKilled} prior`);
+      if (r.gaps > 0) parts.push(`${r.gaps} ${r.gaps === 1 ? 'gap' : 'gaps'}`);
+      if (r.unreached > 0) parts.push(`${r.unreached} unreached`);
+      if (r.other > 0) parts.push(`${r.other} other`);
+      lines.push(`  ${r.file.padEnd(maxFileLen)}  ${r.edits} edits (${parts.join(', ')})`);
+    }
+  }
   if (lines.length) lines.push('');
   if (report.evaluation === 'no_sites') {
     lines.push('No edit sites in the selected scope.');
     return lines.join('\n');
   }
-  const counts = new Map();
-  for (const mutant of mutants) counts.set(mutant.status, (counts.get(mutant.status) ?? 0) + 1);
-  const tally = [...counts].map(([status, count]) => `${count} ${status}`).join(', ') || 'none';
+  const tally = formatTally(mutants);
   const tests = report.baseline?.tests;
   const size = Array.isArray(tests) ? tests.length : tests;
   const { otherSurvivors } = summarizeReport(report);
@@ -619,5 +750,43 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     (report.suppressed?.baseline ? `, ${report.suppressed.baseline} suppressed by baseline` : '') +
     (report.shard ? `, shard ${report.shard.index}/${report.shard.total}` : '') +
     (report.evaluation === 'evaluated' ? '' : `, evaluation ${report.evaluation}`));
+  return lines.join('\n');
+}
+
+export function renderMarkdown(report) {
+  const lines = ['# targeted-mutation'];
+  if (report.evaluation === 'baseline_error') {
+    lines.push('', 'Baseline failed:', '', '```text', ...describeBaseline(report.baseline), '```');
+    return lines.join('\n');
+  }
+  const mutants = report.mutants ?? [];
+  const renderedGaps = dedupeRenderedGaps(report.diagnostics ?? []);
+  const tests = report.baseline?.tests;
+  const size = Array.isArray(tests) ? tests.length : tests;
+  const tally = formatTally(mutants);
+  const suppressedNote = report.suppressed?.baseline > 0 ? `, ${report.suppressed.baseline} suppressed by baseline` : '';
+  lines.push('', `${printable(report.runner ?? 'runner')}${size !== undefined ? `, ${plural(size, 'baseline test')}` : ''}: ${plural(mutants.length, 'edit')} (${tally}), ${plural(renderedGaps.length, 'test gap')}${suppressedNote}.`);
+
+  const fileRows = buildFileSummaryRows(mutants, renderedGaps);
+  if (fileRows.length > 0) {
+    lines.push('', '| File | Edits | Killed | Gaps | Unreached |', '|---|---:|---:|---:|---:|');
+    for (const r of fileRows) {
+      const killedCell = r.priorKilled > 0 ? `${r.killed} (+${r.priorKilled} prior)` : `${r.killed}`;
+      lines.push(`| \`${r.file}\` | ${r.edits} | ${killedCell} | ${r.gaps} | ${r.unreached} |`);
+    }
+  }
+  if (renderedGaps.length > 0) {
+    lines.push('', '## Test gaps');
+    for (const group of groupGapsByLocation(renderedGaps)) {
+      lines.push('', `### \`${group.loc}\``);
+      for (const gap of group.gaps) {
+        const detailLines = describeGap(gap, { grouped: group.gaps.length > 1 });
+        lines.push(`- **${detailLines[0].trim()}**`);
+        for (const extra of detailLines.slice(1)) {
+          lines.push(`  - ${extra.trim()}`);
+        }
+      }
+    }
+  }
   return lines.join('\n');
 }
