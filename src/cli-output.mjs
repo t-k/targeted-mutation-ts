@@ -53,7 +53,8 @@ Profiles (analyze):
   --sharding slice|round-robin  Candidate distribution across shards (default: slice).
   --checkpoint [FILE]           Record and resume completed mutant outcomes via a JSONL checkpoint file.
   --audit-ignores               Evaluate tmt:ignore-matched mutants and warn if any are killed by tests.
-  --skip-killed-from FILE       Skip mutants already killed in a prior JSON report (e.g. Vitest before Playwright). Repeatable.
+  --skip-killed-from FILE       Skip mutants already killed in a prior JSON report (e.g. Vitest before Playwright;
+                                with --list, keeps shard order and annotates matching rows). Repeatable.
   --deterministic               Declare a deterministic suite so recorded comparisons can decide a trial.
   --audit                       Re-run predicted trials against the rewritten source.
   --displace-thresholds         Also try displaced thresholds (Vitest and Playwright).

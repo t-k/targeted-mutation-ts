@@ -1,4 +1,4 @@
-import { findingId as computeFindingId } from './baseline.mjs';
+import { annotateFindingIds } from './baseline.mjs';
 
 const printable = value => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
 const singleLine = value => printable(value).replace(/\s+/g, ' ').trim();
@@ -8,11 +8,15 @@ function shortRuleName(rule) {
 }
 
 function defaultIgnoreSelector(mutant, diagnostic) {
-  if (diagnostic?.ignoreSelector) return diagnostic.ignoreSelector;
+  if (diagnostic?.ignoreSelector) {
+    const raw = singleLine(diagnostic.ignoreSelector);
+    if (raw.startsWith('// tmt:ignore') || raw.startsWith('/* tmt:ignore')) return raw;
+    return `// tmt:ignore[${raw}] <reason>`;
+  }
   const rule = shortRuleName(diagnostic?.rule ?? mutant?.rule ?? mutant?.mutatorName);
   const col = diagnostic?.location?.column ?? mutant?.location?.column;
-  if (rule && Number.isInteger(col) && col > 0) return `// tmt:ignore[${rule}@${col}] <reason>`;
-  if (rule) return `// tmt:ignore[${rule}] <reason>`;
+  if (rule && Number.isInteger(col) && col > 0) return `// tmt:ignore[${singleLine(rule)}@${col}] <reason>`;
+  if (rule) return `// tmt:ignore[${singleLine(rule)}] <reason>`;
   return '// tmt:ignore <reason>';
 }
 
@@ -23,69 +27,84 @@ function locationLabel(loc) {
   return printable(loc.file);
 }
 
-function collectExplainEntries(report) {
-  const mutants = Array.isArray(report?.mutants) ? report.mutants : [];
-  const diagnostics = Array.isArray(report?.diagnostics) ? report.diagnostics : [];
-  const seenFindingCounts = new Map();
-  const diagEntries = diagnostics.map(diag => {
-    const id = diag.findingId ?? computeFindingId(diag, seenFindingCounts);
-    return { diag, findingId: id };
-  });
+function findLinkedMutant(mutants, diag) {
+  if (!diag?.site) return null;
+  return mutants.find(m => m.id === diag.site || m.site === diag.site || m.sharedWith === diag.site) ?? null;
+}
 
-  const entries = [];
-  const matchedDiags = new Set();
-  for (const mutant of mutants) {
-    const linked = diagEntries.filter(entry =>
-      (mutant.id && entry.diag.site === mutant.id) ||
-      (mutant.site && entry.diag.site === mutant.site) ||
-      (mutant.sharedWith && entry.diag.site === mutant.sharedWith));
-    for (const entry of linked) matchedDiags.add(entry);
+function collectExplainIndexes(report) {
+  const mutants = Array.isArray(report?.mutants) ? report.mutants : [];
+  const diagnostics = annotateFindingIds(Array.isArray(report?.diagnostics) ? report.diagnostics : []);
+
+  const findingEntries = diagnostics.map(diag => ({
+    kind: 'finding',
+    primaryId: String(diag.findingId ?? ''),
+    ids: diag.findingId ? [String(diag.findingId)] : [],
+    mutant: findLinkedMutant(mutants, diag),
+    diagnostics: [{ diag, findingId: diag.findingId }],
+  }));
+
+  const mutantEntries = mutants.map(mutant => {
+    const linked = diagnostics
+      .filter(diag =>
+        (mutant.id && diag.site === mutant.id) ||
+        (mutant.site && diag.site === mutant.site) ||
+        (mutant.sharedWith && diag.site === mutant.sharedWith))
+      .map(diag => ({ diag, findingId: diag.findingId }));
     const ids = new Set();
     if (mutant.id) ids.add(String(mutant.id));
     if (mutant.site) ids.add(String(mutant.site));
-    for (const entry of linked) {
-      if (entry.findingId) ids.add(String(entry.findingId));
-    }
-    entries.push({
-      primaryId: String(mutant.id ?? mutant.site ?? linked[0]?.findingId ?? ''),
+    return {
+      kind: 'mutant',
+      primaryId: String(mutant.id ?? mutant.site ?? ''),
       ids: [...ids],
       mutant,
       diagnostics: linked,
-    });
-  }
-  for (const entry of diagEntries) {
-    if (matchedDiags.has(entry)) continue;
-    const ids = [];
-    if (entry.findingId) ids.push(String(entry.findingId));
-    if (entry.diag.site && !ids.includes(String(entry.diag.site))) ids.push(String(entry.diag.site));
-    entries.push({
-      primaryId: String(entry.findingId ?? entry.diag.site ?? ''),
-      ids,
-      mutant: null,
-      diagnostics: [entry],
-    });
-  }
-  return entries;
+    };
+  });
+
+  return { findingEntries, mutantEntries };
 }
 
 export function resolveExplainTarget(report, query) {
   const trimmed = String(query ?? '').trim();
   if (!trimmed) throw new Error('Expected a mutant ID, site ID, or finding ID to explain.');
-  const entries = collectExplainEntries(report);
-  const exact = entries.filter(entry => entry.ids.includes(trimmed));
-  if (exact.length === 1) return exact[0];
-  if (exact.length > 1) {
-    const preview = exact.slice(0, 5).map(e => e.primaryId).join(', ');
-    throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exact.length} entries: ${preview}.`);
+  const { findingEntries, mutantEntries } = collectExplainIndexes(report);
+
+  // 1. Exact match on findingId (resolves directly to the diagnostic, even when multiple mutants share a site).
+  const exactFinding = findingEntries.filter(entry => entry.ids.includes(trimmed));
+  if (exactFinding.length === 1) return exactFinding[0];
+  if (exactFinding.length > 1) {
+    const preview = exactFinding.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
+    throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactFinding.length} findings: ${preview}.`);
   }
-  const prefix = entries.filter(entry => entry.ids.some(id => id.startsWith(trimmed)));
-  if (prefix.length === 1) return prefix[0];
-  if (prefix.length > 1) {
-    const preview = prefix.slice(0, 5).map(e => e.primaryId).join(', ');
-    const more = prefix.length > 5 ? `, +${prefix.length - 5} more` : '';
-    throw new Error(`Ambiguous prefix "${printable(trimmed)}" matched ${prefix.length} entries: ${preview}${more}. Pass a longer prefix.`);
+
+  // 2. Exact match on mutant id / site.
+  const exactMutant = mutantEntries.filter(entry => entry.ids.includes(trimmed));
+  if (exactMutant.length === 1) return exactMutant[0];
+  if (exactMutant.length > 1) {
+    const preview = exactMutant.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
+    throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactMutant.length} mutants: ${preview}.`);
+  }
+
+  // 3. Unique prefix match across findingIds and mutant ids.
+  const prefixMatches = [
+    ...findingEntries.filter(entry => entry.ids.some(id => id.startsWith(trimmed))),
+    ...mutantEntries.filter(entry => entry.ids.some(id => id.startsWith(trimmed))),
+  ];
+  if (prefixMatches.length === 1) return prefixMatches[0];
+  if (prefixMatches.length > 1) {
+    const preview = prefixMatches.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
+    const more = prefixMatches.length > 5 ? `, +${prefixMatches.length - 5} more` : '';
+    throw new Error(`Ambiguous prefix "${printable(trimmed)}" matched ${prefixMatches.length} entries: ${preview}${more}. Pass a longer prefix.`);
   }
   throw new Error(`No mutant or finding matched "${printable(trimmed)}".`);
+}
+
+function formatTestLabel(test) {
+  if (typeof test === 'string') return printable(test);
+  if (test?.file && test?.name) return `${printable(test.file)} > ${printable(test.name)}`;
+  return printable(test?.name ?? test?.file ?? '');
 }
 
 export function renderExplain(report, query) {
@@ -125,7 +144,7 @@ export function renderExplain(report, query) {
     if (Array.isArray(diag.tests) && diag.tests.length) {
       lines.push('Differing tests:');
       for (const test of diag.tests.slice(0, 10)) {
-        const name = test.file && test.name ? `${printable(test.file)} > ${printable(test.name)}` : printable(test.name ?? test.file ?? test);
+        const name = formatTestLabel(test);
         const obs = test.operands ? ` (operands ${singleLine(JSON.stringify(test.operands))})` : '';
         lines.push(`  - ${name}${obs}`);
       }
@@ -135,23 +154,21 @@ export function renderExplain(report, query) {
     else if (diag.exampleCall) lines.push(`Example call: ${singleLine(diag.exampleCall)}`);
   }
 
-  if (Array.isArray(mutant?.killedBy) && mutant.killedBy.length) {
+  const killingTests = Array.isArray(mutant?.killedBy) && mutant.killedBy.length
+    ? mutant.killedBy
+    : (mutant?.status === 'killed' && Array.isArray(mutant?.tests) && mutant.tests.length ? mutant.tests : []);
+  if (killingTests.length) {
     lines.push('');
     lines.push('Killed by:');
-    for (const test of mutant.killedBy.slice(0, 10)) {
-      const label = typeof test === 'string'
-        ? printable(test)
-        : test.file && test.name ? `${printable(test.file)} > ${printable(test.name)}` : printable(test.name ?? test.file ?? '');
-      lines.push(`  - ${label}`);
+    for (const test of killingTests.slice(0, 10)) {
+      lines.push(`  - ${formatTestLabel(test)}`);
     }
+    if (killingTests.length > 10) lines.push(`  - ... +${killingTests.length - 10} more`);
   } else if (Array.isArray(mutant?.reachedTests) && mutant.reachedTests.length) {
     lines.push('');
     lines.push('Reached by:');
     for (const test of mutant.reachedTests.slice(0, 10)) {
-      const label = typeof test === 'string'
-        ? printable(test)
-        : test.file && test.name ? `${printable(test.file)} > ${printable(test.name)}` : printable(test.name ?? test.file ?? '');
-      lines.push(`  - ${label}`);
+      lines.push(`  - ${formatTestLabel(test)}`);
     }
     if (mutant.reachedTests.length > 10) lines.push(`  - ... +${mutant.reachedTests.length - 10} more`);
   }

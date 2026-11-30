@@ -625,8 +625,8 @@ export async function analyzePlaywrightSession(project, files, options) {
     let planReported = false;
     let trialsStartedAt = 0;
 
-    const pollSession = () => {
-      if (finished) return;
+    const pollSession = ({ final = false } = {}) => {
+      if (finished && !final) return;
       const now = Date.now();
       const current = readJsonlEvents(output);
       try {
@@ -688,22 +688,28 @@ export async function analyzePlaywrightSession(project, files, options) {
         const done = Math.min(totalExpected, Math.max(doneEvents, Math.min(latestProgress, provisionalCap)));
         if (planEvent) {
           const settled = planEvent.plan.baselineSettled ?? 0;
-          const activeTotal = Math.max(0, totalExpected - settled);
+          const extrasCount = Math.max(0, totalExpected - baseRunnableCount);
+          const activeTotal = Math.max(0, (planEvent.plan.pendingTrials ?? Math.max(0, baseRunnableCount - settled)) + extrasCount);
+          const activeDone = Math.max(0, Math.min(activeTotal, doneEvents - settled));
           if (!planReported) {
             planReported = true;
             trialsStartedAt = now;
             lastReportAt = now;
-            lastDone = done;
+            lastDone = doneEvents;
             options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)...`);
+            if (activeTotal > 0 && (final || activeDone === activeTotal)) {
+              const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
+              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed (${elapsedSec}s elapsed)`);
+            }
           } else if (activeTotal > 0) {
-            const activeDone = Math.max(0, Math.min(activeTotal, done - settled));
             const throttleMs = options.progressIntervalMs !== undefined
               ? progressIntervalMs
               : (process.stderr.isTTY ? 5_000 : 15_000);
-            const isBoundary = activeDone === activeTotal || (activeDone === 1 && lastDone <= settled);
-            if ((activeDone > Math.max(0, lastDone - settled) && (isBoundary || now - lastReportAt >= throttleMs)) ||
-                (!sessionComplete && now - lastReportAt >= throttleMs)) {
-              lastDone = done;
+            const prevActiveDone = Math.max(0, lastDone - settled);
+            const isBoundary = final || activeDone === activeTotal || (activeDone === 1 && prevActiveDone === 0);
+            if ((activeDone > prevActiveDone && (isBoundary || now - lastReportAt >= throttleMs)) ||
+                (!sessionComplete && !final && now - lastReportAt >= throttleMs)) {
+              lastDone = doneEvents;
               lastReportAt = now;
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
               let etaPart = '';
@@ -733,6 +739,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     let run;
     try {
       run = await supervisePlaywrightSession(workspace, temp, manifest, limit, sessionAbort.signal);
+      pollSession({ final: true });
     } finally {
       clearInterval(pollTimer);
       finished = true;

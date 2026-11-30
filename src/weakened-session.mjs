@@ -1,8 +1,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import TmtReporter from './vitest-reporter.mjs';
+import { snapshotVitestRun } from './vitest-reporter.mjs';
 import {
   canonicalPath,
   classifyVitestSessionSupport,
@@ -20,7 +20,9 @@ const applyEdit = (input, [start, end], replacement) =>
   Buffer.concat([input.subarray(0, start), Buffer.from(replacement), input.subarray(end)]);
 
 function reply(message) {
-  if (typeof process.send === 'function' && process.connected) process.send(message);
+  if (typeof process.send === 'function' && process.connected) {
+    try { process.send(message); } catch {}
+  }
 }
 
 function clearWarmVitestState(instance) {
@@ -31,6 +33,41 @@ function clearWarmVitestState(instance) {
   vitestState.taskFileMap?.clear?.();
   vitestState.reportedTasksMap?.clear?.();
   vitestState.clearErrors?.();
+}
+
+function classifyWarmRun(workspace, data, testFiles) {
+  if (!data) return { status: 'error', tests: [], errors: ['No test report emitted'] };
+  if (Array.isArray(testFiles) && testFiles.length) {
+    const expected = new Set(testFiles.map(file => relative(workspace, inside(workspace, file))));
+    const actual = new Set(data.modules ?? []);
+    const missing = [...expected].filter(file => !actual.has(file));
+    const unexpected = [...actual].filter(file => !expected.has(file));
+    if (missing.length || unexpected.length) {
+      return {
+        status: 'error',
+        tests: data.tests ?? [],
+        files: data.modules ?? [],
+        errors: [`Vitest test selection mismatch (missing: ${missing.join(', ') || 'none'}; unexpected: ${unexpected.join(', ') || 'none'})`],
+      };
+    }
+  }
+  const failed = (data.tests ?? []).filter(test => test.status === 'failed');
+  const passedCount = (data.tests ?? []).filter(test => test.status === 'passed').length;
+  const complete = data.reason === 'passed' || data.reason === 'failed';
+  const isTimeout = Boolean(data.timeout || failed.some(test => test.timeout));
+  const status = isTimeout ? 'timeout'
+    : !complete || (data.errors?.length ?? 0) > 0 ? 'error'
+      : failed.length > 0 ? 'failed'
+        : passedCount > 0 ? 'passed' : 'error';
+  return {
+    status,
+    ...(isTimeout ? { statusReason: 'Vitest test timeout' } : {}),
+    tests: data.tests ?? [],
+    files: data.modules ?? [],
+    errors: data.errors ?? [],
+    moduleErrors: data.moduleErrors ?? [],
+    fileErrors: data.fileErrors ?? [],
+  };
 }
 
 let vitest;
@@ -46,11 +83,12 @@ try {
   }
   const fsModuleCacheDir = process.env.VITEST_FS_MODULE_CACHE_PATH;
   const { createVitest } = await import(pathToFileURL(req.resolve('vitest/node')).href);
-  let lastReport = null;
-  const reporter = new TmtReporter({
-    root: workspace,
-    onResult(report) { lastReport = report; },
-  });
+  let lastSnapshot = null;
+  const reporter = {
+    onTestRunEnd(modules, unhandled, reason) {
+      lastSnapshot = snapshotVitestRun(workspace, modules, unhandled, reason);
+    },
+  };
   vitest = await createVitest('test', {
     root: workspace, config, watch: false, api: false, ui: false,
     ...vitestServerCacheOptions(version, fsModuleCacheDir),
@@ -72,6 +110,7 @@ try {
     disableProjectFsModuleCache(version, project.config, vitest);
   }
   let queue = Promise.resolve();
+  let broken = false;
   let doneResolve;
   const done = new Promise(resolveDone => { doneResolve = resolveDone; });
   process.on('disconnect', () => doneResolve());
@@ -80,26 +119,49 @@ try {
     if (reqMsg.close) { doneResolve(); return; }
     queue = queue.then(async () => {
       const { id, testFiles, file, edit, replacement } = reqMsg;
-      const absSubject = file ? inside(workspace, file) : null;
-      const origSubject = absSubject ? readFileSync(absSubject) : null;
+      if (broken) {
+        reply({ id, error: 'Warm session is dirty after a prior restore failure', broken: true });
+        return;
+      }
+      let absSubject = null;
+      let origSubject = null;
+      let edited = false;
+      let runResult = null;
+      let runError = null;
       try {
-        if (absSubject && origSubject && edit) {
-          writeFileSync(absSubject, applyEdit(origSubject, edit, replacement));
+        if (file) {
+          absSubject = inside(workspace, file);
+          origSubject = readFileSync(absSubject);
+          if (edit) {
+            writeFileSync(absSubject, applyEdit(origSubject, edit, replacement));
+            edited = true;
+          }
         }
         invalidateVitestSessionModules(vitest, absSubject ? [absSubject] : []);
         clearWarmVitestState(vitest);
-        lastReport = null;
+        lastSnapshot = null;
         const filters = Array.isArray(testFiles) && testFiles.length ? testFiles : undefined;
         await vitest.start(filters);
-        const result = lastReport ?? { status: 'error', tests: [], errors: ['No test report emitted'] };
-        reply({ id, result });
+        runResult = classifyWarmRun(workspace, lastSnapshot, testFiles);
       } catch (error) {
-        reply({ id, error: error?.message ?? String(error) });
-      } finally {
-        if (absSubject && origSubject) {
-          try { writeFileSync(absSubject, origSubject); } catch {}
+        runError = error?.message ?? String(error);
+      }
+      // Always restore and invalidate BEFORE replying so the next request never observes dirty bytes.
+      if (edited && absSubject && origSubject) {
+        try {
+          writeFileSync(absSubject, origSubject);
           invalidateVitestSessionModules(vitest, [absSubject]);
+        } catch (restoreErr) {
+          broken = true;
+          reply({ id, error: `Failed to restore ${file}: ${restoreErr?.message ?? String(restoreErr)}`, broken: true });
+          doneResolve();
+          return;
         }
+      }
+      if (runError !== null) {
+        reply({ id, error: runError });
+      } else {
+        reply({ id, result: runResult });
       }
     });
   });

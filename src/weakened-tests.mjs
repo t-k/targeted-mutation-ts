@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -148,72 +148,127 @@ export async function detectWeakenedTests(project, report, options = {}) {
   };
 
   let handledWarm = false;
-  if (!options['isolated-trials']) {
+  if (!options['isolated-trials'] && !options.signal?.aborted) {
     handledWarm = await withCopy(root, async (workspace, temp) => {
       for (const entry of oldTests) {
         writeFileSync(safeWorkspaceTarget(workspace, entry.file), entry.oldContent);
       }
       const timeoutMs = (options.timeout ?? 60) * 1000;
+      const pidPath = resolve(temp, 'weakened.pid');
       const child = spawn(process.execPath, [weakenedSessionScript, workspace, options.config ?? ''], {
         cwd: workspace,
         env: { ...process.env, VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'fs-cache') },
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         detached: process.platform !== 'win32',
       });
-      const killChild = () => {
-        try {
-          if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');
-          else child.kill('SIGKILL');
-        } catch {}
+      if (child.pid) {
+        try { writeFileSync(pidPath, String(child.pid)); } catch {}
+      }
+      let childExited = false;
+      let childError = null;
+      const exitPromise = new Promise(resolveExit => {
+        child.once('exit', () => { childExited = true; resolveExit(); });
+        child.once('error', err => { childError = err; childExited = true; resolveExit(); });
+      });
+      const terminateChild = async () => {
+        if (!childExited && child.pid) {
+          try {
+            if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL');
+            else child.kill('SIGKILL');
+          } catch {}
+          await Promise.race([exitPromise, new Promise(r => setTimeout(r, 2000))]);
+        }
+        rmSync(pidPath, { force: true });
       };
       let nextId = 1;
       const waitMessage = (predicate, ms) => new Promise((resolveMsg, rejectMsg) => {
+        if (options.signal?.aborted) { rejectMsg(new Error('aborted')); return; }
+        if (childExited) { rejectMsg(childError ?? new Error('exit')); return; }
         const timer = setTimeout(() => { cleanup(); rejectMsg(new Error('timeout')); }, ms);
         const onMsg = msg => { if (predicate(msg)) { cleanup(); resolveMsg(msg); } };
         const onExit = () => { cleanup(); rejectMsg(new Error('exit')); };
-        const cleanup = () => { clearTimeout(timer); child.off('message', onMsg); child.off('exit', onExit); };
+        const onDisconnect = () => { cleanup(); rejectMsg(new Error('disconnect')); };
+        const onError = err => { cleanup(); rejectMsg(err); };
+        const onAbort = () => { cleanup(); rejectMsg(new Error('aborted')); };
+        const cleanup = () => {
+          clearTimeout(timer);
+          child.off('message', onMsg);
+          child.off('exit', onExit);
+          child.off('disconnect', onDisconnect);
+          child.off('error', onError);
+          options.signal?.removeEventListener('abort', onAbort);
+        };
         child.on('message', onMsg);
         child.on('exit', onExit);
+        child.on('disconnect', onDisconnect);
+        child.on('error', onError);
+        options.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      const sendIpc = payload => new Promise((resolveSend, rejectSend) => {
+        if (childExited || !child.connected) { rejectSend(new Error('disconnect')); return; }
+        try {
+          child.send(payload, err => { if (err) rejectSend(err); else resolveSend(); });
+        } catch (err) {
+          rejectSend(err);
+        }
       });
       try {
         const ready = await waitMessage(m => m && 'ready' in m, timeoutMs);
         if (!ready.ready) return false;
         const runWarm = async payload => {
           const id = nextId++;
-          child.send({ id, testFiles: options.test, ...payload });
+          await sendIpc({ id, testFiles: options.test, ...payload });
           const res = await waitMessage(m => m && m.id === id, timeoutMs);
-          if (res.error) throw new Error(res.error);
+          if (res.broken || res.error) throw new Error(res.error || 'warm session broken');
           return res.result;
         };
         const oldBaseline = await runWarm({});
+        if (oldBaseline.status === 'error' || oldBaseline.status === 'timeout') {
+          // Runner/session error on baseline: fall back to isolated baseline & trials.
+          return false;
+        }
         if (oldBaseline.status !== 'passed') {
-          try { child.send({ close: true }); } catch {}
+          try { await sendIpc({ close: true }); } catch {}
           return true;
         }
+        let warmUsable = true;
         for (const mutant of survivors) {
+          if (options.signal?.aborted) break;
           const srcEdit = mutant.source ?? mutant[sourceEditSymbol];
           const edit = srcEdit?.edit ?? mutant.edit;
           const replacement = srcEdit?.replacement ?? mutant.replacement;
-          try {
-            const run = await runWarm({ file: mutant.location.file, edit, replacement });
-            recordIfKilled(mutant, run, oldBaseline);
-          } catch {
-            // Fall back to isolated trial for this survivor if warm session errors/times out.
-            const isolated = await runWithOldTests(mutant);
-            recordIfKilled(mutant, isolated, oldBaseline);
+          if (warmUsable) {
+            try {
+              const run = await runWarm({ file: mutant.location.file, edit, replacement });
+              if (run.status === 'error' || run.status === 'timeout') {
+                throw new Error(`warm run ${run.status}`);
+              }
+              recordIfKilled(mutant, run, oldBaseline);
+              continue;
+            } catch {
+              // Invalidate and terminate the warm child before switching remaining trials to isolated runs.
+              warmUsable = false;
+              await terminateChild();
+              if (options.signal?.aborted) break;
+            }
           }
+          const isolated = await runWithOldTests(mutant);
+          recordIfKilled(mutant, isolated, oldBaseline);
         }
-        try { child.send({ close: true }); } catch {}
+        if (warmUsable) {
+          try { await sendIpc({ close: true }); } catch {}
+          await Promise.race([exitPromise, new Promise(r => setTimeout(r, 1500))]);
+        }
         return true;
       } catch {
         return false;
       } finally {
-        killChild();
+        await terminateChild();
       }
     }, { exclude: options['copy-exclude'], include: options['copy-include'] });
   }
 
-  if (!handledWarm) {
+  if (!handledWarm && !options.signal?.aborted) {
     // Verify old tests compile and pass on the current production code before attributing weakened tests.
     const oldBaseline = await runWithOldTests(null);
     if (oldBaseline.status !== 'passed') {

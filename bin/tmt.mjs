@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chooseFormat, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
@@ -281,6 +281,9 @@ try {
       const outBase = basename(resolve(runValues[flag]));
       if (PROTECTED_OUTPUT_NAME_RE.test(outBase) || (flag !== 'emit-todos' && SOURCE_OR_TEST_EXT_RE.test(outBase))) {
         throw new Error(`Refusing to use project input file as --${flag} output: ${runValues[flag]}`);
+      }
+      if (flag === 'emit-todos' && lstatSync(resolve(runValues[flag]), { throwIfNoEntry: false })) {
+        throw new Error(`Refusing to overwrite existing file with --emit-todos: ${runValues[flag]}`);
       }
       for (const key of canonicalOutputKeys(runValues[flag])) {
         if (protectedInputKeys.has(key)) {
@@ -610,7 +613,7 @@ try {
     if (runValues['emit-todos']) {
       const { renderTodos } = await import('../src/explain.mjs');
       mkdirSync(dirname(runValues['emit-todos']), { recursive: true });
-      writeFileSync(runValues['emit-todos'], renderTodos(result), 'utf8');
+      writeFileSync(runValues['emit-todos'], renderTodos(result), { encoding: 'utf8', flag: 'wx' });
     }
     if (format === 'json') {
       console.log(jsonPayload);
