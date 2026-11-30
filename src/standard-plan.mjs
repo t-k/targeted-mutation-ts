@@ -155,7 +155,10 @@ export function assessTrial(trial, expectedTests, hitLimit) {
   if (hitCount > 0 && reason === 'passed' && !failed.length && [...expectedTests.keys()].every(id => actualPassed.has(id))) {
     return { status: 'survived' };
   }
-  return { status: 'unstable', statusReason: 'Vitest did not observe the active mutation with the expected test inventory' };
+  if (hitCount === 0) {
+    return { status: 'unstable', statusReason: 'Vitest did not reach this mutation when re-run in isolation (non-deterministic branch or leaked test state)' };
+  }
+  return { status: 'unstable', statusReason: 'Vitest ran a different set of tests than in the baseline run (test inventory mismatch)' };
 }
 
 // Splits each pending mutation over the test files that reach it. A test file runs its share inside one worker.

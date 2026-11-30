@@ -836,9 +836,15 @@ export function assessIsolatedPlaywrightPass({ isoPass, plan, expectedTestIds, p
   if (isoPass.errors?.length) {
     return { status: 'error', statusReason: isoPass.errors.join('\n') };
   }
+  if (!haveHits) {
+    return {
+      status: 'unstable',
+      statusReason: 'Playwright did not reach this mutation when re-run in isolation (non-deterministic branch or leaked test state)',
+    };
+  }
   return {
     status: 'unstable',
-    statusReason: 'Playwright did not observe the active mutation with the expected test inventory',
+    statusReason: 'Playwright ran a different set of tests than in the baseline run (test inventory mismatch)',
   };
 }
 

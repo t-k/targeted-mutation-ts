@@ -1,5 +1,5 @@
 import { mutatePattern } from './regex-mutations.mjs';
-import { matchTmtIgnoreDetail, tmtIgnoreDirectives } from './baseline.mjs';
+import { matchTmtIgnoreDetail, registerLineCandidateProvider, tmtIgnoreDirectives } from './baseline.mjs';
 import { classifyRoundingEquivalence } from './reachability.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 
@@ -267,8 +267,8 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const opCol = opOffset !== undefined ? opOffset - starts[opLine] + 1 : undefined;
     const columns = [reportCol];
     const offsets = [reportStart];
-    if (reportLine === exprLine && !columns.includes(exprCol)) columns.push(exprCol);
-    if (reportLine === exprLine && !offsets.includes(start)) offsets.push(start);
+    if (extra?.reportOffset === undefined && reportLine === exprLine && !columns.includes(exprCol)) columns.push(exprCol);
+    if (extra?.targeted?.form !== 'right' && reportLine === exprLine && !offsets.includes(start)) offsets.push(start);
     if (opOffset !== undefined && opLine === reportLine) {
       if (!columns.includes(opCol)) columns.push(opCol);
       if (!offsets.includes(opOffset)) offsets.push(opOffset);
@@ -794,8 +794,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const isPureRight = written(node.right);
       const more = { thunk: true, ...(isPureRight ? { pureRight: true, rightText: right } : {}) };
       const leftStripped = strip(node.left);
-      const isChainedLeft = isLogical(leftStripped) && operatorOf(leftStripped) === operator &&
-        lineOf(begin(node.left)) !== lineOf(begin(token));
+      const isChainedLeft = isLogical(leftStripped) && operatorOf(leftStripped) === operator;
       edit(targetedRules.ignored, 'left', `(${left}, ${right})`, {
         ...more,
         ...(isChainedLeft ? { reportOffset: begin(token) } : {}),
@@ -1489,3 +1488,27 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
 
   return mutations.sort((a, b) => a.start - b.start || b.end - a.end);
 }
+
+registerLineCandidateProvider((text, file, targetLine1) => {
+  const muts = collectMutations(text, file, {
+    selected: line => line === targetLine1,
+    targeted: true,
+    skipTmtIgnore: true,
+  });
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  const lineStart = starts[targetLine1 - 1] ?? 0;
+  return muts
+    .filter(m => m.targeted || m.operator)
+    .map(m => {
+      const reportStart = m.reportOffset ?? m.start;
+      const col = reportStart - lineStart + 1;
+      return {
+        rule: m.name,
+        column: col,
+        columns: [col],
+        form: m.targeted?.form,
+        replacement: m.operator?.[1] ?? m.replacement,
+      };
+    });
+});

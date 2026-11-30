@@ -598,8 +598,8 @@ function ${see}(i, l, r, r2, g) {
         else {
           var okR = 1, rVal = value;
           if (!taken && f !== 'right' && (f === 'left' || (f === 'or' ? !l : missing))) {
-            if (site[5]) rVal = r();
-            else { try { rVal = rawR(); } catch (e) { okR = e && e.__tmtRelAbort ? -1 : 0; } }
+            if (rawR) { try { rVal = rawR(); } catch (e) { okR = e && e.__tmtRelAbort ? -1 : 0; } }
+            else if (site[5]) rVal = r();
           }
           if (okR === 0) same = false;
           else if (okR === -1) same = null;
@@ -924,25 +924,38 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
         } else {
           callArgs = operands.join(', ');
         }
-        if (guardSteps && argCount <= 3) {
+        const rawRhsLiteral = thunk && group.targeted.pureRight && group.operands[1]
+          ? text.slice(group.operands[1][0], group.operands[1][1])
+          : null;
+        const pureRightHasNestedSwitch = rawRhsLiteral !== null && operands[1] !== `() => (${rawRhsLiteral})`;
+        const hasRawR = Boolean(thunk && (rawRightSpan || pureRightHasNestedSwitch));
+        if ((guardSteps || hasRawR) && argCount <= 3) {
           const pad = ', void 0'.repeat(3 - argCount);
           const bindRel = srcText => {
             if (!srcText.includes(relPlaceholder)) return srcText;
             usedRel = true;
             return srcText.replaceAll(relPlaceholder, rel);
           };
-          let guardExpr = `(${valParam})`;
-          for (const step of guardSteps) {
-            if (step.kind === 'not') {
-              guardExpr = `(!${guardExpr})`;
-            } else {
-              const rhsCode = bindRel(step.rightRendered ?? text.slice(step.rightSpan[0], step.rightSpan[1]));
-              guardExpr = `(${guardExpr} ${step.op} (${rhsCode}))`;
+          let guardFn = null;
+          if (guardSteps) {
+            let guardExpr = `(${valParam})`;
+            for (const step of guardSteps) {
+              if (step.kind === 'not') {
+                guardExpr = `(!${guardExpr})`;
+              } else {
+                const rhsCode = bindRel(step.rightRendered ?? text.slice(step.rightSpan[0], step.rightSpan[1]));
+                guardExpr = `(${guardExpr} ${step.op} (${rhsCode}))`;
+              }
             }
+            guardFn = `${valParam} => ${guardExpr}`;
           }
-          const guardFn = `${valParam} => ${guardExpr}`;
-          const guardArg = thunk && rawRightSpan
-            ? `{ g: ${guardFn}, r: () => (${bindRel(rawRightRendered ?? text.slice(rawRightSpan[0], rawRightSpan[1]))}) }`
+          const rawRCode = rawRightSpan
+            ? bindRel(rawRightRendered ?? text.slice(rawRightSpan[0], rawRightSpan[1]))
+            : rawRhsLiteral;
+          const guardArg = hasRawR
+            ? (guardFn
+              ? `{ g: ${guardFn}, r: () => (${rawRCode}) }`
+              : `{ r: () => (${rawRCode}) }`)
             : guardFn;
           callArgs = `${callArgs}${pad}, ${guardArg}`;
         }

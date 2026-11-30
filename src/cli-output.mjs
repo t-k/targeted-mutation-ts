@@ -559,6 +559,13 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   }
   const stops = report.trials?.workerStops ?? [];
   if (stops.length > 0) {
+    const mutantLocById = new Map();
+    for (const m of mutants) {
+      const mid = m.id ?? m.site;
+      if (mid && m.location?.file && m.location?.line) {
+        mutantLocById.set(mid, `${printable(m.location.file)}:${m.location.line}`);
+      }
+    }
     if (!hasFallbackBreakdown) lines.push('Worker stops:');
     const limit = verbose ? stops.length : 3;
     const shown = stops.slice(0, limit);
@@ -572,7 +579,10 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
         ? ` [hits: ${stop.expectedHits} -> ${stop.actualHits}]`
         : '';
       const mutantNote = stop.mutants?.length
-        ? ` (after: ${stop.mutants.slice(0, 3).map(printable).join(', ')}${stop.mutants.length > 3 ? `, +${stop.mutants.length - 3} more` : ''})`
+        ? ` (after: ${stop.mutants.slice(0, 3).map(mid => {
+          const loc = mutantLocById.get(mid);
+          return loc ? `${printable(mid)} (${loc})` : printable(mid);
+        }).join(', ')}${stop.mutants.length > 3 ? `, +${stop.mutants.length - 3} more` : ''})`
         : '';
       lines.push(`  ${printable(stop.detail)} x${stop.count}: ${where}${hitsNote}${mutantNote}`);
     }

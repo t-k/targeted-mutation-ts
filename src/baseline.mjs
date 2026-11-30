@@ -134,6 +134,65 @@ export function tmtIgnoreDirectives(text, ts = loadTypeScript(), file = 'source.
   return ignored;
 }
 
+let lineCandidateProvider = null;
+
+export function registerLineCandidateProvider(provider) {
+  lineCandidateProvider = typeof provider === 'function' ? provider : null;
+}
+
+function editDistance(a, b) {
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
+function suggestKnownRule(unknownRaw, knownRules) {
+  if (!knownRules || !unknownRaw) return null;
+  const spec = parseTmtIgnoreRuleSpec(unknownRaw);
+  const query = (spec?.rule ?? String(unknownRaw)).toLowerCase();
+  let best = null;
+  let bestDist = Infinity;
+  for (const cand of knownRules) {
+    if (cand.endsWith('/v1')) continue;
+    const d = editDistance(query, cand);
+    const limit = Math.max(2, Math.floor(Math.max(query.length, cand.length) / 3));
+    if (d <= limit && (d < bestDist || (d === bestDist && best && cand.length < best.length))) {
+      best = cand;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+function matchesMutationToken(base, want, context) {
+  const form = typeof context.form === 'string' ? context.form.toLowerCase() : '';
+  if (form && form === want) return true;
+  if (form && want.startsWith('math.') && form === want.slice(5)) return true;
+  if (base === 'nullish-fallback') {
+    if (want === '||' && form === 'or') return true;
+    if (want === '??' && form === 'nullish') return true;
+  }
+  const rep = context.replacement !== undefined ? String(context.replacement).trim().toLowerCase() : '';
+  if (rep && rep === want) return true;
+  if (base === 'nullish-equality' && rep && /^(===|!==|==|!=)\s+(null|undefined)$/.test(want)) {
+    const normalizedRep = rep.replace(/\s+/g, ' ');
+    const normalizedWant = want.replace(/\s+/g, ' ');
+    if (normalizedRep.endsWith(normalizedWant) || normalizedRep.startsWith(normalizedWant.split(' ').reverse().join(' '))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function matchesRuleSpec(spec, full, base, context) {
   const ruleMatches = spec.rule === 'all' || spec.rule === full || (base && spec.rule === base);
   if (!ruleMatches) return false;
@@ -143,11 +202,44 @@ function matchesRuleSpec(spec, full, base, context) {
   }
   if (spec.mutation !== null) {
     const want = spec.mutation.toLowerCase();
-    const formMatch = typeof context.form === 'string' && context.form.toLowerCase() === want;
-    const replacementMatch = context.replacement !== undefined && String(context.replacement).trim().toLowerCase() === want;
-    if (!formMatch && !replacementMatch) return false;
+    if (!matchesMutationToken(base, want, context)) return false;
   }
   return true;
+}
+
+export function formatExactIgnoreSelector(candidatesOnLine, target) {
+  const full = String(target.rule ?? '').toLowerCase();
+  const base = full.replace(/\/v\d+$/, '');
+  const col = target.column;
+  const form = typeof target.form === 'string' && target.form ? target.form : null;
+  const rep = target.replacement !== undefined ? String(target.replacement).trim() : null;
+  const tries = [base];
+  if (form) tries.push(`${base}:${form}`);
+  if (col) tries.push(`${base}@${col}`);
+  if (col && form) tries.push(`${base}@${col}:${form}`);
+  if (rep && rep.length <= 24 && !/[\]\n\r,]/.test(rep)) {
+    tries.push(`${base}:${rep}`);
+    if (col) tries.push(`${base}@${col}:${rep}`);
+  }
+  const list = Array.isArray(candidatesOnLine) && candidatesOnLine.length ? candidatesOnLine : [target];
+  for (const raw of tries) {
+    const spec = parseTmtIgnoreRuleSpec(raw);
+    if (!spec) continue;
+    let matches = 0;
+    let matchedTarget = false;
+    for (const c of list) {
+      const cFull = String(c.rule ?? '').toLowerCase();
+      const cBase = cFull.replace(/\/v\d+$/, '');
+      if (matchesRuleSpec(spec, cFull, cBase, c)) {
+        matches++;
+        if (c === target) matchedTarget = true;
+      }
+    }
+    if (matches === 1 && matchedTarget) return raw;
+  }
+  if (col && form) return `${base}@${col}:${form}`;
+  if (form) return `${base}:${form}`;
+  return col ? `${base}@${col}` : base;
 }
 
 export function matchTmtIgnoreDetail(directives, line, ruleName, context = {}) {
@@ -228,7 +320,13 @@ export function collectReportUnusedTmtIgnores(fileTexts, report, { isListed = fa
           ? entry.rules.filter(spec => spec.rule !== 'all' && !knownRules.has(spec.rule)).map(spec => spec.raw)
           : [];
         if (unknown.length) {
-          warnings.push(`tmt:ignore at ${file}:${entry.sourceLine} references unknown rule(s): ${unknown.map(r => `"${r}"`).join(', ')}`);
+          const hints = unknown
+            .map(raw => {
+              const sug = suggestKnownRule(raw, knownRules);
+              return sug ? `"${raw}" (Did you mean "${sug}"?)` : `"${raw}"`;
+            })
+            .join(', ');
+          warnings.push(`tmt:ignore at ${file}:${entry.sourceLine} references unknown rule(s): ${hints}`);
           continue;
         }
         if (partialScope) continue;
@@ -255,7 +353,17 @@ export function collectReportUnusedTmtIgnores(fileTexts, report, { isListed = fa
         }
         if (!matched) {
           const specDesc = entry.rules ? `[${entry.rules.map(r => r.raw).join(', ')}]` : '';
-          warnings.push(`Unused tmt:ignore${specDesc} at ${file}:${entry.sourceLine}: matched no mutation on line ${targetLine + 1}`);
+          let availableSuffix = '';
+          if (lineCandidateProvider) {
+            try {
+              const candidates = lineCandidateProvider(text, file, targetLine + 1) ?? [];
+              if (candidates.length) {
+                const selectors = [...new Set(candidates.map(c => formatExactIgnoreSelector(candidates, c)))].slice(0, 8);
+                availableSuffix = `; available on line ${targetLine + 1}: ${selectors.join(', ')}`;
+              }
+            } catch { /* keep base warning */ }
+          }
+          warnings.push(`Unused tmt:ignore${specDesc} at ${file}:${entry.sourceLine}: matched no mutation on line ${targetLine + 1}${availableSuffix}`);
         }
       }
     }
