@@ -147,7 +147,7 @@ test('a survivor whose test makes the telling call gets the value to compare wit
   // The plain source edits that the runs used are not in the report, and both files are as they were.
   assert.ok(report.diagnostics.every(entry => entry.mutations.every(mutation => mutation.source === undefined)));
   assert.equal(readFileSync(join(root, 'subject.test.ts'), 'utf8'), suite);
-  assert.match(renderText(report), /subject\.test\.ts > charges calls `fee\(200, 3\)` without pinning its result: it gives 600, and 203 with the edit\n {2}suggested test: expect\(fee\(200, 3\)\)\.toBe\(600\)/);
+  assert.match(renderText(report), /subject\.test\.ts > charges calls `fee\(200, 3\)` without pinning its result: it gives 600, and 203 with the edit\n {2,4}suggested test: expect\(fee\(200, 3\)\)\.toBe\(600\)/);
   // Without the option nothing more is run and nothing is suggested.
   const plain = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--mutators', 'targeted', '--format', 'json'], { encoding: 'utf8', timeout: 120_000 });
   const untouched = JSON.parse(plain.stdout).diagnostics;

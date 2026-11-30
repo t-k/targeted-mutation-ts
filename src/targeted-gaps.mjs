@@ -152,6 +152,12 @@ export function targetedGap(mutant, seen) {
   }
   if (!seen) return { kind: 'ASSERTION GAP', ...common, advice: advice[mutant.mutatorName] };
   if (seen.differing.length || seen.outside) {
+    if (seen.sameValueSkip && !seen.valueDiffer) {
+      const baseMissing = missingInput(mutant.targeted, mutant.original, mutant.mutatorName, mutant.replacement);
+      return { kind: 'INPUT GAP', ...common, missing: baseMissing, uncertain: true, tests: seen.differing,
+        ...(seen.outside ? { outsideTests: true } : {}),
+        ...(seen.differ ? { example: { operands: seen.differ } } : {}) };
+    }
     return { kind: 'ASSERTION GAP', ...common, tests: seen.differing, ...(seen.outside ? { outsideTests: true } : {}),
       ...(seen.differ ? { example: { operands: seen.differ } } : {}) };
   }

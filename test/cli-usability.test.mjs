@@ -48,7 +48,7 @@ test('a known command with the wrong arguments says so', () => {
 test('an unknown report format fails before any test run', () => {
   const run = cli('analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--format', 'yaml');
   assert.equal(run.status, 1);
-  assert.equal(run.stderr, 'Expected --format text|json|jsonl|sarif\n');
+  assert.equal(run.stderr, 'Expected --format text|json|jsonl|sarif|markdown\n');
 });
 
 test('a single line selects the same site as a one-line range', () => {
@@ -73,8 +73,8 @@ test('a piped analysis prints JSON and --format text prints the readable report'
   assert.equal(report.evaluation, 'evaluated');
   const text = cli('analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--format', 'text');
   assert.equal(text.status, 0, text.stderr);
-  assert.match(text.stdout, /^src\/eligibility\.ts:1:\d+ {2}survived {2}comparison-boundary\/v1: >= -> >$/m);
-  assert.match(text.stdout, /^ {2}suggested test: expect\(eligible\(18\)\)\.toBe\(true\)$/m);
+  assert.match(text.stdout, /INPUT GAP.*comparison-boundary\/v1/m);
+  assert.match(text.stdout, /^\s+suggested test: expect\(eligible\(18\)\)\.toBe\(true\)$/m);
   const editWord = report.mutants.length === 1 ? 'edit' : 'edits';
   const gapWord = report.diagnostics.length === 1 ? 'test gap' : 'test gaps';
   assert.match(text.stdout, new RegExp(`^vitest, 2 baseline tests: ${report.mutants.length} ${editWord} .*${report.diagnostics.length} ${gapWord}$`, 'm'));

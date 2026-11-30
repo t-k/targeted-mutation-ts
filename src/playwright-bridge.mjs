@@ -146,7 +146,7 @@ export function mergeRealmSnapshots(target, incoming, { defaultTestId } = {}) {
     for (const sampleKey of ['agree', 'differ', 'unsure']) {
       if (dst[sampleKey] === undefined && entry[sampleKey] !== undefined) dst[sampleKey] = entry[sampleKey];
     }
-    for (const flagKey of ['typed', 'realCopy', 'nonArray', 'nonPlain', 'sequence', 'nonSequence', 'threw', 'absorbed']) {
+    for (const flagKey of ['typed', 'realCopy', 'nonArray', 'nonPlain', 'sequence', 'nonSequence', 'threw', 'absorbed', 'sameValueSkip', 'valueDiffer']) {
       if (entry[flagKey]) dst[flagKey] = true;
     }
   }

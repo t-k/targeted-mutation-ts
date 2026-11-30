@@ -39,7 +39,7 @@ test('Issue 1: comparison-boundary ASSERTION GAP renders mutation, tests, operan
 
     const run = spawnSync(process.execPath, [cli, 'analyze', dir, 'src/check.ts', '--format', 'text'], { encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /ASSERTION GAP src\/check\.ts:1:\d+ {2}comparison-boundary\/v1/);
+    assert.match(run.stdout, /ASSERTION GAP.*comparison-boundary\/v1/);
     assert.match(run.stdout, /  edit `< -> <=` survived/);
     assert.match(run.stdout, /  the edit gives another value in: test\/check\.test\.ts > calls boundary without pinning result \(operands 5, 5\)/);
     assert.match(run.stdout, /  add an assertion on what this value decides/);

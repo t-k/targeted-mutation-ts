@@ -379,8 +379,11 @@ function describeGap(gap, { grouped = false } = {}) {
   if (gap.comparison && gap.expression === undefined) {
     lines.push(`${indent}\`${printable(gap.comparison.expression)}\``);
     if (inputs && !witness.arguments && inputs.length === 2) {
-      lines.push(`${indent}this comparison never saw ${printable(gap.comparison.left)} = ${printable(inputs[0])}, ` +
-        `${printable(gap.comparison.right)} = ${printable(inputs[1])} ` +
+      const rightVal = printable(inputs[1]);
+      const rightLabel = printable(gap.comparison.right) === rightVal
+        ? ''
+        : `, ${printable(gap.comparison.right)} = ${rightVal}`;
+      lines.push(`${indent}this comparison never saw ${printable(gap.comparison.left)} = ${printable(inputs[0])}${rightLabel} ` +
         `(original ${printable(witness.original)}, edited ${printable(witness.mutant)})`);
     } else if (inputs) {
       lines.push(`${indent}${witness.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
@@ -612,7 +615,8 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     for (const mutant of mutants) {
       const isBaselineSuppressed = Boolean(mutant[baselineSuppressedSymbol]);
       if (!verbose && !isListed && (mutant.status === 'killed' || isBaselineSuppressed)) continue;
-      const hasRicherGap = diagnosedSites.has(mutant.id ?? mutant.site) ||
+      const hasRicherGap = diagnosedSites.has(mutant.id) ||
+        diagnosedSites.has(mutant.site) ||
         Boolean(mutant.sharedWith && diagnosedSites.has(mutant.sharedWith));
       if (!verbose && !isListed && mutant.status === 'survived' && hasRicherGap) continue;
       const shownStatus = isBaselineSuppressed ? 'suppressed' : mutant.status;

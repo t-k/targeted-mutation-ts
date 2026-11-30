@@ -219,7 +219,7 @@ test('Issue 2: end-to-end multiline logical candidates stay distinct in --list, 
 
     const jsonOut = join(dir, 'reports/database-id.json');
     const analyzed = spawnSync(process.execPath, [
-      cli, 'analyze', dir, 'src/util/databaseId.ts', '--concurrency', '1', '--format', 'text', '--json-out', jsonOut,
+      cli, 'analyze', dir, 'src/util/databaseId.ts', '--concurrency', '1', '--format', 'text', '--verbose', '--json-out', jsonOut,
     ], { encoding: 'utf8' });
     assert.equal(analyzed.status, 0, analyzed.stderr);
     assert.ok(

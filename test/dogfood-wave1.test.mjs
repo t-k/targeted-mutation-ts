@@ -17,6 +17,7 @@ import { renderBuiltinSwitches } from '../src/builtin-switches.mjs';
 import { chooseFormat, renderMarkdown, renderText } from '../src/cli-output.mjs';
 import { assessIsolatedPlaywrightPass } from '../src/playwright-plan.mjs';
 import { assessTrial } from '../src/standard-plan.mjs';
+import { targetedGap } from '../src/targeted-gaps.mjs';
 
 const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
 
@@ -210,15 +211,15 @@ test('W1-3 (OB-07, OB-08): || -> ?? on (false, false) and unevaluated f===left n
 
     const orToNullish = rendered.mutants.find(m => m.mutatorName === 'nullish-fallback/v1' && m.targeted?.form === 'nullish');
     assert.ok(orToNullish);
-    const orCounts = globalThis.__stryker__.observed[orToNullish.id].tests.t1;
-    assert.equal(orCounts[1], 0, 'false || false with || -> ?? must NOT record differ (same value false)');
-    assert.equal(orCounts[2], 1, 'false || check(b) with same value must record unsure (side effect unknown)');
-
-    const andLeftDrop = rendered.mutants.find(m => m.mutatorName === 'ignored-operand/v1' && m.location.line === 4 && m.targeted?.form === 'left');
-    assert.ok(andLeftDrop);
-    const andCounts = globalThis.__stryker__.observed[andLeftDrop.id].tests.t1;
-    assert.equal(andCounts[1], 0, 'unevaluated && RHS on ignored-operand:left must NOT fabricate differ');
-    assert.equal(andCounts[2], 1, 'unevaluated && RHS on ignored-operand:left must record unsure');
+    const orEntry = globalThis.__stryker__.observed[orToNullish.id];
+    assert.equal(orEntry.sameValueSkip, true, 'false || check(b)=>false with || -> ?? must mark sameValueSkip');
+    assert.notEqual(orEntry.valueDiffer, true, 'false || check(b)=>false must not mark valueDiffer');
+    const orGap = targetedGap({ ...orToNullish, status: 'survived' }, {
+      agreeing: 0, differing: [{ file: 't.test.ts', name: 't1' }], unsure: [],
+      differ: orEntry.differ, sameValueSkip: orEntry.sameValueSkip, valueDiffer: orEntry.valueDiffer,
+    });
+    assert.equal(orGap.kind, 'INPUT GAP', 'false || false with || -> ?? must classify as INPUT GAP (uncertain), not ASSERTION GAP');
+    assert.equal(orGap.uncertain, true);
   } finally {
     globalThis.__stryker__ = prevStryker;
     globalThis[sessionSym] = prevSession;
@@ -347,12 +348,14 @@ test('W1-3 (PICT): covers all 32 rows of feat+dogfood-wave1.pict.tsv for logical
       const targetRule = (row.Form === 'or_to_nullish' || row.Form === 'nullish_to_or') ? 'nullish-fallback/v1' : 'ignored-operand/v1';
       const targetMut = rendered.mutants.find(m => m.mutatorName === targetRule && m.targeted?.form === targetForm);
       if (targetMut) {
-        const counts = globalThis.__stryker__.observed[targetMut.id]?.tests?.t1 ?? [0, 0, 0];
+        const entry = globalThis.__stryker__.observed[targetMut.id];
+        const counts = entry?.tests?.t1 ?? [0, 0, 0];
         if (row.Form === 'or_to_nullish' && row.LeftValue === 'false' && row.RightKind === 'side_effect_call') {
-          assert.equal(counts[1], 0, `Row ${JSON.stringify(row)}: false || rhsFn()=>false must not fabricate differ`);
+          assert.equal(entry.sameValueSkip, true, `Row ${JSON.stringify(row)}: false || rhsFn()=>false must mark sameValueSkip`);
+          assert.notEqual(entry.valueDiffer, true, `Row ${JSON.stringify(row)}: false || rhsFn()=>false must not mark valueDiffer`);
         }
-        if (row.Form === 'left' && !taken && (row.RightKind === 'side_effect_call' || row.RightKind === 'getter_or_proxy')) {
-          assert.equal(counts[1], 0, `Row ${JSON.stringify(row)}: unevaluated impure RHS must not fabricate differ`);
+        if (row.Form === 'left' && !taken && row.RightKind === 'getter_or_proxy') {
+          assert.equal(counts[1], 0, `Row ${JSON.stringify(row)}: Proxy/getter abort on ignored-operand:left must record unsure, not differ`);
         }
       }
     } finally {

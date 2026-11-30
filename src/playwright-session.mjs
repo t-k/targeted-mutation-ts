@@ -618,6 +618,8 @@ async function runSession() {
         ...(seen.nonArray ? { nonArray: true } : {}),
         ...(seen.nonPlain ? { nonPlain: true } : {}),
         ...(seen.absorbed ? { absorbed: true } : {}),
+        ...(seen.sameValueSkip ? { sameValueSkip: true } : {}),
+        ...(seen.valueDiffer ? { valueDiffer: true } : {}),
       }])),
     });
   }

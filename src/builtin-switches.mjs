@@ -159,12 +159,12 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
 }
 ` : ''}${prop ? `function ${prop}(obj, key) {
   var scope = ${scope};
-  if (obj === null || obj === void 0) throw { __tmtRelAbort: 1 };
+  if (obj === null || obj === void 0) throw { __tmtPropAbort: 1 };
   var t = typeof obj;
-  if (t !== 'object' && t !== 'function') throw { __tmtRelAbort: 1 };
+  if (t !== 'object' && t !== 'function') throw { __tmtPropAbort: 1 };
   var ut = ${prop}.u !== void 0 ? ${prop}.u : (${prop}.u = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:util').types : null);
   var isProxy = ut ? ut.isProxy : null;
-  if (!isProxy || isProxy(obj)) throw { __tmtRelAbort: 1 };
+  if (!isProxy || isProxy(obj)) throw { __tmtPropAbort: 1 };
   var d = scope.Object.getOwnPropertyDescriptor(obj, key);
   if (!d) {
     if (scope.Object.getPrototypeOf(obj) === scope.Object.prototype) {
@@ -172,10 +172,10 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
       if (!pd) return void 0;
       if ('value' in pd) return pd.value;
     }
-    throw { __tmtRelAbort: 1 };
+    throw { __tmtPropAbort: 1 };
   }
   if ('value' in d) return d.value;
-  throw { __tmtRelAbort: 1 };
+  throw { __tmtPropAbort: 1 };
 }
 ` : ''}`;
 // The probe of the targeted rules. It takes the operands of one expression, the right one of a logical operator as a
@@ -544,11 +544,11 @@ function ${see}(i, l, r, r2, g) {
         var truthOnly = site[8] === 1 || (site[8] === 2 && isBuiltinBoolean());
         return (truthOnly ? (!go === !ga) : is(go, ga)) ? 1 : 0;
       } catch (e) {
-        return e && e.__tmtRelAbort ? -1 : 0;
+        return e && e.__tmtRelAbort ? -1 : e && e.__tmtPropAbort ? -2 : 0;
       }
     }
     for (k = 0; k < edits.length; k++) {
-      var f = edits[k][1], same, other, altVal, absorbed = false, spreadIdx, spreadKey, spreadHad;
+      var f = edits[k][1], same, other, altVal, absorbed = false, sameValueSkip = false, spreadIdx, spreadKey, spreadHad;
       if (threw) same = logical ? (f !== 'nullish' || missing) : null;
       else if (kind === 'c') same = null;
       else if (kind === 'p') {
@@ -606,6 +606,7 @@ function ${see}(i, l, r, r2, g) {
         if (same === false && gFn && (op === '===' || op === '!==' || site[9] || (plain(l) && plain(r)))) {
           var gEq = sameInGuard(value, altVal);
           if (gEq === 1) { same = true; absorbed = true; }
+          else if (gEq === -1) same = null;
         }
       } else if (!logical) {
         same = alike(f, value);
@@ -617,7 +618,7 @@ function ${see}(i, l, r, r2, g) {
         else {
           var okR = 1, rVal = value;
           if (!taken && f !== 'right' && (f === 'left' || (f === 'or' ? !l : missing))) {
-            if (rawR) { try { rVal = rawR(); } catch (e) { okR = e && e.__tmtRelAbort ? -1 : 0; } }
+            if (rawR) { try { rVal = rawR(); } catch (e) { okR = e && (e.__tmtRelAbort || e.__tmtPropAbort) ? -1 : 0; } }
             else if (site[5]) rVal = r();
           }
           if (okR === 0) same = false;
@@ -628,19 +629,22 @@ function ${see}(i, l, r, r2, g) {
             if (same === false && gFn) {
               var gLog = sameInGuard(value, other);
               if (gLog === 1) { same = true; absorbed = true; }
+              else if (gLog === -1) same = null;
             }
           }
         }
-      } else if (f === 'left') {
-        same = taken ? true : null;
-      } else if (f === 'nullish') {
-        if (missing || !!l) same = true;
-        else same = (site[1] ? !value === !l : is(value, l)) ? null : false;
       } else {
-        same = (missing || !!l) ? true : null;
+        same = f === 'left' ? taken : missing || !!l;
+        if (same === false && f === 'nullish' && !missing && !l && (site[1] ? !value === !l : is(value, l))) {
+          sameValueSkip = true;
+        }
       }
       var entry = seen[edits[k][0]] || (seen[edits[k][0]] = { tests: {} }), counts = entry.tests[test] || (entry.tests[test] = [0, 0, 0]);
       if (absorbed) entry.absorbed = true;
+      if (logical && f === 'nullish' && same === false) {
+        if (sameValueSkip) { if (entry.valueDiffer !== true) entry.sameValueSkip = true; }
+        else { entry.valueDiffer = true; entry.sameValueSkip = false; }
+      }
       if (kind === 'c' && !threw) {
         if (op === 'copyArray') {
           try { if (scope.Array.isArray(l)) entry.realCopy = true; else entry.nonArray = true; } catch (error) { /* leave unclassified */ }
