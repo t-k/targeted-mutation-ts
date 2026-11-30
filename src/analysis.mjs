@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { availableParallelism } from 'node:os';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { byteLocations, byteOffsets, extract, sourceDialect } from './extract.mjs';
-import { callableComparisonSites, synthesizeExampleCall } from './prototype.mjs';
+import { callableComparisonSites, isZeroDiffBoundaryEquivalent, synthesizeExampleCall } from './prototype.mjs';
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial } from './checkpoint.mjs';
@@ -629,6 +629,8 @@ function diagnose(trial, result, root) {
     .map(([key]) => testcase(observation.tests.get(key)));
   if (tests.length) {
     const example = observation.rows.find(row => differs(row.operands))?.operands;
+    const zeroDiffEq = trial.rule === 'comparison-boundary/v1' &&
+      isZeroDiffBoundaryEquivalent(trial.subjectText, site.location?.file, site.location, site.operator);
     return {
       kind: 'ASSERTION GAP',
       site: site.id,
@@ -638,6 +640,11 @@ function diagnose(trial, result, root) {
       location: site.location,
       tests,
       ...(example ? { example: { operands: example, ...values(...example) } } : {}),
+      ...(zeroDiffEq ? {
+        equivalenceHint: 'likely-equivalent',
+        equivalenceReason: 'likely equivalent: when both sides are equal, the difference is 0 either way',
+        ignoreSelector: `comparison-boundary@${site.location.column}`,
+      } : {}),
     };
   }
   const binary = observation.rows[0]?.operands;

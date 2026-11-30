@@ -198,11 +198,25 @@ export function renderExplain(report, query) {
     const compText = formatComparison(diag.comparison);
     if (compText) lines.push(`Comparison: ${compText}`);
     if (diag.witness?.operands) {
-      lines.push(`Witness operands: (${diag.witness.operands.map(printable).join(', ')})`);
+      const orig = diag.witness.original !== undefined ? `, original ${printable(diag.witness.original)}` : '';
+      const mut = diag.witness.mutant !== undefined ? `, edited ${printable(diag.witness.mutant)}` : '';
+      lines.push(`Witness operands: (${diag.witness.operands.map(printable).join(', ')})${orig}${mut}`);
+    }
+    if (Array.isArray(diag.observedInputs) && diag.observedInputs.length) {
+      lines.push(`Observed inputs: ${diag.observedInputs.slice(0, 12).map(printable).join(', ')}${diag.observedInputs.length > 12 ? `, +${diag.observedInputs.length - 12} more` : ''}`);
+    }
+    if (Array.isArray(diag.feasibleThresholds) && diag.feasibleThresholds.length === 2) {
+      lines.push(`Feasible thresholds: [${printable(diag.feasibleThresholds[0])}, ${printable(diag.feasibleThresholds[1])}]`);
+    }
+    if (diag.example) {
+      const exOps = Array.isArray(diag.example.operands) ? `(${diag.example.operands.map(printable).join(', ')})` : singleLine(JSON.stringify(diag.example));
+      lines.push(`Observed example: ${exOps}`);
     }
     if (diag.missing) lines.push(`Missing: ${singleLine(diag.missing)}`);
     if (diag.advice) lines.push(`Advice: ${singleLine(diag.advice)}`);
-    if (diag.equivalenceHint) lines.push(`Equivalence hint: ${singleLine(diag.equivalenceHint)}`);
+    if (diag.equivalenceReason || diag.equivalenceHint) {
+      lines.push(`Equivalence hint: ${singleLine(diag.equivalenceReason ?? diag.equivalenceHint)}`);
+    }
     if (Array.isArray(diag.tests) && diag.tests.length) {
       lines.push('Differing tests:');
       for (const test of diag.tests.slice(0, 10)) {
@@ -233,6 +247,16 @@ export function renderExplain(report, query) {
       lines.push(`  - ${formatTestLabel(test)}`);
     }
     if (mutant.reachedTests.length > 10) lines.push(`  - ... +${mutant.reachedTests.length - 10} more`);
+  } else if (typeof primaryDiag?.reachedBy === 'number' && primaryDiag.reachedBy > 0) {
+    lines.push('');
+    lines.push(`Reached by: ${primaryDiag.reachedBy} test${primaryDiag.reachedBy === 1 ? '' : 's'}`);
+  } else if (Array.isArray(primaryDiag?.reachedBy) && primaryDiag.reachedBy.length) {
+    lines.push('');
+    lines.push('Reached by:');
+    for (const test of primaryDiag.reachedBy.slice(0, 10)) {
+      lines.push(`  - ${formatTestLabel(test)}`);
+    }
+    if (primaryDiag.reachedBy.length > 10) lines.push(`  - ... +${primaryDiag.reachedBy.length - 10} more`);
   }
 
   lines.push('');

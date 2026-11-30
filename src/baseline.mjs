@@ -353,16 +353,44 @@ export function collectReportUnusedTmtIgnores(fileTexts, report, { isListed = fa
         if (!matched) {
           const specDesc = entry.rules ? `[${entry.rules.map(r => r.raw).join(', ')}]` : '';
           let availableSuffix = '';
+          let autoSuppressed = false;
           if (lineCandidateProvider) {
             try {
               const candidates = lineCandidateProvider(text, file, targetLine + 1) ?? [];
-              if (candidates.length) {
-                const selectors = [...new Set(candidates.map(c => formatExactIgnoreSelector(candidates, c)).filter(Boolean))].slice(0, 8);
+              const reportLineMutants = (report?.mutants ?? []).filter(m =>
+                m.location?.file === file && m.location?.line === targetLine + 1 &&
+                !(m.status === 'ignored' && m[tmtIgnoreLineSymbol] === undefined));
+              const candidateInReport = c => reportLineMutants.some(m => {
+                const mRule = String(m.rule ?? m.mutatorName ?? '').toLowerCase();
+                const cRule = String(c.rule ?? '').toLowerCase();
+                const ruleMatch = mRule === cRule || mRule.replace(/\/v\d+$/, '') === cRule.replace(/\/v\d+$/, '');
+                if (!ruleMatch) return false;
+                if (c.column !== undefined && m.location?.column !== undefined && m.location.column !== c.column) return false;
+                if (c.replacement !== undefined && m.replacement !== undefined && m.replacement !== c.replacement) return false;
+                return true;
+              });
+              const presentCandidates = candidates.filter(candidateInReport);
+              if (entry.rules?.length) {
+                const matchedStatic = candidates.filter(c => {
+                  const cFull = String(c.rule ?? '').toLowerCase();
+                  const cBase = cFull.replace(/\/v\d+$/, '');
+                  return entry.rules.some(spec => matchesRuleSpec(spec, cFull, cBase, c));
+                });
+                if (matchedStatic.length > 0 && matchedStatic.every(c => !candidateInReport(c))) {
+                  autoSuppressed = true;
+                }
+              }
+              if (!autoSuppressed && presentCandidates.length) {
+                const selectors = [...new Set(presentCandidates.map(c => formatExactIgnoreSelector(presentCandidates, c)).filter(Boolean))].slice(0, 8);
                 if (selectors.length) availableSuffix = `; available on line ${targetLine + 1}: ${selectors.join(', ')}`;
               }
             } catch { /* keep base warning */ }
           }
-          warnings.push(`Unused tmt:ignore${specDesc} at ${file}:${entry.sourceLine}: matched no mutation on line ${targetLine + 1}${availableSuffix}`);
+          if (autoSuppressed) {
+            warnings.push(`Redundant tmt:ignore${specDesc} at ${file}:${entry.sourceLine}: already auto-suppressed as equivalent on line ${targetLine + 1} (safe to remove)`);
+          } else {
+            warnings.push(`Unused tmt:ignore${specDesc} at ${file}:${entry.sourceLine}: matched no mutation on line ${targetLine + 1}${availableSuffix}`);
+          }
         }
       }
     }

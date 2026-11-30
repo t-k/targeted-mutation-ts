@@ -123,6 +123,9 @@ try {
       rawJson = readFileSync(values.from, 'utf8');
     } else if (!process.stdin.isTTY) {
       rawJson = readFileSync(0, 'utf8');
+      if (!rawJson.trim()) {
+        throw new Error('Expected --from <report.json> or piped JSON report on stdin');
+      }
     } else {
       throw new Error('Expected --from <report.json> or piped JSON report on stdin');
     }

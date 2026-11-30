@@ -698,8 +698,8 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   const size = Array.isArray(tests) ? tests.length : tests;
   const { otherSurvivors } = summarizeReport(report);
   const gapSummary = otherSurvivors > 0
-    ? `${plural(gaps.length, 'targeted gap')} (${plural(otherSurvivors, 'other survivor')})`
-    : plural(gaps.length, 'test gap');
+    ? `${plural(renderedGaps.length, 'targeted gap')} (${plural(otherSurvivors, 'other survivor')})`
+    : plural(renderedGaps.length, 'test gap');
   const verified = report.trials?.verified;
   if (verified && verified.sampled > 0) {
     const mismatchCount = verified.mismatches?.length ?? 0;

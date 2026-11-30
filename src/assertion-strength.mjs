@@ -631,10 +631,11 @@ export function testEndTargets(text, testFile, testNames, ts = loadTypeScript())
 
 // Wraps the end of one test body to snapshot observable local variables (primitives, arrays, plain/Proxy objects,
 // and DOM elements) after all test actions and existing assertions complete normally.
-export function recordingTestEndState(text, target, key) {
+export function recordingTestEndState(text, target, key, collectPath) {
   const fnName = `__tmtEndState_${key}`;
   const captures = target.vars.map(name => `try { __s[${JSON.stringify(name)}] = ${name}; } catch (e) {}`).join(' ');
   const hook = `\n;(() => { var __s = Object.create(null); ${captures} ${fnName}(__s); })();\n`;
+  const fallbackCollect = JSON.stringify(collectPath ?? `./.tmt-values-${key}.jsonl`);
   const helper = `
 var __tmtEndFiles_${key};
 var __tmtEndUtil_${key};
@@ -847,7 +848,14 @@ function ${fnName}(locals) {
       if (entry) out[name] = entry;
     } catch (e) {}
   }
-  (__tmtEndFiles_${key} || (__tmtEndFiles_${key} = globalThis.process.getBuiltinModule('node:fs'))).appendFileSync(new URL('./.tmt-values-${key}.jsonl', import.meta.url), JSON.stringify(out) + '\\n');
+  var __tmtDest;
+  try {
+    var __tmtUrlMod = globalThis.process.getBuiltinModule('node:url');
+    __tmtDest = __tmtUrlMod.fileURLToPath(new __tmtUrlMod.URL('./.tmt-values-${key}.jsonl', import.meta.url));
+  } catch (e) {
+    __tmtDest = globalThis.process.getBuiltinModule('node:path').resolve(globalThis.process.cwd(), ${fallbackCollect});
+  }
+  (__tmtEndFiles_${key} || (__tmtEndFiles_${key} = globalThis.process.getBuiltinModule('node:fs'))).appendFileSync(__tmtDest, JSON.stringify(out) + '\\n');
 }
 `;
   return text.slice(0, target.insertAt) + hook + text.slice(target.insertAt) + helper;
@@ -896,15 +904,15 @@ function diffDomSnapshots(baseExpr, orig, edit) {
       return { expression: `${baseExpr}.getAttribute(${JSON.stringify(attr)})`, original: o, edited: e };
     }
   }
-  if (orig.props?.textContent !== undefined && edit.props?.textContent !== undefined && orig.props.textContent !== edit.props.textContent) {
-    return { expression: `${baseExpr}.textContent`, original: orig.props.textContent, edited: edit.props.textContent };
-  }
   const origChildren = orig.children ?? [];
   const editChildren = edit.children ?? [];
   const shared = Math.min(origChildren.length, editChildren.length);
   for (let i = 0; i < shared; i++) {
     const childDiff = diffDomSnapshots(`${baseExpr}.children[${i}]`, origChildren[i], editChildren[i]);
     if (childDiff) return childDiff;
+  }
+  if (orig.props?.textContent !== undefined && edit.props?.textContent !== undefined && orig.props.textContent !== edit.props.textContent) {
+    return { expression: `${baseExpr}.textContent`, original: orig.props.textContent, edited: edit.props.textContent };
   }
   return null;
 }
@@ -975,8 +983,9 @@ export function diffEndSnapshots(origSnap, editSnap, ts = loadTypeScript()) {
 
 // The test file with one call wrapped so that every value it gives is written beside the file.
 // Supports primitives (`toBe`) and plain, acyclic, bounded arrays and objects (`toStrictEqual`) without invoking getters or Proxy traps.
-export function recordingCall(text, call, key) {
+export function recordingCall(text, call, key, collectPath) {
   const name = `__tmtValue_${key}`;
+  const fallbackCollect = JSON.stringify(collectPath ?? `./.tmt-values-${key}.jsonl`);
   // The file system and `node:util` are taken from Node itself, when the file has loaded or else at the first call: a test may
   // replace the module with a mock, or `process` with something else for a while.
   const helper = `
@@ -1029,7 +1038,14 @@ function ${name}(value) {
   }
   var shown = null;
   try { shown = fmt(value, 0, []); } catch (error) { shown = null; }
-  (__tmtFiles_${key} || (__tmtFiles_${key} = globalThis.process.getBuiltinModule('node:fs'))).appendFileSync(new URL('./.tmt-values-${key}.jsonl', import.meta.url), JSON.stringify(shown) + '\\n');
+  var __tmtDest;
+  try {
+    var __tmtUrlMod = globalThis.process.getBuiltinModule('node:url');
+    __tmtDest = __tmtUrlMod.fileURLToPath(new __tmtUrlMod.URL('./.tmt-values-${key}.jsonl', import.meta.url));
+  } catch (e) {
+    __tmtDest = globalThis.process.getBuiltinModule('node:path').resolve(globalThis.process.cwd(), ${fallbackCollect});
+  }
+  (__tmtFiles_${key} || (__tmtFiles_${key} = globalThis.process.getBuiltinModule('node:fs'))).appendFileSync(__tmtDest, JSON.stringify(shown) + '\\n');
   return value;
 }
 `;
@@ -1313,7 +1329,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
         originalPromise = (async () => {
           const key = randomUUID().replaceAll('-', '');
           const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
-          const rewriteContent = recordingCall(text, call, key);
+          const rewriteContent = recordingCall(text, call, key, collect);
           const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect }) : null;
           const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect });
           return valuesOf(outcome);
@@ -1328,7 +1344,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
       perGapTried++;
       const key = randomUUID().replaceAll('-', '');
       const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
-      const rewriteContent = recordingCall(text, call, key);
+      const rewriteContent = recordingCall(text, call, key, collect);
       const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect, trial }) : null;
       const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect, trial });
       const edited = valuesOf(outcome);
@@ -1362,7 +1378,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
         originalPromise = (async () => {
           const key = randomUUID().replaceAll('-', '');
           const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
-          const rewriteContent = recordingTestEndState(text, target, key);
+          const rewriteContent = recordingTestEndState(text, target, key, collect);
           const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect }) : null;
           const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect });
           return valuesOf(outcome);
@@ -1377,7 +1393,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
       perGapTried++;
       const key = randomUUID().replaceAll('-', '');
       const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
-      const rewriteContent = recordingTestEndState(text, target, key);
+      const rewriteContent = recordingTestEndState(text, target, key, collect);
       const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect, trial }) : null;
       const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect, trial });
       const edited = valuesOf(outcome);

@@ -101,6 +101,7 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
       : cmpLineOrOffset;
     let fnName = null;
     let params = null;
+    let enclosingFn = null;
     for (const stmt of tree.statements) {
       if (!stmt.modifiers?.some(m => m.kind === tsInstance.SyntaxKind.ExportKeyword)) continue;
       let candidateName = null;
@@ -121,11 +122,54 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
       }
       if (candidateFn && candidateFn.pos <= cmpOffset && cmpOffset <= candidateFn.end) {
         fnName = candidateName;
+        enclosingFn = candidateFn;
         params = candidateFn.parameters.map(p => tsInstance.isIdentifier(p.name) ? p.name.text : null);
         break;
       }
     }
     if (!fnName || !params || !params.length) return undefined;
+    // If the comparison is inside an early-return `if (cmp) return <lit>;` guard and a later return/ternary in
+    // the same function can also return that exact literal (e.g. a downstream minimum-fee clamp returning 0),
+    // synthesizing an unexecuted multi-arg call can produce a non-distinguishing example. Skip those cases.
+    if (enclosingFn?.body && tsInstance.isBlock(enclosingFn.body)) {
+      const litKey = node => {
+        if (!node) return null;
+        if (tsInstance.isNumericLiteral(node)) return `num:${Number(node.text)}`;
+        if (tsInstance.isStringLiteral(node) || tsInstance.isNoSubstitutionTemplateLiteral(node)) return `str:${node.text}`;
+        if (node.kind === tsInstance.SyntaxKind.TrueKeyword) return 'bool:true';
+        if (node.kind === tsInstance.SyntaxKind.FalseKeyword) return 'bool:false';
+        if (node.kind === tsInstance.SyntaxKind.NullKeyword) return 'null';
+        return null;
+      };
+      const stmts = enclosingFn.body.statements;
+      const guardIdx = stmts.findIndex(s => tsInstance.isIfStatement(s) && s.expression.pos <= cmpOffset && cmpOffset <= s.expression.end);
+      if (guardIdx >= 0) {
+        const thenStmt = stmts[guardIdx].thenStatement;
+        const retExpr = tsInstance.isReturnStatement(thenStmt)
+          ? thenStmt.expression
+          : (tsInstance.isBlock(thenStmt) && thenStmt.statements.length === 1 && tsInstance.isReturnStatement(thenStmt.statements[0])
+            ? thenStmt.statements[0].expression
+            : null);
+        const guardLit = litKey(retExpr);
+        if (guardLit) {
+          let duplicateReturnLit = false;
+          const scanRest = node => {
+            if (duplicateReturnLit || !node) return;
+            if (tsInstance.isReturnStatement(node) && node.expression) {
+              if (litKey(node.expression) === guardLit) { duplicateReturnLit = true; return; }
+              if (tsInstance.isConditionalExpression(node.expression) &&
+                  (litKey(node.expression.whenTrue) === guardLit || litKey(node.expression.whenFalse) === guardLit)) {
+                duplicateReturnLit = true;
+                return;
+              }
+            }
+            tsInstance.forEachChild(node, scanRest);
+          };
+          for (let i = guardIdx + 1; i < stmts.length; i++) scanRest(stmts[i]);
+          if (duplicateReturnLit) return undefined;
+        }
+      }
+    }
     const trimmedLeft = leftExpr.trim();
     const paramIndex = params.indexOf(trimmedLeft);
     if (paramIndex < 0) return undefined;
@@ -154,6 +198,93 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
       if (foundArgs) return `${fnName}(${foundArgs.join(', ')})`;
     }
     return undefined;
+  };
+  return ts ? run(ts) : withTypeScriptSyntax(run);
+}
+
+// Detect zero-difference boundary guards (`if (a <= b) return 0; ... a - b` or `a >= b ? 0 : b - a`),
+// where toggling `<=` <-> `<` or `>=` <-> `>` produces 0 in both branches when `a === b`.
+export function isZeroDiffBoundaryEquivalent(subjectSource, subjectFile, location, operator, ts = null) {
+  if (typeof subjectSource !== 'string' || !location || (operator !== '<=' && operator !== '>=')) return false;
+  const run = tsInstance => {
+    const tree = tsInstance.createSourceFile(subjectFile || 'subject.ts', subjectSource, tsInstance.ScriptTarget.Latest, true);
+    if (tree.parseDiagnostics.length) return false;
+    const targetOffset = typeof location.line === 'number'
+      ? tree.getPositionOfLineAndCharacter(Math.max(0, location.line - 1), Math.max(0, (location.column ?? 1) - 1))
+      : null;
+    if (targetOffset === null) return false;
+
+    const unwrap = node => {
+      let cur = node;
+      while (cur && tsInstance.isParenthesizedExpression(cur)) cur = cur.expression;
+      return cur;
+    };
+    const isZeroLit = node => {
+      const n = unwrap(node);
+      return Boolean(n && tsInstance.isNumericLiteral(n) && Number(n.text) === 0);
+    };
+    const isSimpleId = node => {
+      const n = unwrap(node);
+      return n && tsInstance.isIdentifier(n) ? n.text : null;
+    };
+    const isDiffOf = (node, a, b) => {
+      const n = unwrap(node);
+      if (!n || !tsInstance.isBinaryExpression(n) || n.operatorToken.kind !== tsInstance.SyntaxKind.MinusToken) return false;
+      const l = isSimpleId(n.left);
+      const r = isSimpleId(n.right);
+      return (l === a && r === b) || (l === b && r === a);
+    };
+
+    let matched = false;
+    const visit = node => {
+      if (matched) return;
+      if (tsInstance.isBinaryExpression(node) && node.pos <= targetOffset && targetOffset <= node.end) {
+        const opKind = node.operatorToken.kind;
+        const isLeOrGe = (operator === '<=' && opKind === tsInstance.SyntaxKind.LessThanEqualsToken) ||
+          (operator === '>=' && opKind === tsInstance.SyntaxKind.GreaterThanEqualsToken);
+        if (isLeOrGe) {
+          const lhsId = isSimpleId(node.left);
+          const rhsId = isSimpleId(node.right);
+          if (lhsId && rhsId) {
+            const p = node.parent;
+            // Pattern 1: `a >= b ? 0 : b - a` / `a <= b ? 0 : a - b`
+            if (tsInstance.isConditionalExpression(p) && p.condition === node &&
+                isZeroLit(p.whenTrue) && isDiffOf(p.whenFalse, lhsId, rhsId)) {
+              matched = true;
+              return;
+            }
+            // Pattern 2: `if (a <= b) return 0;` followed immediately in the same block by `const x = a - b` or `return a - b`
+            if (tsInstance.isIfStatement(p) && p.expression === node && !p.elseStatement && tsInstance.isBlock(p.parent)) {
+              const thenStmt = p.thenStatement;
+              const retExpr = tsInstance.isReturnStatement(thenStmt)
+                ? thenStmt.expression
+                : (tsInstance.isBlock(thenStmt) && thenStmt.statements.length === 1 && tsInstance.isReturnStatement(thenStmt.statements[0])
+                  ? thenStmt.statements[0].expression
+                  : null);
+              if (isZeroLit(retExpr)) {
+                const stmts = p.parent.statements;
+                const idx = stmts.indexOf(p);
+                const next = idx >= 0 ? stmts[idx + 1] : null;
+                if (next && tsInstance.isReturnStatement(next) && isDiffOf(next.expression, lhsId, rhsId)) {
+                  matched = true;
+                  return;
+                }
+                if (next && tsInstance.isVariableStatement(next) && next.declarationList.declarations.length === 1) {
+                  const decl = next.declarationList.declarations[0];
+                  if (isDiffOf(decl.initializer, lhsId, rhsId)) {
+                    matched = true;
+                    return;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      tsInstance.forEachChild(node, visit);
+    };
+    visit(tree);
+    return matched;
   };
   return ts ? run(ts) : withTypeScriptSyntax(run);
 }

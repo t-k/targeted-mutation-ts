@@ -4,9 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { annotateFindingIds, loadKilledMutantsFromReports } from '../src/baseline.mjs';
-import { renderText } from '../src/cli-output.mjs';
+import { annotateFindingIds, collectReportUnusedTmtIgnores, loadKilledMutantsFromReports } from '../src/baseline.mjs';
+import { renderMarkdown, renderText } from '../src/cli-output.mjs';
 import { renderExplain, renderTodos } from '../src/explain.mjs';
+import { isZeroDiffBoundaryEquivalent, synthesizeExampleCall } from '../src/prototype.mjs';
 import { listCandidates } from '../src/shard.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -375,4 +376,100 @@ test('listCandidates with skipKilledMap preserves shard order and annotates prio
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('dogfood follow-up fixes: empty stdin explain, gap tally parity, zero-diff boundary, exampleCall guard, redundant auto-ignore', () => {
+  // 1. Empty stdin without --from produces clear guidance error.
+  assert.throws(() => execFileSync(process.execPath, [BIN, 'explain', 'src/a.ts:1:1'], {
+    encoding: 'utf8',
+    input: '',
+    stdio: 'pipe',
+  }), /Expected --from <report\.json> or piped JSON report on stdin/);
+
+  // 2. Text summary and Markdown summary agree on deduplicated gap count.
+  const dupLoc = { file: 'src/a.ts', line: 5, column: 10 };
+  const dupReport = {
+    schemaVersion: 1,
+    runner: 'vitest',
+    evaluation: 'evaluated',
+    baseline: { tests: 1 },
+    mutants: [
+      { id: 'm1', site: 's1', rule: 'comparison-boundary/v1', location: dupLoc, original: '>=', replacement: '>', status: 'survived' },
+      { id: 'm2', site: 's1', rule: 'comparison-threshold/v1', location: dupLoc, original: '10', replacement: '9', status: 'survived' },
+    ],
+    diagnostics: [
+      { kind: 'INPUT GAP', site: 's1', rule: 'comparison-boundary/v1', location: dupLoc, comparison: { expression: 'x >= 10', left: 'x', right: '10', operator: '>=' }, witness: { operands: [10, 10], original: true, mutant: false } },
+      { kind: 'INPUT GAP', site: 's1', rule: 'comparison-threshold/v1', location: dupLoc, comparison: { expression: 'x >= 10', left: 'x', right: '10', operator: '>=' }, witness: { operands: [10, 10], original: true, mutant: false } },
+    ],
+  };
+  assert.match(renderText(dupReport), /1 test gap/);
+  assert.match(renderMarkdown(dupReport), /1 test gap/);
+
+  // 3. Zero-difference boundary guards (`if (a <= b) return 0; const d = a - b;` and `a >= b ? 0 : b - a`).
+  const feesSrc = [
+    'export function lateFee(days: number): number {',
+    '  if (days <= GRACE) return 0;',
+    '  const billable = days - GRACE;',
+    '  return billable * 25;',
+    '}',
+    'export function left(r: number, max: number): number {',
+    '  return r >= max ? 0 : max - r;',
+    '}',
+  ].join('\n');
+  assert.equal(isZeroDiffBoundaryEquivalent(feesSrc, 'src/fees.ts', { line: 2, column: 12 }, '<='), true);
+  assert.equal(isZeroDiffBoundaryEquivalent(feesSrc, 'src/fees.ts', { line: 7, column: 12 }, '>='), true);
+
+  // 4. synthesizeExampleCall skips multi-return functions where a downstream branch returns the same literal (0).
+  const dmgSrc = [
+    'export function damageFee(price: number, tier: string): number {',
+    '  if (price <= 0) return 0;',
+    '  return price >= 100 ? price : 0;',
+    '}',
+  ].join('\n');
+  assert.equal(
+    synthesizeExampleCall(dmgSrc, 'src/fees.ts', { line: 2, column: 13 }, 'price', 0, ['damageFee(500, "standard")']),
+    undefined,
+  );
+
+  // 5. explain renders observedInputs, feasibleThresholds, equivalenceReason, and reachedBy count.
+  const richReport = {
+    schemaVersion: 1,
+    runner: 'vitest',
+    evaluation: 'evaluated',
+    mutants: [{ id: 'm-eq', site: 'm-eq', rule: 'rounding-swap/v1', location: { file: 'src/f.ts', line: 3, column: 10 }, original: 'Math.round(x * 0.5)', replacement: 'Math.ceil(x * 0.5)', status: 'survived' }],
+    diagnostics: [{
+      kind: 'INPUT GAP',
+      site: 'm-eq',
+      rule: 'rounding-swap/v1',
+      location: { file: 'src/f.ts', line: 3, column: 10 },
+      observedInputs: [10, 20],
+      feasibleThresholds: [11, 19],
+      reachedBy: 3,
+      equivalenceHint: 'likely-equivalent',
+      equivalenceReason: 'likely equivalent for integers (counterexample: 2.25 * 0.5)',
+    }],
+  };
+  const explained = renderExplain(richReport, 'm-eq');
+  assert.match(explained, /Observed inputs: 10, 20/);
+  assert.match(explained, /Feasible thresholds: \[11, 19\]/);
+  assert.match(explained, /Equivalence hint: likely equivalent for integers/);
+  assert.match(explained, /Reached by: 3 tests/);
+
+  // 6. Auto-ignored mutation with manual tmt:ignore emits Redundant (not contradictory available list).
+  const autoSrc = 'const abs = Math.abs(x);\nconst d = Math.trunc(abs / 100); // tmt:ignore[rounding-swap:floor] non-negative\n';
+  const autoReport = {
+    mutants: [{
+      id: 'auto-1',
+      rule: 'rounding-swap/v1',
+      location: { file: 'src/fees.ts', line: 2, column: 11 },
+      original: 'Math.trunc(abs / 100)',
+      replacement: 'Math.floor(abs / 100)',
+      status: 'ignored',
+      statusReason: 'provably non-negative',
+    }],
+  };
+  const warnings = collectReportUnusedTmtIgnores([['src/fees.ts', autoSrc]], autoReport);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Redundant tmt:ignore\[rounding-swap:floor\].*already auto-suppressed/);
+  assert.doesNotMatch(warnings[0], /available on line/);
 });
