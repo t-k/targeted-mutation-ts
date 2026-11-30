@@ -1083,7 +1083,7 @@ export function narrowSiblingPath(originalText, editedText, ts = loadTypeScript(
     const editEl = editArr[idx];
     if (origEl.startsWith('{') && editEl.startsWith('{')) {
       const deeper = narrowSiblingPath(origEl, editEl, ts);
-      if (deeper) return { path: [String(idx), ...deeper.path], original: deeper.original, edited: deeper.edited };
+      if (deeper) return { path: [idx, ...deeper.path], original: deeper.original, edited: deeper.edited };
       // When multiple keys differ (e.g. swapped objects in a sorted array), pick the first differing primitive key.
       const om = parseFormattedObject(origEl, ts);
       const em = parseFormattedObject(editEl, ts);
@@ -1091,17 +1091,17 @@ export function narrowSiblingPath(originalText, editedText, ts = loadTypeScript(
         for (const [k, ov] of om) {
           const ev = em.get(k);
           if (ev !== undefined && ov !== ev && !ov.startsWith('{') && !ov.startsWith('[')) {
-            return { path: [String(idx), k], original: ov, edited: ev };
+            return { path: [idx, k], original: ov, edited: ev };
           }
         }
       }
     }
     if (origEl.startsWith('[') && editEl.startsWith('[')) {
       const deeper = narrowSiblingPath(origEl, editEl, ts);
-      if (deeper) return { path: [String(idx), ...deeper.path], original: deeper.original, edited: deeper.edited };
+      if (deeper) return { path: [idx, ...deeper.path], original: deeper.original, edited: deeper.edited };
     }
     if (!origEl.startsWith('{') && !origEl.startsWith('[') && originalText.length > 48) {
-      return { path: [String(idx)], original: origEl, edited: editEl };
+      return { path: [idx], original: origEl, edited: editEl };
     }
     return null;
   }
@@ -1129,7 +1129,7 @@ function formatTargetPath(base, path, awaited = false) {
   const needsParens = path.length > 0 && (awaited || /^\s*await\b/.test(base) || !/^[A-Za-z_$][\w$.[\]()]*$/.test(base.trim()));
   let expr = needsParens ? `(${base})` : base;
   for (const key of path) {
-    if (/^\d+$/.test(key)) expr += `[${key}]`;
+    if (typeof key === 'number') expr += `[${key}]`;
     else expr += /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
   }
   return expr;

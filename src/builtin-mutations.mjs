@@ -803,7 +803,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         }
         ts.forEachChild(cur, collectRefs);
       };
-      for (let i = idx + 1; i < block.statements.length; i++) collectRefs(block.statements[i]);
+      for (let i = 0; i < block.statements.length; i++) {
+        if (i === idx) continue;
+        collectRefs(block.statements[i]);
+      }
       if (refs.length === 1) {
         const [refParent, refChild] = up(refs[0]);
         return isMathMaxWithNonNeg(refParent, refChild);

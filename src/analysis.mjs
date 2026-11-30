@@ -521,7 +521,7 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
           site, edit: site.right, replacement, rule: 'comparison-threshold/v1', observation,
           adjustment: thresholdAdjustment, thresholdValue: constant.value, isLiteralThreshold: isLiteral,
           thresholdGap: constant.gap, threshold: callable,
-          ...(comparisonMeta ? { comparison: comparisonMeta } : {}),
+          ...(comparisonMeta ? { comparison: comparisonMeta, subjectText } : {}),
           ...(ignored !== undefined ? { ignored: ignored.reason, ignoredSourceLine: ignored.key } : {}),
         });
       }
@@ -658,7 +658,8 @@ function diagnose(trial, result, root) {
     input >= (threshold.contract.min ?? Number.MIN_SAFE_INTEGER) && input <= (threshold.contract.max ?? Number.MAX_SAFE_INTEGER);
   const suggestedTest = constantThreshold ? `expect(${threshold.meta.functionName}(${input})).toBe(${expected})` : undefined;
   let exampleCall;
-  if (!suggestedTest && trial.comparison && trial.subjectText && root) {
+  const rhsDependsOnLeft = trial.comparison && new RegExp(`\\b${trial.comparison.left.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(trial.comparison.right);
+  if (!suggestedTest && isConstantRhs && !rhsDependsOnLeft && trial.comparison && trial.subjectText && root) {
     const testSources = [];
     const seenTestFiles = new Set();
     for (const t of observation.tests?.values?.() ?? []) {
@@ -671,7 +672,7 @@ function diagnose(trial, result, root) {
       if (testSources.length >= 4) break;
     }
     try {
-      exampleCall = synthesizeExampleCall(trial.subjectText, site.location?.file, site.left?.[0] ?? site.location?.start ?? 0, trial.comparison.left, input, testSources);
+      exampleCall = synthesizeExampleCall(trial.subjectText, site.location?.file, site.location, trial.comparison.left, input, testSources);
     } catch {}
   }
   return {
@@ -1436,6 +1437,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
       }
       if (!predicted) {
         result.status = actual;
+        if (known?.evidence) result.evidence = known.evidence;
         const reason = known?.statusReason ?? source?.statusReason;
         if (reason) result.statusReason = reason;
         if (actual === 'killed') result.tests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);

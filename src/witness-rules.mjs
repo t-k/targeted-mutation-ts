@@ -30,11 +30,24 @@ const ordered = new Map([
 
 function collectTypeDecls(tree) {
   const decls = new Map();
+  const ambiguous = new Set();
   for (const stmt of tree.statements) {
-    if (ts.isInterfaceDeclaration(stmt) && stmt.name && !stmt.typeParameters?.length) {
-      decls.set(stmt.name.text, stmt);
-    } else if (ts.isTypeAliasDeclaration(stmt) && stmt.name && !stmt.typeParameters?.length) {
-      decls.set(stmt.name.text, stmt);
+    if (ts.isInterfaceDeclaration(stmt) && stmt.name) {
+      const name = stmt.name.text;
+      if (stmt.typeParameters?.length || stmt.heritageClauses?.length || decls.has(name)) {
+        ambiguous.add(name);
+        decls.delete(name);
+      } else if (!ambiguous.has(name)) {
+        decls.set(name, stmt);
+      }
+    } else if (ts.isTypeAliasDeclaration(stmt) && stmt.name) {
+      const name = stmt.name.text;
+      if (stmt.typeParameters?.length || decls.has(name)) {
+        ambiguous.add(name);
+        decls.delete(name);
+      } else if (!ambiguous.has(name)) {
+        decls.set(name, stmt);
+      }
     }
   }
   return decls;

@@ -60,22 +60,54 @@ function bindingNamesInPattern(name, ts, out) {
   }
 }
 
+function hasHoistedVarDecl(scopeNode, target, ts) {
+  let found = false;
+  const walk = node => {
+    if (found || !node) return;
+    if (node !== scopeNode && ts.isFunctionLike(node)) return;
+    if (ts.isVariableDeclarationList(node) && !(node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) {
+      for (const decl of node.declarations) {
+        const names = [];
+        bindingNamesInPattern(decl.name, ts, names);
+        if (names.includes(target)) { found = true; return; }
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(scopeNode);
+  return found;
+}
+
 // Resolve an identifier to its lexical `const` initializer only when declared earlier in an enclosing block
-// with no shadowing, TDZ, `with`, or reassignment.
+// with no shadowing (including for/for-of/for-in/hoisted var), TDZ, `with`, or reassignment.
 function resolveConstInitializer(ident, ts) {
   if (!ident || !ts.isIdentifier(ident) || !ident.parent || hasWithAncestor(ident, ts)) return null;
   const target = ident.text;
   const refPos = ident.pos;
   for (let cur = ident; cur?.parent; cur = cur.parent) {
     const parent = cur.parent;
-    if (ts.isFunctionLike(parent) && parent.parameters) {
-      for (const param of parent.parameters) {
-        const names = [];
-        bindingNamesInPattern(param.name, ts, names);
-        if (names.includes(target)) return null;
+    if (ts.isForStatement(parent) || ts.isForOfStatement(parent) || ts.isForInStatement(parent)) {
+      const init = parent.initializer;
+      if (init && ts.isVariableDeclarationList(init)) {
+        for (const decl of init.declarations) {
+          const names = [];
+          bindingNamesInPattern(decl.name, ts, names);
+          if (names.includes(target)) return null;
+        }
+      }
+    }
+    if (ts.isFunctionLike(parent)) {
+      if (hasHoistedVarDecl(parent.body, target, ts)) return null;
+      if (parent.parameters) {
+        for (const param of parent.parameters) {
+          const names = [];
+          bindingNamesInPattern(param.name, ts, names);
+          if (names.includes(target)) return null;
+        }
       }
       if (parent.name && ts.isIdentifier(parent.name) && parent.name.text === target) return null;
     }
+    if (ts.isSourceFile(parent) && hasHoistedVarDecl(parent, target, ts)) return null;
     if (ts.isCatchClause(parent) && parent.variableDeclaration) {
       const names = [];
       bindingNamesInPattern(parent.variableDeclaration.name, ts, names);

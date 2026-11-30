@@ -91,11 +91,14 @@ function readThresholdSites(ts, source, file, operators, { allowNonLiteral = fal
   return { sites };
 }
 
-export function synthesizeExampleCall(subjectSource, subjectFile, cmpOffset, leftExpr, witnessValue, testSources = [], ts = null) {
+export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffset, leftExpr, witnessValue, testSources = [], ts = null) {
   if (typeof subjectSource !== 'string' || typeof leftExpr !== 'string' || witnessValue === undefined) return undefined;
   const run = tsInstance => {
     const tree = tsInstance.createSourceFile(subjectFile || 'subject.ts', subjectSource, tsInstance.ScriptTarget.Latest, true);
     if (tree.parseDiagnostics.length) return undefined;
+    const cmpOffset = (cmpLineOrOffset && typeof cmpLineOrOffset === 'object' && typeof cmpLineOrOffset.line === 'number')
+      ? tree.getPositionOfLineAndCharacter(Math.max(0, cmpLineOrOffset.line - 1), Math.max(0, (cmpLineOrOffset.column ?? 1) - 1))
+      : cmpLineOrOffset;
     let fnName = null;
     let params = null;
     for (const stmt of tree.statements) {

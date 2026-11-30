@@ -135,7 +135,7 @@ test('W2-3 (OB-206): narrowSiblingPath narrows array order diffs to minimal [0].
   const edit = '[{ isbn: "B", title: "Old", year: 1990 }, { isbn: "A", title: "New", year: 2020 }]';
   const narrowed = narrowSiblingPath(orig, edit);
   assert.ok(narrowed, 'expected array diff to narrow to a concrete element field');
-  assert.equal(narrowed.path[0], '0');
+  assert.equal(narrowed.path[0], 0);
   assert.equal(narrowed.path.length, 2);
   assert.notEqual(narrowed.original, narrowed.edited);
 });
@@ -200,4 +200,56 @@ test('W2-5 (OB-211): renderText collapses unloadedFiles unreached edits into one
 
   const verboseText = renderText(report, { verbose: true });
   assert.match(verboseText, /^src\/main\.ts:3:1\s+unreached/m);
+});
+
+test('Codex 6.2 Sol Wave 2 regressions: for-of/var shadowing, UTF-16 Japanese comment offset, numeric string key "01", interface extends, auto ignoreSelector, hoisted closure', () => {
+  // 1. for-of and hoisted var shadowing must NOT auto-ignore Math.floor -> Math.trunc
+  const forOfCode = 'const v = 1;\nexport function f() { for (const v of [-0.5]) return Math.floor(v); }\n';
+  const forOfMut = collectMutations(forOfCode, 'src/fo.ts', { targeted: true })
+    .find(m => m.name === 'rounding-swap/v1' && m.targeted?.form === 'trunc');
+  assert.equal(forOfMut.ignored, undefined, 'for-of binding must shadow outer const v');
+
+  const varHoistCode = 'const v = 1;\nexport function g(b: boolean) { if (b) { var v = -0.5; } return Math.floor(v); }\n';
+  const varHoistMut = collectMutations(varHoistCode, 'src/vh.ts', { targeted: true })
+    .find(m => m.name === 'rounding-swap/v1' && m.targeted?.form === 'trunc');
+  assert.equal(varHoistMut.ignored, undefined, 'hoisted var v must prevent outer const v resolution');
+
+  // 2. Hoisted closure referencing const v before declaration must NOT emit clamp hint
+  const hoistClosureCode = [
+    'export function h(x: number) {',
+    '  function read() { return v; }',
+    '  const v = Math.floor(x);',
+    '  return [read(), Math.max(v, 0)];',
+    '}',
+  ].join('\n') + '\n';
+  const closureMut = collectMutations(hoistClosureCode, 'src/hc.ts', { targeted: true })
+    .find(m => m.name === 'rounding-swap/v1' && m.targeted?.form === 'trunc');
+  assert.equal(closureMut.targeted.equivalenceHint, undefined, 'hoisted closure reference must prevent single-ref clamp hint');
+
+  // 3. UTF-16 offset with Japanese comments works for synthesizeExampleCall
+  const jpSubject = '// 日本語コメントでUTF-8バイト長とUTF-16文字長をずらす\nexport function lateFee(days: number, tier: string) {\n  if (days <= 2) return 0;\n  return days * 25;\n}\n';
+  const jpTest = 'import { lateFee } from "./fees";\nit("t", () => { lateFee(5, "standard"); });\n';
+  assert.equal(synthesizeExampleCall(jpSubject, 'src/fees.ts', { line: 3, column: 7 }, 'days', 3, [jpTest]), 'lateFee(3, "standard")');
+
+  // 4. Object with numeric string key "01" keeps string key (not number) so it formats as ["01"]
+  const numKey = narrowSiblingPath('{ "01": 1, b: 4 }', '{ "01": 2, b: 4 }');
+  assert.ok(numKey);
+  assert.equal(typeof numKey.path[0], 'string');
+  assert.equal(numKey.path[0], '01');
+
+  // 5. Interface with heritageClauses (extends) is skipped cleanly instead of throwing on sortConstraints
+  const extCode = [
+    'interface Base { a: number; }',
+    'export interface Row extends Base { id: string; b: number; }',
+    'export function sortRows(rows: readonly Row[]) { return [...rows].sort((x, y) => x.b - y.b); }',
+  ].join('\n') + '\n';
+  const extRules = discoverWitnessRules(parseSource('src/ext.ts', extCode), [{ file: 'src/ext.ts', function: 'sortRows', before: 'a', after: 'b' }]);
+  assert.deepEqual(extRules, []);
+
+  // 6. targetedGap automatically attaches ignoreSelector when equivalenceHint is set
+  const halfCode = 'export function half(fee: number) { return Math.round(fee * 0.5); }\n';
+  const halfMut = collectMutations(halfCode, 'src/half.ts', { targeted: true })
+    .find(m => m.name === 'rounding-swap/v1' && m.targeted?.form === 'ceil');
+  const halfGap = targetedGap({ ...halfMut, id: 'h1', mutatorName: halfMut.name, status: 'survived' }, { agreeing: 1, differing: [], unsure: [], agree: ['12.5'] });
+  assert.equal(halfGap.ignoreSelector, 'rounding-swap:ceil');
 });
