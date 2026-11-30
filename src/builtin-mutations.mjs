@@ -801,7 +801,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const isPureRight = written(node.right);
       const more = { thunk: true, ...(isPureRight ? { pureRight: true, rightText: right } : {}) };
       const leftStripped = strip(node.left);
-      const isChainedLeft = isLogical(leftStripped) && operatorOf(leftStripped) === operator;
+      const isChainedLeft = isLogical(leftStripped);
       edit(targetedRules.ignored, 'left', `(${left}, ${right})`, {
         ...more,
         ...(isChainedLeft ? { reportOffset: begin(token) } : {}),

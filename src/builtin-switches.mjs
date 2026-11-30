@@ -621,7 +621,7 @@ function ${see}(i, l, r, r2, g) {
             if (rawR) { try { rVal = rawR(); } catch (e) { okR = e && (e.__tmtRelAbort || e.__tmtPropAbort) ? -1 : 0; } }
             else if (site[5]) rVal = r();
           } else if (taken && rawR && !site[5] && f === 'nullish' && !missing && !l) {
-            try { rawR(); } catch (e) { okR = e && (e.__tmtRelAbort || e.__tmtPropAbort) ? -1 : 0; }
+            okR = -1;
           }
           if (okR === 0) same = false;
           else if (okR === -1) same = null;

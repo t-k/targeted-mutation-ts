@@ -556,7 +556,18 @@ test('Codex 6.2 Sol Round 1 regressions: getter/Proxy on false || o.x, private f
     const orToNullish = rendered.mutants.find(m => m.mutatorName === 'nullish-fallback/v1' && m.targeted?.form === 'nullish');
     assert.ok(orToNullish);
     assert.deepEqual(globalThis.__stryker__.observed[orToNullish.id].tests.tGetter, [0, 0, 1], 'getter skipped by ?? must record unsure, not agree');
-    assert.deepEqual(globalThis.__stryker__.observed[orToNullish.id].tests.tPlain, [1, 0, 0], 'plain data prop with same value records agree');
+    assert.deepEqual(globalThis.__stryker__.observed[orToNullish.id].tests.tPlain, [0, 0, 1], 'non-literal RHS skipped by ?? records unsure even for self-replacing getters');
+
+    // Self-replacing getter (deletes itself into a data property on first read) must also record unsure!
+    globalThis.__stryker__.currentTestId = 'tSelfReplace';
+    const lazyObj = {
+      get x() {
+        Object.defineProperty(this, 'x', { value: false, configurable: true });
+        return false;
+      },
+    };
+    assert.equal(pick(lazyObj), false);
+    assert.deepEqual(globalThis.__stryker__.observed[orToNullish.id].tests.tSelfReplace, [0, 0, 1], 'self-replacing getter must record unsure');
 
     // 2. Private field `self.#x` must NOT be speculatively read as public `self["#x"]`
     globalThis.__stryker__.currentTestId = 'tPriv';
@@ -619,4 +630,61 @@ test('Codex 6.2 Sol Round 1 regressions: getter/Proxy on false || o.x, private f
   assert.equal(mlWarnings.length, 1);
   assert.match(mlWarnings[0], /available on line 4:/);
   assert.match(mlWarnings[0], /ignored-operand/);
+});
+
+test('Codex 6.2 Sol Round 2 regressions: duplicate legacy baseline occurrence, mixed &&/|| column separation, reason preservation, and markdown --list/skipped', () => {
+  // 1. Two identical `a || b()` diagnostics: only the first is in legacy baseline -> second reclassified INPUT GAP must NOT be suppressed!
+  const d1 = {
+    kind: 'ASSERTION GAP',
+    site: 'nf-a',
+    location: { file: 'src/c.ts', line: 10, column: 5 },
+    rule: 'nullish-fallback/v1',
+    expression: 'a || b()',
+    mutations: [{ rule: 'nullish-fallback/v1', edit: [10, 18], replacement: '(a ?? b())' }],
+  };
+  const d2 = {
+    kind: 'INPUT GAP',
+    uncertain: true,
+    site: 'nf-b',
+    location: { file: 'src/c.ts', line: 20, column: 5 },
+    rule: 'nullish-fallback/v1',
+    expression: 'a || b()',
+    mutations: [{ rule: 'nullish-fallback/v1', edit: [50, 58], replacement: '(a ?? b())' }],
+  };
+  const legacyOne = serializeBaseline([d1], new Map([[findingId(d1, 0), 'approved first']]));
+  const parsed = parseBaselineWithReasons(JSON.stringify(legacyOne));
+  const applied = applyBaseline({ mutants: [], diagnostics: [d1, d2] }, parsed);
+  assert.equal(applied.suppressed.baseline, 1, 'only the first occurrence must be suppressed');
+  assert.equal(applied.diagnostics.length, 1, 'second occurrence must remain unsuppressed');
+  assert.equal(applied.diagnostics[0].site, 'nf-b');
+
+  // Rewriting baseline preserves reason from legacy ID for reclassified diagnostic
+  const rewritten = serializeBaseline([{ ...d1, kind: 'INPUT GAP', uncertain: true }], parsed.reasons);
+  assert.equal(rewritten.findings[0].reason, 'approved first');
+
+  // 2. Mixed `a && b || c` separates inner `&&` left-drop column from outer `||` left-drop column
+  const mixedLine = 'export const mix = (a: boolean, b: boolean, c: boolean) => a && b || c;';
+  const colA = mixedLine.indexOf('a &&') + 1;
+  const colOr = mixedLine.indexOf('||') + 1;
+  const mixedCode = `// tmt:ignore[ignored-operand@${colA}:left] inner only\n${mixedLine}\n`;
+  const mixedLefts = collectMutations(mixedCode, 'src/mix.ts', { targeted: true })
+    .filter(m => m.name === 'ignored-operand/v1' && m.targeted?.form === 'left');
+  assert.equal(mixedLefts.length, 2);
+  assert.equal(mixedLefts.filter(m => m.ignored).length, 1, 'only inner a && b left-drop must be ignored');
+  const activeOuter = mixedLefts.find(m => !m.ignored);
+  const outerCol = (activeOuter.reportOffset ?? activeOuter.start) - mixedCode.indexOf('\n') - 1 + 1;
+  assert.equal(outerCol, colOr);
+
+  // 3. Markdown renders --list candidates and skipped files
+  const md = renderMarkdown({
+    runner: 'vitest',
+    evaluation: 'listed',
+    extraction: [{ file: 'src/bad.ts', path: 'diagnostic', reason: 'parse-error', diagnostics: [{ message: 'Unexpected token' }] }],
+    mutants: [{ id: 'm1', status: 'listed', location: { file: 'src/ok.ts', line: 1, column: 5 }, rule: 'comparison-boundary/v1', original: '<', replacement: '<=' }],
+    diagnostics: [],
+  });
+  assert.match(md, /## Skipped files/);
+  assert.match(md, /src\/bad\.ts/);
+  assert.match(md, /## Listed edits/);
+  assert.match(md, /src\/ok\.ts:1:5/);
 });

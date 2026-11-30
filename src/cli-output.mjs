@@ -759,6 +759,16 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
 
 export function renderMarkdown(report) {
   const lines = ['# targeted-mutation'];
+  const skipped = (report.extraction ?? []).filter(file => file.path === 'diagnostic');
+  if (skipped.length > 0) {
+    lines.push('', '## Skipped files');
+    for (const file of skipped) {
+      lines.push(`- \`${printable(file.file)}\`: ${printable(file.reason ?? 'not analyzed')}`);
+      for (const diagnostic of file.diagnostics ?? []) {
+        lines.push(`  - ${firstLine(diagnostic.message)}`);
+      }
+    }
+  }
   if (report.evaluation === 'baseline_error') {
     lines.push('', 'Baseline failed:', '', '```text', ...describeBaseline(report.baseline), '```');
     return lines.join('\n');
@@ -777,6 +787,13 @@ export function renderMarkdown(report) {
   }
   if (report.sessionFailure?.reason) {
     lines.push('', `> **Session failure:** ${firstLine(report.sessionFailure.reason)}`);
+  }
+
+  if (report.evaluation === 'listed' && mutants.length > 0) {
+    lines.push('', '## Listed edits');
+    for (const mutant of mutants) {
+      lines.push(`- \`${at(mutant.location)}\` (${printable(mutant.status)}): \`${describeEdit(mutant)}\``);
+    }
   }
 
   const fileRows = buildFileSummaryRows(mutants, renderedGaps);

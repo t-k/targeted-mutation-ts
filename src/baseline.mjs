@@ -238,9 +238,7 @@ export function formatExactIgnoreSelector(candidatesOnLine, target) {
     }
     if (matches === 1 && matchedTarget) return raw;
   }
-  if (col && form) return `${base}@${col}:${form}`;
-  if (form) return `${base}:${form}`;
-  return col ? `${base}@${col}` : base;
+  return null;
 }
 
 export function matchTmtIgnoreDetail(directives, line, ruleName, context = {}) {
@@ -359,8 +357,8 @@ export function collectReportUnusedTmtIgnores(fileTexts, report, { isListed = fa
             try {
               const candidates = lineCandidateProvider(text, file, targetLine + 1) ?? [];
               if (candidates.length) {
-                const selectors = [...new Set(candidates.map(c => formatExactIgnoreSelector(candidates, c)))].slice(0, 8);
-                availableSuffix = `; available on line ${targetLine + 1}: ${selectors.join(', ')}`;
+                const selectors = [...new Set(candidates.map(c => formatExactIgnoreSelector(candidates, c)).filter(Boolean))].slice(0, 8);
+                if (selectors.length) availableSuffix = `; available on line ${targetLine + 1}: ${selectors.join(', ')}`;
               }
             } catch { /* keep base warning */ }
           }
@@ -448,19 +446,32 @@ export function annotateFindingIds(diagnostics) {
 
 export function serializeBaseline(diagnostics, existingReasons = new Map()) {
   const annotated = annotateFindingIds(diagnostics);
+  const legacyCounts = new Map();
   return {
     version: BASELINE_VERSION,
-    findings: annotated.map(item => ({
-      id: item.findingId,
-      kind: item.kind ?? 'GAP',
-      file: normalizePosixPath(item.location?.file),
-      ...(item.location?.line !== undefined ? { line: item.location.line } : {}),
-      rule: item.rule ?? item.mutations?.[0]?.rule ?? undefined,
-      code: normalizeCodeSnippet(item),
-      ...(item.comparison?.expression ? { comparison: item.comparison.expression } : {}),
-      ...(item.mutations?.[0]?.replacement !== undefined ? { replacement: String(item.mutations[0].replacement) } : {}),
-      reason: existingReasons.get(item.findingId) ?? '',
-    })),
+    findings: annotated.map(item => {
+      let reason = existingReasons.get(item.findingId) ?? '';
+      if (item.rule === 'nullish-fallback/v1' && (item.kind === 'ASSERTION GAP' || (item.kind === 'INPUT GAP' && item.uncertain))) {
+        const legacyDiag = { ...item, kind: 'ASSERTION GAP' };
+        const legacyBase = findingKeyBase(legacyDiag);
+        const legacyOcc = legacyCounts.get(legacyBase) ?? 0;
+        legacyCounts.set(legacyBase, legacyOcc + 1);
+        if (!reason && item.kind === 'INPUT GAP') {
+          reason = existingReasons.get(findingId(legacyDiag, legacyOcc)) ?? '';
+        }
+      }
+      return {
+        id: item.findingId,
+        kind: item.kind ?? 'GAP',
+        file: normalizePosixPath(item.location?.file),
+        ...(item.location?.line !== undefined ? { line: item.location.line } : {}),
+        rule: item.rule ?? item.mutations?.[0]?.rule ?? undefined,
+        code: normalizeCodeSnippet(item),
+        ...(item.comparison?.expression ? { comparison: item.comparison.expression } : {}),
+        ...(item.mutations?.[0]?.replacement !== undefined ? { replacement: String(item.mutations[0].replacement) } : {}),
+        reason,
+      };
+    }),
   };
 }
 
@@ -767,17 +778,24 @@ export function applyBaseline(report, baseline) {
   const suppressedSites = new Set();
   const suppressedEditKeys = new Set();
   const legacyCounts = new Map();
+  const consumedIds = new Set();
   for (const diagnostic of annotated) {
-    let matchedId = baselineIds.has(diagnostic.findingId) ? diagnostic.findingId : null;
-    if (!matchedId && diagnostic.kind === 'INPUT GAP' && diagnostic.uncertain && diagnostic.rule === 'nullish-fallback/v1') {
+    let legacyId = null;
+    if (diagnostic.rule === 'nullish-fallback/v1' && (diagnostic.kind === 'ASSERTION GAP' || (diagnostic.kind === 'INPUT GAP' && diagnostic.uncertain))) {
       const legacyDiag = { ...diagnostic, kind: 'ASSERTION GAP' };
       const legacyBase = findingKeyBase(legacyDiag);
       const legacyOcc = legacyCounts.get(legacyBase) ?? 0;
       legacyCounts.set(legacyBase, legacyOcc + 1);
-      const candidateLegacyId = findingId(legacyDiag, legacyOcc);
-      if (baselineIds.has(candidateLegacyId)) matchedId = candidateLegacyId;
+      legacyId = findingId(legacyDiag, legacyOcc);
+    }
+    let matchedId = baselineIds.has(diagnostic.findingId) && !consumedIds.has(diagnostic.findingId)
+      ? diagnostic.findingId
+      : null;
+    if (!matchedId && legacyId && diagnostic.kind === 'INPUT GAP' && baselineIds.has(legacyId) && !consumedIds.has(legacyId)) {
+      matchedId = legacyId;
     }
     if (matchedId) {
+      consumedIds.add(matchedId);
       suppressedIds.push(matchedId);
       if (diagnostic.site) suppressedSites.add(diagnostic.site);
       const file = normalizePosixPath(diagnostic.location?.file);
