@@ -357,10 +357,10 @@ export function collectReportUnusedTmtIgnores(fileTexts, report, { isListed = fa
           if (lineCandidateProvider) {
             try {
               const candidates = lineCandidateProvider(text, file, targetLine + 1) ?? [];
-              const reportLineMutants = (report?.mutants ?? []).filter(m =>
+              const autoIgnoredLineMutants = (report?.mutants ?? []).filter(m =>
                 m.location?.file === file && m.location?.line === targetLine + 1 &&
-                !(m.status === 'ignored' && m[tmtIgnoreLineSymbol] === undefined));
-              const candidateInReport = c => reportLineMutants.some(m => {
+                m.status === 'ignored' && m[tmtIgnoreLineSymbol] === undefined);
+              const isAutoIgnoredCandidate = c => autoIgnoredLineMutants.some(m => {
                 const mRule = String(m.rule ?? m.mutatorName ?? '').toLowerCase();
                 const cRule = String(c.rule ?? '').toLowerCase();
                 const ruleMatch = mRule === cRule || mRule.replace(/\/v\d+$/, '') === cRule.replace(/\/v\d+$/, '');
@@ -369,14 +369,14 @@ export function collectReportUnusedTmtIgnores(fileTexts, report, { isListed = fa
                 if (c.replacement !== undefined && m.replacement !== undefined && m.replacement !== c.replacement) return false;
                 return true;
               });
-              const presentCandidates = candidates.filter(candidateInReport);
+              const presentCandidates = candidates.filter(c => !isAutoIgnoredCandidate(c));
               if (entry.rules?.length) {
                 const matchedStatic = candidates.filter(c => {
                   const cFull = String(c.rule ?? '').toLowerCase();
                   const cBase = cFull.replace(/\/v\d+$/, '');
                   return entry.rules.some(spec => matchesRuleSpec(spec, cFull, cBase, c));
                 });
-                if (matchedStatic.length > 0 && matchedStatic.every(c => !candidateInReport(c))) {
+                if (matchedStatic.length > 0 && matchedStatic.every(isAutoIgnoredCandidate)) {
                   autoSuppressed = true;
                 }
               }

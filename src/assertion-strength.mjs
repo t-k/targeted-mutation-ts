@@ -848,12 +848,24 @@ function ${fnName}(locals) {
       if (entry) out[name] = entry;
     } catch (e) {}
   }
+  var __tmtMetaUrl = import.meta.url;
+  var __tmtProc = globalThis.process;
   var __tmtDest;
   try {
-    var __tmtUrlMod = globalThis.process.getBuiltinModule('node:url');
-    __tmtDest = __tmtUrlMod.fileURLToPath(new __tmtUrlMod.URL('./.tmt-values-${key}.jsonl', import.meta.url));
+    var __tmtUrlMod = __tmtProc && typeof __tmtProc.getBuiltinModule === 'function' ? __tmtProc.getBuiltinModule('node:url') : null;
+    if (__tmtUrlMod && typeof __tmtUrlMod.fileURLToPath === 'function' && typeof __tmtUrlMod.URL === 'function') {
+      __tmtDest = __tmtUrlMod.fileURLToPath(new __tmtUrlMod.URL('./.tmt-values-${key}.jsonl', __tmtMetaUrl));
+    } else if (__tmtProc && typeof __tmtProc.cwd === 'function' && typeof __tmtProc.getBuiltinModule === 'function') {
+      __tmtDest = __tmtProc.getBuiltinModule('node:path').resolve(__tmtProc.cwd(), ${fallbackCollect});
+    } else {
+      __tmtDest = new URL('./.tmt-values-${key}.jsonl', __tmtMetaUrl);
+    }
   } catch (e) {
-    __tmtDest = globalThis.process.getBuiltinModule('node:path').resolve(globalThis.process.cwd(), ${fallbackCollect});
+    if (__tmtProc && typeof __tmtProc.cwd === 'function' && typeof __tmtProc.getBuiltinModule === 'function' && __tmtProc.getBuiltinModule('node:path')) {
+      __tmtDest = __tmtProc.getBuiltinModule('node:path').resolve(__tmtProc.cwd(), ${fallbackCollect});
+    } else {
+      __tmtDest = new URL('./.tmt-values-${key}.jsonl', __tmtMetaUrl);
+    }
   }
   (__tmtEndFiles_${key} || (__tmtEndFiles_${key} = globalThis.process.getBuiltinModule('node:fs'))).appendFileSync(__tmtDest, JSON.stringify(out) + '\\n');
 }
@@ -1038,12 +1050,24 @@ function ${name}(value) {
   }
   var shown = null;
   try { shown = fmt(value, 0, []); } catch (error) { shown = null; }
+  var __tmtMetaUrl = import.meta.url;
+  var __tmtProc = globalThis.process;
   var __tmtDest;
   try {
-    var __tmtUrlMod = globalThis.process.getBuiltinModule('node:url');
-    __tmtDest = __tmtUrlMod.fileURLToPath(new __tmtUrlMod.URL('./.tmt-values-${key}.jsonl', import.meta.url));
+    var __tmtUrlMod = __tmtProc && typeof __tmtProc.getBuiltinModule === 'function' ? __tmtProc.getBuiltinModule('node:url') : null;
+    if (__tmtUrlMod && typeof __tmtUrlMod.fileURLToPath === 'function' && typeof __tmtUrlMod.URL === 'function') {
+      __tmtDest = __tmtUrlMod.fileURLToPath(new __tmtUrlMod.URL('./.tmt-values-${key}.jsonl', __tmtMetaUrl));
+    } else if (__tmtProc && typeof __tmtProc.cwd === 'function' && typeof __tmtProc.getBuiltinModule === 'function') {
+      __tmtDest = __tmtProc.getBuiltinModule('node:path').resolve(__tmtProc.cwd(), ${fallbackCollect});
+    } else {
+      __tmtDest = new URL('./.tmt-values-${key}.jsonl', __tmtMetaUrl);
+    }
   } catch (e) {
-    __tmtDest = globalThis.process.getBuiltinModule('node:path').resolve(globalThis.process.cwd(), ${fallbackCollect});
+    if (__tmtProc && typeof __tmtProc.cwd === 'function' && typeof __tmtProc.getBuiltinModule === 'function' && __tmtProc.getBuiltinModule('node:path')) {
+      __tmtDest = __tmtProc.getBuiltinModule('node:path').resolve(__tmtProc.cwd(), ${fallbackCollect});
+    } else {
+      __tmtDest = new URL('./.tmt-values-${key}.jsonl', __tmtMetaUrl);
+    }
   }
   (__tmtFiles_${key} || (__tmtFiles_${key} = globalThis.process.getBuiltinModule('node:fs'))).appendFileSync(__tmtDest, JSON.stringify(shown) + '\\n');
   return value;
