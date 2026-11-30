@@ -891,6 +891,9 @@ export function runVitest(root, temp, settings) {
 
 // The same run without blocking, so several project copies can run their suites side by side.
 export async function runVitestAsync(root, temp, settings) {
+  if (settings?.signal?.aborted) {
+    return { status: 'error', tests: [], output: 'aborted' };
+  }
   const command = vitestCommand(root, temp, settings);
   const result = await new Promise(settle => {
     const child = spawn(process.execPath, command.args, { ...command.options, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -900,9 +903,21 @@ export async function runVitestAsync(root, temp, settings) {
       child[stream].on('data', chunk => { if (output[stream].length < command.options.maxBuffer) output[stream] += chunk; });
     }
     let failure;
+    let killTimer;
+    const onAbort = () => {
+      try { child.kill('SIGTERM'); } catch {}
+      killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 1500);
+      killTimer.unref?.();
+    };
+    settings?.signal?.addEventListener('abort', onAbort, { once: true });
+    if (settings?.signal?.aborted) onAbort();
     child.once('error', error => { failure = error; });
-    child.once('close', (status, signal) => settle({ status, signal, ...output,
-      error: failure ?? (signal && status === null ? Object.assign(new Error('Vitest did not finish in time'), { code: 'ETIMEDOUT' }) : undefined) }));
+    child.once('close', (status, signal) => {
+      clearTimeout(killTimer);
+      settings?.signal?.removeEventListener('abort', onAbort);
+      settle({ status, signal, ...output,
+        error: failure ?? (signal && status === null ? Object.assign(new Error('Vitest did not finish in time'), { code: 'ETIMEDOUT' }) : undefined) });
+    });
   });
   return vitestOutcome(root, command, result);
 }

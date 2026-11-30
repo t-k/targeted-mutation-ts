@@ -173,6 +173,30 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
     const trimmedLeft = leftExpr.trim();
     const paramIndex = params.indexOf(trimmedLeft);
     if (paramIndex < 0) return undefined;
+    // Reject when `trimmedLeft` at `cmpOffset` is shadowed by an inner function/arrow/block binding
+    // (e.g. `check(x, values) { return values.some(x => x <= 10); }`).
+    let cmpNode = null;
+    const findCmp = node => {
+      if (node.pos <= cmpOffset && cmpOffset <= node.end) {
+        if (tsInstance.isBinaryExpression(node)) cmpNode = node;
+        tsInstance.forEachChild(node, findCmp);
+      }
+    };
+    findCmp(enclosingFn);
+    if (cmpNode) {
+      for (let cur = cmpNode.parent; cur && cur !== enclosingFn; cur = cur.parent) {
+        if (tsInstance.isFunctionLike(cur) && cur.parameters?.some(p => tsInstance.isIdentifier(p.name) && p.name.text === trimmedLeft)) {
+          return undefined;
+        }
+        if (tsInstance.isBlock(cur)) {
+          for (const s of cur.statements) {
+            if (tsInstance.isVariableStatement(s) && s.declarationList.declarations.some(d => tsInstance.isIdentifier(d.name) && d.name.text === trimmedLeft)) {
+              return undefined;
+            }
+          }
+        }
+      }
+    }
     const formattedWitness = typeof witnessValue === 'number' || typeof witnessValue === 'boolean'
       ? String(witnessValue)
       : JSON.stringify(witnessValue);
@@ -271,9 +295,29 @@ export function isZeroDiffBoundaryEquivalent(subjectSource, subjectFile, locatio
                 }
                 if (next && tsInstance.isVariableStatement(next) && next.declarationList.declarations.length === 1) {
                   const decl = next.declarationList.declarations[0];
-                  if (isDiffOf(decl.initializer, lhsId, rhsId)) {
-                    matched = true;
-                    return;
+                  if (tsInstance.isIdentifier(decl.name) && isDiffOf(decl.initializer, lhsId, rhsId)) {
+                    // Verify subsequent statements in the block do not shift the 0-difference by an additive
+                    // offset (e.g. `return d + 1`) or return a non-zero constant, preserving 0 -> 0.
+                    let safeZeroChain = true;
+                    const scanZero = n => {
+                      if (!safeZeroChain || !n) return;
+                      if (tsInstance.isBinaryExpression(n) &&
+                          (n.operatorToken.kind === tsInstance.SyntaxKind.PlusToken ||
+                           n.operatorToken.kind === tsInstance.SyntaxKind.MinusToken)) {
+                        safeZeroChain = false;
+                        return;
+                      }
+                      if (tsInstance.isReturnStatement(n) && n.expression && tsInstance.isNumericLiteral(unwrap(n.expression)) && Number(unwrap(n.expression).text) !== 0) {
+                        safeZeroChain = false;
+                        return;
+                      }
+                      tsInstance.forEachChild(n, scanZero);
+                    };
+                    for (let j = idx + 2; j < stmts.length; j++) scanZero(stmts[j]);
+                    if (safeZeroChain) {
+                      matched = true;
+                      return;
+                    }
                   }
                 }
               }

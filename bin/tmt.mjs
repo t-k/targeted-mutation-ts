@@ -624,9 +624,13 @@ try {
       writeFileSync(runValues['sarif-out'], sarifPayload + '\n', 'utf8');
     }
     if (runValues['emit-todos']) {
-      const { renderTodos } = await import('../src/explain.mjs');
-      mkdirSync(dirname(runValues['emit-todos']), { recursive: true });
-      writeFileSync(runValues['emit-todos'], renderTodos(result), { encoding: 'utf8', flag: 'wx' });
+      if ((result.diagnostics?.length ?? 0) === 0) {
+        process.stderr.write(`Note: No test gaps reported; skipped creating ${runValues['emit-todos']}.\n`);
+      } else {
+        const { renderTodos } = await import('../src/explain.mjs');
+        mkdirSync(dirname(runValues['emit-todos']), { recursive: true });
+        writeFileSync(runValues['emit-todos'], renderTodos(result), { encoding: 'utf8', flag: 'wx' });
+      }
     }
     if (format === 'json') {
       console.log(jsonPayload);

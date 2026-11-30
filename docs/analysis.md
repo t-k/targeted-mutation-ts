@@ -284,7 +284,7 @@ When an edit is intentionally equivalent (for example a non-negative rounding or
 // tmt:ignore[rounding-swap:Math.ceil] input is always a non-negative integer half
 const half = Math.round(n / 2);
 
-const ok = a && /* tmt:ignore[ignored-operand@18] guarded by prior check */ b;
+const ok = a && /* tmt:ignore[ignored-operand:right] guarded by prior check */ b;
 ```
 
 Selector syntax:

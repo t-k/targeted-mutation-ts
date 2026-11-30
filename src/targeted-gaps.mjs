@@ -142,8 +142,11 @@ export function fullBuiltinGap(mutant, seen) {
 export function targetedGap(mutant, seen) {
   if (!mutant.targeted || mutant.status !== 'survived' || (!seen && !advice[mutant.mutatorName])) return null;
   const baseRule = String(mutant.mutatorName ?? '').replace(/\/v\d+$/, '');
+  const colSuffix = Number.isInteger(mutant.location?.column) && mutant.location.column > 0
+    ? `@${mutant.location.column}`
+    : '';
   const autoIgnoreSelector = mutant.targeted?.equivalenceHint && baseRule
-    ? (mutant.targeted?.form ? `${baseRule}:${mutant.targeted.form}` : baseRule)
+    ? (mutant.targeted?.form ? `${baseRule}${colSuffix}:${mutant.targeted.form}` : `${baseRule}${colSuffix}`)
     : undefined;
   const common = {
     site: mutant.id, location: mutant.location, rule: mutant.mutatorName, expression: mutant.original,

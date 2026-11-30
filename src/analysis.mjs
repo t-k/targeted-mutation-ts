@@ -484,6 +484,7 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
     matchComparisonSiteIgnore(subject, site, ruleName, replacement, directivesByFile);
 
   const trials = [];
+  const decodedSubjectText = new WeakMap();
   for (const { subject, site, observation, tightened, callable, constant, margin, reachability } of sites) {
     if (callable && constant) callable.gap = constant.gap;
     const comparisonMeta = site.left && site.right
@@ -494,7 +495,14 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
         operator: site.operator,
       }
       : undefined;
-    const subjectText = comparisonMeta ? subject.input.toString('utf8') : undefined;
+    let subjectText;
+    if (comparisonMeta) {
+      subjectText = decodedSubjectText.get(subject);
+      if (subjectText === undefined) {
+        subjectText = subject.input.toString('utf8');
+        decodedSubjectText.set(subject, subjectText);
+      }
+    }
     const boundaryIgnored = ignoreForTrial(subject, site, site.rule, site.replacement);
     const boundary = {
       site, edit: site.edit, replacement: site.replacement, source: site.source, rule: site.rule,

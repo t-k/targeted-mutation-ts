@@ -184,12 +184,18 @@ function matchesMutationToken(base, want, context) {
   }
   const rep = context.replacement !== undefined ? String(context.replacement).trim().toLowerCase() : '';
   if (rep && rep === want) return true;
-  if (base === 'nullish-equality' && rep && /^(===|!==|==|!=)\s+(null|undefined)$/.test(want)) {
-    const normalizedRep = rep.replace(/\s+/g, ' ');
-    const normalizedWant = want.replace(/\s+/g, ' ');
-    if (normalizedRep.endsWith(normalizedWant) || normalizedRep.startsWith(normalizedWant.split(' ').reverse().join(' '))) {
-      return true;
-    }
+  const nullishOpMatch = base === 'nullish-equality' && rep
+    ? /^(===|!==|==|!=)\s+(null|undefined)$/.exec(want)
+    : null;
+  if (nullishOpMatch) {
+    const [, op, lit] = nullishOpMatch;
+    const opPattern = op === '==' ? '(?<![=!])==(?!=)'
+      : op === '!=' ? '(?<![=!])!=(?!=)'
+        : op === '===' ? '(?<![=!])===(?!=)'
+          : '(?<![=!])!==(?!=)';
+    const rhsRe = new RegExp(`${opPattern}\\s*${lit}\\b`);
+    const lhsRe = new RegExp(`\\b${lit}\\s*${opPattern}`);
+    if (rhsRe.test(rep) || lhsRe.test(rep)) return true;
   }
   return false;
 }

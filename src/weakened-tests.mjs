@@ -192,12 +192,17 @@ export async function detectWeakenedTests(project, report, options = {}) {
       ]).finally(() => clearTimeout(timer));
     };
     const terminate = async () => {
-      if (!childExited && child.pid) {
+      if (child.pid) {
         try {
-          if (process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL');
-          else child.kill('SIGKILL');
+          if (process.platform !== 'win32') {
+            // Always signal the process group even if the leader exited, so unref'd descendants are reaped.
+            process.kill(-child.pid, 'SIGKILL');
+          } else {
+            try { execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
+            if (!childExited) child.kill('SIGKILL');
+          }
         } catch {}
-        await waitExit(2000);
+        if (!childExited) await waitExit(2000);
       }
       rmSync(pidPath, { force: true });
     };
@@ -281,9 +286,10 @@ export async function detectWeakenedTests(project, report, options = {}) {
             return false;
           }
           if (oldBaseline.status !== 'passed') {
-            baselineResolve({ ok: false, fallback: false });
+            // Retry baseline in isolated mode (e.g. if project uses pool:'forks' or process.chdir()).
+            baselineResolve({ ok: false, fallback: true });
             await worker.close();
-            return true;
+            return false;
           }
           baselineResolve({ ok: true, oldBaseline });
         }
@@ -308,7 +314,12 @@ export async function detectWeakenedTests(project, report, options = {}) {
               if (run.status === 'error' || run.status === 'timeout') {
                 throw new Error(`warm run ${run.status}`);
               }
-              recordIfKilled(mutant, run, oldBaseline);
+              if (verdict(run, oldBaseline) === 'killed') {
+                // Confirm warm kills in a fresh isolated copy so leftover filesystem/global state from
+                // oldBaseline or an earlier trial can never cause a false-positive weakened report.
+                const confirmed = await runWithOldTests(mutant);
+                if (!options.signal?.aborted) recordIfKilled(mutant, confirmed, oldBaseline);
+              }
               continue;
             } catch {
               warmUsable = false;

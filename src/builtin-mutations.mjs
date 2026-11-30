@@ -837,6 +837,17 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const base = strip(inner.expression);
     if (!base || !ts.isIdentifier(base)) return null;
     const name = base.text;
+    // Bail if `name` is shadowed by any enclosing parameter or local variable binding.
+    for (let cur = base.parent; cur && cur !== tree; cur = cur.parent) {
+      if (ts.isFunctionLike(cur) && cur.parameters?.some(p => ts.isIdentifier(p.name) && p.name.text === name)) return null;
+      if (ts.isBlock(cur)) {
+        for (const s of cur.statements) {
+          if (ts.isVariableStatement(s) && s.declarationList.declarations.some(d => ts.isIdentifier(d.name) && d.name.text === name)) {
+            return null;
+          }
+        }
+      }
+    }
     let tableDecl = null;
     for (const stmt of tree.statements) {
       if (!ts.isVariableStatement(stmt) || !(stmt.declarationList.flags & ts.NodeFlags.Const)) continue;

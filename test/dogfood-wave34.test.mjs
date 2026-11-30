@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { annotateFindingIds, collectReportUnusedTmtIgnores, loadKilledMutantsFromReports } from '../src/baseline.mjs';
+import { annotateFindingIds, collectReportUnusedTmtIgnores, loadKilledMutantsFromReports, matchTmtIgnore, tmtIgnoreDirectives } from '../src/baseline.mjs';
 import { renderMarkdown, renderText } from '../src/cli-output.mjs';
 import { renderExplain, renderTodos } from '../src/explain.mjs';
 import { isZeroDiffBoundaryEquivalent, synthesizeExampleCall } from '../src/prototype.mjs';
+import { isProvablyNonNegativeNode } from '../src/reachability.mjs';
 import { listCandidates } from '../src/shard.mjs';
+import { targetedGap } from '../src/targeted-gaps.mjs';
+import { loadTypeScript } from '../src/typescript-compiler.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const BIN = resolve(ROOT, 'bin/tmt.mjs');
@@ -523,4 +526,66 @@ test('explain reads chunked async stdin pipe without EAGAIN', async () => {
     setTimeout(() => child.stdin.end(payload.slice(half)), 30);
   });
   assert.match(out, /Mutant: pipe-id-1/);
+});
+
+test('Codex 6.2 Astra pre-merge regressions: switch shadowing, nullish token match, 0-gap emit-todos, additive zero-diff, shadowed exampleCall, @col ignoreSelector', () => {
+  // 1. switch/default shadowing must not resolve outer positive const.
+  const ts = loadTypeScript();
+  const swSrc = 'const amount = 1; function f(k: number) { switch (k) { default: const amount = -1.5; return Math.floor(amount); } }';
+  const swTree = ts.createSourceFile('sw.ts', swSrc, ts.ScriptTarget.Latest, true);
+  let floorArg = null;
+  const findFloor = n => {
+    if (ts.isCallExpression(n) && n.arguments.length === 1 && n.expression.getText(swTree) === 'Math.floor') {
+      floorArg = n.arguments[0];
+    }
+    ts.forEachChild(n, findFloor);
+  };
+  findFloor(swTree);
+  assert.ok(floorArg);
+  assert.equal(isProvablyNonNegativeNode(floorArg, ts), false);
+
+  // 2. nullish-equality:== null must NOT match `x === null` and MUST match `x==null`.
+  const neSrc = '// tmt:ignore[nullish-equality:== null] loose only\nconst ok = x === null;\n';
+  const neDirs = tmtIgnoreDirectives(neSrc, undefined, 'ne.ts');
+  assert.equal(matchTmtIgnore(neDirs, 1, 'nullish-equality/v1', { replacement: 'x === null' }), undefined);
+  assert.equal(matchTmtIgnore(neDirs, 1, 'nullish-equality/v1', { replacement: 'x==null' }), 'loose only');
+
+  // 3. isZeroDiffBoundaryEquivalent rejects `if (a <= b) return 0; const d = a - b; return d + 1;`.
+  const shiftSrc = 'export function f(a: number, b: number) {\n  if (a <= b) return 0;\n  const d = a - b;\n  return d + 1;\n}\n';
+  assert.equal(isZeroDiffBoundaryEquivalent(shiftSrc, 'shift.ts', { line: 2, column: 9 }, '<='), false);
+
+  // 4. synthesizeExampleCall rejects inner callback shadowing parameter name.
+  const shadowCallSrc = 'export function check(x: number, values: number[]) {\n  return values.some(x => x <= 10);\n}\n';
+  assert.equal(
+    synthesizeExampleCall(shadowCallSrc, 'shadow.ts', { line: 2, column: 27 }, 'x', 10, ['check(0, [9])']),
+    undefined,
+  );
+
+  // 5. targetedGap includes @col in ignoreSelector.
+  const gap = targetedGap({
+    id: 'g1',
+    mutatorName: 'nullish-fallback/v1',
+    status: 'survived',
+    original: 'TABLE[k] ?? 0',
+    replacement: 'TABLE[k] || 0',
+    location: { file: 'src/t.ts', line: 5, column: 15 },
+    edit: [10, 20],
+    targeted: { form: 'or', equivalenceHint: 'likely-equivalent', equivalenceReason: 'non-falsy table' },
+  }, { differing: [], outside: false, agree: [1] });
+  assert.equal(gap?.ignoreSelector, 'nullish-fallback@15:or');
+
+  // 6. --emit-todos with 0 gaps skips creating an empty file that would break Vitest.
+  const dir = mkdtempSync(join(tmpdir(), 'tmt-w4-zero-todos-'));
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'tmp-zero', type: 'module' }));
+    writeFileSync(join(dir, 'src.mjs'), 'export const ok = (x) => x >= 10;\n');
+    writeFileSync(join(dir, 'src.test.mjs'), "import test from 'node:test'; import assert from 'node:assert/strict'; import { ok } from './src.mjs'; test('exact', () => { assert.equal(ok(10), true); assert.equal(ok(9), false); });\n");
+    const outTodos = join(dir, 'tmt-todos.test.mjs');
+    execFileSync(process.execPath, [
+      BIN, 'analyze', dir, 'src.mjs', '--runner', 'node', '--test', 'src.test.mjs', '--emit-todos', outTodos,
+    ], { encoding: 'utf8', stdio: 'pipe' });
+    assert.equal(existsSync(outTodos), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

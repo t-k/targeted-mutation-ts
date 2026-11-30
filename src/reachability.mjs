@@ -113,7 +113,25 @@ function resolveConstInitializer(ident, ts) {
       bindingNamesInPattern(parent.variableDeclaration.name, ts, names);
       if (names.includes(target)) return null;
     }
-    if (ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isModuleBlock(parent) || ts.isCaseClause(parent)) {
+    if (ts.isCaseBlock(parent)) {
+      // All case/default clauses in a switch share one lexical scope; bail if any clause declares `target`
+      // unless it's a single prior const in the current clause (already checked below).
+      for (const clause of parent.clauses ?? []) {
+        if (clause === cur) continue;
+        for (const stmt of clause.statements ?? []) {
+          if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === target) return null;
+          if (ts.isClassDeclaration(stmt) && stmt.name?.text === target) return null;
+          if (ts.isVariableStatement(stmt)) {
+            for (const decl of stmt.declarationList.declarations) {
+              const names = [];
+              bindingNamesInPattern(decl.name, ts, names);
+              if (names.includes(target)) return null;
+            }
+          }
+        }
+      }
+    }
+    if (ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isModuleBlock(parent) || ts.isCaseClause(parent) || ts.isDefaultClause(parent)) {
       const stmts = parent.statements ?? [];
       for (let i = stmts.length - 1; i >= 0; i--) {
         const stmt = stmts[i];
