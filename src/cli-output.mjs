@@ -77,7 +77,7 @@ Runner (analyze):
   --project NAME                Playwright project. Repeatable.
 
 Output & Baselines:
-  --format text|json|jsonl|sarif
+  --format text|json|jsonl|sarif|markdown
                                 Output format (analyze defaults to text on a terminal and json otherwise).
   --verbose                     Include killed edits in text output (hidden by default).
   --only-gaps                   Show only test gaps and summary in text output.
@@ -769,7 +769,15 @@ export function renderMarkdown(report) {
   const size = Array.isArray(tests) ? tests.length : tests;
   const tally = formatTally(mutants);
   const suppressedNote = report.suppressed?.baseline > 0 ? `, ${report.suppressed.baseline} suppressed by baseline` : '';
-  lines.push('', `${printable(report.runner ?? 'runner')}${size !== undefined ? `, ${plural(size, 'baseline test')}` : ''}: ${plural(mutants.length, 'edit')} (${tally}), ${plural(renderedGaps.length, 'test gap')}${suppressedNote}.`);
+  const evalNote = report.evaluation === 'incomplete' ? ', evaluation incomplete' : '';
+  lines.push('', `${printable(report.runner ?? 'runner')}${size !== undefined ? `, ${plural(size, 'baseline test')}` : ''}: ${plural(mutants.length, 'edit')} (${tally}), ${plural(renderedGaps.length, 'test gap')}${suppressedNote}${evalNote}.`);
+  if (report.interrupted) {
+    const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
+    lines.push('', `> **Warning:** Run interrupted by \`${printable(report.interruptedSignal ?? 'signal')}\` (${uneval} unevaluated).`);
+  }
+  if (report.sessionFailure?.reason) {
+    lines.push('', `> **Session failure:** ${firstLine(report.sessionFailure.reason)}`);
+  }
 
   const fileRows = buildFileSummaryRows(mutants, renderedGaps);
   if (fileRows.length > 0) {

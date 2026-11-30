@@ -1,0 +1,9 @@
+Operator: and, or, nullish
+Form: left, right, or_to_nullish, nullish_to_or
+LeftValue: false, zero, neg_zero, empty_str, null, undefined, truthy
+RightKind: pure_literal_switched, pure_data_prop, side_effect_call, getter_or_proxy
+Context: boolean, value
+
+IF [Form] = "or_to_nullish" THEN [Operator] = "or";
+IF [Form] = "nullish_to_or" THEN [Operator] = "nullish";
+IF [Operator] = "and" THEN [Form] IN {"left", "right"};

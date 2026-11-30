@@ -766,9 +766,19 @@ export function applyBaseline(report, baseline) {
   const suppressedReasons = {};
   const suppressedSites = new Set();
   const suppressedEditKeys = new Set();
+  const legacyCounts = new Map();
   for (const diagnostic of annotated) {
-    if (baselineIds.has(diagnostic.findingId)) {
-      suppressedIds.push(diagnostic.findingId);
+    let matchedId = baselineIds.has(diagnostic.findingId) ? diagnostic.findingId : null;
+    if (!matchedId && diagnostic.kind === 'INPUT GAP' && diagnostic.uncertain && diagnostic.rule === 'nullish-fallback/v1') {
+      const legacyDiag = { ...diagnostic, kind: 'ASSERTION GAP' };
+      const legacyBase = findingKeyBase(legacyDiag);
+      const legacyOcc = legacyCounts.get(legacyBase) ?? 0;
+      legacyCounts.set(legacyBase, legacyOcc + 1);
+      const candidateLegacyId = findingId(legacyDiag, legacyOcc);
+      if (baselineIds.has(candidateLegacyId)) matchedId = candidateLegacyId;
+    }
+    if (matchedId) {
+      suppressedIds.push(matchedId);
       if (diagnostic.site) suppressedSites.add(diagnostic.site);
       const file = normalizePosixPath(diagnostic.location?.file);
       for (const m of diagnostic.mutations ?? []) {
@@ -776,9 +786,9 @@ export function applyBaseline(report, baseline) {
           suppressedEditKeys.add(`${file}:${m.edit[0]}:${m.edit[1]}:${String(m.replacement ?? '')}`);
         }
       }
-      const reason = baselineReasons?.get?.(diagnostic.findingId);
+      const reason = baselineReasons?.get?.(matchedId);
       if (typeof reason === 'string' && reason.trim().length > 0) {
-        suppressedReasons[diagnostic.findingId] = reason;
+        suppressedReasons[matchedId] = reason;
       }
     } else {
       kept.push(diagnostic);

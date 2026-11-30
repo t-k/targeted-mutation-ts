@@ -283,7 +283,7 @@ test('W1-3 (OB-09): pure property guard absorbs member.suspendedUntil != null &&
 });
 
 test('W1-3 (PICT): covers all 32 rows of feat+dogfood-wave1.pict.tsv for logical short-circuit probe soundness', () => {
-  const pictPath = new URL('../../../docs.local/coverage-ledger/feat+dogfood-wave1.pict.tsv', import.meta.url);
+  const pictPath = new URL('../verification/pict/dogfood-wave1.tsv', import.meta.url);
   const rows = readFileSync(pictPath, 'utf8').trim().split(/\r?\n/).slice(1).map(line => {
     const [Operator, Form, LeftValue, RightKind, Context] = line.split('\t');
     return { Operator, Form, LeftValue, RightKind, Context };
@@ -526,4 +526,97 @@ test('W1-4 (OB-13): UNTESTED CHANGE shows semantic added line and added-only wor
   assert.match(text, /without added `&& severity !== "lost"` \(since 288e0b77aae4\)/);
   const verboseText = renderText(report, { verbose: true });
   assert.match(verboseText, /without `&& severity !== "lost"` \(added since 288e0b77aae4\)/);
+});
+
+test('Codex 6.2 Sol Round 1 regressions: getter/Proxy on false || o.x, private field #x, legacy baseline compat, markdown incomplete, and multiline unused ignore hints', () => {
+  // 1. `false || o.x` where `o.x` is a getter or Proxy returning `false` must NOT record `agree` for `|| -> ??`
+  const getterOrCode = [
+    'export function pick(o) { return false || o.x; }',
+    'export class Box {',
+    '  #x = true;',
+    '  constructor() { this["#x"] = false; }',
+    '  check() { const self = this; return false && self.#x; }',
+    '}',
+  ].join('\n') + '\n';
+  const rendered = renderBuiltinSwitches(getterOrCode, 'src/sol-reg.js', () => true, { targeted: true });
+  const prevStryker = globalThis.__stryker__;
+  const sessionSym = Symbol.for('targeted-mutation-ts/session');
+  const prevSession = globalThis[sessionSym];
+  globalThis.__stryker__ = { currentTestId: 'tGetter' };
+  globalThis[sessionSym] = { phase: 'baseline' };
+  try {
+    const { pick, Box } = new Function(`${rendered.output.replace(/export /g, '')}\nreturn { pick, Box };`)();
+    let gCalls = 0;
+    assert.equal(pick({ get x() { gCalls++; return false; } }), false);
+    assert.equal(gCalls, 1, 'getter on false || o.x must run once (original only)');
+
+    globalThis.__stryker__.currentTestId = 'tPlain';
+    assert.equal(pick({ x: false }), false);
+
+    const orToNullish = rendered.mutants.find(m => m.mutatorName === 'nullish-fallback/v1' && m.targeted?.form === 'nullish');
+    assert.ok(orToNullish);
+    assert.deepEqual(globalThis.__stryker__.observed[orToNullish.id].tests.tGetter, [0, 0, 1], 'getter skipped by ?? must record unsure, not agree');
+    assert.deepEqual(globalThis.__stryker__.observed[orToNullish.id].tests.tPlain, [1, 0, 0], 'plain data prop with same value records agree');
+
+    // 2. Private field `self.#x` must NOT be speculatively read as public `self["#x"]`
+    globalThis.__stryker__.currentTestId = 'tPriv';
+    const box = new Box();
+    assert.equal(box.check(), false);
+    const privLeft = rendered.mutants.find(m => m.mutatorName === 'ignored-operand/v1' && m.location.line === 5 && m.targeted?.form === 'left');
+    assert.ok(privLeft);
+    assert.equal(globalThis.__stryker__.observed[privLeft.id].tests.tPriv[0], 0, 'private field #x must NOT falsely record agree via public ["#x"]');
+  } finally {
+    globalThis.__stryker__ = prevStryker;
+    globalThis[sessionSym] = prevSession;
+  }
+
+  // 3. Legacy ASSERTION GAP baseline ID still suppresses reclassified uncertain INPUT GAP on nullish-fallback/v1
+  const oldDiag = {
+    kind: 'ASSERTION GAP',
+    site: 'nf1',
+    location: { file: 'src/catalog.ts', line: 35, column: 92 },
+    rule: 'nullish-fallback/v1',
+    expression: 'a || b()',
+    mutations: [{ rule: 'nullish-fallback/v1', edit: [10, 18], replacement: '(a ?? b())' }],
+  };
+  const legacyBaseline = parseBaselineWithReasons(JSON.stringify(serializeBaseline([oldDiag])));
+  const newReport = {
+    mutants: [{ id: 'nf1', site: 'nf1', status: 'survived', location: oldDiag.location, rule: oldDiag.rule, edit: [10, 18], replacement: '(a ?? b())' }],
+    diagnostics: [{ ...oldDiag, kind: 'INPUT GAP', uncertain: true }],
+  };
+  const suppressed = applyBaseline(newReport, legacyBaseline);
+  assert.equal(suppressed.diagnostics.length, 0, 'legacy ASSERTION GAP baseline ID must still suppress reclassified nullish-fallback INPUT GAP');
+  assert.equal(suppressed.suppressed.baseline, 1);
+
+  // 4. renderMarkdown surfaces incomplete evaluation, interruption, and sessionFailure
+  const md = renderMarkdown({
+    runner: 'vitest',
+    evaluation: 'incomplete',
+    interrupted: true,
+    interruptedSignal: 'SIGTERM',
+    unevaluatedCount: 4,
+    sessionFailure: { reason: 'Worker crashed' },
+    baseline: { tests: [{ id: 't1' }] },
+    mutants: [{ id: 'm1', status: 'unevaluated', location: { file: 'src/a.ts', line: 1, column: 1 }, rule: 'comparison-boundary/v1' }],
+    diagnostics: [],
+  });
+  assert.match(md, /evaluation incomplete/);
+  assert.match(md, /interrupted by `SIGTERM`/);
+  assert.match(md, /Session failure:.*Worker crashed/);
+
+  // 5. Multiline expression unused tmt:ignore still lists candidates on the RHS line
+  const multilineCode = [
+    'export function ok(a: boolean, b: boolean) {',
+    '  return (',
+    '    a &&',
+    '    b // tmt:ignore[ignored-operand:nope] wrong',
+    '  );',
+    '}',
+  ].join('\n') + '\n';
+  const mlWarnings = collectReportUnusedTmtIgnores([['src/ml.ts', multilineCode]], { mutants: [] }, {
+    knownRules: KNOWN_RULE_NAMES_LOWER,
+  });
+  assert.equal(mlWarnings.length, 1);
+  assert.match(mlWarnings[0], /available on line 4:/);
+  assert.match(mlWarnings[0], /ignored-operand/);
 });

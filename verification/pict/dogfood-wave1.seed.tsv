@@ -1,0 +1,8 @@
+Operator	Form	LeftValue	RightKind	Context
+or	left	truthy	pure_literal_switched	value
+nullish	nullish_to_or	truthy	pure_literal_switched	value
+or	or_to_nullish	false	side_effect_call	value
+and	left	false	pure_data_prop	boolean
+and	left	false	getter_or_proxy	boolean
+nullish	nullish_to_or	zero	pure_literal_switched	value
+or	or_to_nullish	empty_str	pure_literal_switched	value

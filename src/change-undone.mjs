@@ -388,7 +388,8 @@ function prepareUndoPlan(project, files, options) {
 
 function addedLinesSnippet(original, replacement) {
   const origLines = String(original ?? '').split('\n').map(l => l.trim()).filter(Boolean);
-  if (origLines.length <= 1) return undefined;
+  if (!origLines.length) return undefined;
+  if (origLines.length === 1) return origLines[0];
   const replSet = new Set(String(replacement ?? '').split('\n').map(l => l.trim()).filter(Boolean));
   const diffLines = origLines.filter(l => !replSet.has(l));
   if (!diffLines.length) return undefined;

@@ -633,7 +633,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     if (!inner) return false;
     if (written(inner)) return true;
     if (ts.isIdentifier(inner)) return isSafeGuardIdentifier(inner);
-    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken) {
+    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken && ts.isIdentifier(inner.name)) {
       return isPureRuntimeGuardExpr(inner.expression);
     }
     if (ts.isTypeOfExpression(inner) || ts.isVoidExpression(inner)) return isPureRuntimeGuardExpr(inner.expression);
@@ -661,7 +661,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   function renderPureRuntimeGuard(node) {
     const inner = strip(node);
     if (written(inner) || ts.isIdentifier(inner)) return source(inner);
-    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken) {
+    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken && ts.isIdentifier(inner.name)) {
       return `${propPlaceholder}((${renderPureRuntimeGuard(inner.expression)}), ${JSON.stringify(inner.name.text)})`;
     }
     if (ts.isTypeOfExpression(inner)) return `typeof (${renderPureRuntimeGuard(inner.expression)})`;
@@ -1498,18 +1498,31 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
 
 registerLineCandidateProvider((text, file, targetLine1) => {
   const muts = collectMutations(text, file, {
-    selected: line => line === targetLine1,
+    selected: () => true,
     targeted: true,
     skipTmtIgnore: true,
   });
   const starts = [0];
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
-  const lineStart = starts[targetLine1 - 1] ?? 0;
+  const lineOfOffset = offset => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (starts[mid] <= offset) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  };
   return muts
-    .filter(m => m.targeted || m.operator)
+    .filter(m => {
+      if (!m.targeted && !m.operator) return false;
+      const reportStart = m.reportOffset ?? m.start;
+      return lineOfOffset(reportStart) + 1 === targetLine1;
+    })
     .map(m => {
       const reportStart = m.reportOffset ?? m.start;
-      const col = reportStart - lineStart + 1;
+      const col = reportStart - (starts[targetLine1 - 1] ?? 0) + 1;
       return {
         rule: m.name,
         column: col,
