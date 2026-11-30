@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.6
+
+- Coalesce back-to-back duplicate `SIGINT`/`SIGTERM` bursts (within 250ms, such as GNU `timeout` without `--foreground` sending the signal to both the child PID and its process group) and keep CLI signal handlers active until report output finishes, preventing 0-byte JSON truncation on graceful shutdown.
+- Stream round-validated in-worker Vitest verdicts immediately to JSONL (when `--verify-trials` is `0`) so interrupted runs preserve completed verdicts and live checkpoint entries instead of losing them.
+- Respect per-project `playwright.config` `timeout` limits inside Playwright sessions by capping each project individually to `min(projectTimeout, trialTimeout - 2s)` without extending shorter project timeouts, include effective/capped test timeout details in `statusReason`, and document the behavior in `README.md`.
+- Persist Playwright `--checkpoint` outcomes incrementally after each completed trial (and on cleanup) rather than waiting for all trials to finish.
+- Add a run-specific test-name hint (`report.instrumented.hint` and `Note:` in text output) when `instrumented.differingTests` contains test names within the same project and file that differ only by UUID, hex ID, or numeric ID tokens.
+
 ## 0.10.5
 
 - Support runner-specific configuration sections (`"vitest"`, `"playwright"`, `"node"`) in `targeted-mutation.config.json`, `targeted-mutation.config.mjs`, and `package.json#targetedMutation` (precedence: top-level < active runner section < CLI), with prototype-safe merging. When CLI `--runner` overrides the config's top-level `runner`, runner-scoped top-level keys (`config`, `projects`, `tests`, `related`, `concurrency`) and inapplicable config-file options emit a warning to `stderr` and are ignored (while explicit CLI flags still error).
