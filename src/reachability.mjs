@@ -42,12 +42,89 @@ function positiveFiniteLiteral(node, ts) {
 
 // Soundly checks whether an AST expression always produces a non-negative number (never finite negative and never -0),
 // or NaN / +Infinity (where Math.floor and Math.trunc also agree).
+function hasWithAncestor(node, ts) {
+  for (let cur = node?.parent; cur; cur = cur.parent) {
+    if (ts.isWithStatement(cur)) return true;
+  }
+  return false;
+}
+
+function bindingNamesInPattern(name, ts, out) {
+  if (!name) return;
+  if (ts.isIdentifier(name)) {
+    out.push(name.text);
+  } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const el of name.elements) {
+      if (ts.isBindingElement(el)) bindingNamesInPattern(el.name, ts, out);
+    }
+  }
+}
+
+// Resolve an identifier to its lexical `const` initializer only when declared earlier in an enclosing block
+// with no shadowing, TDZ, `with`, or reassignment.
+function resolveConstInitializer(ident, ts) {
+  if (!ident || !ts.isIdentifier(ident) || !ident.parent || hasWithAncestor(ident, ts)) return null;
+  const target = ident.text;
+  const refPos = ident.pos;
+  for (let cur = ident; cur?.parent; cur = cur.parent) {
+    const parent = cur.parent;
+    if (ts.isFunctionLike(parent) && parent.parameters) {
+      for (const param of parent.parameters) {
+        const names = [];
+        bindingNamesInPattern(param.name, ts, names);
+        if (names.includes(target)) return null;
+      }
+      if (parent.name && ts.isIdentifier(parent.name) && parent.name.text === target) return null;
+    }
+    if (ts.isCatchClause(parent) && parent.variableDeclaration) {
+      const names = [];
+      bindingNamesInPattern(parent.variableDeclaration.name, ts, names);
+      if (names.includes(target)) return null;
+    }
+    if (ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isModuleBlock(parent) || ts.isCaseClause(parent)) {
+      const stmts = parent.statements ?? [];
+      for (let i = stmts.length - 1; i >= 0; i--) {
+        const stmt = stmts[i];
+        if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === target) return null;
+        if (ts.isClassDeclaration(stmt) && stmt.name?.text === target) return null;
+        if (ts.isImportDeclaration(stmt)) {
+          const ic = stmt.importClause;
+          if (ic?.name?.text === target) return null;
+          if (ic?.namedBindings && ts.isNamedImports(ic.namedBindings)) {
+            if (ic.namedBindings.elements.some(el => el.name.text === target)) return null;
+          } else if (ic?.namedBindings && ts.isNamespaceImport(ic.namedBindings) && ic.namedBindings.name.text === target) {
+            return null;
+          }
+        }
+        if (ts.isVariableStatement(stmt)) {
+          const isConst = Boolean(stmt.declarationList.flags & ts.NodeFlags.Const);
+          for (const decl of stmt.declarationList.declarations) {
+            const names = [];
+            bindingNamesInPattern(decl.name, ts, names);
+            if (!names.includes(target)) continue;
+            if (!isConst || !ts.isIdentifier(decl.name) || !decl.initializer) return null;
+            if (stmt.end > refPos) return null;
+            return decl.initializer;
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
 // Untyped property accesses like `.length` / `.size` / `.byteLength` and `Math.sqrt(-0) === -0` are excluded here
 // so distinguishable mutations on custom objects or signed-zero chains are never suppressed.
-export function isProvablyNonNegativeNode(node, ts = loadTypeScript(), depth = 0) {
+export function isProvablyNonNegativeNode(node, ts = loadTypeScript(), depth = 0, seen = new Set()) {
   if (!node || depth > 12) return false;
   node = stripParens(node, ts);
   if (!node) return false;
+  if (ts.isIdentifier(node)) {
+    const init = resolveConstInitializer(node, ts);
+    if (!init || seen.has(init)) return false;
+    seen.add(init);
+    return isProvablyNonNegativeNode(init, ts, depth + 1, seen);
+  }
   if (ts.isNumericLiteral(node)) {
     const value = Number(node.text);
     return Number.isFinite(value) && value >= 0;
@@ -60,30 +137,30 @@ export function isProvablyNonNegativeNode(node, ts = loadTypeScript(), depth = 0
     const args = node.arguments;
     if (fn === 'abs' || fn === 'hypot' || fn === 'clz32') return true;
     if (fn === 'max' && args.length >= 1 && !args.some(ts.isSpreadElement)) {
-      return args.some(arg => isProvablyNonNegativeNode(arg, ts, depth + 1));
+      return args.some(arg => isProvablyNonNegativeNode(arg, ts, depth + 1, seen));
     }
     if (fn === 'min' && args.length >= 1 && !args.some(ts.isSpreadElement)) {
-      return args.every(arg => isProvablyNonNegativeNode(arg, ts, depth + 1));
+      return args.every(arg => isProvablyNonNegativeNode(arg, ts, depth + 1, seen));
     }
     if (['floor', 'ceil', 'round', 'trunc'].includes(fn) && args.length === 1 && !ts.isSpreadElement(args[0])) {
-      return isProvablyNonNegativeNode(args[0], ts, depth + 1);
+      return isProvablyNonNegativeNode(args[0], ts, depth + 1, seen);
     }
   }
   if (ts.isBinaryExpression(node)) {
     const op = node.operatorToken.kind;
     if (op === ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken) return true;
     if (op === ts.SyntaxKind.PercentToken) {
-      return isProvablyNonNegativeNode(node.left, ts, depth + 1);
+      return isProvablyNonNegativeNode(node.left, ts, depth + 1, seen);
     }
     if (op === ts.SyntaxKind.PlusToken || op === ts.SyntaxKind.AsteriskToken) {
-      return isProvablyNonNegativeNode(node.left, ts, depth + 1) && isProvablyNonNegativeNode(node.right, ts, depth + 1);
+      return isProvablyNonNegativeNode(node.left, ts, depth + 1, seen) && isProvablyNonNegativeNode(node.right, ts, depth + 1, seen);
     }
     if (op === ts.SyntaxKind.SlashToken) {
-      return isProvablyNonNegativeNode(node.left, ts, depth + 1) && positiveFiniteLiteral(node.right, ts);
+      return isProvablyNonNegativeNode(node.left, ts, depth + 1, seen) && positiveFiniteLiteral(node.right, ts);
     }
   }
   if (ts.isConditionalExpression(node)) {
-    return isProvablyNonNegativeNode(node.whenTrue, ts, depth + 1) && isProvablyNonNegativeNode(node.whenFalse, ts, depth + 1);
+    return isProvablyNonNegativeNode(node.whenTrue, ts, depth + 1, seen) && isProvablyNonNegativeNode(node.whenFalse, ts, depth + 1, seen);
   }
   return false;
 }

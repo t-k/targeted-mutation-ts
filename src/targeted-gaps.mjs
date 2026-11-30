@@ -24,8 +24,10 @@ const advice = {
 const roundingDiffers = { 'floor trunc': 'negative and not a whole number (-0.5)', 'ceil trunc': 'positive and not a whole number (0.5)',
   'floor round': 'a number that rounds up (1.5, -1.5)', 'ceil round': 'a number that rounds down (1.4, -1.6)',
   'round trunc': 'a number that rounds away from zero (1.5, -1.6)', 'ceil floor': 'not a whole number (0.5)' };
+const roundingDiffersNonNeg = { 'floor round': 'a number that rounds up (1.5)', 'ceil round': 'a number that rounds down (1.4)',
+  'round trunc': 'a number that rounds away from zero (1.5)' };
 
-function missingInput({ operator, form, boolean, left, right: rightExpr, rightText, differsFor, subject, pureRight, rightFalsy, possibleFalsy, key, boundKind, pruned, argName }, expression, rule, replacement) {
+function missingInput({ operator, form, boolean, left, right: rightExpr, rightText, differsFor, subject, pureRight, rightFalsy, possibleFalsy, key, boundKind, pruned, argName, nonNegativeArg }, expression, rule, replacement) {
   const side = '`' + clip(left) + '`';
   if (rule === rules.spreadDrop) return `a test in which \`${clip(left)}.${key}\` is missing or differs from its updated value`;
   if (rule === rules.prefixSubstring) {
@@ -40,7 +42,11 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
   if (rule === rules.arithmetic) return `a test in which \`${clip(expression)}\` is not \`${clip(replacement)}\``;
   if (rule === rules.order) return `a test in which ${side} holds numbers whose order as text is not their order as numbers (9 and 10)`;
   if (rule === rules.extreme) return `a test in which the two arguments of \`${clip(expression)}\` differ`;
-  if (rule === rules.rounding) return `a test in which ${side} is ${roundingDiffers[[operator, form].sort().join(' ')]}`;
+  if (rule === rules.rounding) {
+    const pairKey = [operator, form].sort().join(' ');
+    const desc = (nonNegativeArg && roundingDiffersNonNeg[pairKey]) || roundingDiffers[pairKey];
+    return `a test in which ${side} is ${desc}`;
+  }
   if (rule === rules.ends) {
     return operator.startsWith('find') ? `a test in which ${side} has two or more elements`
       : operator.endsWith('ndexOf') ? `a test in which ${side} holds the searched value more than once`

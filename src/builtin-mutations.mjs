@@ -1,6 +1,6 @@
 import { mutatePattern } from './regex-mutations.mjs';
 import { matchTmtIgnoreDetail, registerLineCandidateProvider, tmtIgnoreDirectives } from './baseline.mjs';
-import { classifyRoundingEquivalence } from './reachability.mjs';
+import { classifyRoundingEquivalence, isProvablyNonNegativeNode } from './reachability.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 
 // The built-in mutation set follows the StrykerJS mutators, found here in the TypeScript syntax tree.
@@ -746,6 +746,119 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   // A different precedence would regroup an unparenthesized operand, so operands keep their own group.
   const grouped = side => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
 
+  function isNonNegativeNumericLiteral(expr) {
+    const inner = strip(expr);
+    return Boolean(inner && ts.isNumericLiteral(inner) && Number.isFinite(Number(inner.text)) && Number(inner.text) >= 0);
+  }
+
+  function isMathMaxWithNonNeg(callNode, targetArg) {
+    if (!callNode || !ts.isCallExpression(callNode) || ts.isOptionalChain(callNode)) return false;
+    const callee = strip(callNode.expression);
+    if (!callee || !ts.isPropertyAccessExpression(callee) || callee.questionDotToken ||
+        !ts.isIdentifier(callee.expression) || callee.expression.text !== 'Math' ||
+        callee.name.text !== 'max' || callNode.arguments.length !== 2) return false;
+    const [a0, a1] = callNode.arguments;
+    if (strip(a0) === targetArg) return isNonNegativeNumericLiteral(a1);
+    if (strip(a1) === targetArg) return isNonNegativeNumericLiteral(a0);
+    return false;
+  }
+
+  function isClampedNonNegativeMathCall(node) {
+    if (insideWith(node)) return false;
+    const [parent, child] = up(node);
+    if (isMathMaxWithNonNeg(parent, child)) return true;
+    if (ts.isVariableDeclaration(parent) && parent.initializer === child && ts.isIdentifier(parent.name)) {
+      const declList = parent.parent;
+      const stmt = declList?.parent;
+      const block = stmt?.parent;
+      if (!declList || !(declList.flags & ts.NodeFlags.Const) || !stmt || !ts.isVariableStatement(stmt) ||
+          !block || !ts.isBlock(block)) return false;
+      const idx = block.statements.indexOf(stmt);
+      if (idx < 0) return false;
+      const idName = parent.name.text;
+      const refs = [];
+      const collectRefs = cur => {
+        if (!cur) return;
+        // Stop descending into inner blocks/functions that re-declare the same identifier.
+        if (cur !== block && (ts.isBlock(cur) || ts.isFunctionLike(cur))) {
+          let shadowed = false;
+          if (ts.isFunctionLike(cur) && cur.parameters?.some(p => ts.isIdentifier(p.name) && p.name.text === idName)) {
+            shadowed = true;
+          }
+          if (ts.isBlock(cur)) {
+            for (const s of cur.statements) {
+              if (ts.isVariableStatement(s) && s.declarationList.declarations.some(d => ts.isIdentifier(d.name) && d.name.text === idName)) {
+                shadowed = true;
+              }
+            }
+          }
+          if (shadowed) return;
+        }
+        if (ts.isIdentifier(cur) && cur.text === idName) {
+          const p = cur.parent;
+          if (!(ts.isPropertyAccessExpression(p) && p.name === cur) &&
+              !(ts.isPropertyAssignment(p) && p.name === cur)) {
+            refs.push(cur);
+          }
+        }
+        ts.forEachChild(cur, collectRefs);
+      };
+      for (let i = idx + 1; i < block.statements.length; i++) collectRefs(block.statements[i]);
+      if (refs.length === 1) {
+        const [refParent, refChild] = up(refs[0]);
+        return isMathMaxWithNonNeg(refParent, refChild);
+      }
+    }
+    return false;
+  }
+
+  function isHalfStepMulOrDiv(argNode) {
+    const inner = strip(argNode);
+    if (!inner || !ts.isBinaryExpression(inner)) return false;
+    const op = operatorOf(inner);
+    if (op === '*') {
+      const l = strip(inner.left);
+      const r = strip(inner.right);
+      return (ts.isNumericLiteral(l) && Number(l.text) === 0.5) || (ts.isNumericLiteral(r) && Number(r.text) === 0.5);
+    }
+    if (op === '/') {
+      const r = strip(inner.right);
+      return ts.isNumericLiteral(r) && Number(r.text) === 2;
+    }
+    return false;
+  }
+
+  function findNonFalsyConstTableName(leftNode) {
+    const inner = strip(leftNode);
+    if (!inner || (!ts.isElementAccessExpression(inner) && !ts.isPropertyAccessExpression(inner))) return null;
+    const base = strip(inner.expression);
+    if (!base || !ts.isIdentifier(base)) return null;
+    const name = base.text;
+    let tableDecl = null;
+    for (const stmt of tree.statements) {
+      if (!ts.isVariableStatement(stmt) || !(stmt.declarationList.flags & ts.NodeFlags.Const)) continue;
+      if (stmt.modifiers?.some(m => m.kind === K.ExportKeyword)) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === name && decl.initializer) {
+          tableDecl = decl;
+          break;
+        }
+      }
+    }
+    if (!tableDecl) return null;
+    let init = strip(tableDecl.initializer);
+    while (init && (ts.isAsExpression(init) || ts.isSatisfiesExpression?.(init))) init = strip(init.expression);
+    if (!init || !ts.isObjectLiteralExpression(init) || init.properties.length === 0) return null;
+    for (const prop of init.properties) {
+      if (!ts.isPropertyAssignment(prop)) return null;
+      const keyName = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : null;
+      if (keyName === '__proto__') return null;
+      const val = strip(prop.initializer);
+      if (!val || !written(val) || writtenFalsy(val) || (ts.isIdentifier(val) && val.text === 'NaN')) return null;
+    }
+    return name;
+  }
+
   function targetedEdits(node) {
     const operator = operatorOf(node);
     const token = node.operatorToken;
@@ -823,7 +936,18 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const leftNode = strip(node.left);
       if (typeEquivalence?.isNullishFallbackEquivalent(begin(leftNode), leftNode.end, rightFalsy)) return;
       const possibleFalsy = typeEquivalence?.possibleNullishFallbackFalsy?.(begin(leftNode), leftNode.end) ?? null;
-      const fallbackMore = { ...more, ...(rightFalsy ? { rightFalsy } : {}), ...(possibleFalsy?.length ? { possibleFalsy } : {}), evidence: true, reportOffset: begin(token) };
+      const constTableName = operator === '??' ? findNonFalsyConstTableName(leftNode) : null;
+      const fallbackMore = {
+        ...more,
+        ...(rightFalsy ? { rightFalsy } : {}),
+        ...(possibleFalsy?.length ? { possibleFalsy } : {}),
+        ...(constTableName ? {
+          equivalenceHint: 'likely-equivalent',
+          equivalenceReason: `likely equivalent: all own entries in ${constTableName} are non-falsy literals (only differs if an inherited prototype property is falsy)`,
+        } : {}),
+        evidence: true,
+        reportOffset: begin(token),
+      };
       if (operator === '??') edit(targetedRules.fallback, 'or', `(${operand(node.left)} || ${operand(node.right)})`, fallbackMore);
       else edit(targetedRules.fallback, 'nullish', `(${operand(node.left)} ?? ${operand(node.right)})`, fallbackMore);
     }
@@ -1080,15 +1204,32 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       } else if (roundingSwaps.has(name) && args.length === 1) {
         const edit = probed(node, name, [args[0]]);
         const roundingEq = (name === 'floor' || name === 'trunc') ? classifyRoundingEquivalence(args[0], ts) : null;
+        const clampedNonNeg = (name === 'floor' || name === 'trunc') && isClampedNonNegativeMathCall(node);
+        const halfStep = isHalfStepMulOrDiv(args[0]);
+        const nonNegativeArg = isProvablyNonNegativeNode(args[0], ts) || roundingEq?.kind === 'likely-equivalent';
         for (const swap of roundingSwaps.get(name)) {
           const isFloorTrunc = (name === 'floor' && swap === 'trunc') || (name === 'trunc' && swap === 'floor');
+          const isRoundCeil = (name === 'round' && swap === 'ceil') || (name === 'ceil' && swap === 'round');
+          const baseExtra = nonNegativeArg ? { nonNegativeArg: true } : {};
           if (isFloorTrunc && roundingEq?.kind === 'equivalent') {
-            edit(targetedRules.rounding, swap, rename(node, callee.name, swap), { ignored: roundingEq.reason });
+            edit(targetedRules.rounding, swap, rename(node, callee.name, swap), { ...baseExtra, ignored: roundingEq.reason });
+          } else if (isFloorTrunc && clampedNonNeg) {
+            edit(targetedRules.rounding, swap, rename(node, callee.name, swap), {
+              ...baseExtra,
+              equivalenceHint: 'likely-equivalent',
+              equivalenceReason: 'likely equivalent: clamped to >= 0 by Math.max(..., 0), so Math.floor and Math.trunc return the same value for all finite inputs',
+            });
           } else if (isFloorTrunc && roundingEq?.kind === 'likely-equivalent') {
             edit(targetedRules.rounding, swap, rename(node, callee.name, swap),
-              { equivalenceHint: 'likely-equivalent', equivalenceReason: roundingEq.reason });
+              { ...baseExtra, equivalenceHint: 'likely-equivalent', equivalenceReason: roundingEq.reason });
+          } else if (isRoundCeil && halfStep) {
+            edit(targetedRules.rounding, swap, rename(node, callee.name, swap), {
+              ...baseExtra,
+              equivalenceHint: 'likely-equivalent',
+              equivalenceReason: 'likely equivalent: Math.round and Math.ceil agree on all integers and .5 half-integers (differs on non-half fractions like 2.25 * 0.5)',
+            });
           } else {
-            edit(targetedRules.rounding, swap, rename(node, callee.name, swap));
+            edit(targetedRules.rounding, swap, rename(node, callee.name, swap), baseExtra);
           }
         }
       }

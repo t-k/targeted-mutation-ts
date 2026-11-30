@@ -1,0 +1,4 @@
+SourceExpr: math_abs, math_abs_div, math_max_zero, half_mul, raw_param
+BindingKind: inline, const_single, let_reassigned, shadowed_inner
+MathShadow: builtin, shadowed_math
+SwapTarget: floor_trunc, round_ceil, floor_round
