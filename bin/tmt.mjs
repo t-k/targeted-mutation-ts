@@ -291,16 +291,26 @@ try {
     if (runValues.progress) runValues.onProgress = logProgress;
     let relatedCopy = null;
     let result;
+    const SIGNAL_BURST_DEBOUNCE_MS = 250;
     const shutdownController = new AbortController();
     let interruptedSignal = null;
     let signalCount = 0;
+    let firstSignalAt = 0;
     let restoreGracefulSignal = null;
     const onCliSigint = () => onCliSignal('SIGINT', 130);
     const onCliSigterm = () => onCliSignal('SIGTERM', 143);
     const onCliSignal = (sig, code) => {
+      const now = performance.now();
+      if (signalCount === 1 && sig === interruptedSignal && (now - firstSignalAt) < SIGNAL_BURST_DEBOUNCE_MS) {
+        // Process managers such as GNU `timeout` (without --foreground) deliver the same signal
+        // back-to-back (to the child PID and to its process group). Coalesce that immediate burst
+        // so partial results can finish flushing.
+        return;
+      }
       signalCount++;
       if (signalCount === 1) {
         interruptedSignal = sig;
+        firstSignalAt = now;
         if (runValues.progress) {
           process.stderr.write(`[tmt] Received ${sig}, flushing partial results...\n`);
         }
@@ -386,11 +396,9 @@ try {
       }
     } finally {
       relatedCopy?.dispose();
-      restoreGracefulSignal?.();
-      process.off('SIGINT', onCliSigint);
-      process.off('SIGTERM', onCliSigterm);
     }
-    if (interruptedSignal && result) {
+    try {
+      if (interruptedSignal && result) {
       result = {
         ...result,
         evaluation: result.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
@@ -558,6 +566,11 @@ try {
       }
     } else if (runValues['fail-on-gaps'] && (result.diagnostics?.length ?? 0) > 0) {
       process.exitCode = 2;
+    }
+    } finally {
+      restoreGracefulSignal?.();
+      process.off('SIGINT', onCliSigint);
+      process.off('SIGTERM', onCliSigterm);
     }
   } else if (command === 'prototype' && positionals.length === 2) {
     enablePreparedTypeScript();

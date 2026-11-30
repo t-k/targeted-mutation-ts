@@ -608,9 +608,59 @@ export function simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavior, ex
   }
 }
 
+export function resolvePlaywrightTestTimeout(loadedConfig, activeProjects, trialTimeoutMs) {
+  const trialCeilingMs = Math.max(500, trialTimeoutMs - 2_000);
+  const projectList = activeProjects?.length ? activeProjects : (loadedConfig?.projects ?? []);
+  const rawTimeouts = [];
+  for (const proj of projectList) {
+    const pObj = proj?.project ?? proj;
+    if (pObj && Object.hasOwn(pObj, 'timeout')) {
+      rawTimeouts.push(pObj.timeout);
+    }
+  }
+  if (!rawTimeouts.length) {
+    const topTimeout = loadedConfig?.config?.timeout ?? loadedConfig?.timeout;
+    if (topTimeout !== undefined) rawTimeouts.push(topTimeout);
+  }
+  let hasUnlimited = false;
+  let maxConfigTimeoutMs = 0;
+  for (const value of rawTimeouts) {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) {
+      hasUnlimited = true;
+    } else if (num > maxConfigTimeoutMs) {
+      maxConfigTimeoutMs = num;
+    }
+  }
+  // When every active project defines a finite per-test timeout within the trial budget,
+  // omit the `timeout` override so Playwright honors each project's configured timeout.
+  if (rawTimeouts.length > 0 && !hasUnlimited && maxConfigTimeoutMs > 0 && maxConfigTimeoutMs <= trialCeilingMs) {
+    return {
+      overrideTimeoutMs: undefined,
+      effectiveTestTimeoutMs: maxConfigTimeoutMs,
+      configTimeoutMs: maxConfigTimeoutMs,
+      cappedFromConfig: false,
+    };
+  }
+  return {
+    overrideTimeoutMs: trialCeilingMs,
+    effectiveTestTimeoutMs: trialCeilingMs,
+    ...(maxConfigTimeoutMs > 0 ? { configTimeoutMs: maxConfigTimeoutMs } : {}),
+    cappedFromConfig: maxConfigTimeoutMs > trialCeilingMs,
+  };
+}
+
 export function formatPlaywrightTimeoutReason(timeoutMs, timing = {}) {
   const seconds = Math.round(timeoutMs / 1000);
   const parts = [];
+  if (timing.testTimeoutCapped && Number.isFinite(timing.testTimeoutMs) && Number.isFinite(timing.configTestTimeoutMs)) {
+    const effSec = Math.round(timing.testTimeoutMs / 1000);
+    const cfgSec = Math.round(timing.configTestTimeoutMs / 1000);
+    parts.push(`test timeout: ${effSec}s (capped from config ${cfgSec}s)`);
+  } else if (Number.isFinite(timing.testTimeoutMs) && timing.testTimeoutMs > 0) {
+    const effSec = Math.round(timing.testTimeoutMs / 1000);
+    if (effSec !== seconds) parts.push(`test timeout: ${effSec}s`);
+  }
   if (Number.isFinite(timing.serverStopMs) && timing.serverStopMs >= 500) {
     parts.push(`server stop: ${(timing.serverStopMs / 1000).toFixed(1)}s`);
   }

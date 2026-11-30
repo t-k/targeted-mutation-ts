@@ -427,6 +427,7 @@ try {
     };
     const decide = async (pending, report, trackProgress = false) => {
       const plans = isolatedTrials ? null : planInThread(baseline.records, tests, pending, workspace, baselineTiming);
+      const streamedIds = new Set();
       let settled = new Map();
       let reasons = new Map();
       let stopDetails = new Map();
@@ -438,6 +439,34 @@ try {
         const limit = 15_000 + 3 * baselineTime;
         let onTrialEvent = null;
         let onProgressTick = null;
+        const mutantById = new Map(pending.map(({ mutant }) => [mutant.id, mutant]));
+        const plansById = new Map();
+        for (const [module, list] of Object.entries(plans)) {
+          for (const plan of list) {
+            let entry = plansById.get(plan.id);
+            if (!entry) plansById.set(plan.id, entry = {});
+            (entry[module] ??= []).push(plan);
+          }
+        }
+        const liveEventsById = new Map();
+        const tryStreamSettled = event => {
+          if (verifyTrials || event.id === undefined || streamedIds.has(event.id)) return;
+          const singlePlans = plansById.get(event.id);
+          const mutant = mutantById.get(event.id);
+          if (!singlePlans || !mutant) return;
+          let list = liveEventsById.get(event.id);
+          if (!list) liveEventsById.set(event.id, list = []);
+          list.push(event);
+          const verdict = settleInThread(singlePlans, list, tests).get(event.id);
+          if (!verdict) return;
+          streamedIds.add(event.id);
+          let effectObj;
+          if (verdict.status === 'survived') {
+            const reachedList = list.filter(ev => ev.reached).map(ev => ({ module: ev.module, reached: ev.reached }));
+            if (reachedList.length) effectObj = effectsOf(reachedList);
+          }
+          report(mutant, { ...verdict, ...(effectObj ? { effects: effectObj } : {}) });
+        };
         if (trackProgress) {
           const remainingFiles = new Map();
           for (const list of Object.values(plans)) {
@@ -486,6 +515,7 @@ try {
         const inLanes = async step => {
           if (!lanes.length) lanes.push(await openLane(0));
           const events = await runInThread(lanes[0], step, limit, Date.now() + 2_000, onTrialEvent, onProgressTick);
+          for (const ev of events) tryStreamSettled(ev);
           // Each further round takes what is left: entries the deadline cut off, and test files that start again
           // in a new worker after a control run differed.
           for (let round = 0; round < 12; round++) {
@@ -507,6 +537,7 @@ try {
             const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, limit, undefined, onTrialEvent, onProgressTick)))).flat();
             if (!answered.some(event => event.id !== undefined || event.stop !== undefined)) break;
             events.push(...answered);
+            for (const ev of answered) tryStreamSettled(ev);
           }
           return events;
         };
@@ -552,7 +583,9 @@ try {
       for (const entry of pending) {
         const { mutant } = entry;
         const { id } = mutant;
-        if (settled.has(id) && !sampled.has(id)) {
+        if (streamedIds.has(id)) {
+          persistedWarm++;
+        } else if (settled.has(id) && !sampled.has(id)) {
           report(mutant, { ...settled.get(id), ...(effects.has(id) ? { effects: effects.get(id) } : {}) });
           persistedWarm++;
         } else {

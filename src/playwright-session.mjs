@@ -12,6 +12,7 @@ import {
   effectsFromPlaywrightRecords,
   formatPlaywrightTimeoutReason,
   indexPlaywrightBaseline,
+  resolvePlaywrightTestTimeout,
 } from './playwright-plan.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
 import { runAfterFailedTrialHook, sampleSettled } from './standard-plan.mjs';
@@ -379,6 +380,10 @@ async function runSession() {
       },
     };
 
+    const timeoutPlan = resolvePlaywrightTestTimeout(loadedConfig, activeProjects, timeoutMs);
+    const trialCeilingMs = Math.max(500, timeoutMs - 2_000);
+    const prevTimeoutCap = process.env.TMT_PW_TEST_TIMEOUT_CAP_MS;
+    process.env.TMT_PW_TEST_TIMEOUT_CAP_MS = String(trialCeilingMs);
     let watchTimer = null;
     const deadlineFired = new Promise(resolveTimeout => {
       watchTimer = setTimeout(async () => {
@@ -396,7 +401,6 @@ async function runSession() {
           testIds: testIds?.length ? testIds : undefined,
           workers: 1,
           maxFailures,
-          timeout: Math.max(500, timeoutMs - 2_000),
           disableConfigReporters: true,
           failOnLoadErrors: true,
           ...(connectWsEndpoint ? { connectWsEndpoint } : {}),
@@ -405,6 +409,8 @@ async function runSession() {
       ]);
     } finally {
       clearTimeout(watchTimer);
+      if (prevTimeoutCap === undefined) delete process.env.TMT_PW_TEST_TIMEOUT_CAP_MS;
+      else process.env.TMT_PW_TEST_TIMEOUT_CAP_MS = prevTimeoutCap;
     }
 
     const records = readRecordsFile(recordsFile);
@@ -430,6 +436,9 @@ async function runSession() {
       testMs,
       startedTests,
       completedTests: collectedTests.length,
+      testTimeoutMs: timeoutPlan.effectiveTestTimeoutMs,
+      ...(timeoutPlan.configTimeoutMs !== undefined ? { configTestTimeoutMs: timeoutPlan.configTimeoutMs } : {}),
+      ...(timeoutPlan.cappedFromConfig ? { testTimeoutCapped: true } : {}),
       ...(activeTest ? { activeTest } : {}),
     };
     return {

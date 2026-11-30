@@ -588,6 +588,9 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   } else if (report.runner === 'playwright' && !isListed && mutants.length > 0 && mutants.every(m => m.status === 'unreached')) {
     lines.push("Note: no test reached any selected edit. If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.");
   }
+  if (report.instrumented?.hint) {
+    lines.push(`Note: ${firstLine(report.instrumented.hint)}`);
+  }
   if (report.interrupted) {
     const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
     const evaluated = Math.max(0, mutants.length - uneval);

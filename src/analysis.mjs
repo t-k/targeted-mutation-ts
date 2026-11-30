@@ -129,6 +129,58 @@ export function collectComparisons(root, files, options) {
   return { subjects, extraction };
 }
 
+const UUID_TOKEN_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const LONG_HEX_TOKEN_RE = /\b[0-9a-f]{8,}\b/gi;
+const LONG_NUM_TOKEN_RE = /\b\d{6,}\b/g;
+
+export function detectRunSpecificTestNameHint(missingTests, extraTests) {
+  if (!Array.isArray(missingTests) || !missingTests.length || !Array.isArray(extraTests) || !extraTests.length) {
+    return null;
+  }
+  const maskName = name => {
+    const kinds = new Set();
+    let masked = String(name).replace(UUID_TOKEN_RE, () => {
+      kinds.add('UUID');
+      return '<UUID>';
+    });
+    masked = masked.replace(LONG_HEX_TOKEN_RE, match => {
+      // Require both hex letters (a-f) and digits (0-9) so pure decimal numbers stay numeric IDs
+      // and ordinary a-f English words are not misclassified as hex IDs.
+      if (!/\d/.test(match) || !/[a-f]/i.test(match)) return match;
+      kinds.add('hex ID');
+      return '<HEX>';
+    });
+    masked = masked.replace(LONG_NUM_TOKEN_RE, () => {
+      kinds.add('numeric ID');
+      return '<NUM>';
+    });
+    return { masked, kinds };
+  };
+  const missingByMasked = new Map();
+  for (const name of missingTests) {
+    const { masked, kinds } = maskName(name);
+    if (!kinds.size || masked === name) continue;
+    const entry = missingByMasked.get(masked) ?? { originals: new Set(), kinds: new Set() };
+    entry.originals.add(name);
+    for (const k of kinds) entry.kinds.add(k);
+    missingByMasked.set(masked, entry);
+  }
+  if (!missingByMasked.size) return null;
+  const matchedKinds = new Set();
+  for (const name of extraTests) {
+    const { masked, kinds } = maskName(name);
+    if (!kinds.size || masked === name) continue;
+    const hit = missingByMasked.get(masked);
+    if (!hit) continue;
+    if (hit.originals.size === 1 && hit.originals.has(name)) continue;
+    for (const k of hit.kinds) matchedKinds.add(k);
+    for (const k of kinds) matchedKinds.add(k);
+  }
+  if (!matchedKinds.size) return null;
+  const ordered = ['UUID', 'hex ID', 'numeric ID'].filter(k => matchedKinds.has(k));
+  return `Test names appear to contain run-specific values (${ordered.join('/')}); use stable test names so baseline and instrumented runs match.`;
+}
+
 export function verdict(run, baseline) {
   if (!['passed', 'failed'].includes(run.status)) return run.status;
   const baselineTests = new Map(baseline.tests.map(test => [identity(test), test]));
@@ -1130,15 +1182,36 @@ export function prepareAnalysis(project, files, options) {
     if (traced?.status === 'timeout') {
       instrumentedSummary.timeoutSeconds = baselineTimeoutSeconds;
     } else if (Array.isArray(traced?.tests) && Array.isArray(baseline?.tests)) {
-      const baseMap = new Map(baseline.tests.map(t => [identity(t), `${t.file} > ${t.name}`]));
-      const tracedMap = new Map(traced.tests.map(t => [identity(t), `${t.file} > ${t.name}`]));
-      const missingTests = [...baseMap].filter(([k]) => !tracedMap.has(k)).map(([, label]) => label).slice(0, 5);
-      const extraTests = [...tracedMap].filter(([k]) => !baseMap.has(k)).map(([, label]) => label).slice(0, 5);
+      const baseMap = new Map(baseline.tests.map(t => [identity(t), t]));
+      const tracedMap = new Map(traced.tests.map(t => [identity(t), t]));
+      const missingEntries = [...baseMap].filter(([k]) => !tracedMap.has(k)).map(([, t]) => t);
+      const extraEntries = [...tracedMap].filter(([k]) => !baseMap.has(k)).map(([, t]) => t);
+      const missingTests = missingEntries.map(t => `${t.file} > ${t.name}`).slice(0, 5);
+      const extraTests = extraEntries.map(t => `${t.file} > ${t.name}`).slice(0, 5);
       if (missingTests.length || extraTests.length) {
         instrumentedSummary.differingTests = {
           ...(missingTests.length ? { missing: missingTests } : {}),
           ...(extraTests.length ? { extra: extraTests } : {}),
         };
+        const byGroup = new Map();
+        for (const t of missingEntries) {
+          const gk = JSON.stringify([t.project ?? '', t.file ?? '']);
+          const entry = byGroup.get(gk) ?? { missing: [], extra: [] };
+          entry.missing.push(t.name ?? '');
+          byGroup.set(gk, entry);
+        }
+        for (const t of extraEntries) {
+          const gk = JSON.stringify([t.project ?? '', t.file ?? '']);
+          const entry = byGroup.get(gk);
+          if (entry) entry.extra.push(t.name ?? '');
+        }
+        for (const { missing, extra } of byGroup.values()) {
+          const dynamicHint = detectRunSpecificTestNameHint(missing, extra);
+          if (dynamicHint) {
+            instrumentedSummary.hint = dynamicHint;
+            break;
+          }
+        }
       }
     }
   }

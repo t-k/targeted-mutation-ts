@@ -138,13 +138,34 @@ for (const project of config.projects?.length ? config.projects : [config]) {
   }
 }
 const browser = (project) => project.use?.browserName ?? project.use?.defaultBrowserType ?? config.use?.browserName ?? 'chromium';
-const projects = config.projects?.map(project => ({ ...project,
-  metadata: { ...project.metadata, tmtBrowser: browser(project) },
-}));
-const webServer = Array.isArray(config.webServer) ? servers : servers[0];
-export default { ...config, projects, webServer,
-  metadata: { ...config.metadata, tmtBrowser: browser(config) }
+const capTimeoutValue = (configured, fallback) => {
+  const rawCap = Number(process.env.TMT_PW_TEST_TIMEOUT_CAP_MS);
+  const eff = configured !== undefined ? configured : fallback;
+  if (!Number.isFinite(rawCap) || rawCap <= 0) return eff;
+  if (eff === undefined) return Math.min(30_000, rawCap);
+  const num = Number(eff);
+  if (!Number.isFinite(num) || num <= 0) return rawCap;
+  return Math.min(num, rawCap);
 };
+const projects = config.projects?.map(project => {
+  const next = { ...project, metadata: { ...project.metadata, tmtBrowser: browser(project) } };
+  Object.defineProperty(next, 'timeout', {
+    enumerable: true,
+    configurable: true,
+    get: () => capTimeoutValue(project.timeout, config.timeout),
+  });
+  return next;
+});
+const webServer = Array.isArray(config.webServer) ? servers : servers[0];
+const wrappedConfig = { ...config, projects, webServer,
+  metadata: { ...config.metadata, tmtBrowser: browser(config) },
+};
+Object.defineProperty(wrappedConfig, 'timeout', {
+  enumerable: true,
+  configurable: true,
+  get: () => capTimeoutValue(config.timeout, undefined),
+});
+export default wrappedConfig;
 `, { flag: 'wx' });
   return wrapper;
 }
@@ -462,6 +483,70 @@ export async function analyzePlaywrightSession(project, files, options) {
     return { ...report, evaluation: 'evaluated', mutants: mapped, diagnostics: cachedDiagnostics };
   }
 
+  const places = new Map(prepared.map(mutant => [mutant.id, mutant]));
+  const expressionsOf = (entries, own, plain) => {
+    const seen = new Map();
+    for (const { id, test } of entries ?? []) {
+      const { location, original } = places.get(id) ?? {};
+      if (!location || (location.file === own.file && own.start === location.start && location.end === own.end)) continue;
+      if (plain && location.file === own.file && own.start <= location.start && location.end <= own.end) continue;
+      seen.set(`${test}:${location.file}:${location.start}:${location.end}`, {
+        ...(test === undefined ? {} : { test }),
+        location: { file: location.file, line: location.line, column: location.column },
+        expression: original,
+      });
+    }
+    return [...seen.values()].slice(0, 3);
+  };
+  const withEffects = (gap, mutant) => {
+    if (!gap || !mutant.effects) return gap;
+    const plain = mutant.targeted?.operator === 'await' || mutant.targeted?.operator === 'cleanup';
+    const nowRuns = expressionsOf(mutant.effects.now, mutant.location, plain);
+    const noLongerRuns = expressionsOf(mutant.effects.gone, mutant.location, plain);
+    return nowRuns.length || noLongerRuns.length ? { ...gap, effects: { nowRuns, noLongerRuns } } : gap;
+  };
+  const mutantsBySessionId = new Map();
+  for (const mutant of mutants) {
+    if (cachedById.has(mutant.id) || priorKilledById.has(mutant.id) || mutant.auditIgnoreReason !== undefined) continue;
+    const sessionKey = mutant.sharedWith && runnableIds.has(mutant.sharedWith) ? mutant.sharedWith : mutant.id;
+    let list = mutantsBySessionId.get(sessionKey);
+    if (!list) mutantsBySessionId.set(sessionKey, list = []);
+    list.push(mutant);
+  }
+  const persistedSessionIds = new Set();
+  let liveOutputPath = null;
+  let liveSessionFinished = false;
+  const syncLiveCheckpoint = currentEvents => {
+    if (!ckpt || !currentEvents?.length) return;
+    const base = currentEvents.find(event => event.baseline !== undefined)?.baseline;
+    if (base?.status !== 'passed') return;
+    if (!currentEvents.some(event => event.id !== undefined)) return;
+    const liveObserved = currentEvents.find(event => event.observed)?.observed ?? {};
+    for (const event of currentEvents) {
+      if (event.id === undefined || persistedSessionIds.has(event.id)) continue;
+      const group = mutantsBySessionId.get(event.id);
+      if (!group) {
+        persistedSessionIds.add(event.id);
+        continue;
+      }
+      for (const mutant of group) {
+        const result = { ...event, id: mutant.id };
+        if (result.status === 'ignored') continue;
+        const judgedMutant = {
+          ...mutant,
+          ...result,
+          evidence: result.evidence ?? (result.status === 'unreached' ? 'coverage' : 'reexecuted'),
+        };
+        const gap = withEffects(
+          targetedGap(judgedMutant, liveObserved[judgedMutant.id]) ?? fullBuiltinGap(judgedMutant, liveObserved[judgedMutant.id]),
+          judgedMutant,
+        );
+        ckpt.record(checkpointKeyForTrial(judgedMutant), judgedMutant, gap ?? undefined);
+      }
+      persistedSessionIds.add(event.id);
+    }
+  };
+
   return withCopy(root, async (workspace, temp) => {
     runnerPackage(workspace, 'playwright');
     for (const { file, output } of sources) {
@@ -471,6 +556,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     }
     const manifest = resolve(temp, 'playwright-session.json');
     const output = resolve(temp, 'playwright-session.jsonl');
+    liveOutputPath = output;
     const pidsFile = resolve(temp, 'pw-pids.jsonl');
     const extrasPath = resolve(temp, 'extras.json');
     const runTimeoutMs = options.timeout ? options.timeout * 1000 : 60_000;
@@ -518,6 +604,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     let baselineDispatched = false;
     let extrasReady = typeof options.onBaselineRecorded !== 'function';
     let extrasError = null;
+    let checkpointError = null;
     let lastDone = -1;
     const progressIntervalMs = options.progressIntervalMs ?? 5_000;
     const baselineStartedAt = Date.now();
@@ -528,6 +615,15 @@ export async function analyzePlaywrightSession(project, files, options) {
       if (finished) return;
       const now = Date.now();
       const current = readJsonlEvents(output);
+      try {
+        syncLiveCheckpoint(current);
+      } catch (writeError) {
+        if (!finished && !sessionAbort.signal.aborted) {
+          checkpointError = writeError;
+          sessionAbort.abort();
+        }
+        return;
+      }
       if (!baselineDispatched) {
         const baseEvent = current.find(event => event.baseline !== undefined);
         if (baseEvent) {
@@ -597,10 +693,12 @@ export async function analyzePlaywrightSession(project, files, options) {
     } finally {
       clearInterval(pollTimer);
       finished = true;
+      liveSessionFinished = true;
       options.signal?.removeEventListener('abort', onAbort);
       terminateRecordedPids(pidsFile);
     }
     if (extrasError) throw extrasError;
+    if (checkpointError) throw checkpointError;
 
     const events = readJsonlEvents(output);
     const interrupted = Boolean(options.signal?.aborted);
@@ -637,28 +735,6 @@ export async function analyzePlaywrightSession(project, files, options) {
 
     const results = new Map(events.filter(event => event.id !== undefined).map(event => [event.id, event]));
     const observed = events.find(event => event.observed)?.observed ?? {};
-    const places = new Map(prepared.map(mutant => [mutant.id, mutant]));
-    const expressionsOf = (entries, own, plain) => {
-      const seen = new Map();
-      for (const { id, test } of entries ?? []) {
-        const { location, original } = places.get(id) ?? {};
-        if (!location || (location.file === own.file && own.start === location.start && location.end === own.end)) continue;
-        if (plain && location.file === own.file && own.start <= location.start && location.end <= own.end) continue;
-        seen.set(`${test}:${location.file}:${location.start}:${location.end}`, {
-          ...(test === undefined ? {} : { test }),
-          location: { file: location.file, line: location.line, column: location.column },
-          expression: original,
-        });
-      }
-      return [...seen.values()].slice(0, 3);
-    };
-    const withEffects = (gap, mutant) => {
-      if (!gap || !mutant.effects) return gap;
-      const plain = mutant.targeted?.operator === 'await' || mutant.targeted?.operator === 'cleanup';
-      const nowRuns = expressionsOf(mutant.effects.now, mutant.location, plain);
-      const noLongerRuns = expressionsOf(mutant.effects.gone, mutant.location, plain);
-      return nowRuns.length || noLongerRuns.length ? { ...gap, effects: { nowRuns, noLongerRuns } } : gap;
-    };
 
     const judged = mutants.map(mutant => {
       const prior = priorKilledById.get(mutant.id);
@@ -699,7 +775,9 @@ export async function analyzePlaywrightSession(project, files, options) {
       const gap = mutant._cachedDiagnostic ??
         withEffects(targetedGap(mutant, observed[mutant.id]) ?? fullBuiltinGap(mutant, observed[mutant.id]), mutant);
       if (gap) diagnostics.push(gap);
-      if (ckpt && !cachedById.has(mutant.id) && (results.has(mutant.id) || (mutant.sharedWith && results.has(mutant.sharedWith)))) {
+      const sessionKey = mutant.sharedWith && runnableIds.has(mutant.sharedWith) ? mutant.sharedWith : mutant.id;
+      if (ckpt && !cachedById.has(mutant.id) && !persistedSessionIds.has(sessionKey) &&
+          (results.has(mutant.id) || (mutant.sharedWith && results.has(mutant.sharedWith)))) {
         ckpt.record(checkpointKeyForTrial(mutant), mutant, gap ?? undefined);
       }
     }
@@ -718,5 +796,12 @@ export async function analyzePlaywrightSession(project, files, options) {
       mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, auditIgnoreReason: _air, ...mutant }) => mutant),
       diagnostics,
     };
-  }, { exclude: options['copy-exclude'], include: options['copy-include'], onProgress: options.onProgress });
+  }, {
+    exclude: options['copy-exclude'],
+    include: options['copy-include'],
+    onProgress: options.onProgress,
+    onBeforeCleanup: () => {
+      if (!liveSessionFinished && liveOutputPath) syncLiveCheckpoint(readJsonlEvents(liveOutputPath));
+    },
+  });
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -738,6 +738,130 @@ test('checks frozen clock badge', async ({ page }) => {
     const unreachedBranch = sourceJson.mutants.find(m => m.location.line === 5 && m.status === 'unreached');
     assert.ok(unreachedBranch, `expected unreached mutant on unvisited branch (line 5), got ${JSON.stringify(sourceJson.mutants)}`);
     assert.equal(unreachedBranch.reachedTests, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Playwright live checkpoint persists each trial incrementally, flushes partial JSON on duplicate SIGTERM, and respects config timeout', async () => {
+  assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-pw-live-ckpt-'));
+  const ckptPath = join(root, 'pw-live.jsonl');
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'e2e'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'pw-live-ckpt-e2e', type: 'module' }));
+    writeFileSync(join(root, 'playwright.config.ts'), `
+import { defineConfig } from '@playwright/test';
+const port = Number(process.env.PORT);
+const baseURL = 'http://127.0.0.1:' + port;
+export default defineConfig({
+  testDir: './e2e',
+  timeout: 3_000,
+  fullyParallel: false,
+  retries: 0,
+  use: { baseURL, browserName: 'chromium' },
+  projects: [{ name: 'chromium' }],
+  webServer: { command: 'node server.mjs', url: baseURL, reuseExistingServer: false },
+});
+`);
+    writeFileSync(join(root, 'src/widget.ts'), [
+      'export function renderState(a: number, b: number, c: number): string {',
+      '  const x = a + 1;',
+      '  const y = b + 2;',
+      '  const z = c + 3;',
+      '  return `${x}:${y}:${z}`;',
+      '}',
+    ].join('\n') + '\n');
+    writeFileSync(join(root, 'server.mjs'), `
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import ts from 'typescript';
+
+const widgetCode = ts.transpileModule(readFileSync(new URL('./src/widget.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+}).outputText;
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  if (url.pathname === '/widget.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end(widgetCode);
+    return;
+  }
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(\`<!doctype html>
+    <div id="state"></div>
+    <script type="module">
+      import { renderState } from '/widget.js';
+      document.getElementById('state').textContent = renderState(1, 2, 3);
+    </script>\`);
+});
+
+server.listen(Number(process.env.PORT), '127.0.0.1');
+`);
+    writeFileSync(join(root, 'e2e/widget.spec.ts'), `
+import { expect, test } from '@playwright/test';
+
+test('checks rendered state', async ({ page }) => {
+  await page.waitForTimeout(350);
+  await page.goto('/');
+  await expect(page.locator('#state')).toHaveText('2:4:6');
+});
+`);
+
+    const parseCkpt = () => existsSync(ckptPath)
+      ? readFileSync(ckptPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line))
+      : [];
+
+    // 1. Interrupt after 1st mutant completes and verify checkpoint ALREADY has an outcome on disk before completion.
+    const interrupted = await new Promise((resolveDone, rejectDone) => {
+      const child = spawn(process.execPath, [
+        'bin/tmt.mjs', 'analyze', root, 'src/widget.ts',
+        '--runner', 'playwright', '--mutators', 'full',
+        '--project', 'chromium', '--test', 'e2e/widget.spec.ts',
+        '--timeout', '30', '--progress', '--checkpoint', ckptPath, '--format', 'json',
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      let signaled = false;
+      let midRunOutcomes = 0;
+      const killGuard = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        rejectDone(new Error(`Timed out waiting for Playwright live checkpoint test.\nstderr:\n${stderr}`));
+      }, 90_000);
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.stderr.on('data', chunk => {
+        stderr += chunk;
+        if (!signaled && /Mutants: [1-9]\d*\/\d+ completed/.test(stderr)) {
+          signaled = true;
+          midRunOutcomes = parseCkpt().filter(e => e.event === 'outcome').length;
+          // Send duplicate SIGTERM burst (GNU timeout pattern).
+          child.kill('SIGTERM');
+          setTimeout(() => { try { child.kill('SIGTERM'); } catch {} }, 15);
+        }
+      });
+      child.on('error', err => { clearTimeout(killGuard); rejectDone(err); });
+      child.on('close', (code, signal) => { clearTimeout(killGuard); resolveDone({ code, signal, stdout, stderr, midRunOutcomes }); });
+    });
+
+    assert.equal(interrupted.code, 143, `expected exit 143, got ${interrupted.code}\nstderr:\n${interrupted.stderr}`);
+    assert.ok(interrupted.midRunOutcomes >= 1, `expected >= 1 outcome already persisted to checkpoint mid-run, got ${interrupted.midRunOutcomes}`);
+    assert.ok(interrupted.stdout.trim().length > 0, 'Playwright partial JSON must not be 0 bytes on duplicate SIGTERM');
+    const partial = JSON.parse(interrupted.stdout);
+    assert.equal(partial.evaluation, 'incomplete');
+    assert.equal(partial.interrupted, true);
+    const timedOutMutant = partial.mutants.find(m => m.status === 'timeout');
+    assert.ok(timedOutMutant, `expected timeout mutant (from 3s config timeout) preserved in partial report, got ${JSON.stringify(partial.mutants.map(m => m.status))}`);
+    assert.match(timedOutMutant.statusReason ?? '', /test timeout: 3s/);
+
+    // 2. Resume with the same checkpoint and verify cached outcomes are reused.
+    const resumed = JSON.parse(exec(process.execPath, [
+      'bin/tmt.mjs', 'analyze', root, 'src/widget.ts',
+      '--runner', 'playwright', '--mutators', 'full',
+      '--project', 'chromium', '--test', 'e2e/widget.spec.ts',
+      '--timeout', '30', '--checkpoint', ckptPath, '--format', 'json',
+    ]));
+    assert.equal(resumed.evaluation, 'evaluated');
+    assert.ok(resumed.checkpoint?.reused >= 1, `expected resumed run to reuse checkpoint outcomes, got ${JSON.stringify(resumed.checkpoint)}`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
