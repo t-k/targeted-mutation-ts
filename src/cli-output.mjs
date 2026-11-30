@@ -633,7 +633,8 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
       const reason = mutant.statusReason && ['timeout', 'error', 'unstable', 'ignored', 'load_error', 'unsupported', 'unevaluated'].includes(mutant.status)
         ? `  (${firstLine(mutant.statusReason)})`
         : '';
-      const priorNote = verbose && mutant.status === 'killed' && mutant.evidence === 'prior-report'
+      const priorNote = (verbose && mutant.status === 'killed' && mutant.evidence === 'prior-report') ||
+        (isListed && mutant.priorKilled)
         ? '  (prior report)'
         : '';
       const reachedHint = !isListed && !isBaselineSuppressed && mutant.status === 'survived' && !hasRicherGap
@@ -748,6 +749,11 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     if (stops.length > shown.length) {
       lines.push(`  ... +${stops.length - shown.length} more worker stop location(s) (pass --verbose to list all ${stops.length})`);
     }
+  }
+  if (isListed && mutants.some(m => m.priorKilled)) {
+    const priorCount = mutants.filter(m => m.priorKilled).length;
+    const remainingCount = mutants.filter(m => !m.priorKilled && m.status !== 'ignored').length;
+    lines.push(`Prior report: ${priorCount} already killed (skipped), ${remainingCount} remaining candidate(s) to evaluate.`);
   }
   if (isListed && mutants.some(m => (m.rule ?? m.mutatorName) === 'comparison-boundary/v1' || m.operatorSwap)) {
     lines.push('Note: integer threshold and margin edits synthesized from runtime observations are added during analysis.');

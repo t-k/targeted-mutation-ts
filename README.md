@@ -88,13 +88,22 @@ npx targeted-mutation analyze --since origin/main --undo-changes  # also: which 
 npx targeted-mutation analyze --suggest-assertions # also: the exact value a weak assertion should compare with (Vitest)
 npx targeted-mutation analyze --mutators full      # full built-in StrykerJS-compatible mutation set (no StrykerJS required)
 npx targeted-mutation analyze --list --shard 0/4   # preview candidates for CI shard 0 of 4 without running tests
-npx targeted-mutation analyze --format sarif       # emit SARIF 2.1.0 for GitHub Code Scanning (or --format jsonl)
+npx targeted-mutation analyze --format sarif       # emit SARIF 2.1.0 for GitHub Code Scanning (or --format markdown / jsonl)
 npx targeted-mutation analyze --write-baseline tmt-baseline.json  # save stable finding IDs
 npx targeted-mutation analyze --baseline tmt-baseline.json        # suppress already-recorded findings
 npx targeted-mutation analyze --checkpoint .tmt-checkpoint.jsonl  # resume interrupted runs safely
 npx targeted-mutation analyze --runner playwright --progress --checkpoint .tmt-pw.jsonl . src  # warm targeted E2E mutation testing on Playwright (add --skip-killed-from vitest.json to skip unit-killed edits)
 npx targeted-mutation analyze --runner node --test 'test/*.test.mjs' . src/app.mjs  # run directly against Node's built-in node:test runner
 npx targeted-mutation analyze --exclude-rule nullish-equality/v1 --copy-exclude-gitignore --test 'src/lib/**/*.test.ts'
+npx targeted-mutation analyze --emit-todos test/tmt-todos.test.ts  # generate a Vitest it.todo() scaffold from reported gaps
+npx targeted-mutation explain <id-or-prefix> --from report.json    # inspect a single mutant or finding with ready-to-paste tmt:ignore
+```
+
+For apps with both Vitest unit tests and Playwright E2E tests, run Vitest first and feed its JSON report to Playwright so E2E only tests surviving/unreached edits:
+
+```sh
+npx targeted-mutation analyze --json-out vitest-report.json . src
+npx targeted-mutation analyze --runner playwright --skip-killed-from vitest-report.json --progress --checkpoint .tmt-pw.jsonl --timeout 120 . src
 ```
 
 `tmts` is a short alias for the same command. `targeted-mutation --help` lists every option. Project defaults (`runner`, `files`, `exclude`, `tests`, `projects`, `mutators`, `timeout`, `baselineTimeout`, `copyExclude`, `copyInclude`, `copyExcludeGitignore`, `excludeRules`, `deterministic`, `displaceThresholds`, `failOnGaps`, etc.) can also be placed in `targeted-mutation.config.json`, `targeted-mutation.config.mjs`, or `package.json#targetedMutation`; see [Project configuration](docs/analysis.md#project-configuration).

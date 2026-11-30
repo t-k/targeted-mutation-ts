@@ -711,6 +711,7 @@ async function runSession() {
     }
     pending.push({ mutant, plan });
   }
+  record({ plan: { baselineSettled: completedCount, pendingTrials: pending.length } });
 
   let serverRestarts = 0;
   const MAX_SERVER_RESTARTS = 4;

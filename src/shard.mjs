@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { collectComparisons, matchComparisonSiteIgnore } from './analysis.mjs';
-import { tmtIgnoreLineSymbol } from './baseline.mjs';
+import { matchPriorKilled, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -132,13 +132,20 @@ export function listCandidates(project, files, options = {}) {
 
   candidates.sort(candidateOrder);
   const { selected, meta } = selectShard(candidates, shard, strategy);
+  const annotatedSelected = options.skipKilledMap
+    ? selected.map(candidate => {
+      if (candidate.status === 'ignored') return candidate;
+      const prior = matchPriorKilled(options.skipKilledMap, candidate);
+      return prior ? { ...candidate, priorKilled: true } : candidate;
+    })
+    : selected;
 
   return {
     schemaVersion: 1,
     runner: options.runner ?? 'vitest',
     mutators: profile,
     extraction,
-    mutants: selected,
+    mutants: annotatedSelected,
     diagnostics: [],
     evaluation: selected.length ? 'listed' : 'no_sites',
     selection: {

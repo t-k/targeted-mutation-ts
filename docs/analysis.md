@@ -276,6 +276,27 @@ try {
 
 Point a mutation-specific Playwright config's `webServer` at that wrapper (`command: 'node scripts/playwright-mutation-server.mjs'`, `url: 'http://127.0.0.1:' + port`, `reuseExistingServer: false`, `gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 }`) and pass it with `--config`. Keep the wrapper under the project root so it runs inside each temporary trial copy and compiles the mutated UI sources directly.
 
+## Suppressing equivalent edits with `tmt:ignore`
+
+When an edit is intentionally equivalent (for example a non-negative rounding or a defensive clamp), place a `tmt:ignore` directive directly above the line, trailing on the line, or as an inline block comment immediately before the expression:
+
+```ts
+// tmt:ignore[rounding-swap:Math.ceil] input is always a non-negative integer half
+const half = Math.round(n / 2);
+
+const ok = a && /* tmt:ignore[ignored-operand@18] guarded by prior check */ b;
+```
+
+Selector syntax:
+
+- `// tmt:ignore <reason>` — ignores all mutations on the target line.
+- `// tmt:ignore[rule1, rule2] <reason>` — matches by rule name (with or without `/v1`, e.g. `rounding-swap` or `rounding-swap/v1`).
+- `// tmt:ignore[rule@col] <reason>` — narrows to the single mutation site at 1-based column `col`.
+- `// tmt:ignore[rule:form] <reason>` — narrows to a specific mutation form or diff-facing replacement alias (for example `rounding-swap:Math.ceil`, `rounding-swap:Math.trunc`, `nullish-fallback:||`, `nullish-fallback:??`, `ignored-operand:left`, `ignored-operand:right`, `ConditionalExpression:true`, `ConditionalExpression:false`).
+- `// tmt:ignore[rule@col:form] <reason>` — combines column and form selectors.
+
+Unused or misspelled `tmt:ignore` selectors emit a warning to `stderr` with closest-rule suggestions and candidate selectors for that line. Run `targeted-mutation explain <id> --from report.json` to print a ready-to-paste `// tmt:ignore[...]` comment for any survivor.
+
 ## Project configuration
 
 Project defaults can be stored in `targeted-mutation.config.json`, `targeted-mutation.config.mjs` (default export), or the `"targetedMutation"` field of `package.json` (pass `--no-config` to ignore them; CLI flags always take precedence):

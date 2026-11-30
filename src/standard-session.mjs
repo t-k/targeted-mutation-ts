@@ -411,6 +411,7 @@ try {
       }
       pending.push({ mutant, plan });
     }
+    record({ plan: { baselineSettled: settledBeforeDecide, pendingTrials: pending.length } });
     let hadRunnerError = false;
     let lastRunnerError = null;
     const failedMutants = [];

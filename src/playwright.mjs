@@ -622,6 +622,8 @@ export async function analyzePlaywrightSession(project, files, options) {
     const baselineStartedAt = Date.now();
     let baselineDoneAt = baselineStartedAt;
     let lastReportAt = baselineStartedAt;
+    let planReported = false;
+    let trialsStartedAt = 0;
 
     const pollSession = () => {
       if (finished) return;
@@ -674,6 +676,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       }
       if (options.onProgress && baselineDispatched && extrasReady && totalExpected > 0) {
         const sessionComplete = current.some(event => event.complete === true);
+        const planEvent = current.find(event => event.plan);
         const doneEvents = current.filter(event => event.id !== undefined || event.extra !== undefined).length;
         let latestProgress = 0;
         for (const event of current) {
@@ -683,7 +686,35 @@ export async function analyzePlaywrightSession(project, files, options) {
         }
         const provisionalCap = Math.max(0, totalExpected - 1);
         const done = Math.min(totalExpected, Math.max(doneEvents, Math.min(latestProgress, provisionalCap)));
-        if (done > lastDone && done > 0) {
+        if (planEvent) {
+          const settled = planEvent.plan.baselineSettled ?? 0;
+          const activeTotal = Math.max(0, totalExpected - settled);
+          if (!planReported) {
+            planReported = true;
+            trialsStartedAt = now;
+            lastReportAt = now;
+            lastDone = done;
+            options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)...`);
+          } else if (activeTotal > 0) {
+            const activeDone = Math.max(0, Math.min(activeTotal, done - settled));
+            const throttleMs = options.progressIntervalMs !== undefined
+              ? progressIntervalMs
+              : (process.stderr.isTTY ? 5_000 : 15_000);
+            const isBoundary = activeDone === activeTotal || (activeDone === 1 && lastDone <= settled);
+            if ((activeDone > Math.max(0, lastDone - settled) && (isBoundary || now - lastReportAt >= throttleMs)) ||
+                (!sessionComplete && now - lastReportAt >= throttleMs)) {
+              lastDone = done;
+              lastReportAt = now;
+              const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
+              let etaPart = '';
+              if (activeDone >= 2 && activeDone < activeTotal) {
+                const remainingSec = Math.max(1, Math.round(((now - trialsStartedAt) / activeDone) * (activeTotal - activeDone) / 1000));
+                etaPart = `, ~${remainingSec}s remaining`;
+              }
+              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed (${elapsedSec}s elapsed${etaPart})`);
+            }
+          }
+        } else if (done > lastDone && done > 0) {
           lastDone = done;
           lastReportAt = now;
           options.onProgress(`Mutants: ${done}/${totalExpected} completed`);
