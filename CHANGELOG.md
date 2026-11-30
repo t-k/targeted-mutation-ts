@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.7
+
+- Lead Playwright session timeout `statusReason` messages with the limit that actually triggered (for example `Playwright test timed out after 60s (trial limit: 120s, ...)` when a test hits its own `playwright.config` or fixture/hook timeout, or `Playwright timed out after 120s (after test timeout: 60s, ...)` when teardown hits the trial deadline), preserve per-project configured timeouts independently across duplicate-named projects, avoid misreporting per-test `test.setTimeout()` overrides as trial-budget caps, include the timed-out test name (`test: "..."`), and preserve sub-second / millisecond precision when needed.
+- Document in `README.md` and `docs/analysis.md` that launching `node` through a version-manager shim (such as Volta or asdf) can cause `timeout` or CI to return before the underlying `node` process finishes flushing partial reports on `SIGTERM`, and note how to invoke the resolved `node` binary directly or wait for the output file.
+
 ## 0.10.6
 
 - Coalesce back-to-back duplicate `SIGINT`/`SIGTERM` bursts (within 250ms, such as GNU `timeout` without `--foreground` sending the signal to both the child PID and its process group) and keep CLI signal handlers active until report output finishes, preventing 0-byte JSON truncation on graceful shutdown.
