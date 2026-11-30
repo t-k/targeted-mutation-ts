@@ -148,7 +148,15 @@ const capTimeoutValue = (configured, fallback) => {
   return Math.min(num, rawCap);
 };
 const projects = config.projects?.map(project => {
-  const next = { ...project, metadata: { ...project.metadata, tmtBrowser: browser(project) } };
+  const configuredTimeout = project.timeout !== undefined ? project.timeout : config.timeout;
+  const next = {
+    ...project,
+    metadata: {
+      ...project.metadata,
+      tmtBrowser: browser(project),
+      ...(configuredTimeout !== undefined ? { tmtConfigTimeoutMs: configuredTimeout } : {}),
+    },
+  };
   Object.defineProperty(next, 'timeout', {
     enumerable: true,
     configurable: true,
@@ -158,7 +166,11 @@ const projects = config.projects?.map(project => {
 });
 const webServer = Array.isArray(config.webServer) ? servers : servers[0];
 const wrappedConfig = { ...config, projects, webServer,
-  metadata: { ...config.metadata, tmtBrowser: browser(config) },
+  metadata: {
+    ...config.metadata,
+    tmtBrowser: browser(config),
+    ...(config.timeout !== undefined ? { tmtConfigTimeoutMs: config.timeout } : {}),
+  },
 };
 Object.defineProperty(wrappedConfig, 'timeout', {
   enumerable: true,

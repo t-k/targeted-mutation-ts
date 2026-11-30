@@ -10,9 +10,11 @@ import {
   classifyIsolatedStartupFailure,
   classifyPlaywrightWarmTrial,
   effectsFromPlaywrightRecords,
+  extractPlaywrightTimeoutMs,
   formatPlaywrightTimeoutReason,
   indexPlaywrightBaseline,
   resolvePlaywrightTestTimeout,
+  resolveTimedOutTestBudget,
 } from './playwright-plan.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
 import { runAfterFailedTrialHook, sampleSettled } from './standard-plan.mjs';
@@ -194,6 +196,7 @@ async function runSession() {
 
   const origins = existsSync(originsFile) ? JSON.parse(readFileSync(originsFile, 'utf8')) : [];
   const projectBrowserMap = new Map();
+  const topConfigTimeout = loadedConfig.config?.metadata?.tmtConfigTimeoutMs ?? loadedConfig.config?.timeout ?? loadedConfig.timeout;
   const activeProjects = (loadedConfig.projects ?? []).filter(proj =>
     !projects.length || projects.includes(proj.project?.name ?? proj.name));
   const topRepeatEach = Number(loadedConfig.config?.repeatEach ?? loadedConfig.repeatEach ?? 1);
@@ -321,6 +324,11 @@ async function runSession() {
     const fileErrors = [];
     let stdioLog = '';
     let timedOut = false;
+    let trialTimedOut = false;
+    let testTimedOut = false;
+    let timedOutTest = null;
+    let timedOutTestTimeoutMs = null;
+    let timedOutProjectConfigTimeoutMs = undefined;
     let unstable = false;
     let endStatus = 'passed';
     const passStartedAt = Date.now();
@@ -352,7 +360,18 @@ async function runSession() {
         activeTest = null;
         const outcome = typeof testCase.outcome === 'function' ? testCase.outcome() : undefined;
         const rawStatus = result?.status;
-        if (rawStatus === 'timedOut') timedOut = true;
+        if (rawStatus === 'timedOut') {
+          timedOut = true;
+          if (!testTimedOut) {
+            testTimedOut = true;
+            timedOutTest = formatTestName(testCase);
+            const reportedMs = extractPlaywrightTimeoutMs(result?.errors);
+            const tTimeout = reportedMs ?? Number(testCase?.timeout);
+            if (Number.isFinite(tTimeout) && tTimeout > 0) timedOutTestTimeoutMs = tTimeout;
+            const projObj = testCase.parent?.project?.();
+            timedOutProjectConfigTimeoutMs = projObj?.metadata?.tmtConfigTimeoutMs ?? topConfigTimeout;
+          }
+        }
         if (outcome === 'flaky' || rawStatus === 'interrupted') unstable = true;
         const status = outcome === 'flaky' ? 'unstable'
           : (outcome === 'skipped' || rawStatus === 'skipped') ? 'skipped'
@@ -388,6 +407,7 @@ async function runSession() {
     const deadlineFired = new Promise(resolveTimeout => {
       watchTimer = setTimeout(async () => {
         timedOut = true;
+        trialTimedOut = true;
         await runner.stopTests().catch(() => {});
         resolveTimeout('timedout');
       }, timeoutMs);
@@ -432,13 +452,38 @@ async function runSession() {
               : 'error';
 
     const testMs = Date.now() - passStartedAt;
+    const timeoutSource = !timedOut
+      ? undefined
+      : trialTimedOut
+        ? 'trial'
+        : testTimedOut
+          ? 'test'
+          : 'global';
+    const testBudget = (timeoutSource === 'test' || (timeoutSource === 'trial' && testTimedOut))
+      ? resolveTimedOutTestBudget({
+        timedOutTestTimeoutMs,
+        projectConfigTimeoutMs: timedOutProjectConfigTimeoutMs,
+        trialCeilingMs,
+        timeoutPlan,
+      })
+      : {
+        testTimeoutMs: timeoutPlan.effectiveTestTimeoutMs,
+        ...(timeoutPlan.configTimeoutMs !== undefined ? { configTestTimeoutMs: timeoutPlan.configTimeoutMs } : {}),
+        ...(timeoutPlan.cappedFromConfig ? { testTimeoutCapped: true } : {}),
+      };
+    const rawGlobalTimeout = Number(loadedConfig?.config?.globalTimeout ?? loadedConfig?.globalTimeout);
+    const globalTimeoutMs = timeoutSource === 'global' && Number.isFinite(rawGlobalTimeout) && rawGlobalTimeout > 0
+      ? rawGlobalTimeout
+      : undefined;
     const timing = {
       testMs,
       startedTests,
       completedTests: collectedTests.length,
-      testTimeoutMs: timeoutPlan.effectiveTestTimeoutMs,
-      ...(timeoutPlan.configTimeoutMs !== undefined ? { configTestTimeoutMs: timeoutPlan.configTimeoutMs } : {}),
-      ...(timeoutPlan.cappedFromConfig ? { testTimeoutCapped: true } : {}),
+      ...(timeoutSource ? { timeoutSource } : {}),
+      ...(timeoutSource === 'trial' && testTimedOut ? { afterTestTimeout: true } : {}),
+      ...testBudget,
+      ...(globalTimeoutMs !== undefined ? { globalTimeoutMs } : {}),
+      ...(timedOutTest ? { timedOutTest } : {}),
       ...(activeTest ? { activeTest } : {}),
     };
     return {

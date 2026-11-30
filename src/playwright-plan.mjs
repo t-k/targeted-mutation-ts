@@ -650,17 +650,121 @@ export function resolvePlaywrightTestTimeout(loadedConfig, activeProjects, trial
   };
 }
 
-export function formatPlaywrightTimeoutReason(timeoutMs, timing = {}) {
-  const seconds = Math.round(timeoutMs / 1000);
-  const parts = [];
-  if (timing.testTimeoutCapped && Number.isFinite(timing.testTimeoutMs) && Number.isFinite(timing.configTestTimeoutMs)) {
-    const effSec = Math.round(timing.testTimeoutMs / 1000);
-    const cfgSec = Math.round(timing.configTestTimeoutMs / 1000);
-    parts.push(`test timeout: ${effSec}s (capped from config ${cfgSec}s)`);
-  } else if (Number.isFinite(timing.testTimeoutMs) && timing.testTimeoutMs > 0) {
-    const effSec = Math.round(timing.testTimeoutMs / 1000);
-    if (effSec !== seconds) parts.push(`test timeout: ${effSec}s`);
+const PLAYWRIGHT_TIMEOUT_RES = [
+  /^Test timeout of (\d+)ms exceeded(?:\.| while )/i,
+  /^Tearing down .* exceeded the test timeout of (\d+)ms\.$/i,
+  /^"(?:beforeAll|afterAll)" hook timeout of (\d+)ms exceeded\.$/i,
+  /^Worker teardown timeout of (\d+)ms exceeded(?:\.| while )/i,
+  /^Fixture ".*" timeout of (\d+)ms exceeded\b/i,
+];
+
+export function extractPlaywrightTimeoutMs(errors) {
+  if (!Array.isArray(errors)) return null;
+  for (const err of errors) {
+    const msg = (typeof err === 'string' ? err : String(err?.message ?? '')).trim();
+    for (const re of PLAYWRIGHT_TIMEOUT_RES) {
+      const match = re.exec(msg);
+      if (match) {
+        const ms = Number(match[1]);
+        if (Number.isFinite(ms) && ms > 0) return ms;
+      }
+    }
   }
+  return null;
+}
+
+function formatLimitDuration(ms, exactMs = false) {
+  if (!Number.isFinite(ms) || ms <= 0) return '0s';
+  if (exactMs || ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms % 1000 === 0) return `${ms / 1000}s`;
+  return `${(ms / 1000).toFixed(1).replace(/\.0$/, '')}s`;
+}
+
+function formatLimitPair(primaryMs, secondaryMs) {
+  const a = formatLimitDuration(primaryMs);
+  const b = formatLimitDuration(secondaryMs);
+  if (primaryMs !== secondaryMs && a === b) {
+    return [formatLimitDuration(primaryMs, true), formatLimitDuration(secondaryMs, true)];
+  }
+  return [a, b];
+}
+
+export function resolveTimedOutTestBudget({ timedOutTestTimeoutMs, projectConfigTimeoutMs, trialCeilingMs, timeoutPlan }) {
+  const effectiveMs = Number(timedOutTestTimeoutMs);
+  if (Number.isFinite(effectiveMs) && effectiveMs > 0) {
+    const projectCfgMs = Number(projectConfigTimeoutMs);
+    if (Number.isFinite(projectCfgMs) && projectCfgMs > 0) {
+      // Only attribute capping when the effective timeout actually equals the trial cap
+      // (a shorter per-test override like `test.setTimeout(3000)` is not capped by the trial budget).
+      const capped = Number.isFinite(trialCeilingMs) && projectCfgMs > trialCeilingMs
+        && effectiveMs === trialCeilingMs;
+      return {
+        testTimeoutMs: effectiveMs,
+        configTestTimeoutMs: projectCfgMs,
+        testTimeoutCapped: capped,
+      };
+    }
+    return {
+      testTimeoutMs: effectiveMs,
+      testTimeoutCapped: false,
+    };
+  }
+  return {
+    ...(timeoutPlan?.effectiveTestTimeoutMs !== undefined ? { testTimeoutMs: timeoutPlan.effectiveTestTimeoutMs } : {}),
+    ...(timeoutPlan?.configTimeoutMs !== undefined ? { configTestTimeoutMs: timeoutPlan.configTimeoutMs } : {}),
+    ...(timeoutPlan?.cappedFromConfig ? { testTimeoutCapped: true } : {}),
+  };
+}
+
+export function formatPlaywrightTimeoutReason(timeoutMs, timing = {}) {
+  const trialLabel = formatLimitDuration(timeoutMs);
+  const source = timing.timeoutSource;
+  const parts = [];
+  let headline;
+
+  if (source === 'test') {
+    const hasTestTimeout = Number.isFinite(timing.testTimeoutMs) && timing.testTimeoutMs > 0;
+    const [effLabel, pairedTrialLabel] = hasTestTimeout
+      ? formatLimitPair(timing.testTimeoutMs, timeoutMs)
+      : [trialLabel, trialLabel];
+    headline = hasTestTimeout
+      ? `Playwright test timed out after ${effLabel}`
+      : `Playwright timed out after ${trialLabel}`;
+    if (hasTestTimeout) {
+      if (timing.testTimeoutCapped && Number.isFinite(timing.configTestTimeoutMs)) {
+        parts.push(`capped from config ${formatLimitDuration(timing.configTestTimeoutMs)}`);
+      }
+      if (timing.testTimeoutMs !== timeoutMs) {
+        parts.push(`trial limit: ${pairedTrialLabel}`);
+      }
+    }
+  } else if (source === 'global') {
+    const hasGlobalTimeout = Number.isFinite(timing.globalTimeoutMs) && timing.globalTimeoutMs > 0;
+    if (hasGlobalTimeout) {
+      const [globalLabel, pairedTrialLabel] = formatLimitPair(timing.globalTimeoutMs, timeoutMs);
+      headline = `Playwright global timeout reached after ${globalLabel}`;
+      if (timing.globalTimeoutMs !== timeoutMs) {
+        parts.push(`trial limit: ${pairedTrialLabel}`);
+      }
+    } else {
+      headline = `Playwright timed out after ${trialLabel}`;
+    }
+  } else {
+    const hasTestTimeout = Number.isFinite(timing.testTimeoutMs) && timing.testTimeoutMs > 0;
+    const [effLabel, pairedTrialLabel] = hasTestTimeout
+      ? formatLimitPair(timing.testTimeoutMs, timeoutMs)
+      : [trialLabel, trialLabel];
+    headline = `Playwright timed out after ${pairedTrialLabel}`;
+    const testPrefix = timing.afterTestTimeout ? 'after test timeout' : 'test timeout';
+    if (timing.testTimeoutCapped && hasTestTimeout && Number.isFinite(timing.configTestTimeoutMs)) {
+      parts.push(`${testPrefix}: ${effLabel} (capped from config ${formatLimitDuration(timing.configTestTimeoutMs)})`);
+    } else if (hasTestTimeout) {
+      if (timing.afterTestTimeout || timing.testTimeoutMs !== timeoutMs) {
+        parts.push(`${testPrefix}: ${effLabel}`);
+      }
+    }
+  }
+
   if (Number.isFinite(timing.serverStopMs) && timing.serverStopMs >= 500) {
     parts.push(`server stop: ${(timing.serverStopMs / 1000).toFixed(1)}s`);
   }
@@ -670,7 +774,9 @@ export function formatPlaywrightTimeoutReason(timeoutMs, timing = {}) {
   if (Number.isFinite(timing.testMs) && timing.testMs >= 0) {
     parts.push(`tests: ${(timing.testMs / 1000).toFixed(1)}s`);
   }
-  if (timing.startedTests === 0) {
+  if (timing.timedOutTest) {
+    parts.push(`test: "${timing.timedOutTest}"`);
+  } else if (timing.startedTests === 0) {
     parts.push('no test started');
   } else if (timing.activeTest) {
     parts.push(`active test: "${timing.activeTest}"`);
@@ -682,8 +788,8 @@ export function formatPlaywrightTimeoutReason(timeoutMs, timing = {}) {
     parts.push(`cleanup: ${(timing.cleanupMs / 1000).toFixed(1)}s`);
   }
   return parts.length
-    ? `Playwright timed out after ${seconds}s (${parts.join(', ')})`
-    : `Playwright timed out after ${seconds}s`;
+    ? `${headline} (${parts.join(', ')})`
+    : headline;
 }
 
 export function classifyIsolatedStartupFailure({ plan, started, startupHitCount, passedTests, fallbackReason, serverStartMs }) {

@@ -851,7 +851,7 @@ test('checks rendered state', async ({ page }) => {
     assert.equal(partial.interrupted, true);
     const timedOutMutant = partial.mutants.find(m => m.status === 'timeout');
     assert.ok(timedOutMutant, `expected timeout mutant (from 3s config timeout) preserved in partial report, got ${JSON.stringify(partial.mutants.map(m => m.status))}`);
-    assert.match(timedOutMutant.statusReason ?? '', /test timeout: 3s/);
+    assert.match(timedOutMutant.statusReason ?? '', /^Playwright test timed out after 3s \(.*trial limit: 30s/);
 
     // 2. Resume with the same checkpoint and verify cached outcomes are reused.
     const resumed = JSON.parse(exec(process.execPath, [
