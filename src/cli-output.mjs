@@ -761,7 +761,11 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     const remainingCount = mutants.filter(m => !m.priorKilled && m.status !== 'ignored').length;
     lines.push(`Prior report: ${priorCount} already killed (skipped), ${remainingCount} remaining candidate(s) to evaluate.`);
   }
-  if (isListed && mutants.some(m => (m.rule ?? m.mutatorName) === 'comparison-boundary/v1' || m.operatorSwap)) {
+  const hasDynamicSeedNote = isListed && (
+    report.dynamicEditsPossible === true ||
+    mutants.some(m => (m.rule ?? m.mutatorName) === 'comparison-boundary/v1' || m.operatorSwap)
+  );
+  if (hasDynamicSeedNote) {
     lines.push('Note: integer threshold and margin edits synthesized from runtime observations are added during analysis.');
   }
   if (report.runner === 'playwright' && !isListed && report.sourceApplication === 'unconfirmed') {
@@ -785,8 +789,9 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
       : '';
     lines.push(`Session failure: ${firstLine(report.sessionFailure.reason)}${activeNote}`);
   }
+  const editUnit = hasDynamicSeedNote ? 'static seed edit' : 'edit';
   lines.push(`${report.runner}${size === undefined ? '' : `, ${plural(size, 'baseline test')}`}: ` +
-    `${plural(mutants.length, 'edit')} (${tally}), ${gapSummary}` +
+    `${plural(mutants.length, editUnit)} (${tally}), ${gapSummary}` +
     (report.suppressed?.baseline ? `, ${report.suppressed.baseline} suppressed by baseline` : '') +
     (report.shard ? `, shard ${report.shard.index}/${report.shard.total}` : '') +
     (report.evaluation === 'evaluated' ? '' : `, evaluation ${report.evaluation}`));

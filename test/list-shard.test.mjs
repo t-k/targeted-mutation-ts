@@ -116,4 +116,28 @@ describe('--shard and --list', () => {
     assert.equal(events[0].evaluation, 'listed');
     assert.equal(events.at(-1).event, 'complete');
   });
+
+  it('assigns derived threshold/margin edits to exactly one shard even when comparison-boundary/v1 is excluded', () => {
+    const files = ['src/eligibility.ts'];
+    const opts = { mutators: 'targeted', 'exclude-rule': ['comparison-boundary/v1'] };
+    const s0 = computeShardSelection(fixture, files, { ...opts, shard: '0/2', sharding: 'slice' });
+    const s1 = computeShardSelection(fixture, files, { ...opts, shard: '1/2', sharding: 'slice' });
+    // Excluded boundaries must never be placed in static shardKeys.
+    for (const key of [...s0.keys, ...s1.keys]) {
+      assert.ok(!key.includes(':comparison-boundary/v1:'), `excluded boundary leaked into shardKeys: ${key}`);
+    }
+    // Derived parent keys must be partitioned cleanly across shards with no overlap and non-empty union.
+    const d0 = s0.derivedKeys ?? new Set();
+    const d1 = s1.derivedKeys ?? new Set();
+    assert.ok(d0.size + d1.size > 0, 'expected derived comparison parent keys to be assigned to shards');
+    for (const k of d0) {
+      assert.ok(!d1.has(k), `derived parent key duplicated across shards: ${k}`);
+    }
+  });
+
+  it('labels --list --shard text output as static seed edits when dynamic edits are possible', () => {
+    const out = execFileSync(process.execPath, [cli, 'analyze', fixture, 'src/eligibility.ts', '--list', '--shard', '0/2', '--format', 'text'], { encoding: 'utf8' });
+    assert.match(out, /static seed edit/);
+    assert.match(out, /synthesized from runtime observations/);
+  });
 });

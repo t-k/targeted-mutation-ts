@@ -545,6 +545,7 @@ export async function analyzeOperators(
   const runOptions = {
     ...options,
     ...(shardSelection ? { shardKeys: shardSelection.keys } : {}),
+    ...(shardSelection?.derivedKeys ? { derivedShardKeys: shardSelection.derivedKeys } : {}),
     ...(checkpointStore ? { checkpointStore } : {}),
   };
   const finalize = report => {

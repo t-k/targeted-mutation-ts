@@ -79,10 +79,24 @@ export function listCandidates(project, files, options = {}) {
   const { subjects, extraction } = collectComparisons(root, files, { ...options, mutators: undefined });
   const boundaryKeys = new Set();
   const candidates = [];
+  const excludedComparisonParents = [];
   const directivesByFile = new Map();
+  const derivedPossible = !excludedRuleSet.has('comparison-threshold/v1') || !excludedRuleSet.has('comparison-margin/v1');
+  let hasComparisonSites = false;
   for (const subject of subjects) {
     for (const site of subject.sites) {
-      if (excludedRuleSet.has(site.rule)) continue;
+      hasComparisonSites = true;
+      if (excludedRuleSet.has(site.rule)) {
+        if (derivedPossible && site.rule === 'comparison-boundary/v1') {
+          excludedComparisonParents.push({
+            location: site.location,
+            rule: site.rule,
+            edit: site.edit,
+            replacement: site.replacement,
+          });
+        }
+        continue;
+      }
       boundaryKeys.add(`${site.location.file}:${site.edit[0]}:${site.replacement}`);
       const ignored = matchComparisonSiteIgnore(subject, site, site.rule, site.replacement, directivesByFile);
       candidates.push({
@@ -140,7 +154,10 @@ export function listCandidates(project, files, options = {}) {
     })
     : selected;
 
-  return {
+  excludedComparisonParents.sort(candidateOrder);
+  const { selected: selectedDerivedParents } = selectShard(excludedComparisonParents, shard, strategy);
+  const dynamicEditsPossible = derivedPossible && hasComparisonSites;
+  const out = {
     schemaVersion: 1,
     runner: options.runner ?? 'vitest',
     mutators: profile,
@@ -155,16 +172,29 @@ export function listCandidates(project, files, options = {}) {
       ...(options['copy-include']?.length ? { copyInclude: options['copy-include'] } : {}),
       ...(options.exclude?.length ? { exclude: options.exclude } : {}),
     },
+    ...(dynamicEditsPossible ? { dynamicEditsPossible: true } : {}),
     ...(meta ? { shard: meta } : {}),
   };
+  if (selectedDerivedParents.length) {
+    Object.defineProperty(out, derivedShardKeysSymbol, {
+      value: new Set(selectedDerivedParents.map(candidateKey)),
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return out;
 }
+
+const derivedShardKeysSymbol = Symbol.for('targeted-mutation-ts/derived-shard-keys');
 
 export function computeShardSelection(project, files, options = {}) {
   const shard = typeof options.shard === 'string' ? parseShard(options.shard) : options.shard;
   if (!shard) return null;
   const listed = listCandidates(project, files, { ...options, shard: `${shard.index}/${shard.total}` });
+  const derivedKeys = listed[derivedShardKeysSymbol];
   return {
     keys: new Set(listed.mutants.map(candidateKey)),
     meta: listed.shard,
+    ...(derivedKeys?.size ? { derivedKeys } : {}),
   };
 }

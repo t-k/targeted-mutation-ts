@@ -788,8 +788,10 @@ function analyzePlaywright(root, subjects, report, options, specification) {
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
   report.instrumented = { status: 'unavailable', reason: 'browser-observations-unavailable' };
   const directivesByFile = new Map();
+  const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
   for (const subject of subjects) {
     for (const site of subject.sites) {
+      if (excludedRuleSet.has(site.rule)) continue;
       if (options.shardKeys && !options.shardKeys.has(
         `${site.location.file}:${site.location.start}:${site.location.end}:${site.rule}:${site.replacement}`,
       )) continue;
@@ -950,8 +952,10 @@ function buildNodeTrialResult(site, mutant, baseline) {
 function collectNodeSites(subjects, options) {
   const entries = [];
   const directivesByFile = new Map();
+  const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
   for (const subject of subjects) {
     for (const site of subject.sites) {
+      if (excludedRuleSet.has(site.rule)) continue;
       if (options.shardKeys && !options.shardKeys.has(
         `${site.location.file}:${site.location.start}:${site.location.end}:${site.rule}:${site.replacement}`,
       )) continue;
@@ -1278,9 +1282,12 @@ export function prepareAnalysis(project, files, options) {
 
   const rawTrials = planFocusedTrials(subjects, trace, baseline, specification, options['displace-thresholds'], options['exclude-rule']);
   const trials = options.shardKeys
-    ? rawTrials.filter(trial => options.shardKeys.has(
-      `${trial.site.location.file}:${trial.site.location.start}:${trial.site.location.end}:${trial.site.rule}:${trial.site.replacement}`,
-    ))
+    ? rawTrials.filter(trial => {
+      const parentKey = `${trial.site.location.file}:${trial.site.location.start}:${trial.site.location.end}:${trial.site.rule}:${trial.site.replacement}`;
+      return trial.rule === trial.site.rule
+        ? options.shardKeys.has(parentKey)
+        : (options.shardKeys.has(parentKey) || Boolean(options.derivedShardKeys?.has(parentKey)));
+    })
     : rawTrials;
   const skips = leanSkips(trials, baseline, !!options.deterministic, coverage);
   return { root, report, options, attempt, baseline, traced, trace, trials, skips, subjects };
@@ -1335,9 +1342,12 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
 
   const rawTrials = planFocusedTrials(subjects, trace, baseline, specification, options['displace-thresholds'], options['exclude-rule']);
   const trials = options.shardKeys
-    ? rawTrials.filter(trial => options.shardKeys.has(
-      `${trial.site.location.file}:${trial.site.location.start}:${trial.site.location.end}:${trial.site.rule}:${trial.site.replacement}`,
-    ))
+    ? rawTrials.filter(trial => {
+      const parentKey = `${trial.site.location.file}:${trial.site.location.start}:${trial.site.location.end}:${trial.site.rule}:${trial.site.replacement}`;
+      return trial.rule === trial.site.rule
+        ? options.shardKeys.has(parentKey)
+        : (options.shardKeys.has(parentKey) || Boolean(options.derivedShardKeys?.has(parentKey)));
+    })
     : rawTrials;
 
   const overflowSites = recordedBaseline.overflowSites ?? new Set();
