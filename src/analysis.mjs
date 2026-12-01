@@ -649,7 +649,15 @@ export function detectHttp1xxStatusBoundaryNote({ rule, lhsExpr, rhsValue, witne
   };
 }
 
-function diagnose(trial, result, root) {
+function formatSuggestedAssertion(callExpr, expected, runner = 'vitest') {
+  const formatted = Object.is(expected, -0) ? '-0' : JSON.stringify(expected);
+  if (runner === 'node') {
+    return `assert.equal(${callExpr}, ${formatted})`;
+  }
+  return `expect(${callExpr}).toBe(${formatted})`;
+}
+
+function diagnose(trial, result, root, runner = 'vitest') {
   if (result.status !== 'survived' || !trial.observation.complete) return null;
   const { site, threshold, observation } = trial;
   function values(lhs, rhs) {
@@ -702,7 +710,8 @@ function diagnose(trial, result, root) {
   const constantThreshold = threshold && threshold.meta.threshold === binary[1];
   const specified = constantThreshold && threshold.specified &&
     input >= (threshold.contract.min ?? Number.MIN_SAFE_INTEGER) && input <= (threshold.contract.max ?? Number.MAX_SAFE_INTEGER);
-  const suggestedTest = constantThreshold ? `expect(${threshold.meta.functionName}(${input})).toBe(${expected})` : undefined;
+  const callExpr = constantThreshold ? `${threshold.meta.functionName}(${input})` : undefined;
+  const suggestedTest = callExpr ? formatSuggestedAssertion(callExpr, expected, runner) : undefined;
   let exampleCall;
   const rhsDependsOnLeft = trial.comparison && new RegExp(`\\b${trial.comparison.left.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(trial.comparison.right);
   if (!suggestedTest && isConstantRhs && !rhsDependsOnLeft && trial.comparison && trial.subjectText && root) {
@@ -737,10 +746,12 @@ function diagnose(trial, result, root) {
     ...(trial.comparison ? { comparison: trial.comparison } : {}),
     witness: {
       input: constantThreshold ? input : undefined, operands: [input, binary[1]],
+      ...(callExpr ? { call: callExpr } : {}),
       ...(mGap ? { margin: mGap.witness } : {}),
       original: expected, mutant,
       expectation: specified ? 'specification' : constantThreshold ? 'original' : 'hypothetical-operands',
     },
+    ...(result.reachedTests?.length ? { reachedTests: result.reachedTests } : {}),
     observedInputs: constantThreshold ? [...new Set(threshold.inputs)].sort((a, b) => a - b) : undefined,
     suggestedTest,
     ...(exampleCall ? { exampleCall } : {}),
@@ -1671,7 +1682,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
     report.mutants.push(result);
     // The runner broke down in this trial, which is neither a kill nor a survivor: the analysis is not complete.
     if (result.status === 'error') report.evaluation = 'incomplete';
-    const gap = diagnose(trial, result, root);
+    const gap = diagnose(trial, result, root, report.runner);
     if (gap && result.uiDiffs?.length) gap.uiDiffs = result.uiDiffs;
     if (gap && result.priorKilled) gap.priorKilled = result.priorKilled;
     if (options.checkpointStore) {

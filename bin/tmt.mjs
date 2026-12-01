@@ -194,7 +194,6 @@ try {
     if (runValues.runner === 'node' && runValues.config !== undefined) {
       warnOrThrowConfigOption('config', '--config does not apply to --runner node');
     }
-    if (runValues.runner === 'node' && runValues.audit) throw new Error('--audit does not apply to --runner node');
     if (runValues.runner === 'node' && runValues['displace-thresholds']) {
       warnOrThrowConfigOption('displace-thresholds', '--displace-thresholds does not apply to --runner node');
     }

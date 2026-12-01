@@ -68,9 +68,11 @@ Profiles (analyze):
   --skip-killed-from FILE       Skip mutants already killed in a prior JSON report (e.g. Vitest before Playwright;
                                 with --list, keeps shard order and annotates matching rows). Repeatable.
   --sample-prior-killed N       With --skip-killed-from: deterministically re-evaluate N unit-killed edits in the current runner.
-  --playwright-locator-hints    Opt-in Playwright UI diff hints comparing observed locator text between baseline and surviving trials.
+  --playwright-locator-hints    Opt-in Playwright UI diff hints comparing [role="status"], [role="alert"],
+                                and [data-testid] text between baseline and surviving trials.
   --deterministic               Declare a deterministic suite so recorded comparisons can decide a trial.
-  --audit                       Re-run predicted trials against the rewritten source.
+  --audit                       Re-run predicted trials against the rewritten source
+                                (with --runner node: forces uninstrumented source rewrites).
   --displace-thresholds         Also try displaced thresholds (Vitest and Playwright).
   --concurrency N               Vitest workers that share the mutations (default: CPU count minus one).
                                 With --runner node: concurrent mutant processes (default: up to 4).

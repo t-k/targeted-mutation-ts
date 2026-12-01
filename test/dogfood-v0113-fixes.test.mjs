@@ -1,9 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { renderSarif } from '../src/sarif.mjs';
 import { renderMarkdown, renderText } from '../src/cli-output.mjs';
-import { renderExplain } from '../src/explain.mjs';
+import { renderExplain, renderTodos } from '../src/explain.mjs';
 import { evaluateContracts, prepareContracts } from '../src/witness-contracts.mjs';
+
+const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
 
 describe('v0.11.3 dogfood fixes: SARIF, witness columns, and witness tmt:ignore', () => {
   it('Finding #3: SARIF comparison INPUT GAP and ASSERTION GAP preserve concrete diagnostics and properties', () => {
@@ -178,5 +185,57 @@ describe('v0.11.3 dogfood fixes: SARIF, witness columns, and witness tmt:ignore'
     }, 'src/quote.ts:4');
     assert.match(explained, /--baseline/);
     assert.ok(!explained.includes('// tmt:ignore[change-undone'));
+  });
+
+  it('Finding #4 & #5: --runner node supports --audit fallback and emits node:assert/strict suggestions + TODO metadata', () => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'tmt-node-v0113-'));
+    try {
+      mkdirSync(resolve(dir, 'src'), { recursive: true });
+      mkdirSync(resolve(dir, 'test'), { recursive: true });
+      writeFileSync(resolve(dir, 'package.json'), JSON.stringify({ name: 'node-v0113', type: 'module' }));
+      writeFileSync(resolve(dir, 'src/party.mjs'), 'export function acceptsParty(size) { return size <= 6; }\n');
+      writeFileSync(resolve(dir, 'test/party.test.mjs'), [
+        'import { test } from "node:test";',
+        'import assert from "node:assert/strict";',
+        'import { acceptsParty } from "../src/party.mjs";',
+        'test("small party", () => { assert.equal(acceptsParty(4), true); });',
+        'test("large party", () => { assert.equal(acceptsParty(10), false); });',
+      ].join('\n'));
+
+      // Default instrumented node run suggests assert.equal (not expect().toBe()).
+      const normalOut = execFileSync(process.execPath, [cli, 'analyze', dir, '--runner', 'node', '--format', 'json'], { encoding: 'utf8' });
+      const normalReport = JSON.parse(normalOut);
+      const suggested = normalReport.diagnostics.map(d => d.suggestedTest).filter(Boolean);
+      assert.ok(suggested.length >= 1, 'expected at least one suggestedTest');
+      assert.ok(suggested.every(s => s.startsWith('assert.equal(')), `expected assert.equal syntax, got: ${suggested.join(', ')}`);
+      assert.ok(suggested.every(s => !s.includes('expect(')));
+
+      // --emit-todos for node includes assert.equal, findingId, and source test comment.
+      const todos = renderTodos({
+        runner: 'node',
+        diagnostics: [{
+          kind: 'INPUT GAP',
+          location: { file: 'src/party.mjs', line: 1, column: 45 },
+          rule: 'comparison-boundary/v1',
+          comparison: { expression: 'size <= 6', left: 'size', right: '6', operator: '<=' },
+          witness: { input: 6, call: 'acceptsParty(6)', original: true, mutant: false },
+          suggestedTest: 'expect(acceptsParty(6)).toBe(true)',
+          tests: [{ file: 'test/party.test.mjs', name: 'small party' }],
+        }],
+      });
+      assert.match(todos, /import \{ describe, it \} from "node:test";/);
+      assert.match(todos, /assert\.equal\(acceptsParty\(6\), true\)/);
+      assert.match(todos, /\[tmt-[0-9a-f]{16}\]/);
+      assert.match(todos, /\/\/ source test: test\/party\.test\.mjs > small party/);
+
+      // --runner node --audit succeeds and falls back to uninstrumented source-rewrite.
+      const auditOut = execFileSync(process.execPath, [cli, 'analyze', dir, '--runner', 'node', '--audit', '--format', 'json'], { encoding: 'utf8' });
+      const auditReport = JSON.parse(auditOut);
+      assert.equal(auditReport.evaluation, 'evaluated');
+      assert.equal(auditReport.operatorExecution, 'source-rewrite');
+      assert.equal(auditReport.capabilities?.operandRecording, false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
