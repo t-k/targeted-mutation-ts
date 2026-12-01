@@ -37,6 +37,7 @@ const workspace = canonicalPath(manifest.workspace);
 const files = Array.isArray(manifest.files) ? manifest.files : [];
 const reportPath = manifest.report;
 const timeout = typeof manifest.timeout === 'number' && manifest.timeout > 0 ? manifest.timeout : undefined;
+const execArgv = Array.isArray(manifest.execArgv) && manifest.execArgv.length ? manifest.execArgv : undefined;
 
 const events = [];
 const stderrByFile = new Map();
@@ -51,6 +52,7 @@ try {
     concurrency: 1,
     ...(files.length ? { files } : {}),
     ...(timeout ? { timeout } : {}),
+    ...(execArgv ? { execArgv } : {}),
   });
   for await (const { type, data } of stream) {
     if (type === 'test:stderr') {

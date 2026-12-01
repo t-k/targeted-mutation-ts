@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { analyze, analyzeNodeAsync, baselineRunSymbol, completeAnalysis, prepareAnalysis, prepareAnalysisFromTrace, verdict } from './analysis.mjs';
+import { analyzeNodeInstrumentedAsync } from './node-test-instrumented.mjs';
 import { matchPriorKilled } from './baseline.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol, computeCampaignContextDetails, openCheckpoint } from './checkpoint.mjs';
 import { analyzeConventional } from './conventional.mjs';
@@ -597,6 +598,13 @@ export async function analyzeOperators(
     return carryBaseline(finalize({ ...annotated, mutators: profile, operatorExecution: 'source-rewrite' }), out);
   };
   if (runOptions.runner === 'node') {
+    if (!runOptions.audit && !run.analyzeNodeAsync) {
+      const instrumentedOut = await analyzeNodeInstrumentedAsync(project, files, { ...runOptions, mutators: profile });
+      if (instrumentedOut) return carryBaseline(finalize(instrumentedOut), instrumentedOut);
+    } else if (!runOptions.audit && run.analyzeNodeAsync === analyzeNodeAsync) {
+      const instrumentedOut = await analyzeNodeInstrumentedAsync(project, files, { ...runOptions, mutators: profile });
+      if (instrumentedOut) return carryBaseline(finalize(instrumentedOut), instrumentedOut);
+    }
     const runnerFn = run.analyzeNodeAsync ?? analyzeNodeAsync;
     const out = await runnerFn(project, files, { ...runOptions, mutators: profile });
     return carryBaseline(finalize({ ...out, mutators: profile, operatorExecution: 'source-rewrite' }), out);

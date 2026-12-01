@@ -1,11 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inside, canonicalPath } from './vitest.mjs';
 
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
 const runnerScript = fileURLToPath(new URL('./node-test-runner.mjs', import.meta.url));
+const preloadScriptUrl = pathToFileURL(fileURLToPath(new URL('./node-test-preload.mjs', import.meta.url))).href;
 
 function toPosix(path) {
   return sep === '/' ? path : path.replaceAll(sep, '/');
@@ -184,24 +185,36 @@ export function classifyNodeTestEvents(report, exitCode, expectedFiles = []) {
   };
 }
 
-export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_000 } = {}) {
+export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_000, recordObservations = false } = {}) {
   const root = canonicalPath(rawRoot);
   const testsToRun = [...new Set(testFiles.map(file => inside(root, file)))];
   const expectedFiles = testsToRun.map(file => toPosix(relative(root, file)));
   const manifest = resolve(temp, 'node-test-manifest.json');
   const report = resolve(temp, 'node-test-report.json');
   const pid = resolve(temp, 'node-test.pid');
+  const obsDir = recordObservations ? resolve(temp, 'node-obs') : null;
   rmSync(report, { force: true });
+  if (obsDir) {
+    rmSync(obsDir, { recursive: true, force: true });
+    mkdirSync(obsDir, { recursive: true });
+  }
   writeFileSync(manifest, JSON.stringify({
     workspace: root,
     files: testsToRun,
     report,
     timeout: Math.max(100, timeout - 1_000),
+    ...(recordObservations ? { execArgv: ['--import', preloadScriptUrl] } : {}),
   }), 'utf8');
-  const env = { ...process.env, CI: 'true', NODE_ENV: 'test' };
+  const env = {
+    ...process.env,
+    CI: 'true',
+    NODE_ENV: 'test',
+    ...(obsDir ? { TMT_WORKSPACE: root, TMT_NODE_OBS_DIR: obsDir } : {}),
+  };
   delete env.NODE_TEST_CONTEXT;
   return {
     report,
+    obsDir,
     expectedFiles,
     timeout,
     args: [supervisor, pid, String(timeout), runnerScript, manifest],
@@ -215,7 +228,21 @@ export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_00
   };
 }
 
-function nodeTestOutcome({ report, expectedFiles, timeout }, result) {
+function readNodeObservations(obsDir) {
+  if (!obsDir || !existsSync(obsDir)) return [];
+  const records = [];
+  for (const name of readdirSync(obsDir).sort()) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      records.push(JSON.parse(readFileSync(resolve(obsDir, name), 'utf8')));
+    } catch {
+      // Ignore corrupt/partial files; completeness check will trigger safe fallback.
+    }
+  }
+  return records;
+}
+
+function nodeTestOutcome({ report, obsDir, expectedFiles, timeout }, result) {
   const output = result.error?.message ?? ((result.stderr ?? '') + (result.stdout ?? ''));
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
     return {
@@ -243,7 +270,9 @@ function nodeTestOutcome({ report, expectedFiles, timeout }, result) {
   }
   try {
     const parsed = JSON.parse(readFileSync(report, 'utf8'));
-    return { ...classifyNodeTestEvents(parsed, result.status, expectedFiles), output };
+    const classified = classifyNodeTestEvents(parsed, result.status, expectedFiles);
+    const observations = obsDir ? readNodeObservations(obsDir) : undefined;
+    return { ...classified, output, ...(observations !== undefined ? { observations } : {}) };
   } catch (error) {
     return {
       status: 'error',

@@ -1,0 +1,106 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { hasCompleteNodeObservations } from '../src/node-test-instrumented.mjs';
+
+const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
+
+function makeFixture(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'tmt-node-inst-'));
+  for (const [rel, content] of Object.entries(files)) {
+    const full = join(dir, rel);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, content, 'utf8');
+  }
+  return dir;
+}
+
+describe('Wave 2B: instrumented --runner node (operand recording, threshold synthesis, reachability)', () => {
+  it('detects the 23-hour refund threshold regression under --runner node with exit 2 and INPUT GAP', () => {
+    const dir = makeFixture({
+      'package.json': '{"type":"module"}\n',
+      'src/refund.js': 'export function canRefund(hoursBeforeDeparture) {\n  return hoursBeforeDeparture >= 24;\n}\n',
+      'test/refund.test.mjs': [
+        "import { test } from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { canRefund } from '../src/refund.js';",
+        "test('accepts 24h and rejects 4h', () => {",
+        '  assert.equal(canRefund(24), true);',
+        '  assert.equal(canRefund(4), false);',
+        '});',
+        '',
+      ].join('\n'),
+    });
+    try {
+      const res = spawnSync(process.execPath, [
+        cli, 'analyze', dir, 'src/refund.js',
+        '--runner', 'node', '--test', 'test/refund.test.mjs',
+        '--fail-on-gaps', '--format', 'json',
+      ], { encoding: 'utf8', timeout: 30_000 });
+      assert.equal(res.status, 2, res.stderr || res.stdout);
+      const report = JSON.parse(res.stdout);
+      assert.equal(report.capabilities?.operandRecording, true);
+      assert.equal(report.capabilities?.thresholdSynthesis, true);
+      assert.equal(report.capabilities?.reachability, true);
+      const threshold = report.mutants.find(m => m.rule === 'comparison-threshold/v1');
+      assert.ok(threshold, `expected synthesized comparison-threshold/v1:\n${res.stdout}`);
+      assert.equal(threshold.status, 'survived');
+      assert.equal(threshold.replacement, '23');
+      const gap = report.diagnostics.find(d => d.kind === 'INPUT GAP');
+      assert.ok(gap, 'expected INPUT GAP diagnostic');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes reached weakly-asserted site (exit 2) from unimported file (exit 1) under --require-exercised --fail-on-gaps', () => {
+    const dir = makeFixture({
+      'package.json': '{"type":"module"}\n',
+      'src/transfer.js': 'export function canTransfer(hours) {\n  return hours >= 6;\n}\n',
+      'src/unused.js': 'export function unusedCheck(n) {\n  return n >= 10;\n}\n',
+      'test/transfer.test.mjs': [
+        "import { test } from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { canTransfer } from '../src/transfer.js';",
+        "test('weak assertion on 6', () => {",
+        "  assert.equal(typeof canTransfer(6), 'boolean');",
+        '});',
+        '',
+      ].join('\n'),
+    });
+    try {
+      // Reached but weakly asserted: exercised by tests -> --require-exercised passes, --fail-on-gaps exits 2!
+      const weakRes = spawnSync(process.execPath, [
+        cli, 'analyze', dir, 'src/transfer.js',
+        '--runner', 'node', '--test', 'test/transfer.test.mjs',
+        '--require-exercised', '--fail-on-gaps', '--format', 'json',
+      ], { encoding: 'utf8', timeout: 30_000 });
+      assert.equal(weakRes.status, 2, weakRes.stderr || weakRes.stdout);
+      const weakReport = JSON.parse(weakRes.stdout);
+      assert.equal(weakReport.capabilities?.reachability, true);
+      assert.ok(weakReport.diagnostics.some(d => d.kind === 'ASSERTION GAP'), 'expected ASSERTION GAP for weak assertion');
+
+      // Unimported file: unreached -> --require-exercised fails with exit 1!
+      const unusedRes = spawnSync(process.execPath, [
+        cli, 'analyze', dir, 'src/unused.js',
+        '--runner', 'node', '--test', 'test/transfer.test.mjs',
+        '--require-exercised', '--fail-on-gaps', '--format', 'json',
+      ], { encoding: 'utf8', timeout: 30_000 });
+      assert.equal(unusedRes.status, 1, unusedRes.stderr || unusedRes.stdout);
+      const unusedReport = JSON.parse(unusedRes.stdout);
+      assert.ok(unusedReport.mutants.every(m => m.status === 'unreached'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('requires observations from every executed baseline test file to consider reachability complete', () => {
+    assert.equal(hasCompleteNodeObservations(['test/a.test.mjs', 'test/b.test.mjs'], [{ file: 'test/a.test.mjs' }]), false);
+    assert.equal(hasCompleteNodeObservations(['test/a.test.mjs', 'test/b.test.mjs'], [{ file: 'test/a.test.mjs' }, { file: 'test/b.test.mjs' }]), true);
+    assert.equal(hasCompleteNodeObservations([], []), false);
+  });
+});
