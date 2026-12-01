@@ -624,7 +624,7 @@ function leanSkips(trials, baseline, deterministic, coverage) {
 const HTTP_STATUS_CODE_PROP_RE = /\??\.statusCode$/;
 const HTTP_RECEIVER_STATUS_RE = /^(?:res|resp|response|httpRes|httpResp|httpResponse|reply|r)\??\.status$/i;
 const HTTP_STATUS_IDENT_RE = /^(?:statusCode|httpStatus|httpStatusCode|responseStatus|responseStatusCode)$/i;
-const GENERIC_STATUS_PROP_OR_IDENT_RE = /(?:^|\??\.)status$/;
+const GENERIC_STATUS_PROP_RE = /\??\.status$/;
 
 export function detectHttp1xxStatusBoundaryNote({ rule, lhsExpr, rhsValue, witnessLhs, sourceText, location } = {}) {
   if (!['comparison-boundary/v1', 'comparison-threshold/v1', 'comparison-margin/v1'].includes(rule)) return null;
@@ -635,7 +635,7 @@ export function detectHttp1xxStatusBoundaryNote({ rule, lhsExpr, rhsValue, witne
   let isHttpStatus = HTTP_STATUS_CODE_PROP_RE.test(lhs) ||
     HTTP_RECEIVER_STATUS_RE.test(lhs) ||
     HTTP_STATUS_IDENT_RE.test(lhs);
-  if (!isHttpStatus && GENERIC_STATUS_PROP_OR_IDENT_RE.test(lhs) && typeof sourceText === 'string' && location?.line >= 1) {
+  if (!isHttpStatus && (lhs === 'status' || GENERIC_STATUS_PROP_RE.test(lhs)) && typeof sourceText === 'string' && location?.line >= 1) {
     const lineText = sourceText.split(/\r\n|[\n\r]/)[location.line - 1] ?? '';
     const escapedLhs = lhs.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const sameLhsRangeRe = new RegExp(`(?:^|[^\\w$.])${escapedLhs}\\s*(?:>=|<=|<|>)\\s*(?:300|400|500)\\b`);
