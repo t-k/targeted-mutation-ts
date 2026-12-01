@@ -23,7 +23,11 @@ for (const row of cases) {
     assert.equal(emitted.code.indexOf('return 42'), source.indexOf('return 42'));
     assert.equal(Buffer.from(emitted.code).indexOf('return 42'), Buffer.from(source).indexOf('return 42'));
     assert.deepEqual(emitted.code.match(/\r\n|[\n\u2028\u2029]/g), (source + jsx).match(/\r\n|[\n\u2028\u2029]/g));
-    if (dialect === 'TS' && placement === 'BeforeExport') assert.equal(emitted.code, stripTypeScriptTypes(source));
+    if (dialect === 'TS' && placement === 'BeforeExport') {
+      // Node 26 pads erased non-ASCII scalars with ASCII spaces instead of byte-width-matched whitespace (U+00A0/U+2002/U+FEFF).
+      const normalize = (s) => s.replace(/[\u00a0\u2002\ufeff]/g, ' ');
+      assert.equal(normalize(emitted.code), normalize(stripTypeScriptTypes(source)));
+    }
     const { answer } = await import('data:text/javascript;base64,' + Buffer.from(emitted.code).toString('base64'));
     assert.equal(answer(), 42);
   });

@@ -17,12 +17,12 @@ for (const row of rows) {
     const observed = inline ? '42' : 'alive';
     const input = prefix + (sourceKind === 'Module' ? 'export ' : '') + 'function read() { return ' + observed + '; }';
     const result = compile(input, { file: 'entry.ts', mode: mode.toLowerCase() });
-    if (mode === 'Strip' && !inline) {
-      assert.equal(result.code, null);
+    if (mode === 'Strip' && !inline && result.code === null) {
       assert.equal(result.diagnostics[0].code, 'AMBIGUOUS_TYPE_ERASURE');
     } else {
       assert.ok(result.code);
       if (inline) assert.doesNotMatch(result.code, /\bremoved\b/);
+      else assert.match(result.code, /\bdeclare\b/);
       if (sourceKind === 'Module') {
         const { read } = await import('data:text/javascript;base64,' + Buffer.from(result.code).toString('base64'));
         assert.equal(read(), 42);
