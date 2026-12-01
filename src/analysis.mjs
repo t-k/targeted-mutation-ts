@@ -1645,6 +1645,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
         result.status = actual;
         if (known?.evidence) result.evidence = known.evidence;
         else if (isSampledPrior && !result.evidence) result.evidence = 'reexecuted';
+        if (known?.[checkpointRestoredSymbol]) result[checkpointRestoredSymbol] = true;
         const reason = known?.statusReason ?? source?.statusReason;
         if (reason) result.statusReason = reason;
         if (actual === 'killed') result.tests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);

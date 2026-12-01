@@ -193,7 +193,7 @@ function changedRanges(root, revision, files) {
   return ranges;
 }
 
-export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [] } = {}) {
+export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], emptyScope = false } = {}) {
   const root = canonicalPath(rawRoot);
   const exclusions = resolveCopyExclusions(root, copyExclude);
   const inclusions = resolveCopyInclusions(root, copyInclude);
@@ -241,6 +241,7 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
     ranges.set(file, [...(ranges.get(file) ?? []), [fromLine, toLine]]);
   }
 
+  if (emptyScope === true) return [];
   const selection = files.length ? files : lines.length ? [...ranges.keys()] : listSource(root, exclusions, root, inclusions);
   const filteredSelection = filterExcludedFiles(root, [...new Set(selection.map(sourceFile))].sort(), exclude);
   const paths = filteredSelection.filter(file => !lines.length || ranges.has(file));

@@ -631,7 +631,22 @@ export async function analyzeOperators(
     let out = shardSelection?.meta ? { ...report, shard: shardSelection.meta } : report;
     if (checkpointStore) {
       if (out.evaluation === 'evaluated') checkpointStore.complete();
-      out = { ...out, checkpoint: checkpointStore.summary() };
+      const raw = checkpointStore.summary();
+      const publicApplied = Array.isArray(out.mutants)
+        ? out.mutants.filter(m => Boolean(m?.[checkpointRestoredSymbol])).length
+        : raw.applied;
+      out = {
+        ...out,
+        checkpoint: {
+          ...raw,
+          applied: publicApplied,
+          records: {
+            reused: raw.reused,
+            applied: raw.applied,
+            recorded: raw.recorded,
+          },
+        },
+      };
     }
     return out;
   };

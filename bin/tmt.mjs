@@ -318,6 +318,7 @@ try {
       runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
     }
     const files = validated.files;
+    if (validated.emptyScope) runValues.emptyScope = true;
     if (runValues['emit-todos'] !== undefined && files?.length) {
       const todoKeys = new Set(canonicalOutputKeys(runValues['emit-todos']));
       for (const srcFile of files) {

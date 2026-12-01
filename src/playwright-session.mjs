@@ -832,10 +832,26 @@ async function runSession() {
         effects: effectsFromPlaywrightRecords(indexed.reach, isoPass.records, expectedTestIds, passedTests),
       };
     }
+    let uiDiffsObj = {};
+    if (locatorHints && assessed.status === 'survived') {
+      const baseSnap = {};
+      for (const rec of baselinePass.records ?? []) {
+        if (rec?.locatorSnapshot && expectedTestIds.includes(rec.testId)) {
+          Object.assign(baseSnap, rec.locatorSnapshot);
+        }
+      }
+      const trialSnap = {};
+      for (const rec of isoPass.records ?? []) {
+        if (rec?.locatorSnapshot) Object.assign(trialSnap, rec.locatorSnapshot);
+      }
+      const uiDiffs = diffLocatorSnapshots(baseSnap, trialSnap);
+      if (uiDiffs.length) uiDiffsObj = { uiDiffs };
+    }
     const reachedTests = reachedTestsForPlan(plan);
     return {
       ...assessed,
       ...effectsObj,
+      ...uiDiffsObj,
       ...(reachedTests.length ? { reachedTests } : {}),
       ...(fallbackReason ? { fallback: fallbackReason } : {}),
     };

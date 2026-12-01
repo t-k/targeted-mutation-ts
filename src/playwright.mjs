@@ -624,7 +624,7 @@ export async function analyzePlaywrightSession(project, files, options) {
           `${baseRunnableCount} remaining static`,
           ...(derivedCount > 0 ? [`+${derivedCount} derived`] : []),
         ].join(', ');
-        return `Baseline passed (${testCount} tests). ${staticTotal} static edit(s) (${detail})...`;
+        return `Baseline passed (${testCount} tests). ${staticTotal} static switch(es) (${detail})...`;
       }
       return `Baseline passed (${testCount} tests). Running ${expectedCount} mutant(s)...`;
     };

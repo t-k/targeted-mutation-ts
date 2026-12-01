@@ -238,4 +238,30 @@ describe('v0.11.3 dogfood fixes: SARIF, witness columns, and witness tmt:ignore'
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('Finding #10: explicit non-JS directory returns structured no_sites (exit 0) and fails only with --require-exercised', () => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'tmt-empty-dir-'));
+    try {
+      mkdirSync(resolve(dir, 'src'), { recursive: true });
+      mkdirSync(resolve(dir, 'notes'), { recursive: true });
+      writeFileSync(resolve(dir, 'package.json'), JSON.stringify({ name: 'empty-dir-app', type: 'module' }));
+      writeFileSync(resolve(dir, 'src/index.mjs'), 'export const ok = x => x > 1;\n');
+      writeFileSync(resolve(dir, 'notes/readme.md'), '# Notes only\n');
+
+      const out = execFileSync(process.execPath, [cli, 'analyze', dir, 'notes', '--runner', 'node', '--format', 'json'], { encoding: 'utf8' });
+      const report = JSON.parse(out);
+      assert.equal(report.evaluation, 'no_sites');
+      assert.equal(report.noSitesReason, 'no-source-files');
+      assert.deepEqual(report.mutants, []);
+
+      assert.throws(() => {
+        execFileSync(process.execPath, [cli, 'analyze', dir, 'notes', '--runner', 'node', '--require-exercised'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

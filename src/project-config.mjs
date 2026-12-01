@@ -431,9 +431,6 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
       if (st.isDirectory()) {
         const { exclusions, inclusions } = getDirFilters();
         const matched = listSource(root, exclusions, targetDirOrFile, inclusions).sort();
-        if (!matched.length) {
-          throw new Error(`No source files found in directory: ${entry}`);
-        }
         expandedFiles.push(...matched);
       } else {
         const normalizedEntry = isAbsolute(entry) ? (lexicalRelativeInsideRoot(root, entry) ?? relative(root, targetDirOrFile)) : entry;
@@ -471,6 +468,7 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
   return {
     root,
     files: filteredFiles,
+    ...(positiveFiles.length > 0 && expandedFiles.length === 0 ? { emptyScope: true } : {}),
     exclude: combinedExcludes,
     tests: expandedTests,
   };
