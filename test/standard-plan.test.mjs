@@ -55,8 +55,8 @@ for (const [files, first, second] of inWorkerRows) {
     const settled = settleInThread(plans, [...answer('a', first, 't1'), ...answer('b', second, 't2')], names);
     const parts = [first, second].filter(part => part !== 'None');
     const expected = parts.includes('Killed') ? 'killed'
-      : parts.some(part => part === 'Open' || part === 'Missing') ? undefined
-        : parts.some(part => part === 'Timeout' || part === 'Stuck') ? 'timeout' : 'survived';
+      : parts.some(part => part === 'Timeout' || part === 'Stuck') ? 'timeout'
+        : parts.some(part => part === 'Open' || part === 'Missing') ? undefined : 'survived';
     assert.equal(settled.get('m')?.status, expected);
     if (expected === 'killed') {
       assert.deepEqual(settled.get('m').tests.map(killer => killer.name),

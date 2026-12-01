@@ -157,6 +157,8 @@ export function listCandidates(project, files, options = {}) {
   excludedComparisonParents.sort(candidateOrder);
   const { selected: selectedDerivedParents } = selectShard(excludedComparisonParents, shard, strategy);
   const dynamicEditsPossible = derivedPossible && hasComparisonSites;
+  const isNoSites = !(selected.length || selectedDerivedParents.length);
+  const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const out = {
     schemaVersion: 1,
     runner: options.runner ?? 'vitest',
@@ -164,7 +166,9 @@ export function listCandidates(project, files, options = {}) {
     extraction,
     mutants: annotatedSelected,
     diagnostics: [],
-    evaluation: (selected.length || selectedDerivedParents.length) ? 'listed' : 'no_sites',
+    evaluation: isNoSites ? 'no_sites' : 'listed',
+    ...(isNoSites && targets.length === 0 ? { noSitesReason: 'no-source-files' } : {}),
+    ...(isNoSites && targets.length > 0 && nonDiagnosticCount > 0 ? { scannedFiles: nonDiagnosticCount } : {}),
     selection: {
       config: options.config,
       tests: options.test,

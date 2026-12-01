@@ -79,6 +79,7 @@ export async function analyzeConventional(project, files, options) {
   const report = {
     schemaVersion: 1, runner: 'vitest', mutators: profile,
     extraction: [], mutants: [], diagnostics: [], evaluation: 'no_sites',
+    ...(targets.length === 0 ? { noSitesReason: 'no-source-files' } : {}),
     selection: {
       config: options.config,
       tests: options.test,
@@ -115,7 +116,12 @@ export async function analyzeConventional(project, files, options) {
   const runnable = prepared.filter(mutant => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id) && !priorKilledById.has(mutant.id));
   const runnableIds = new Set(runnable.map(mutant => mutant.id));
   const sessionRunnable = runnable.filter(mutant => !(mutant.sharedWith && runnableIds.has(mutant.sharedWith)));
-  if (!mutants.length) return report;
+  if (!mutants.length) {
+    return {
+      ...report,
+      ...(targets.length > 0 ? { scannedFiles: targets.length } : {}),
+    };
+  }
   if (!sessionRunnable.length) {
     const cachedDiagnostics = [];
     const mapped = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, auditIgnoreReason: _air, ...mutant }) => {

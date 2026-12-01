@@ -483,6 +483,8 @@ function describeGap(gap, { grouped = false } = {}) {
   }
   if (gap.equivalenceHint) {
     lines.push(`${indent}note: ${printable(gap.equivalenceReason ?? gap.equivalenceHint)}`);
+  } else if (gap.note) {
+    lines.push(`${indent}note: ${printable(gap.note)}`);
   }
   if (gap.ignoreSelector) {
     lines.push(`${indent}to ignore: // tmt:ignore[${printable(gap.ignoreSelector)}] <reason>`);
@@ -538,7 +540,7 @@ function buildFileSummaryRows(mutants, gaps) {
     const key = printable(file || '(unknown)');
     let row = rows.get(key);
     if (!row) {
-      row = { file: key, edits: 0, killed: 0, priorKilled: 0, gaps: 0, unreached: 0, other: 0 };
+      row = { file: key, edits: 0, killed: 0, priorKilled: 0, gaps: 0, timeout: 0, unreached: 0, other: 0 };
       rows.set(key, row);
     }
     return row;
@@ -549,6 +551,8 @@ function buildFileSummaryRows(mutants, gaps) {
     if (m.status === 'killed') {
       if (m.evidence === 'prior-report') row.priorKilled++;
       else row.killed++;
+    } else if (m.status === 'timeout') {
+      row.timeout++;
     } else if (m.status === 'unreached') {
       row.unreached++;
     } else if (m.status !== 'survived') {
@@ -701,6 +705,7 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
       const parts = [`${r.killed} killed`];
       if (r.priorKilled > 0) parts.push(`${r.priorKilled} prior`);
       if (r.gaps > 0) parts.push(`${r.gaps} ${r.gaps === 1 ? 'gap' : 'gaps'}`);
+      if (r.timeout > 0) parts.push(`${r.timeout} timeout`);
       if (r.unreached > 0) parts.push(`${r.unreached} unreached`);
       if (r.other > 0) parts.push(`${r.other} other`);
       lines.push(`  ${r.file.padEnd(maxFileLen)}  ${r.edits} edits (${parts.join(', ')})`);
@@ -717,7 +722,13 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
       lines.push(`No witness-eligible edit sites in the selected scope ${detail}. For general test gaps, run default \`targeted-mutation analyze\` with \`--suggest-assertions\`.`);
       return lines.join('\n');
     }
-    lines.push('No edit sites in the selected scope.');
+    if (report.noSitesReason === 'no-source-files') {
+      lines.push('No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
+    } else if (Number.isInteger(report.scannedFiles) && report.scannedFiles > 0) {
+      lines.push(`No edit sites in the selected scope (scanned ${plural(report.scannedFiles, 'file')}).`);
+    } else {
+      lines.push('No edit sites in the selected scope.');
+    }
     return lines.join('\n');
   }
   const tally = formatTally(mutants);
@@ -848,6 +859,10 @@ export function renderMarkdown(report, { summaryOnly = false } = {}) {
   }
   if (report.evaluation === 'baseline_error') {
     lines.push('', 'Baseline failed:', '', '```text', ...describeBaseline(report.baseline), '```');
+    return lines.join('\n');
+  }
+  if (report.evaluation === 'no_sites' && report.noSitesReason === 'no-source-files') {
+    lines.push('', 'No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
     return lines.join('\n');
   }
   const mutants = report.mutants ?? [];

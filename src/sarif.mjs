@@ -94,6 +94,7 @@ function messageFor(diagnostic) {
   }
   if (diagnostic.missing) parts.push(`Add ${diagnostic.missing}.`);
   else if (diagnostic.advice) parts.push(diagnostic.advice);
+  if (diagnostic.note) parts.push(`Note: ${diagnostic.note}.`);
   if (diagnostic.suggestedTest) parts.push(`Suggested test: ${diagnostic.suggestedTest}`);
   if (diagnostic.weakened) {
     parts.push(`Weakened test: tests as they were at ${String(diagnostic.weakened.since).slice(0, 12)} caught this.`);
@@ -117,6 +118,7 @@ export function renderSarif(report, { version = '0.0.0' } = {}) {
         kind: diagnostic.kind ?? 'GAP',
         ...(diagnostic.rule ? { rule: diagnostic.rule } : {}),
         ...(diagnostic.equivalenceHint ? { equivalenceHint: diagnostic.equivalenceHint } : {}),
+        ...(diagnostic.note ? { note: diagnostic.note } : {}),
         ...(diagnostic.suggestedTest ? { suggestedTest: diagnostic.suggestedTest } : {}),
         ...(diagnostic.weakened ? { weakened: diagnostic.weakened } : {}),
       },

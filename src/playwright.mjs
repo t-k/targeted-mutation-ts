@@ -431,6 +431,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
 
+  const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const report = {
     schemaVersion: 1,
     runner: 'playwright',
@@ -483,7 +484,12 @@ export async function analyzePlaywrightSession(project, files, options) {
   const runnableIds = new Set(runnable.map(mutant => mutant.id));
   const sessionRunnable = runnable.filter(mutant => !(mutant.sharedWith && runnableIds.has(mutant.sharedWith)));
   const hasComparisons = prepared.some(mutant => mutant.parametric);
-  if (!mutants.length && !hasComparisons) return report;
+  if (!mutants.length && !hasComparisons) {
+    return {
+      ...report,
+      ...(targets.length === 0 ? { noSitesReason: 'no-source-files' } : nonDiagnosticCount > 0 ? { scannedFiles: nonDiagnosticCount } : {}),
+    };
+  }
   if (!sessionRunnable.length && !hasComparisons) {
     const cachedDiagnostics = [];
     const mapped = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, auditIgnoreReason: _air, ...mutant }) => {

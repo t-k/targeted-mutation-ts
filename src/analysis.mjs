@@ -621,6 +621,32 @@ function leanSkips(trials, baseline, deterministic, coverage) {
   return new Set(indices.filter((_, position) => accepted?.[position] === true));
 }
 
+const HTTP_STATUS_PROP_RE = /\.(?:status|statusCode)$/;
+const HTTP_STATUS_IDENT_RE = /^(?:statusCode|httpStatus|httpStatusCode|responseStatus|responseStatusCode)$/i;
+const HTTP_STATUS_CONTEXT_RE = /\b(?:300|400|500|statusCode|httpStatus|Response|fetch|http|https)\b/;
+
+export function detectHttp1xxStatusBoundaryNote({ rule, lhsExpr, rhsValue, witnessLhs, sourceText, location } = {}) {
+  if (!['comparison-boundary/v1', 'comparison-threshold/v1', 'comparison-margin/v1'].includes(rule)) return null;
+  if (rhsValue !== 200) return null;
+  if (!Number.isSafeInteger(witnessLhs) || witnessLhs < 100 || witnessLhs >= 200) return null;
+  const lhs = String(lhsExpr ?? '').trim().replace(/^\(+|\)+$/g, '').trim();
+  if (!lhs) return null;
+  let isHttpStatus = HTTP_STATUS_PROP_RE.test(lhs) || HTTP_STATUS_IDENT_RE.test(lhs);
+  if (!isHttpStatus && lhs === 'status' && typeof sourceText === 'string' && location?.line >= 1) {
+    const lines = sourceText.split(/\r\n|[\n\r]/);
+    const start = Math.max(0, location.line - 2);
+    const end = Math.min(lines.length, location.line + 1);
+    const snippet = lines.slice(start, end).join('\n');
+    isHttpStatus = HTTP_STATUS_CONTEXT_RE.test(snippet);
+  }
+  if (!isHttpStatus) return null;
+  const selectorRule = rule.replace(/\/v\d+$/, '');
+  return {
+    note: `HTTP 1xx status (${witnessLhs}) is handled internally by standard HTTP clients (RFC 9110) and is typically unreachable in real HTTP tests`,
+    ...(location?.column !== undefined ? { ignoreSelector: `${selectorRule}@${location.column}` } : {}),
+  };
+}
+
 function diagnose(trial, result, root) {
   if (result.status !== 'survived' || !trial.observation.complete) return null;
   const { site, threshold, observation } = trial;
@@ -693,6 +719,16 @@ function diagnose(trial, result, root) {
       exampleCall = synthesizeExampleCall(trial.subjectText, site.location?.file, site.location, trial.comparison.left, input, testSources);
     } catch {}
   }
+  const http1xxNote = isConstantRhs
+    ? detectHttp1xxStatusBoundaryNote({
+      rule: trial.rule,
+      lhsExpr: trial.comparison?.left,
+      rhsValue: binary[1],
+      witnessLhs: input,
+      sourceText: trial.subjectText,
+      location: site.location,
+    })
+    : null;
   return {
     kind: 'INPUT GAP', site: site.id, location: site.location,
     ...(mGap ? { rule: 'comparison-margin/v1' } : {}),
@@ -706,6 +742,7 @@ function diagnose(trial, result, root) {
     observedInputs: constantThreshold ? [...new Set(threshold.inputs)].sort((a, b) => a - b) : undefined,
     suggestedTest,
     ...(exampleCall ? { exampleCall } : {}),
+    ...(http1xxNote ?? {}),
     feasibleThresholds: gap?.interval ?? trial.thresholdGap?.interval ?? (constantThreshold ? threshold.gap?.interval : undefined),
     ...(mGap || trial.marginGap ? { feasibleMargins: (mGap ?? trial.marginGap).interval } : {}),
   };
@@ -1126,7 +1163,11 @@ function analyzeNode(root, subjects, report, options) {
 export async function analyzeNodeAsync(project, files, options) {
   const root = canonicalPath(project);
   const { subjects, extraction } = collectComparisons(root, files, options);
-  const report = { schemaVersion: 1, runner: 'node', extraction, mutants: [], diagnostics: [], evaluation: 'no_sites' };
+  const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
+  const report = {
+    schemaVersion: 1, runner: 'node', extraction, mutants: [], diagnostics: [], evaluation: 'no_sites',
+    ...(extraction.length === 0 ? { noSitesReason: 'no-source-files' } : nonDiagnosticCount > 0 && !subjects.length ? { scannedFiles: nonDiagnosticCount } : {}),
+  };
   if (['targeted', 'full'].includes(options.mutators)) report.mutators = options.mutators;
   if (options.config !== undefined || options.test?.length || options['copy-exclude']?.length || options['copy-include']?.length || options.exclude?.length) {
     report.selection = {
@@ -1272,7 +1313,11 @@ export function analyze(project, files, options) {
 export function prepareAnalysis(project, files, options) {
   const root = canonicalPath(project);
   const { subjects, extraction } = collectComparisons(root, files, options);
-  const report = { schemaVersion: 1, runner: options.runner ?? 'vitest', extraction, mutants: [], diagnostics: [], evaluation: 'no_sites' };
+  const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
+  const report = {
+    schemaVersion: 1, runner: options.runner ?? 'vitest', extraction, mutants: [], diagnostics: [], evaluation: 'no_sites',
+    ...(extraction.length === 0 ? { noSitesReason: 'no-source-files' } : nonDiagnosticCount > 0 && !subjects.length ? { scannedFiles: nonDiagnosticCount } : {}),
+  };
   if (['targeted', 'full'].includes(options.mutators)) report.mutators = options.mutators;
   if (options.config !== undefined || options.test?.length || options['copy-exclude']?.length || options['copy-include']?.length || options.exclude?.length) {
     report.selection = {

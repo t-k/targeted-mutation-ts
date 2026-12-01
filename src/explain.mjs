@@ -267,6 +267,8 @@ export function renderExplain(report, query) {
     if (diag.advice) lines.push(`Advice: ${singleLine(diag.advice)}`);
     if (diag.equivalenceReason || diag.equivalenceHint) {
       lines.push(`Equivalence hint: ${singleLine(diag.equivalenceReason ?? diag.equivalenceHint)}`);
+    } else if (diag.note) {
+      lines.push(`Note: ${singleLine(diag.note)}`);
     }
     if (Array.isArray(diag.tests) && diag.tests.length) {
       lines.push('Differing tests:');

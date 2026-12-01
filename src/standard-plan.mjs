@@ -222,11 +222,11 @@ export function settleInThread(plans, events, tests) {
     if (killers.length) {
       settled.set(id, { status: 'killed', tests: killers.map(test => tests.get(test)).filter(Boolean)
         .map(({ id: test, name, file, project }) => ({ id: test, name, file, project })) });
+    } else if (list.some(part => part.verdict === 'timeout')) {
+      settled.set(id, { status: 'timeout', statusReason: list.some(part => part.event?.stuck) ? 'The worker stopped answering'
+        : list.some(part => part.event?.timeout) ? 'Vitest test timeout' : 'Mutation hit limit reached' });
     } else if (list.some(part => part.verdict === 'open')) continue;
-    else if (list.some(part => part.verdict === 'timeout')) {
-      settled.set(id, { status: 'timeout', statusReason: list.some(part => part.event.stuck) ? 'The worker stopped answering'
-        : list.some(part => part.event.timeout) ? 'Vitest test timeout' : 'Mutation hit limit reached' });
-    } else settled.set(id, { status: 'survived' });
+    else settled.set(id, { status: 'survived' });
   }
   return settled;
 }

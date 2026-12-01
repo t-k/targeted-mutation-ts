@@ -137,8 +137,10 @@ export function resolveAnalyzePositionals(positionals = [], cwd = '.') {
     // (package.json, tsconfig.json, or runner/tool config) while cwd itself is a project root,
     // treat it as a FILE/directory target inside "." even if it contains colocated test files,
     // unless trailing args explicitly resolve inside that directory (preserving `analyze DIR FILE|GLOB`).
-    if (isInsideCwd(first) && !hasProjectConfigMarkers(canonicalPath(firstCandidate)) && hasProjectMarkers(cwdRoot)) {
-      const firstCanonical = canonicalPath(firstCandidate);
+    const firstCanonical = canonicalPath(firstCandidate);
+    const relFromCwd = relative(cwdRoot, firstCanonical);
+    const dirInsideCwd = Boolean(relFromCwd) && !isAbsolute(relFromCwd) && relFromCwd !== '..' && !relFromCwd.startsWith('..' + sep);
+    if (dirInsideCwd && !hasProjectConfigMarkers(firstCanonical) && hasProjectMarkers(cwdRoot)) {
       const isInsideFirst = candidatePath => {
         const relToFirst = relative(firstCanonical, candidatePath);
         return Boolean(relToFirst) && !isAbsolute(relToFirst) && relToFirst !== '..' && !relToFirst.startsWith('..' + sep);
@@ -153,7 +155,9 @@ export function resolveAnalyzePositionals(positionals = [], cwd = '.') {
         return isInsideFirst(resolvedArg) && existsSync(resolvedArg);
       });
       if (!restResolvesInsideFirst) {
-        return { project: '.', files: positionals };
+        const lexicalRel = isAbsolute(first) ? lexicalRelativeInsideRoot(cwdRoot, first) : null;
+        const preserved = isAbsolute(first) ? (lexicalRel ?? relFromCwd) : first;
+        return { project: '.', files: [preserved, ...rest] };
       }
     }
     return { project: first, files: rest };
