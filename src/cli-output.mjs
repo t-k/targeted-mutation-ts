@@ -776,6 +776,9 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   if (report.instrumented?.hint) {
     lines.push(`Note: ${firstLine(report.instrumented.hint)}`);
   }
+  if (!isListed && report.capabilities && report.capabilities.operandRecording === false) {
+    lines.push(`Note: --runner ${printable(report.runner ?? 'node')} ran without operand recording (threshold/margin synthesis and reachability classification unavailable).`);
+  }
   if (report.interrupted) {
     const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
     const evaluated = Math.max(0, mutants.length - uneval);
@@ -828,6 +831,9 @@ export function renderMarkdown(report) {
   }
   if (report.sessionFailure?.reason) {
     lines.push('', `> **Session failure:** ${firstLine(report.sessionFailure.reason)}`);
+  }
+  if (report.evaluation !== 'listed' && report.capabilities && report.capabilities.operandRecording === false) {
+    lines.push('', `> **Note:** \`--runner ${printable(report.runner ?? 'node')}\` ran without operand recording (threshold/margin synthesis and reachability classification unavailable).`);
   }
 
   if (report.evaluation === 'listed' && mutants.length > 0) {

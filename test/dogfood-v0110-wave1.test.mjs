@@ -9,6 +9,7 @@ import { checkpointKeyForTrial, checkpointRestoredSymbol, computeCampaignContext
 import { analyzeOperators, annotatePlaywrightSourceRewriteFallback, shiftTrials } from '../src/operator-analysis.mjs';
 import { completeAnalysis } from '../src/analysis.mjs';
 import { listCandidates } from '../src/shard.mjs';
+import { renderMarkdown, renderText } from '../src/cli-output.mjs';
 
 function makeTempProject(files) {
   const dir = mkdtempSync(join(tmpdir(), 'tmt-w1-'));
@@ -338,5 +339,22 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('surfaces explicit capability note when --runner node runs without operand recording', () => {
+    const report = {
+      schemaVersion: 1,
+      runner: 'node',
+      mutators: 'targeted',
+      evaluation: 'evaluated',
+      baseline: { status: 'passed', tests: 2 },
+      capabilities: { operandRecording: false, thresholdSynthesis: false, reachability: false },
+      mutants: [{ id: 'm1', location: { file: 'src/refund.js', line: 2, column: 16 }, rule: 'comparison-boundary/v1', status: 'killed', replacement: '>' }],
+      diagnostics: [],
+    };
+    const text = renderText(report);
+    const md = renderMarkdown(report);
+    assert.match(text, /--runner node ran without operand recording/);
+    assert.match(md, /--runner node` ran without operand recording/);
   });
 });

@@ -1072,6 +1072,7 @@ function analyzeNode(root, subjects, report, options) {
   }
   report.baseline = { status: 'passed', tests: baseline.tests.length };
   report.evaluation = 'evaluated';
+  report.capabilities = { operandRecording: false, thresholdSynthesis: false, reachability: false };
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
   const entries = collectNodeSites(subjects, options);
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests). Running ${entries.length} mutant(s)...`);
@@ -1127,6 +1128,7 @@ export async function analyzeNodeAsync(project, files, options) {
   }
   report.baseline = { status: 'passed', tests: baseline.tests.length };
   report.evaluation = 'evaluated';
+  report.capabilities = { operandRecording: false, thresholdSynthesis: false, reachability: false };
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
 
   const entries = collectNodeSites(subjects, options);
