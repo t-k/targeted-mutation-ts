@@ -462,6 +462,12 @@ try {
           list.push(event);
           const verdict = settleInThread(singlePlans, list, tests).get(event.id);
           if (!verdict) return;
+          // Do not stream a provisional `timeout` while sibling test modules for this mutant are still
+          // running, because a later `killed` answer from another module must win regardless of arrival order.
+          if (verdict.status === 'timeout') {
+            const answeredModules = new Set(list.map(ev => ev.module));
+            if (answeredModules.size < Object.keys(singlePlans).length) return;
+          }
           streamedIds.add(event.id);
           let effectObj;
           if (verdict.status === 'survived') {

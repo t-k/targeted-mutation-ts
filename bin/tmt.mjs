@@ -659,7 +659,7 @@ try {
     } else if (!runValues.list && runValues['require-exercised']) {
       const mutants = result.mutants ?? [];
       const hasReachability = result.runner !== 'node' || result.capabilities?.reachability === true;
-      const exercisedStatuses = hasReachability ? ['killed', 'survived', 'timeout'] : ['killed', 'timeout'];
+      const exercisedStatuses = hasReachability ? ['killed', 'survived', 'timeout'] : ['killed'];
       const exercised = mutants.filter(m => exercisedStatuses.includes(m.status) && m.evidence !== 'prior-report').length;
       if (result.evaluation === 'no_sites' || mutants.length === 0) {
         process.stderr.write('Error: --require-exercised failed: no edit sites in the selected scope.\n');
@@ -669,7 +669,7 @@ try {
         for (const m of mutants) counts.set(m.status, (counts.get(m.status) ?? 0) + 1);
         const breakdown = [...counts].map(([status, count]) => `${count} ${status}`).join(', ');
         const detail = !hasReachability
-          ? `--runner node does not record reachability and 0 of ${mutants.length} selected edit(s) were killed or timed out (${breakdown})`
+          ? `--runner node does not record reachability and 0 of ${mutants.length} selected edit(s) were killed (${breakdown})`
           : `0 of ${mutants.length} selected edit(s) were exercised by tests (${breakdown})`;
         process.stderr.write(`Error: --require-exercised failed: ${detail}.\n`);
         process.exitCode = 1;

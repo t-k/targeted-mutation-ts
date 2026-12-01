@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -190,6 +190,28 @@ describe('Cross-language dogfooding improvements', () => {
         assert.match(res.stdout, /to ignore: \/\/ tmt:ignore\[comparison-threshold@\d+\] <reason>/);
       });
     });
+
+    it('rejects non-HTTP job.status and bare status with unrelated 300 on an adjacent line', () => {
+      const jobRes = detectHttp1xxStatusBoundaryNote({
+        rule: 'comparison-boundary/v1',
+        lhsExpr: 'job.status',
+        rhsValue: 200,
+        witnessLhs: 199,
+        sourceText: 'export function check(job) {\n  return job.status < 200;\n}\n',
+        location: { file: 'src/job.ts', line: 2, column: 21 },
+      });
+      assert.equal(jobRes, null);
+
+      const adjacentLineRes = detectHttp1xxStatusBoundaryNote({
+        rule: 'comparison-boundary/v1',
+        lhsExpr: 'status',
+        rhsValue: 200,
+        witnessLhs: 199,
+        sourceText: 'const retryMs = 300;\nexport function check(status) {\n  return status < 200;\n}\n',
+        location: { file: 'src/job.ts', line: 3, column: 17 },
+      });
+      assert.equal(adjacentLineRes, null);
+    });
   });
 
   describe('Positional resolution for absolute subdirectories inside cwd (PICT 13-case matrix)', () => {
@@ -255,6 +277,22 @@ describe('Cross-language dogfooding improvements', () => {
         }
       });
     });
+
+    it('keeps relative symlink pointing outside cwd routed under "." so inside() rejects traversal', () => {
+      withTempDir(base => {
+        const outside = join(base, 'outside-dir');
+        const project = join(base, 'proj');
+        mkdirSync(outside, { recursive: true });
+        mkdirSync(project, { recursive: true });
+        writeFileSync(join(outside, 'a.js'), 'export const a = 1;\n');
+        writeFileSync(join(project, 'package.json'), '{"name":"proj"}\n');
+        symlinkSync(outside, join(project, 'vendor-src'), 'dir');
+
+        const resolved = resolveAnalyzePositionals(['vendor-src'], project);
+        assert.equal(resolved.project, '.');
+        assert.deepEqual(resolved.files, ['vendor-src']);
+      });
+    });
   });
 
   describe('no_sites diagnostics for zero JS/TS source files vs zero edit candidates', () => {
@@ -272,13 +310,31 @@ describe('Cross-language dogfooding improvements', () => {
       });
     });
 
-    it('reports scanned file count when JS/TS files exist but contain no edit sites', () => {
+    it('reports scanned file count when JS/TS files exist but contain no edit sites (list, node, text, markdown)', () => {
       withTempDir(dir => {
         mkdirSync(join(dir, 'src'), { recursive: true });
-        writeFileSync(join(dir, 'src', 'const.js'), 'export const NAME = "demo";\n');
-        const listRes = runCli(['analyze', dir, '--list', '--format', 'text'], dir);
-        assert.equal(listRes.status, 0, listRes.stderr);
-        assert.match(listRes.stdout, /No edit sites in the selected scope \(scanned 1 file\)\./);
+        mkdirSync(join(dir, 'test'), { recursive: true });
+        writeFileSync(join(dir, 'package.json'), '{"type":"module"}\n');
+        writeFileSync(join(dir, 'src', 'const.mjs'), 'export const NAME = "demo";\n');
+        writeFileSync(join(dir, 'test', 'const.test.mjs'), [
+          "import assert from 'node:assert/strict';",
+          "import test from 'node:test';",
+          "import { NAME } from '../src/const.mjs';",
+          "test('exports name', () => { assert.equal(NAME, 'demo'); });",
+          '',
+        ].join('\n'));
+
+        const listText = runCli(['analyze', dir, '--list', '--format', 'text'], dir);
+        assert.equal(listText.status, 0, listText.stderr);
+        assert.match(listText.stdout, /No edit sites in the selected scope \(scanned 1 file\)\./);
+
+        const listMd = runCli(['analyze', dir, '--list', '--format', 'markdown'], dir);
+        assert.equal(listMd.status, 0, listMd.stderr);
+        assert.match(listMd.stdout, /No edit sites in the selected scope \(scanned 1 file\)\./);
+
+        const nodeText = runCli(['analyze', dir, 'src/const.mjs', '--runner', 'node', '--test', 'test/const.test.mjs', '--format', 'text'], dir);
+        assert.equal(nodeText.status, 0, nodeText.stderr);
+        assert.match(nodeText.stdout, /No edit sites in the selected scope \(scanned 1 file\)\./);
       });
     });
   });
@@ -366,8 +422,8 @@ describe('Cross-language dogfooding improvements', () => {
       });
     });
 
-    it('reports timeout count separately from other in multi-file text summary', () => {
-      const text = renderText({
+    it('reports timeout count separately from other in multi-file text and markdown summaries', () => {
+      const report = {
         runner: 'vitest',
         evaluation: 'evaluated',
         baseline: { status: 'passed', tests: 2 },
@@ -376,9 +432,14 @@ describe('Cross-language dogfooding improvements', () => {
           { location: { file: 'src/b.ts', line: 1, column: 1 }, operator: '<', replacement: '<=', status: 'killed' },
         ],
         diagnostics: [],
-      });
+      };
+      const text = renderText(report);
       assert.match(text, /src\/a\.ts\s+1 edits \(0 killed, 1 timeout\)/);
       assert.doesNotMatch(text, /1 other/);
+
+      const md = renderMarkdown(report);
+      assert.match(md, /\| File \| Edits \| Killed \| Gaps \| Timeout \| Unreached \|/);
+      assert.match(md, /\| `src\/a\.ts` \| 1 \| 0 \| 0 \| 1 \| 0 \|/);
     });
   });
 });

@@ -861,9 +861,15 @@ export function renderMarkdown(report, { summaryOnly = false } = {}) {
     lines.push('', 'Baseline failed:', '', '```text', ...describeBaseline(report.baseline), '```');
     return lines.join('\n');
   }
-  if (report.evaluation === 'no_sites' && report.noSitesReason === 'no-source-files') {
-    lines.push('', 'No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
-    return lines.join('\n');
+  if (report.evaluation === 'no_sites') {
+    if (report.noSitesReason === 'no-source-files') {
+      lines.push('', 'No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
+      return lines.join('\n');
+    }
+    if (Number.isInteger(report.scannedFiles) && report.scannedFiles > 0) {
+      lines.push('', `No edit sites in the selected scope (scanned ${plural(report.scannedFiles, 'file')}).`);
+      return lines.join('\n');
+    }
   }
   const mutants = report.mutants ?? [];
   const renderedGaps = dedupeRenderedGaps(annotateFindingIds(report.diagnostics ?? []));
@@ -900,10 +906,19 @@ export function renderMarkdown(report, { summaryOnly = false } = {}) {
 
   const fileRows = buildFileSummaryRows(mutants, renderedGaps);
   if (fileRows.length > 0) {
-    lines.push('', '| File | Edits | Killed | Gaps | Unreached |', '|---|---:|---:|---:|---:|');
+    const showTimeoutCol = fileRows.some(r => r.timeout > 0);
+    if (showTimeoutCol) {
+      lines.push('', '| File | Edits | Killed | Gaps | Timeout | Unreached |', '|---|---:|---:|---:|---:|---:|');
+    } else {
+      lines.push('', '| File | Edits | Killed | Gaps | Unreached |', '|---|---:|---:|---:|---:|');
+    }
     for (const r of fileRows) {
       const killedCell = r.priorKilled > 0 ? `${r.killed} (+${r.priorKilled} prior)` : `${r.killed}`;
-      lines.push(`| \`${r.file}\` | ${r.edits} | ${killedCell} | ${r.gaps} | ${r.unreached} |`);
+      if (showTimeoutCol) {
+        lines.push(`| \`${r.file}\` | ${r.edits} | ${killedCell} | ${r.gaps} | ${r.timeout} | ${r.unreached} |`);
+      } else {
+        lines.push(`| \`${r.file}\` | ${r.edits} | ${killedCell} | ${r.gaps} | ${r.unreached} |`);
+      }
     }
   }
   if (renderedGaps.length > 0) {

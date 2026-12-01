@@ -398,6 +398,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
   const hasIncomplete = interrupted || completedFocused.evaluation === 'incomplete' ||
     mergedMutants.some(m => m.status === 'error' || m.status === 'unevaluated');
 
+  const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const finalReport = {
     schemaVersion: 1,
     runner: 'node',
@@ -408,6 +409,8 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     extraction,
     baseline: { status: 'passed', tests: baseline.tests.length },
     evaluation: mergedMutants.length ? (hasIncomplete ? 'incomplete' : 'evaluated') : 'no_sites',
+    ...(!mergedMutants.length && targets.length === 0 ? { noSitesReason: 'no-source-files' } : {}),
+    ...(!mergedMutants.length && targets.length > 0 && nonDiagnosticCount > 0 ? { scannedFiles: nonDiagnosticCount } : {}),
     ...(interrupted ? { interrupted: true, unevaluatedCount: mergedMutants.filter(m => m.status === 'unevaluated').length } : {}),
     ...(unloadedFiles.length ? { unloadedFiles } : {}),
     ...(options.test?.length || options['copy-exclude']?.length || options['copy-include']?.length || options.exclude?.length ? {

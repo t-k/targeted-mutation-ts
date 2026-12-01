@@ -139,7 +139,10 @@ export function resolveAnalyzePositionals(positionals = [], cwd = '.') {
     // unless trailing args explicitly resolve inside that directory (preserving `analyze DIR FILE|GLOB`).
     const firstCanonical = canonicalPath(firstCandidate);
     const relFromCwd = relative(cwdRoot, firstCanonical);
-    const dirInsideCwd = Boolean(relFromCwd) && !isAbsolute(relFromCwd) && relFromCwd !== '..' && !relFromCwd.startsWith('..' + sep);
+    const canonicalInsideCwd = Boolean(relFromCwd) && !isAbsolute(relFromCwd) && relFromCwd !== '..' && !relFromCwd.startsWith('..' + sep);
+    // For relative paths, keep lexical inside-cwd detection so symlinks escaping the project root are
+    // still routed through `inside()` validation rather than accepted as standalone project roots.
+    const dirInsideCwd = isAbsolute(first) ? canonicalInsideCwd : isInsideCwd(first);
     if (dirInsideCwd && !hasProjectConfigMarkers(firstCanonical) && hasProjectMarkers(cwdRoot)) {
       const isInsideFirst = candidatePath => {
         const relToFirst = relative(firstCanonical, candidatePath);

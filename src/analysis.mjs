@@ -621,9 +621,11 @@ function leanSkips(trials, baseline, deterministic, coverage) {
   return new Set(indices.filter((_, position) => accepted?.[position] === true));
 }
 
-const HTTP_STATUS_PROP_RE = /\.(?:status|statusCode)$/;
+const HTTP_STATUS_CODE_PROP_RE = /\??\.statusCode$/;
+const HTTP_RECEIVER_STATUS_RE = /^(?:res|resp|response|httpRes|httpResp|httpResponse|reply|r)\??\.status$/i;
 const HTTP_STATUS_IDENT_RE = /^(?:statusCode|httpStatus|httpStatusCode|responseStatus|responseStatusCode)$/i;
-const HTTP_STATUS_CONTEXT_RE = /\b(?:300|400|500|statusCode|httpStatus|Response|fetch|http|https)\b/;
+const GENERIC_STATUS_PROP_OR_IDENT_RE = /(?:^|\??\.)status$/;
+const HTTP_STATUS_SAME_LINE_RANGE_RE = /(?:>=|<=|<|>)\s*(?:300|400|500)\b/;
 
 export function detectHttp1xxStatusBoundaryNote({ rule, lhsExpr, rhsValue, witnessLhs, sourceText, location } = {}) {
   if (!['comparison-boundary/v1', 'comparison-threshold/v1', 'comparison-margin/v1'].includes(rule)) return null;
@@ -631,13 +633,12 @@ export function detectHttp1xxStatusBoundaryNote({ rule, lhsExpr, rhsValue, witne
   if (!Number.isSafeInteger(witnessLhs) || witnessLhs < 100 || witnessLhs >= 200) return null;
   const lhs = String(lhsExpr ?? '').trim().replace(/^\(+|\)+$/g, '').trim();
   if (!lhs) return null;
-  let isHttpStatus = HTTP_STATUS_PROP_RE.test(lhs) || HTTP_STATUS_IDENT_RE.test(lhs);
-  if (!isHttpStatus && lhs === 'status' && typeof sourceText === 'string' && location?.line >= 1) {
-    const lines = sourceText.split(/\r\n|[\n\r]/);
-    const start = Math.max(0, location.line - 2);
-    const end = Math.min(lines.length, location.line + 1);
-    const snippet = lines.slice(start, end).join('\n');
-    isHttpStatus = HTTP_STATUS_CONTEXT_RE.test(snippet);
+  let isHttpStatus = HTTP_STATUS_CODE_PROP_RE.test(lhs) ||
+    HTTP_RECEIVER_STATUS_RE.test(lhs) ||
+    HTTP_STATUS_IDENT_RE.test(lhs);
+  if (!isHttpStatus && GENERIC_STATUS_PROP_OR_IDENT_RE.test(lhs) && typeof sourceText === 'string' && location?.line >= 1) {
+    const lineText = sourceText.split(/\r\n|[\n\r]/)[location.line - 1] ?? '';
+    isHttpStatus = HTTP_STATUS_SAME_LINE_RANGE_RE.test(lineText);
   }
   if (!isHttpStatus) return null;
   const selectorRule = rule.replace(/\/v\d+$/, '');
