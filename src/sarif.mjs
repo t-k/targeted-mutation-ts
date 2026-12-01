@@ -34,10 +34,39 @@ const RULES = [
     shortDescription: { text: 'Confirmed distinguishing witness reveals a test gap' },
     defaultConfiguration: { level: 'warning' },
   },
+  {
+    id: 'survived-mutation',
+    name: 'SurvivedMutation',
+    shortDescription: { text: 'Test suite passed with this mutation applied (cause not classified)' },
+    defaultConfiguration: { level: 'warning' },
+  },
 ];
 
-function toPosixUri(file) {
-  return String(file ?? '').replaceAll('\\', '/').replace(/^\.\//, '');
+function toArtifactUri(file) {
+  const raw = String(file ?? '');
+  if (!raw || raw.includes('\0')) return null;
+  // Reject absolute POSIX paths, UNC paths, and Windows drive-letter paths.
+  if (raw.startsWith('/') || raw.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(raw)) return null;
+  const normalized = raw.replaceAll('\\', '/');
+  const rawSegments = normalized.split('/');
+  const resolved = [];
+  for (const segment of rawSegments) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (!resolved.length) return null;
+      resolved.pop();
+      continue;
+    }
+    resolved.push(segment);
+  }
+  if (!resolved.length) return null;
+  return resolved.map(segment => encodeURIComponent(segment)).join('/');
+}
+
+function isConfirmedWitness(diagnostic) {
+  const v = diagnostic?.verification;
+  if (!v || typeof v !== 'object') return false;
+  return v.status === 'confirmed' || (v.baselineWithWitness === 'passed' && v.rewriteWithWitness === 'failed');
 }
 
 function ruleIdFor(diagnostic) {
@@ -46,7 +75,7 @@ function ruleIdFor(diagnostic) {
     case 'INPUT GAP': return 'input-gap';
     case 'ASSERTION GAP': return 'assertion-gap';
     case 'UNTESTED CHANGE': return 'untested-change';
-    default: return diagnostic.verification?.status === 'confirmed' ? 'witness-gap' : 'input-gap';
+    default: return isConfirmedWitness(diagnostic) ? 'witness-gap' : 'survived-mutation';
   }
 }
 
@@ -91,10 +120,11 @@ export function renderSarif(report, { version = '0.0.0' } = {}) {
         ...(diagnostic.weakened ? { weakened: diagnostic.weakened } : {}),
       },
     };
-    if (location.file) {
+    const artifactUri = location.file ? toArtifactUri(location.file) : null;
+    if (artifactUri) {
       result.locations = [{
         physicalLocation: {
-          artifactLocation: { uri: toPosixUri(location.file) },
+          artifactLocation: { uri: artifactUri },
           region: {
             startLine: Math.max(1, Number(location.line) || 1),
             startColumn: Math.max(1, Number(location.column) || 1),
