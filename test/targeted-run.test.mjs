@@ -80,8 +80,8 @@ test('the targeted profile names the missing input of each survivor and keeps th
   assert.ok(report.mutants.every(mutant => mutant.targeted === undefined && mutant.source === undefined));
 
   const text = renderText(report);
-  assert.match(text, /INPUT GAP subject\.ts:1:\d+ {2}nullish-fallback\/v1\n {2}`count \?\? 10` passes every test as `\(count \|\| 10\)` \(1 test reaches it\)\n {2}add a test in which `count` is 0, 0n/);
-  assert.match(text, /ASSERTION GAP subject\.ts:3:\d+ {2}ignored-operand\/v1\n.*\n {2}the edit gives another value in: subject\.test\.ts > ready \(operands false\)\n {2}add an assertion/);
+  assert.match(text, /INPUT GAP subject\.ts:1:\d+ {2}nullish-fallback\/v1 {2}\[tmt-[0-9a-f]{16}\]\n {2}`count \?\? 10` passes every test as `\(count \|\| 10\)` \(1 test reaches it\)\n {2}add a test in which `count` is 0, 0n/);
+  assert.match(text, /ASSERTION GAP subject\.ts:3:\d+ {2}ignored-operand\/v1 {2}\[tmt-[0-9a-f]{16}\]\n.*\n {2}the edit gives another value in: subject\.test\.ts > ready \(operands false\)\n {2}add an assertion/);
 });
 
 test('a line scope, a disabling comment and a failing baseline apply to the targeted edits', () => {
@@ -315,7 +315,7 @@ it('options', () => { expect(options({ size: 2 })).toEqual({ size: 2 }); });
   assert.equal(gap('void write(line, 2 - 1);').effects, undefined);
   assert.match(gap('(given)').advice, /the original itself/);
   assert.match(gap('(list)').advice, /the original itself/);
-  assert.match(renderText(report), /ASSERTION GAP subject\.ts:5:3 {2}await-dropped\/v1\n {2}`await write\(line, 2 - 1\);` passes every test as `void write\(line, 2 - 1\);`\n {2}the tests pass when this call is not waited for/);
+  assert.match(renderText(report), /ASSERTION GAP subject\.ts:5:3 {2}await-dropped\/v1 {2}\[tmt-[0-9a-f]{16}\]\n {2}`await write\(line, 2 - 1\);` passes every test as `void write\(line, 2 - 1\);`\n {2}the tests pass when this call is not waited for/);
   // A test that looks at the caller's list afterwards and one with 9 and 10 close two of them.
   const closed = analyzeProject({ 'subject.ts': code, 'subject.test.ts': suite +
     "it('keeps', () => { const given = [10, 9]; expect(sorted(given)).toEqual([9, 10]); expect(given).toEqual([10, 9]); });\n" });

@@ -1,7 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { afterEach, beforeEach } from 'node:test';
 
 const obsDir = process.env.TMT_NODE_OBS_DIR;
 const rawWorkspace = process.env.TMT_WORKSPACE;
@@ -30,32 +30,42 @@ if (obsDir && rawWorkspace) {
   globalThis[sessionKey] = { phase: 'baseline' };
   const ns = globalThis.__stryker__ || (globalThis.__stryker__ = {});
   ns.activeMutant = undefined;
-  ns.currentTestId = undefined;
   ns.mutantCoverage = ns.mutantCoverage || { static: {}, perTest: {} };
   ns.observed = ns.observed || {};
   ns.comparisons = ns.comparisons || {};
   ns.loadedComparisons = ns.loadedComparisons || [];
   ns.loadedFiles = ns.loadedFiles || [];
 
-  const testStack = [];
+  // Use AsyncLocalStorage so concurrent subtests keep isolated currentTestId bindings.
+  const testContext = new AsyncLocalStorage();
+  Object.defineProperty(ns, 'currentTestId', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      return testContext.getStore();
+    },
+    set() {
+      // Managed per async execution context via AsyncLocalStorage.
+    },
+  });
+
   const occurrences = new Map();
   let observedFile = normalizeFile(workspace, process.argv[1] ?? '');
 
-  beforeEach(t => {
-    const relFile = normalizeFile(workspace, t?.filePath) || observedFile;
-    if (relFile && !observedFile) observedFile = relFile;
-    const fullName = String(t?.fullName ?? t?.name ?? '');
-    const occKey = JSON.stringify([relFile, fullName]);
-    const occ = occurrences.get(occKey) ?? 0;
-    occurrences.set(occKey, occ + 1);
-    const testId = JSON.stringify([relFile, fullName, occ]);
-    testStack.push(ns.currentTestId);
-    ns.currentTestId = testId;
-  });
-
-  afterEach(() => {
-    ns.currentTestId = testStack.length ? testStack.pop() : undefined;
-  });
+  // Only register node:test hooks inside test runner processes (not child processes spawned by tests).
+  if (process.env.NODE_TEST_CONTEXT) {
+    const { beforeEach } = await import('node:test');
+    beforeEach(t => {
+      const relFile = normalizeFile(workspace, t?.filePath) || observedFile;
+      if (relFile && !observedFile) observedFile = relFile;
+      const fullName = String(t?.fullName ?? t?.name ?? '');
+      const occKey = JSON.stringify([relFile, fullName]);
+      const occ = occurrences.get(occKey) ?? 0;
+      occurrences.set(occKey, occ + 1);
+      const testId = JSON.stringify([relFile, fullName, occ]);
+      testContext.enterWith(testId);
+    });
+  }
 
   let flushed = false;
   process.on('exit', () => {
@@ -64,6 +74,7 @@ if (obsDir && rawWorkspace) {
     try {
       const payload = {
         file: observedFile,
+        isChildProcess: !process.env.NODE_TEST_CONTEXT,
         coverage: ns.mutantCoverage ?? { static: {}, perTest: {} },
         observed: ns.observed ?? {},
         comparisons: ns.comparisons ?? {},

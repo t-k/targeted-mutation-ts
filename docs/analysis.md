@@ -163,7 +163,8 @@ For an edit that survived, the session also compares what each of its tests reac
 - The strict and loose comparison edits are offered only beside a written `null` or `undefined`.
 - A logical expression whose right side contains `await` or `yield` gets no probe and no targeted edit.
 - The proof in `proof/lean/Main.lean` (`Agreement.agreeing_edit_replays`) states the claim behind an input gap: an edit that gives the original's outcome at every probe of a run leaves that run as it is. It assumes what `--deterministic` declares, so every targeted edit is still run and the recording decides only what the report says about a survivor.
-- When a session cannot start (or with `--runner node` or `--audit`), the edits are source rewrites with one run of the suite each, and nothing is recorded: a survivor is listed without an operand-level gap.
+- On `--runner node` (without `--audit`), TMT runs an instrumented baseline via `--import` preload to record per-test reachability, comparison operands, and value-aware rule agreement, synthesizes `comparison-threshold/v1` / `comparison-margin/v1`, skips `unreached` edits, and classifies reached survivors under `--require-exercised` the same way as Vitest. When instrumentation or observation capture cannot complete (for example, missing child-process observation records or `--audit`), `--runner node` falls back automatically to uninstrumented source rewrites (`operatorExecution: "source-rewrite"`, `capabilities.operandRecording: false`), reporting a capability note and counting only current-run kills under `--require-exercised`.
+- When a Vitest or Playwright session cannot start (or with `--audit`), the edits are source rewrites with one run of the suite each, and nothing is recorded: a survivor is listed without an operand-level gap.
 - `// Stryker disable all` and its other forms apply; the rule names contain a slash and cannot be named in such a comment.
 
 ### Complete built-in mutation set

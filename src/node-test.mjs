@@ -118,16 +118,17 @@ export function classifyNodeTestEvents(report, exitCode, expectedFiles = []) {
       continue;
     }
 
-    const occKey = JSON.stringify([file, fullName]);
-    const occurrence = occurrences.get(occKey) ?? 0;
-    occurrences.set(occKey, occurrence + 1);
-
     const status = event.skip !== undefined ? 'skipped'
       : event.todo !== undefined ? 'todo'
         : event.type === 'test:pass' ? 'passed'
           : 'failed';
+    const isExecuted = status !== 'skipped' && status !== 'todo';
+    const occKey = isExecuted ? JSON.stringify([file, fullName]) : JSON.stringify([file, fullName, status]);
+    const occurrence = occurrences.get(occKey) ?? 0;
+    occurrences.set(occKey, occurrence + 1);
+
     tests.push({
-      id: JSON.stringify([file, fullName, occurrence]),
+      id: isExecuted ? JSON.stringify([file, fullName, occurrence]) : JSON.stringify([file, fullName, status, occurrence]),
       project: '',
       file,
       name: fullName,
@@ -205,11 +206,16 @@ export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_00
     timeout: Math.max(100, timeout - 1_000),
     ...(recordObservations ? { execArgv: ['--import', preloadScriptUrl] } : {}),
   }), 'utf8');
+  const baseNodeOptions = String(process.env.NODE_OPTIONS ?? '').trim();
+  const preloadOpt = `--import ${preloadScriptUrl}`;
+  const mergedNodeOptions = recordObservations
+    ? (baseNodeOptions.includes(preloadScriptUrl) ? baseNodeOptions : (baseNodeOptions ? `${baseNodeOptions} ${preloadOpt}` : preloadOpt))
+    : undefined;
   const env = {
     ...process.env,
     CI: 'true',
     NODE_ENV: 'test',
-    ...(obsDir ? { TMT_WORKSPACE: root, TMT_NODE_OBS_DIR: obsDir } : {}),
+    ...(obsDir ? { TMT_WORKSPACE: root, TMT_NODE_OBS_DIR: obsDir, NODE_OPTIONS: mergedNodeOptions } : {}),
   };
   delete env.NODE_TEST_CONTEXT;
   return {

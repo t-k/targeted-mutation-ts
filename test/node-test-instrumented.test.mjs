@@ -103,4 +103,39 @@ describe('Wave 2B: instrumented --runner node (operand recording, threshold synt
     assert.equal(hasCompleteNodeObservations(['test/a.test.mjs', 'test/b.test.mjs'], [{ file: 'test/a.test.mjs' }, { file: 'test/b.test.mjs' }]), true);
     assert.equal(hasCompleteNodeObservations([], []), false);
   });
+
+  it('propagates preload to child processes spawned by tests and aligns IDs past skipped duplicate-named tests', () => {
+    const dir = makeFixture({
+      'package.json': '{"type":"module"}\n',
+      'src/cli-lib.js': 'export function isEligible(n) {\n  return n >= 10;\n}\n',
+      'src/entry.js': "import { isEligible } from './cli-lib.js';\nconsole.log(isEligible(Number(process.argv[2])));\n",
+      'test/spawn.test.mjs': [
+        "import { test } from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { execFileSync } from 'node:child_process';",
+        "import { fileURLToPath } from 'node:url';",
+        "const entry = fileURLToPath(new URL('../src/entry.js', import.meta.url));",
+        "test.skip('checks eligibility', () => {});",
+        "test('checks eligibility', () => {",
+        "  assert.equal(execFileSync(process.execPath, [entry, '10'], { encoding: 'utf8' }).trim(), 'true');",
+        "  assert.equal(execFileSync(process.execPath, [entry, '9'], { encoding: 'utf8' }).trim(), 'false');",
+        '});',
+        '',
+      ].join('\n'),
+    });
+    try {
+      const res = spawnSync(process.execPath, [
+        cli, 'analyze', dir, 'src/cli-lib.js',
+        '--runner', 'node', '--test', 'test/spawn.test.mjs',
+        '--format', 'json',
+      ], { encoding: 'utf8', timeout: 30_000 });
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const report = JSON.parse(res.stdout);
+      const boundary = report.mutants.find(m => m.rule === 'comparison-boundary/v1');
+      assert.ok(boundary, 'expected boundary mutant');
+      assert.equal(boundary.status, 'killed', `child-process-only site must not be marked unreached: ${JSON.stringify(boundary)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

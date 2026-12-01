@@ -799,6 +799,17 @@ export function matchPriorKilled(priorKilledMap, mutant) {
   return null;
 }
 
+// Deterministically select `sampleCount` IDs from scoped prior-killed matches (`{ id, sortKey }`)
+// so the current runner re-evaluates those edits (bypassing both prior skip and checkpoint cache).
+export function selectSampledPriorIds(matchedEntries, sampleCount) {
+  const count = Number(sampleCount ?? 0);
+  if (!Array.isArray(matchedEntries) || !matchedEntries.length || !Number.isFinite(count) || count <= 0) {
+    return new Set();
+  }
+  const ordered = [...matchedEntries].sort((a, b) => String(a.sortKey).localeCompare(String(b.sortKey)));
+  return new Set(ordered.slice(0, count).map(entry => entry.id));
+}
+
 // Deterministically drop `sampleCount` unique prior-killed entries from `priorKilledMap`
 // so the current runner independently re-evaluates a repeatable sample of unit-killed edits.
 export function samplePriorKilledMap(priorKilledMap, sampleCount) {

@@ -360,9 +360,11 @@ test('listCandidates with skipKilledMap preserves shard order and annotates prio
     assert.ok(baseList.mutants.length >= 2);
     const first = baseList.mutants[0];
 
+    const { createHash } = await import('node:crypto');
     const priorReportPath = join(dir, 'prior.json');
     writeFileSync(priorReportPath, JSON.stringify({
       schemaVersion: 1,
+      sourceDigests: { 'calc.ts': createHash('sha256').update(src).digest('hex') },
       mutants: [{ ...first, status: 'killed' }],
     }), 'utf8');
     const skipKilledMap = loadKilledMutantsFromReports([priorReportPath], { root: dir });

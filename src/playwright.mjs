@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { matchPriorKilled } from './baseline.mjs';
+import { matchPriorKilled, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { formatSessionFailure } from './cli-output.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
@@ -458,18 +458,23 @@ export async function analyzePlaywrightSession(project, files, options) {
   }));
   const mutants = prepared.filter(mutant => !mutant.parametric && inShard(mutant));
   const ckpt = options.checkpointStore;
-  const priorKilledById = new Map();
+  const priorMatches = [];
   if (options.skipKilledMap?.size) {
     for (const mutant of mutants) {
       if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined) continue;
       const hit = matchPriorKilled(options.skipKilledMap, mutant);
-      if (hit) priorKilledById.set(mutant.id, hit);
+      if (hit) priorMatches.push({ id: mutant.id, sortKey: candidateKey({ location: mutant.location, rule: mutant.mutatorName, replacement: mutant.replacement }), hit });
     }
+  }
+  const sampledPriorIds = selectSampledPriorIds(priorMatches, options['sample-prior-killed']);
+  const priorKilledById = new Map();
+  for (const entry of priorMatches) {
+    if (!sampledPriorIds.has(entry.id)) priorKilledById.set(entry.id, entry.hit);
   }
   const cachedById = new Map();
   if (ckpt) {
     for (const mutant of mutants) {
-      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined || priorKilledById.has(mutant.id)) continue;
+      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined || priorKilledById.has(mutant.id) || sampledPriorIds.has(mutant.id)) continue;
       const hit = ckpt.get(checkpointKeyForTrial(mutant));
       if (hit) cachedById.set(mutant.id, hit);
     }
@@ -518,11 +523,18 @@ export async function analyzePlaywrightSession(project, files, options) {
     return [...seen.values()].slice(0, 3);
   };
   const withEffects = (gap, mutant) => {
-    if (!gap || !mutant.effects) return gap;
-    const plain = mutant.targeted?.operator === 'await' || mutant.targeted?.operator === 'cleanup';
-    const nowRuns = expressionsOf(mutant.effects.now, mutant.location, plain);
-    const noLongerRuns = expressionsOf(mutant.effects.gone, mutant.location, plain);
-    return nowRuns.length || noLongerRuns.length ? { ...gap, effects: { nowRuns, noLongerRuns } } : gap;
+    if (!gap) return gap;
+    let out = gap;
+    if (mutant.effects) {
+      const plain = mutant.targeted?.operator === 'await' || mutant.targeted?.operator === 'cleanup';
+      const nowRuns = expressionsOf(mutant.effects.now, mutant.location, plain);
+      const noLongerRuns = expressionsOf(mutant.effects.gone, mutant.location, plain);
+      if (nowRuns.length || noLongerRuns.length) out = { ...out, effects: { nowRuns, noLongerRuns } };
+    }
+    if (Array.isArray(mutant.uiDiffs) && mutant.uiDiffs.length) {
+      out = { ...out, uiDiffs: mutant.uiDiffs };
+    }
+    return out;
   };
   const mutantsBySessionId = new Map();
   for (const mutant of mutants) {
@@ -614,6 +626,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       awaitsExtras: typeof options.onBaselineRecorded === 'function',
       deterministic: Boolean(options.deterministic),
       isolatedTrials: options['isolated-trials'] === true,
+      locatorHints: options['playwright-locator-hints'] === true,
       verifyTrials: options['verify-trials'] ?? 0,
       runTimeout: runTimeoutMs,
       baselineTimeout: baselineTimeoutMs,

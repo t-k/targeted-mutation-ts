@@ -109,7 +109,7 @@ describe('2026-11-29 dogfooding fixes', () => {
       ].join('\n'));
       const nodeStrict = runCli(['analyze', '.', 'src/quote.ts', '--runner', 'node', '--test', 'test/node-unreached.test.mjs', '--require-exercised', '--format', 'text'], dir);
       assert.equal(nodeStrict.status, 1);
-      assert.match(nodeStrict.stderr, /--runner node does not record reachability and 0 of \d+ selected edit\(s\) were killed/);
+      assert.match(nodeStrict.stderr, /0 of \d+ selected edit\(s\) were exercised by tests \(\d+ unreached\)/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

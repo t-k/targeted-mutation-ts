@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { baselineRunSymbol, completeAnalysis, prepareAnalysisFromTrace, sourceTrialsAsync, verdict } from './analysis.mjs';
-import { matchPriorKilled } from './baseline.mjs';
+import { matchPriorKilled, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
@@ -24,7 +24,7 @@ const testcase = ({ id, project, file, name }) => ({ id, project, file, name });
 export function hasCompleteNodeObservations(baselineFiles, observations) {
   if (!Array.isArray(baselineFiles) || !baselineFiles.length) return false;
   if (!Array.isArray(observations) || !observations.length) return false;
-  const recordedFiles = new Set(observations.map(r => r?.file).filter(Boolean));
+  const recordedFiles = new Set(observations.filter(r => !r?.isChildProcess).map(r => r?.file).filter(Boolean));
   return baselineFiles.every(file => recordedFiles.has(file));
 }
 
@@ -163,17 +163,16 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
 
   // 1. Evaluate focused comparison trials (boundaries + synthesized thresholds/margins).
   const focusedTrials = focusedPrep.trials ?? [];
-  const focusedVerdicts = new Map();
-  const focusedTasks = [];
-  for (const [index, trial] of focusedTrials.entries()) {
-    const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
-    if (trial.ignored !== undefined && !isAuditIgnore) continue;
-    const file = trial.site.location.file;
-    const srcBytes = inputByFile.get(file);
-    const editOriginal = srcBytes && Array.isArray(trial.edit)
-      ? srcBytes.subarray(trial.edit[0], trial.edit[1]).toString('utf8')
-      : (trial.site.original ?? trial.site.operator);
-    if (!isAuditIgnore) {
+  const focusedPriorMatches = [];
+  if (options.skipKilledMap?.size) {
+    for (const [index, trial] of focusedTrials.entries()) {
+      const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
+      if (trial.ignored !== undefined || isAuditIgnore) continue;
+      const file = trial.site.location.file;
+      const srcBytes = inputByFile.get(file);
+      const editOriginal = srcBytes && Array.isArray(trial.edit)
+        ? srcBytes.subarray(trial.edit[0], trial.edit[1]).toString('utf8')
+        : (trial.site.original ?? trial.site.operator);
       const prior = matchPriorKilled(options.skipKilledMap, {
         location: trial.site.location,
         edit: trial.edit,
@@ -182,6 +181,29 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         original: editOriginal,
         replacement: trial.replacement,
       });
+      if (prior) {
+        focusedPriorMatches.push({
+          id: index,
+          sortKey: candidateKey({ location: trial.site.location, edit: trial.edit, rule: trial.rule, replacement: trial.replacement }),
+          prior,
+        });
+      }
+    }
+  }
+  const sampledFocusedIndices = selectSampledPriorIds(focusedPriorMatches, options['sample-prior-killed']);
+  const focusedPriorByIndex = new Map();
+  for (const entry of focusedPriorMatches) {
+    if (!sampledFocusedIndices.has(entry.id)) focusedPriorByIndex.set(entry.id, entry.prior);
+  }
+
+  const focusedVerdicts = new Map();
+  const focusedTasks = [];
+  for (const [index, trial] of focusedTrials.entries()) {
+    const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
+    if (trial.ignored !== undefined && !isAuditIgnore) continue;
+    const file = trial.site.location.file;
+    if (!isAuditIgnore && !sampledFocusedIndices.has(index)) {
+      const prior = focusedPriorByIndex.get(index);
       if (prior) {
         focusedVerdicts.set(index, { status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) });
         continue;

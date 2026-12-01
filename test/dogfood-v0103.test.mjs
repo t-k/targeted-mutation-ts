@@ -272,8 +272,9 @@ test('Codex Round 1 regressions: Stryker/bare multiline compat, --list ignored c
     assert.equal(nodeRun.stderr.includes('Unused tmt:ignore'), false, nodeRun.stderr);
     const nodeReport = JSON.parse(nodeRun.stdout);
     assert.equal(nodeReport.evaluation, 'evaluated');
-    assert.equal(nodeReport.diagnostics.length, 0);
-    assert.ok(nodeReport.mutants.length >= 1 && nodeReport.mutants.every(m => m.status === 'ignored'), JSON.stringify(nodeReport.mutants));
+    const boundaryMutants = nodeReport.mutants.filter(m => m.rule === 'comparison-boundary/v1');
+    assert.ok(boundaryMutants.length >= 1 && boundaryMutants.every(m => m.status === 'ignored'), JSON.stringify(nodeReport.mutants));
+    assert.equal(nodeReport.diagnostics.filter(d => d.rule === 'comparison-boundary/v1').length, 0);
   } finally {
     rmSync(nodeDir, { recursive: true, force: true });
   }

@@ -311,15 +311,12 @@ try {
     const { parseShard, parseShardingStrategy, listCandidates } = await import('../src/shard.mjs');
     const shard = parseShard(runValues.shard);
     const sharding = parseShardingStrategy(runValues.sharding);
-    const { collectAuditedKilledTmtIgnores, collectReportUnusedTmtIgnores, loadBaselineWithReasons, loadKilledMutantsFromReports, samplePriorKilledMap, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
+    const { collectAuditedKilledTmtIgnores, collectReportUnusedTmtIgnores, loadBaselineWithReasons, loadKilledMutantsFromReports, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
     const baselineData = runValues.baseline ? loadBaselineWithReasons(runValues.baseline) : null;
     // Validate project paths and expand any globs before copying the project to a temporary directory.
     const validated = validateAndExpandInputs(project, merged.files, runValues);
     if (runValues['skip-killed-from']?.length) {
-      const loadedPrior = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
-      runValues.skipKilledMap = runValues['sample-prior-killed'] > 0
-        ? samplePriorKilledMap(loadedPrior, runValues['sample-prior-killed'])
-        : loadedPrior;
+      runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
     }
     const files = validated.files;
     if (runValues['emit-todos'] !== undefined && files?.length) {

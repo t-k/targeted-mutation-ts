@@ -27,6 +27,7 @@ const recordsFile = process.env.TMT_PW_RECORDS_FILE;
 const spoolDir = process.env.TMT_PW_SPOOL_DIR;
 const originsFile = process.env.TMT_PW_ORIGINS_FILE;
 const token = process.env.TMT_PW_TOKEN;
+const collectLocatorHints = process.env.TMT_PW_LOCATOR_HINTS === '1';
 
 function readTrialSpec() {
   let spec = { phase: 'baseline', activeMutant: undefined, shift: 0, hitLimit: undefined, origins: [] };
@@ -187,6 +188,24 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
           if (typeof fn === 'function') await fn();
         }).catch(() => {});
       }
+      if (collectLocatorHints && activeTestSlot) {
+        const snap = await page.evaluate(() => {
+          const out = {};
+          const nodes = document.querySelectorAll('[role="status"], [role="alert"], [data-testid]');
+          for (const el of nodes) {
+            const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!text) continue;
+            const testid = el.getAttribute('data-testid');
+            const role = el.getAttribute('role');
+            const key = testid ? `testid=${testid}` : `role=${role}`;
+            if (!(key in out)) out[key] = text.slice(0, 160);
+          }
+          return out;
+        }).catch(() => null);
+        if (snap && Object.keys(snap).length) {
+          activeTestSlot.locatorSnapshot = { ...(activeTestSlot.locatorSnapshot ?? {}), ...snap };
+        }
+      }
     }
 
     async function syncPageFrames(page, spec, testId) {
@@ -328,6 +347,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
             comparisons: bucket.comparisons,
             loadedComparisons: bucket.loadedComparisons,
             loadedFiles: bucket.loadedFiles,
+            ...(activeTestSlot?.locatorSnapshot ? { locatorSnapshot: activeTestSlot.locatorSnapshot } : {}),
           }) + '\n');
         }
       }, { auto: true, box: true }],
