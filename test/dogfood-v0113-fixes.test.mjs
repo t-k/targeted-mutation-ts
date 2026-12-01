@@ -264,4 +264,44 @@ describe('v0.11.3 dogfood fixes: SARIF, witness columns, and witness tmt:ignore'
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('Adoption improvements: groups overlapping UNTESTED CHANGE subhunks and shows reachedTests/priorKilled in text', () => {
+    const report = {
+      schemaVersion: 1,
+      runner: 'playwright',
+      evaluation: 'evaluated',
+      baseline: { status: 'passed', tests: 2 },
+      mutants: [],
+      diagnostics: [
+        {
+          kind: 'UNTESTED CHANGE',
+          rule: 'change-undone/v1',
+          since: 'HEAD~1',
+          location: { file: 'src/quote.ts', line: 4, column: 1, start: 80, end: 140 },
+          mutations: [{ rule: 'change-undone/v1', edit: [80, 140], replacement: '' }],
+        },
+        {
+          kind: 'UNTESTED CHANGE',
+          rule: 'change-undone/v1',
+          since: 'HEAD~1',
+          subhunk: 'object-property',
+          location: { file: 'src/quote.ts', line: 4, column: 33, start: 112, end: 130 },
+          mutations: [{ rule: 'change-undone/v1', edit: [112, 130], replacement: '' }],
+        },
+        {
+          kind: 'INPUT GAP',
+          rule: 'comparison-boundary/v1',
+          location: { file: 'src/locker.ts', line: 2, column: 10 },
+          comparison: { expression: 'width > 45', left: 'width', right: '45', operator: '>' },
+          witness: { input: 45, operands: [45, 45], original: false, mutant: true },
+          reachedTests: [{ file: 'tests/locker.spec.ts', name: 'quotes a 50cm parcel' }],
+          priorKilled: { status: 'killed', tests: [{ file: 'unit/locker.test.ts', name: '45cm fits small' }] },
+        },
+      ],
+    };
+    const text = renderText(report);
+    assert.match(text, /src\/quote\.ts:4:1 \(2 gaps\):/);
+    assert.match(text, /reached by: tests\/locker\.spec\.ts > quotes a 50cm parcel/);
+    assert.match(text, /prior report: killed \(unit\/locker\.test\.ts > 45cm fits small\) \(disagreed with current runner\)/);
+  });
 });

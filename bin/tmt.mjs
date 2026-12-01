@@ -629,6 +629,27 @@ try {
         result = { ...result, sourceDigests };
       }
     }
+    if (!runValues.list && result && typeof result === 'object') {
+      const toolVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+      const runnerName = result.runner ?? runValues.runner ?? 'vitest';
+      const isSourceRewrite = result.operatorExecution === 'source-rewrite' || runValues.audit === true;
+      const defaultCapabilities = {
+        toolVersion,
+        runner: runnerName,
+        operandRecording: !isSourceRewrite,
+        thresholdSynthesis: !isSourceRewrite,
+        reachability: !isSourceRewrite,
+      };
+      result = {
+        ...result,
+        capabilities: {
+          ...defaultCapabilities,
+          ...(result.capabilities ?? {}),
+          toolVersion,
+          runner: runnerName,
+        },
+      };
+    }
     logProgress(formatProgressSummary(result));
     const jsonPayload = (format === 'json' || runValues['json-out']) ? JSON.stringify(result, null, 2) : null;
     let sarifPayload = null;

@@ -489,6 +489,16 @@ function describeGap(gap, { grouped = false } = {}) {
   for (const ui of gap.uiDiffs ?? []) {
     lines.push(`${indent}UI diff (${printable(ui.locator)}): "${printable(ui.originalText)}" -> "${printable(ui.editedText)}"`);
   }
+  if (gap.kind === 'INPUT GAP' && gap.reachedTests?.length) {
+    const names = gap.reachedTests.slice(0, 3).map(t => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
+    const extra = gap.reachedTests.length > 3 ? ` (+${gap.reachedTests.length - 3} more)` : '';
+    lines.push(`${indent}reached by: ${names.join(', ')}${extra}`);
+  }
+  if (gap.priorKilled) {
+    const priorTests = (gap.priorKilled.tests ?? []).slice(0, 2).map(t => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
+    const suffix = priorTests.length ? ` (${priorTests.join(', ')})` : '';
+    lines.push(`${indent}prior report: killed${suffix} (disagreed with current runner)`);
+  }
   if (gap.equivalenceHint) {
     lines.push(`${indent}note: ${printable(gap.equivalenceReason ?? gap.equivalenceHint)}`);
   } else if (gap.note) {
@@ -526,11 +536,38 @@ function dedupeRenderedGaps(gaps) {
   return out;
 }
 
+function editSpanOf(gap) {
+  const edit = gap?.mutations?.[0]?.edit;
+  if (Array.isArray(edit) && Number.isInteger(edit[0]) && Number.isInteger(edit[1]) && edit[1] >= edit[0]) {
+    return edit;
+  }
+  if (Number.isInteger(gap?.location?.start) && Number.isInteger(gap?.location?.end) && gap.location.end >= gap.location.start) {
+    return [gap.location.start, gap.location.end];
+  }
+  return null;
+}
+
 function groupGapsByLocation(gaps) {
   const order = [];
   const byLoc = new Map();
+  // Group overlapping sub-hunk UNTESTED CHANGE diagnostics under their enclosing whole-hunk location
+  // while keeping every individual diagnostic intact in JSON output.
+  const wholeHunkRanges = [];
   for (const gap of gaps) {
-    const loc = at(gap.location);
+    if (gap.kind === 'UNTESTED CHANGE' && !gap.subhunk && gap.location?.file) {
+      const span = editSpanOf(gap);
+      if (span) wholeHunkRanges.push({ file: gap.location.file, start: span[0], end: span[1], loc: at(gap.location) });
+    }
+  }
+  for (const gap of gaps) {
+    let loc = at(gap.location);
+    if (gap.kind === 'UNTESTED CHANGE' && gap.subhunk && gap.location?.file) {
+      const span = editSpanOf(gap);
+      if (span) {
+        const parent = wholeHunkRanges.find(h => h.file === gap.location.file && h.start <= span[0] && h.end >= span[1]);
+        if (parent) loc = parent.loc;
+      }
+    }
     let list = byLoc.get(loc);
     if (!list) {
       list = [];

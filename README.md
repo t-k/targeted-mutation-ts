@@ -108,6 +108,28 @@ npx targeted-mutation analyze --runner playwright --skip-killed-from vitest-repo
 
 > **What `--skip-killed-from` answers:** Skipping unit-killed edits answers *"does at least one test layer catch this regression?"* while cutting browser cost dramatically. It intentionally hides whether the browser E2E suite independently asserts on those unit-killed behaviors; omit `--skip-killed-from` (or scope a focused `--lines` run) when assessing E2E coverage on its own.
 
+### Minimal CI setup
+
+Write a collapsible Markdown summary for PRs and a machine-readable JSON report in a single run, suppress existing debt safely with a baseline, and add `--require-exercised` on branches where the selected scope must always exercise at least one edit:
+
+```sh
+# One-time: record existing gaps so CI only fails on newly introduced gaps
+npx targeted-mutation analyze --write-baseline tmt-baseline.json . src
+
+# In CI (e.g. GitHub Actions): emit Markdown summary + JSON, gate on new gaps
+npx targeted-mutation analyze \
+  --since origin/main \
+  --baseline tmt-baseline.json \
+  --fail-on-gaps \
+  --format markdown --markdown-summary \
+  --json-out tmt-report.json \
+  . src > "$GITHUB_STEP_SUMMARY"
+
+# For a dedicated regression-gate job that must never silently pass on an empty/unloaded scope,
+# add --require-exercised (exits 1 if 0 edits were exercised; omit on PRs that only touch docs/tests)
+npx targeted-mutation analyze --baseline tmt-baseline.json --fail-on-gaps --require-exercised . src
+```
+
 `tmts` is a short alias for the same command. `targeted-mutation --help` lists every option. Project defaults (`runner`, `files`, `exclude`, `tests`, `projects`, `mutators`, `timeout`, `baselineTimeout`, `copyExclude`, `copyInclude`, `copyExcludeGitignore`, `excludeRules`, `deterministic`, `displaceThresholds`, `failOnGaps`, etc.) can also be placed in `targeted-mutation.config.json`, `targeted-mutation.config.mjs`, or `package.json#targetedMutation`; see [Project configuration](docs/analysis.md#project-configuration).
 
 > **Exit codes:** `analyze` exits with `0` by default even when test gaps are reported (`1` on baseline/runner/parse/argument errors). Pass `--fail-on-gaps` (or set `"failOnGaps": true` in `targeted-mutation.config.json`) to exit with code `2` when one or more test gaps remain, and `--require-exercised` (or `"requireExercised": true`) to exit with code `1` when no edit sites are selected or zero edits are exercised in the current run (`killed`, `survived`, or `timeout` when reachability is recorded). When both gates are enabled, `--require-exercised` (`1`) takes precedence over `--fail-on-gaps` (`2`). Edits skipped via `--skip-killed-from` do not count as exercised in the current run (so an all-prior-killed scope exits `0` normally and `1` with `--require-exercised`). On `--runner node` without reachability instrumentation, only edits killed in the current run count as exercised: a reached but weakly asserted site with zero kills exits `1` under `--require-exercised` and `2` under `--fail-on-gaps` alone, while an unreached runner timeout with zero kills exits `1` under `--require-exercised` (and `0` under `--fail-on-gaps` alone when no gaps are reported).
