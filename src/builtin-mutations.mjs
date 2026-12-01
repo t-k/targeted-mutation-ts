@@ -932,6 +932,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       edit(targetedRules.ignored, 'left', `(${left}, ${right})`, {
         ...more,
         ...(isChainedLeft ? { reportOffset: begin(token) } : {}),
+        leftSpan: [begin(leftStripped), leftStripped.end],
       });
       edit(targetedRules.ignored, 'right', `(${left} ${operator} (${right}, ${ignoredValue[operator]}))`, {
         ...more,

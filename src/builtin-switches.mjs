@@ -1045,7 +1045,11 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
       // The same mutation as a plain source edit, for runners that cannot use switches.
       source: { edit: [bytes[mutant.placement[0]], bytes[mutant.placement[1]]], replacement: asStatementStart(mutant, text) },
       ...(mutant.operator ? { operatorSwap: [bytes[mutant.operator[0]], mutant.operator[1]] } : {}),
-      ...(mutant.targeted ? { targeted: mutant.targeted } : {}),
+      ...(mutant.targeted ? {
+        targeted: mutant.targeted.leftSpan
+          ? { ...mutant.targeted, leftSpan: [bytes[mutant.targeted.leftSpan[0]], bytes[mutant.targeted.leftSpan[1]]] }
+          : mutant.targeted,
+      } : {}),
       ...(mutant.fullDiagnostic ? { fullDiagnostic: mutant.fullDiagnostic } : {}),
       ...(mutant.sharedWith ? { sharedWith: mutant.sharedWith } : {}),
       ...(mutant.ignored === undefined

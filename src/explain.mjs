@@ -182,6 +182,10 @@ export function renderExplain(report, query) {
     const extras = [];
     if (mutant.evidence) extras.push(`evidence: ${printable(mutant.evidence)}`);
     if (mutant.statusReason) extras.push(singleLine(mutant.statusReason));
+    if (mutant.coveredBy?.rule) {
+      const ref = mutant.coveredBy.findingId ?? mutant.coveredBy.site;
+      extras.push(`covered by ${printable(mutant.coveredBy.rule)}${ref ? ` (${printable(ref)})` : ''}`);
+    }
     lines.push(`Status: ${printable(mutant.status)}${extras.length ? ` (${extras.join('; ')})` : ''}`);
   }
   if (mutant?.original !== undefined && mutant?.replacement !== undefined) {

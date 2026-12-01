@@ -633,11 +633,15 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
       }
       const hasRicherGap = diagnosedSites.has(mutant.id) ||
         diagnosedSites.has(mutant.site) ||
-        Boolean(mutant.sharedWith && diagnosedSites.has(mutant.sharedWith));
+        Boolean(mutant.sharedWith && diagnosedSites.has(mutant.sharedWith)) ||
+        Boolean(mutant.coveredBy);
       if (!verbose && !isListed && mutant.status === 'survived' && hasRicherGap) continue;
       const shownStatus = isBaselineSuppressed ? 'suppressed' : mutant.status;
       const reason = mutant.statusReason && ['timeout', 'error', 'unstable', 'ignored', 'load_error', 'unsupported', 'unevaluated'].includes(mutant.status)
         ? `  (${firstLine(mutant.statusReason)})`
+        : '';
+      const coveredNote = verbose && mutant.coveredBy
+        ? `  (covered by ${printable(mutant.coveredBy.rule)})`
         : '';
       const priorNote = (verbose && mutant.status === 'killed' && mutant.evidence === 'prior-report') ||
         (isListed && mutant.priorKilled)
@@ -646,7 +650,7 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
       const reachedHint = !isListed && !isBaselineSuppressed && mutant.status === 'survived' && !hasRicherGap
         ? formatReachedHint(mutant.reachedTests)
         : '';
-      lines.push(`${at(mutant.location)}  ${shownStatus}  ${describeEdit(mutant)}${reason}${priorNote}${reachedHint}`);
+      lines.push(`${at(mutant.location)}  ${shownStatus}  ${describeEdit(mutant)}${reason}${coveredNote}${priorNote}${reachedHint}`);
     }
   }
   const renderedGaps = dedupeRenderedGaps(gaps);

@@ -458,7 +458,7 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
   const compDiags = relationalComplementDiagnostics(prepared, profile, session.mutants, combinedDiagnostics);
   const { diagnostics: mergedDiagnostics, plainBaseline } = attachPlaywrightSpecWitnesses(
     prepared,
-    suppressEnclosingDiagnostics([...combinedDiagnostics, ...compDiags]),
+    suppressEnclosingDiagnostics([...combinedDiagnostics, ...compDiags], mergedMutants),
     mergedMutants,
   );
   if (plainBaseline?.status === 'passed') {
@@ -658,6 +658,6 @@ export async function analyzeOperators(
     baseline: focused.baseline ?? session.baseline,
     evaluation: interrupted || session.evaluation === 'incomplete' || focused.evaluation === 'incomplete' ? 'incomplete' : 'evaluated',
     mutants: mergedMutants,
-    diagnostics: suppressEnclosingDiagnostics([...combinedDiagnostics, ...compDiags]),
+    diagnostics: suppressEnclosingDiagnostics([...combinedDiagnostics, ...compDiags], mergedMutants),
   }), focused);
 }

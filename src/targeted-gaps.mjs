@@ -150,6 +150,13 @@ export function targetedGap(mutant, seen) {
     : undefined;
   const common = {
     site: mutant.id, location: mutant.location, rule: mutant.mutatorName, expression: mutant.original,
+    ...(mutant.mutatorName === 'ignored-operand/v1' && mutant.targeted?.form === 'left' && Array.isArray(mutant.targeted.leftSpan) ? {
+      leftSpan: mutant.targeted.leftSpan,
+      logicalOperator: mutant.targeted.operator,
+    } : {}),
+    ...(mutant.mutatorName === 'equality-constant/v1' && (mutant.targeted?.form === 'true' || mutant.targeted?.form === 'false') ? {
+      constantForm: mutant.targeted.form,
+    } : {}),
     ...(mutant.targeted?.equivalenceHint ? {
       equivalenceHint: mutant.targeted.equivalenceHint,
       equivalenceReason: mutant.targeted.equivalenceReason,

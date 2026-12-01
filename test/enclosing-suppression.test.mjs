@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { suppressEnclosingDiagnostics } from '../src/enclosing-suppression.mjs';
+import { renderText } from '../src/cli-output.mjs';
+import { prepareBuiltinSwitches, targetedOrBoundary } from '../src/builtin-switches.mjs';
 
 describe('enclosing-site duplicate suppression', () => {
   const inner = {
@@ -48,5 +50,89 @@ describe('enclosing-site duplicate suppression', () => {
     };
     const out = suppressEnclosingDiagnostics([inner, otherFile]);
     assert.equal(out.length, 2);
+  });
+
+  it('uses AST direct leftSpan to handle parenthesized left operands and reject inner sub-comparisons or right-only equalities', () => {
+    // 1. Parenthesized `(tier === "student") || tier === "senior"`: outer starts at '(' (50), inner starts at 'tier' (51..69), leftSpan is [51, 69].
+    const parenInner = {
+      kind: 'INPUT GAP',
+      site: 'eq-student',
+      location: { file: 'src/fees.ts', line: 39, column: 8, start: 51, end: 69 },
+      rule: 'equality-constant/v1',
+      constantForm: 'false',
+    };
+    const parenOuter = {
+      kind: 'INPUT GAP',
+      site: 'drop-left',
+      location: { file: 'src/fees.ts', line: 39, column: 7, start: 50, end: 90 },
+      rule: 'ignored-operand/v1',
+      logicalOperator: '||',
+      leftSpan: [51, 69],
+      mutations: [{ rule: 'ignored-operand/v1', replacement: '((tier === "student"), tier === "senior")' }],
+    };
+    const mutants = [
+      { id: 'drop-left', site: 'drop-left', location: parenOuter.location, rule: 'ignored-operand/v1', status: 'survived', original: '(tier === "student") || tier === "senior"', replacement: '((tier === "student"), tier === "senior")' },
+      { id: 'eq-student', site: 'eq-student', location: parenInner.location, rule: 'equality-constant/v1', status: 'survived', original: 'tier === "student"', replacement: '(tier, "student", false)' },
+    ];
+    const out1 = suppressEnclosingDiagnostics([parenInner, parenOuter], mutants);
+    assert.deepEqual(out1.map(d => d.site), ['eq-student']);
+    assert.equal(mutants[0].coveredBy?.site, 'eq-student');
+    assert.equal(mutants[0].coveredBy?.rule, 'equality-constant/v1');
+    // Persisted JSON roundtrip keeps coveredBy, and renderText hides the redundant bare survived line by default.
+    const roundtripped = JSON.parse(JSON.stringify({ runner: 'playwright', evaluation: 'evaluated', mutants, diagnostics: out1 }));
+    assert.equal(roundtripped.mutants[0].coveredBy?.site, 'eq-student');
+    const defaultText = renderText(roundtripped);
+    assert.ok(!defaultText.includes('survived  ignored-operand/v1'), `redundant bare survived leaked:\n${defaultText}`);
+    const verboseText = renderText(roundtripped, { verbose: true });
+    assert.match(verboseText, /covered by equality-constant\/v1/);
+
+    // 2. `x === 1 === flag || rhs`: inner `x === 1` (50..57) has same start as outer (50..74) but direct leftSpan is [50, 66] -> must NOT suppress!
+    const nestedInner = {
+      kind: 'INPUT GAP',
+      site: 'eq-nested',
+      location: { file: 'src/a.ts', line: 5, column: 1, start: 50, end: 57 },
+      rule: 'equality-constant/v1',
+      constantForm: 'false',
+    };
+    const nestedOuter = {
+      kind: 'INPUT GAP',
+      site: 'drop-nested',
+      location: { file: 'src/a.ts', line: 5, column: 1, start: 50, end: 74 },
+      rule: 'ignored-operand/v1',
+      logicalOperator: '||',
+      leftSpan: [50, 66],
+      mutations: [{ rule: 'ignored-operand/v1', replacement: '(x === 1 === flag, rhs)' }],
+    };
+    assert.equal(suppressEnclosingDiagnostics([nestedInner, nestedOuter]).length, 2);
+
+    // 3. `flag || tier === "senior"`: right-only equality (58..75) does not match leftSpan [50, 54] -> must NOT suppress!
+    const rightInner = {
+      kind: 'INPUT GAP',
+      site: 'eq-right',
+      location: { file: 'src/a.ts', line: 5, column: 9, start: 58, end: 75 },
+      rule: 'equality-constant/v1',
+      constantForm: 'false',
+    };
+    const rightOuter = {
+      kind: 'INPUT GAP',
+      site: 'drop-flag',
+      location: { file: 'src/a.ts', line: 5, column: 1, start: 50, end: 75 },
+      rule: 'ignored-operand/v1',
+      logicalOperator: '||',
+      leftSpan: [50, 54],
+      mutations: [{ rule: 'ignored-operand/v1', replacement: '(flag, tier === "senior")' }],
+    };
+    assert.equal(suppressEnclosingDiagnostics([rightInner, rightOuter]).length, 2);
+
+    // 4. Verify prepareBuiltinSwitches attaches byte leftSpan for parenthesized left operand.
+    const src = 'export const f = (tier: string) => (tier === "student") || tier === "senior";\n';
+    const { mutants: prepared } = prepareBuiltinSwitches(
+      [{ file: 'src/fees.ts', input: Buffer.from(src), selected: () => true }],
+      { dialect: 'ts', targeted: true, keep: targetedOrBoundary },
+    );
+    const leftDrop = prepared.find(m => m.mutatorName === 'ignored-operand/v1' && m.targeted?.form === 'left');
+    const eqStudent = prepared.find(m => m.mutatorName === 'equality-constant/v1' && m.original === 'tier === "student"');
+    assert.ok(leftDrop?.targeted?.leftSpan, 'expected AST leftSpan on left-drop ignored-operand/v1');
+    assert.deepEqual(leftDrop.targeted.leftSpan, [eqStudent.location.start, eqStudent.location.end]);
   });
 });
