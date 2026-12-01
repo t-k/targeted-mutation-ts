@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -360,7 +361,6 @@ test('listCandidates with skipKilledMap preserves shard order and annotates prio
     assert.ok(baseList.mutants.length >= 2);
     const first = baseList.mutants[0];
 
-    const { createHash } = await import('node:crypto');
     const priorReportPath = join(dir, 'prior.json');
     writeFileSync(priorReportPath, JSON.stringify({
       schemaVersion: 1,
