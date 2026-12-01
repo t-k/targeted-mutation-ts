@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
 
 - **Breaking / narrowing behavior for `tmt:ignore[rule@col]`**: Column-qualified selectors (`// tmt:ignore[rule@col]`) now strictly match only the mutation site at column `col` (no longer matching every mutation on the line), and single-line chained `&&`/`||` operands report distinct columns so each branch can be ignored independently. Existing CI suites that relied on `@col` matching other columns on the same line should remove `@col` or specify the exact column. Also adds diff-facing `:mutation` aliases (`Math.ceil`, `||`, `??`, etc.) and detects redundant `tmt:ignore` comments on auto-suppressed mutations.
 - Fix false `ASSERTION GAP` verdicts on `|| -> ??` when both operands evaluate to `false`, add Proxy/getter-safe short-circuit property-guard absorption, fix `--mutators full` baseline hit inflation on nested switches inside short-circuited RHS literals, and split `unstable` `statusReason` messages between 0-hit and test-inventory mismatches.
