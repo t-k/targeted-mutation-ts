@@ -458,20 +458,20 @@ export async function analyzePlaywrightSession(project, files, options) {
   }));
   const mutants = prepared.filter(mutant => !mutant.parametric && inShard(mutant));
   const ckpt = options.checkpointStore;
-  const cachedById = new Map();
-  if (ckpt) {
-    for (const mutant of mutants) {
-      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined) continue;
-      const hit = ckpt.get(checkpointKeyForTrial(mutant));
-      if (hit) cachedById.set(mutant.id, hit);
-    }
-  }
   const priorKilledById = new Map();
   if (options.skipKilledMap?.size) {
     for (const mutant of mutants) {
-      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined || cachedById.has(mutant.id)) continue;
+      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined) continue;
       const hit = matchPriorKilled(options.skipKilledMap, mutant);
       if (hit) priorKilledById.set(mutant.id, hit);
+    }
+  }
+  const cachedById = new Map();
+  if (ckpt) {
+    for (const mutant of mutants) {
+      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined || priorKilledById.has(mutant.id)) continue;
+      const hit = ckpt.get(checkpointKeyForTrial(mutant));
+      if (hit) cachedById.set(mutant.id, hit);
     }
   }
   const runnable = prepared.filter(mutant => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id) && !priorKilledById.has(mutant.id));

@@ -45,9 +45,10 @@ const RULES = [
 function toArtifactUri(file) {
   const raw = String(file ?? '');
   if (!raw || raw.includes('\0')) return null;
-  // Reject absolute POSIX paths, UNC paths, and Windows drive-letter paths.
-  if (raw.startsWith('/') || raw.startsWith('\\\\') || /^[A-Za-z]:[\\/]/.test(raw)) return null;
+  // Reject absolute POSIX paths, UNC paths, Windows drive-letter paths, and Windows root-relative paths (`\foo`).
+  if (raw.startsWith('/') || raw.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(raw)) return null;
   const normalized = raw.replaceAll('\\', '/');
+  if (normalized.startsWith('/')) return null;
   const rawSegments = normalized.split('/');
   const resolved = [];
   for (const segment of rawSegments) {

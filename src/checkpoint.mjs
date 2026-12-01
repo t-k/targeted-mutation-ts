@@ -147,6 +147,8 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
     shard: options.shard ?? null,
     sharding: options.sharding ?? 'slice',
     deterministic: !!options.deterministic,
+    ...(options.audit ? { audit: true } : {}),
+    ...(options.spec ? { spec: options.spec } : {}),
     displaceThresholds: !!options['displace-thresholds'],
     excludeRules: options['exclude-rule'] ?? null,
     ...(options['type-check'] ? { typeCheck: true } : {}),

@@ -120,6 +120,10 @@ function describeCandidateEntry(entry) {
   const diag = entry.diagnostics?.[0]?.diag;
   const fid = entry.diagnostics?.[0]?.findingId;
   const rule = diag?.rule ?? entry.mutant?.rule ?? entry.mutant?.mutatorName ?? 'unknown';
+  if (entry.kind === 'mutant' && entry.mutantId) {
+    const idLabel = fid && fid !== entry.mutantId ? `${printable(entry.mutantId)} / ${printable(fid)}` : printable(entry.mutantId);
+    return `${idLabel} (${printable(rule)})`;
+  }
   const idLabel = fid ?? entry.primaryId;
   return `${printable(idLabel)} (${printable(rule)})`;
 }

@@ -164,7 +164,7 @@ export function listCandidates(project, files, options = {}) {
     extraction,
     mutants: annotatedSelected,
     diagnostics: [],
-    evaluation: selected.length ? 'listed' : 'no_sites',
+    evaluation: (selected.length || selectedDerivedParents.length) ? 'listed' : 'no_sites',
     selection: {
       config: options.config,
       tests: options.test,
