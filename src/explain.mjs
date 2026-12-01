@@ -116,16 +116,45 @@ function collectExplainIndexes(report) {
   return { findingEntries, mutantEntries };
 }
 
+function describeCandidateEntry(entry) {
+  const diag = entry.diagnostics?.[0]?.diag;
+  const fid = entry.diagnostics?.[0]?.findingId;
+  const rule = diag?.rule ?? entry.mutant?.rule ?? entry.mutant?.mutatorName ?? 'unknown';
+  const idLabel = fid ?? entry.primaryId;
+  return `${printable(idLabel)} (${printable(rule)})`;
+}
+
+function parseLocationQuery(query) {
+  const match = /^(.+?):(\d+)(?::(\d+))?$/.exec(query);
+  if (!match) return null;
+  const file = match[1].replaceAll('\\', '/').replace(/^\.\//, '');
+  const line = Number(match[2]);
+  const column = match[3] !== undefined ? Number(match[3]) : null;
+  if (!file || !Number.isInteger(line) || line < 1) return null;
+  if (column !== null && (!Number.isInteger(column) || column < 1)) return null;
+  return { file, line, column };
+}
+
+function entryMatchesLocation(entry, locQuery) {
+  const loc = entry.mutant?.location ?? entry.diagnostics?.[0]?.diag?.location;
+  if (!loc?.file) return false;
+  const normFile = String(loc.file).replaceAll('\\', '/').replace(/^\.\//, '');
+  if (normFile !== locQuery.file) return false;
+  if (Number(loc.line) !== locQuery.line) return false;
+  if (locQuery.column !== null && Number(loc.column) !== locQuery.column) return false;
+  return true;
+}
+
 export function resolveExplainTarget(report, query) {
   const trimmed = String(query ?? '').trim();
-  if (!trimmed) throw new Error('Expected a mutant ID, site ID, or finding ID to explain.');
+  if (!trimmed) throw new Error('Expected a mutant ID, site ID, finding ID, or file:line[:col] location to explain.');
   const { findingEntries, mutantEntries } = collectExplainIndexes(report);
 
   // 1. Exact match on findingId (resolves directly to the diagnostic, even when multiple mutants share a site).
   const exactFinding = findingEntries.filter(entry => entry.ids.includes(trimmed));
   if (exactFinding.length === 1) return exactFinding[0];
   if (exactFinding.length > 1) {
-    const preview = exactFinding.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
+    const preview = exactFinding.slice(0, 5).map(describeCandidateEntry).join(', ');
     throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactFinding.length} findings: ${preview}.`);
   }
 
@@ -133,7 +162,7 @@ export function resolveExplainTarget(report, query) {
   const exactMutantId = mutantEntries.filter(entry => entry.mutantId === trimmed);
   if (exactMutantId.length === 1) return exactMutantId[0];
   if (exactMutantId.length > 1) {
-    const preview = exactMutantId.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
+    const preview = exactMutantId.slice(0, 5).map(describeCandidateEntry).join(', ');
     throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactMutantId.length} mutants: ${preview}.`);
   }
 
@@ -141,7 +170,7 @@ export function resolveExplainTarget(report, query) {
   const exactMutantSite = mutantEntries.filter(entry => entry.siteId === trimmed);
   if (exactMutantSite.length === 1) return exactMutantSite[0];
   if (exactMutantSite.length > 1) {
-    const preview = exactMutantSite.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
+    const preview = exactMutantSite.slice(0, 5).map(describeCandidateEntry).join(', ');
     throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactMutantSite.length} mutants: ${preview}.`);
   }
 
@@ -152,9 +181,23 @@ export function resolveExplainTarget(report, query) {
   ];
   if (prefixMatches.length === 1) return prefixMatches[0];
   if (prefixMatches.length > 1) {
-    const preview = prefixMatches.slice(0, 5).map(e => printable(e.primaryId)).join(', ');
+    const preview = prefixMatches.slice(0, 5).map(describeCandidateEntry).join(', ');
     const more = prefixMatches.length > 5 ? `, +${prefixMatches.length - 5} more` : '';
-    throw new Error(`Ambiguous prefix "${printable(trimmed)}" matched ${prefixMatches.length} entries: ${preview}${more}. Pass a longer prefix.`);
+    throw new Error(`Ambiguous prefix "${printable(trimmed)}" matched ${prefixMatches.length} entries: ${preview}${more}. Pass a longer prefix or full finding ID.`);
+  }
+
+  // 5. Location lookup (`file:line` or `file:line:col`).
+  const locQuery = parseLocationQuery(trimmed);
+  if (locQuery) {
+    const locMutants = mutantEntries.filter(entry => entryMatchesLocation(entry, locQuery));
+    const locFindings = findingEntries.filter(entry => entryMatchesLocation(entry, locQuery));
+    const pool = locMutants.length ? locMutants : locFindings;
+    if (pool.length === 1) return pool[0];
+    if (pool.length > 1) {
+      const preview = pool.slice(0, 8).map(describeCandidateEntry).join(', ');
+      const more = pool.length > 8 ? `, +${pool.length - 8} more` : '';
+      throw new Error(`Multiple entries at ${printable(trimmed)}: ${preview}${more}. Pass a specific finding ID or mutant ID.`);
+    }
   }
   throw new Error(`No mutant or finding matched "${printable(trimmed)}".`);
 }

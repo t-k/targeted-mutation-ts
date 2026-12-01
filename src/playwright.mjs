@@ -492,7 +492,14 @@ export async function analyzePlaywrightSession(project, files, options) {
       const { diagnostic: _diag, ...outcome } = cached;
       return { ...mutant, ...outcome, evidence: outcome.evidence ?? 'checkpoint', [checkpointRestoredSymbol]: true };
     });
-    return { ...report, evaluation: 'evaluated', mutants: mapped, diagnostics: cachedDiagnostics };
+    const skipReason = cachedById.size ? 'checkpoint' : priorKilledById.size ? 'prior-report' : 'ignored';
+    return {
+      ...report,
+      baseline: { status: 'skipped', reason: skipReason },
+      evaluation: 'evaluated',
+      mutants: mapped,
+      diagnostics: cachedDiagnostics,
+    };
   }
 
   const places = new Map(prepared.map(mutant => [mutant.id, mutant]));
@@ -574,6 +581,24 @@ export async function analyzePlaywrightSession(project, files, options) {
     const runTimeoutMs = options.timeout ? options.timeout * 1000 : 60_000;
     const baselineTimeoutMs = options['baseline-timeout'] ? options['baseline-timeout'] * 1000 : runTimeoutMs;
     const baseRunnableCount = sessionRunnable.filter(mutant => !mutant.parametric).length;
+    const priorSkippedCount = priorKilledById.size;
+    const cachedAppliedCount = cachedById.size;
+    const formatStartProgress = (testCount, expectedCount) => {
+      const staticTotal = mutants.length;
+      const skippedParts = [];
+      if (priorSkippedCount > 0) skippedParts.push(`${priorSkippedCount} skipped from prior report`);
+      if (cachedAppliedCount > 0) skippedParts.push(`${cachedAppliedCount} reused from checkpoint`);
+      const derivedCount = Math.max(0, expectedCount - baseRunnableCount);
+      if (skippedParts.length || derivedCount > 0) {
+        const detail = [
+          ...skippedParts,
+          `${baseRunnableCount} remaining static`,
+          ...(derivedCount > 0 ? [`+${derivedCount} derived`] : []),
+        ].join(', ');
+        return `Baseline passed (${testCount} tests). ${staticTotal} static edit(s) (${detail})...`;
+      }
+      return `Baseline passed (${testCount} tests). Running ${expectedCount} mutant(s)...`;
+    };
     let totalExpected = baseRunnableCount;
 
     writeFileSync(manifest, JSON.stringify({
@@ -654,7 +679,7 @@ export async function analyzePlaywrightSession(project, files, options) {
                   totalExpected = baseRunnableCount + list.length;
                   extrasReady = true;
                   lastReportAt = Date.now();
-                  options.onProgress?.(`Baseline passed (${baseEvent.baseline.tests.length} tests). Running ${totalExpected} mutant(s)...`);
+                  options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected));
                   writeFileSync(extrasPath + '.part', JSON.stringify(list));
                   renameSync(extrasPath + '.part', extrasPath);
                 })
@@ -665,7 +690,7 @@ export async function analyzePlaywrightSession(project, files, options) {
                   }
                 });
             } else {
-              options.onProgress?.(`Baseline passed (${baseEvent.baseline.tests.length} tests). Running ${totalExpected} mutant(s)...`);
+              options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected));
             }
           }
         } else if (options.onProgress && now - lastReportAt >= progressIntervalMs) {

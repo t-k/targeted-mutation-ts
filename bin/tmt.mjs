@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { chooseFormat, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
+import { chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 
 const CLI_OPTIONS = {
@@ -45,6 +45,7 @@ const CLI_OPTIONS = {
   verbose: { type: 'boolean' },
   'only-gaps': { type: 'boolean' },
   'fail-on-gaps': { type: 'boolean' },
+  'ignore-likely-equivalent': { type: 'boolean' },
   'require-exercised': { type: 'boolean' },
   'json-out': { type: 'string' },
   'sarif-out': { type: 'string' },
@@ -665,10 +666,10 @@ try {
           : `0 of ${mutants.length} selected edit(s) were exercised by tests (${breakdown})`;
         process.stderr.write(`Error: --require-exercised failed: ${detail}.\n`);
         process.exitCode = 1;
-      } else if (runValues['fail-on-gaps'] && (result.diagnostics?.length ?? 0) > 0) {
+      } else if (runValues['fail-on-gaps'] && countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }) > 0) {
         process.exitCode = 2;
       }
-    } else if (runValues['fail-on-gaps'] && (result.diagnostics?.length ?? 0) > 0) {
+    } else if (runValues['fail-on-gaps'] && countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }) > 0) {
       process.exitCode = 2;
     }
     } finally {

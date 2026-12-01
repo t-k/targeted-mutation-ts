@@ -1,4 +1,16 @@
-import { baselineSuppressedSymbol } from './baseline.mjs';
+import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
+
+export function isLikelyEquivalentDiagnostic(diagnostic) {
+  return diagnostic?.equivalenceHint === 'likely-equivalent' &&
+    !diagnostic?.weakened &&
+    (!Array.isArray(diagnostic?.mutations) || diagnostic.mutations.length <= 1);
+}
+
+export function countGateGaps(diagnostics, { ignoreLikelyEquivalent = false } = {}) {
+  const list = Array.isArray(diagnostics) ? diagnostics : [];
+  if (!ignoreLikelyEquivalent) return list.length;
+  return list.filter(d => !isLikelyEquivalentDiagnostic(d)).length;
+}
 
 export const usage = `Usage: targeted-mutation <command> [options]   (alias: tmts)
 
@@ -84,6 +96,7 @@ Output & Baselines:
   --verbose                     Include killed edits in text output (hidden by default).
   --only-gaps                   Show only test gaps and summary in text output.
   --fail-on-gaps                Exit with code 2 when one or more test gaps are reported.
+  --ignore-likely-equivalent    With --fail-on-gaps: do not fail the gate on likely-equivalent gaps alone (still reported in tally).
   --require-exercised           Exit with code 1 when the selected scope has no edit sites or no edit is exercised by tests.
   --json-out FILE               Also write the JSON report to FILE (can be combined with --format text).
   --sarif-out FILE              Also write the SARIF report to FILE (can be combined with --format text).
@@ -375,25 +388,27 @@ function formatAssertionDetails(gap) {
 
 function describeGap(gap, { grouped = false } = {}) {
   const ruleLabel = gap.rule ?? (gap.comparison ? gap.mutations?.[0]?.rule : undefined);
+  const idTag = gap.findingId ? `  [${printable(gap.findingId)}]` : '';
   const header = grouped
-    ? `  ${gap.kind ?? 'GAP'}${ruleLabel ? `  ${ruleLabel}` : ''}`
-    : `${gap.kind ?? 'GAP'} ${at(gap.location)}${ruleLabel ? `  ${ruleLabel}` : ''}`;
+    ? `  ${gap.kind ?? 'GAP'}${ruleLabel ? `  ${ruleLabel}` : ''}${idTag}`
+    : `${gap.kind ?? 'GAP'} ${at(gap.location)}${ruleLabel ? `  ${ruleLabel}` : ''}${idTag}`;
   const indent = grouped ? '    ' : '  ';
   const lines = [header];
   const witness = gap.witness;
   const inputs = witness?.arguments ?? witness?.operands;
   if (gap.comparison && gap.expression === undefined) {
     lines.push(`${indent}\`${printable(gap.comparison.expression)}\``);
+    const cmpLabel = gap.exampleCall ? 'comparison: ' : '';
     if (inputs && !witness.arguments && inputs.length === 2) {
       const rightVal = printable(inputs[1]);
       const rightLabel = printable(gap.comparison.right) === rightVal
         ? ''
         : `, ${printable(gap.comparison.right)} = ${rightVal}`;
       lines.push(`${indent}this comparison never saw ${printable(gap.comparison.left)} = ${printable(inputs[0])}${rightLabel} ` +
-        `(original ${printable(witness.original)}, edited ${printable(witness.mutant)})`);
+        `(${cmpLabel}original ${printable(witness.original)}, edited ${printable(witness.mutant)})`);
     } else if (inputs) {
       lines.push(`${indent}${witness.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
-        `original ${printable(witness.original)}, edited ${printable(witness.mutant)}`);
+        `${cmpLabel}original ${printable(witness.original)}, edited ${printable(witness.mutant)}`);
     }
   } else if (inputs) {
     lines.push(`${indent}${witness.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
@@ -618,7 +633,7 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     return lines.join('\n');
   }
   const mutants = report.mutants ?? [];
-  const gaps = report.diagnostics ?? [];
+  const gaps = annotateFindingIds(report.diagnostics ?? []);
   const diagnosedSites = new Set(gaps.map(gap => gap.site).filter(Boolean));
   const isListed = report.evaluation === 'listed';
   const unloadedSet = new Set(!verbose && !isListed && Array.isArray(report.unloadedFiles) ? report.unloadedFiles : []);
@@ -702,10 +717,17 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   const tally = formatTally(mutants);
   const tests = report.baseline?.tests;
   const size = Array.isArray(tests) ? tests.length : tests;
+  const baselineLabel = report.baseline?.status === 'skipped'
+    ? `, baseline skipped (${printable(report.baseline.reason ?? 'cached')})`
+    : size === undefined ? '' : `, ${plural(size, 'baseline test')}`;
+  const ckptApplied = report.checkpoint?.applied ?? (report.checkpoint?.resumed ? report.checkpoint.reused : 0);
+  const ckptNote = ckptApplied > 0 ? `, reused ${ckptApplied} from checkpoint` : '';
   const { otherSurvivors } = summarizeReport(report);
+  const likelyEqCount = renderedGaps.filter(isLikelyEquivalentDiagnostic).length;
+  const eqNote = likelyEqCount > 0 ? ` (${likelyEqCount} likely-equivalent)` : '';
   const gapSummary = otherSurvivors > 0
-    ? `${plural(renderedGaps.length, 'targeted gap')} (${plural(otherSurvivors, 'other survivor')})`
-    : plural(renderedGaps.length, 'test gap');
+    ? `${plural(renderedGaps.length, 'targeted gap')}${eqNote} (${plural(otherSurvivors, 'other survivor')})`
+    : `${plural(renderedGaps.length, 'test gap')}${eqNote}`;
   const verified = report.trials?.verified;
   if (verified && verified.sampled > 0) {
     const mismatchCount = verified.mismatches?.length ?? 0;
@@ -797,8 +819,9 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     lines.push(`Session failure: ${firstLine(report.sessionFailure.reason)}${activeNote}`);
   }
   const editUnit = hasDynamicSeedNote ? 'static seed edit' : 'edit';
-  lines.push(`${report.runner}${size === undefined ? '' : `, ${plural(size, 'baseline test')}`}: ` +
+  lines.push(`${report.runner}${baselineLabel}: ` +
     `${plural(mutants.length, editUnit)} (${tally}), ${gapSummary}` +
+    ckptNote +
     (report.suppressed?.baseline ? `, ${report.suppressed.baseline} suppressed by baseline` : '') +
     (report.shard ? `, shard ${report.shard.index}/${report.shard.total}` : '') +
     (report.evaluation === 'evaluated' ? '' : `, evaluation ${report.evaluation}`));
@@ -822,13 +845,20 @@ export function renderMarkdown(report) {
     return lines.join('\n');
   }
   const mutants = report.mutants ?? [];
-  const renderedGaps = dedupeRenderedGaps(report.diagnostics ?? []);
+  const renderedGaps = dedupeRenderedGaps(annotateFindingIds(report.diagnostics ?? []));
   const tests = report.baseline?.tests;
   const size = Array.isArray(tests) ? tests.length : tests;
+  const mdBaselineLabel = report.baseline?.status === 'skipped'
+    ? `, baseline skipped (${printable(report.baseline.reason ?? 'cached')})`
+    : size !== undefined ? `, ${plural(size, 'baseline test')}` : '';
+  const mdCkptApplied = report.checkpoint?.applied ?? (report.checkpoint?.resumed ? report.checkpoint.reused : 0);
+  const mdCkptNote = mdCkptApplied > 0 ? `, reused ${mdCkptApplied} from checkpoint` : '';
+  const mdLikelyEqCount = renderedGaps.filter(isLikelyEquivalentDiagnostic).length;
+  const mdEqNote = mdLikelyEqCount > 0 ? ` (${mdLikelyEqCount} likely-equivalent)` : '';
   const tally = formatTally(mutants);
   const suppressedNote = report.suppressed?.baseline > 0 ? `, ${report.suppressed.baseline} suppressed by baseline` : '';
   const evalNote = report.evaluation === 'incomplete' ? ', evaluation incomplete' : '';
-  lines.push('', `${printable(report.runner ?? 'runner')}${size !== undefined ? `, ${plural(size, 'baseline test')}` : ''}: ${plural(mutants.length, 'edit')} (${tally}), ${plural(renderedGaps.length, 'test gap')}${suppressedNote}${evalNote}.`);
+  lines.push('', `${printable(report.runner ?? 'runner')}${mdBaselineLabel}: ${plural(mutants.length, 'edit')} (${tally}), ${plural(renderedGaps.length, 'test gap')}${mdEqNote}${mdCkptNote}${suppressedNote}${evalNote}.`);
   if (report.interrupted) {
     const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
     lines.push('', `> **Warning:** Run interrupted by \`${printable(report.interruptedSignal ?? 'signal')}\` (${uneval} unevaluated).`);

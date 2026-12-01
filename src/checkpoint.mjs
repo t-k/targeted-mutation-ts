@@ -180,6 +180,8 @@ export function checkpointKeyForTrial(trial) {
 export function openCheckpoint(path, context, metadata = {}) {
   mkdirSync(dirname(path), { recursive: true });
   const stored = new Map();
+  const appliedKeys = new Set();
+  const recordedKeys = new Set();
   let reused = 0;
   let recorded = 0;
   let matched = false;
@@ -270,9 +272,12 @@ export function openCheckpoint(path, context, metadata = {}) {
     matched,
     invalidationReason,
     get reused() { return reused; },
+    get applied() { return appliedKeys.size; },
     get recorded() { return recorded; },
     get(key) {
-      return stored.get(key);
+      const hit = stored.get(key);
+      if (hit && !recordedKeys.has(key)) appliedKeys.add(key);
+      return hit;
     },
     record(key, outcome, diagnostic = undefined) {
       if (!outcome || !REUSABLE_STATUSES.has(outcome.status)) return false;
@@ -288,6 +293,7 @@ export function openCheckpoint(path, context, metadata = {}) {
       };
       appendFileSync(path, JSON.stringify({ event: 'outcome', key, outcome: sanitized }) + '\n', 'utf8');
       stored.set(key, sanitized);
+      recordedKeys.add(key);
       recorded++;
       return true;
     },
@@ -298,6 +304,7 @@ export function openCheckpoint(path, context, metadata = {}) {
       return {
         path,
         reused,
+        applied: appliedKeys.size,
         recorded,
         resumed: matched,
         ...(invalidationReason ? { invalidationReason } : {}),
