@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { verdict } from './analysis.mjs';
+import { matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { selectScope } from './scope.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { availableParallelism } from 'node:os';
@@ -138,6 +139,7 @@ export async function analyzeWitnesses(project, files, options) {
     for (const rule of rules) for (const entry of rule.constraints ?? []) boundConstraints.add(entry);
     sources.push(discoverySources(tree, selected, file));
     extraction.push({ file, path: tree.parseDiagnostics.length ? 'diagnostic' : 'typescript' });
+    const directives = tmtIgnoreDirectives(source);
     for (const rule of rules) {
       const start = rule.node.getStart(tree);
       const end = rule.node.getEnd();
@@ -148,7 +150,8 @@ export async function analyzeWitnesses(project, files, options) {
       const location = { file, line: pos.line + 1, column: pos.character + 1,
         start: Buffer.byteLength(source.slice(0, start)), end: Buffer.byteLength(source.slice(0, end)) };
       const id = createHash('sha256').update(JSON.stringify([file, source, start, rule.rule, rule.replacement])).digest('hex');
-      candidates.push({ ...rule, id, edit, location });
+      const ignored = matchTmtIgnoreDetail(directives, pos.line, rule.rule, { column: location.column, offset: start });
+      candidates.push({ ...rule, id, edit, location, ...(ignored ? { ignored } : {}) });
     }
   }
   const selectedPaths = new Set(selectedFiles.map(({ file }) => file));
@@ -207,9 +210,28 @@ export async function analyzeWitnesses(project, files, options) {
   witnessSearch.evaluated = Math.min(prepared.length, candidateLimit);
   witnessSearch.omitted = Math.max(0, prepared.length - candidateLimit);
 
+  const auditIgnores = options['audit-ignores'] === true;
   const tried = await inParallel(prepared.slice(0, candidateLimit), concurrency, async ({ candidate, fixtures, proposals }) => {
-    const { id, location, rule, edit } = candidate;
+    const { id, location, rule, edit, ignored } = candidate;
+    if (ignored && !auditIgnores) {
+      return {
+        mutant: {
+          id, location, rule, edit: [location.start, location.end], original: edit.original,
+          replacement: edit.replacement, status: 'ignored', evidence: 'ignored',
+          statusReason: ignored.reason, [tmtIgnoreLineSymbol]: ignored.key,
+        },
+      };
+    }
     const outcome = verdict(await attempt([edit]), baseline);
+    if (ignored && auditIgnores) {
+      return {
+        mutant: {
+          id, location, rule, edit: [location.start, location.end], original: edit.original,
+          replacement: edit.replacement, status: 'ignored', evidence: 'ignored',
+          statusReason: ignored.reason, auditStatus: outcome, [tmtIgnoreLineSymbol]: ignored.key,
+        },
+      };
+    }
     const mutant = { id, location, rule, edit: [location.start, location.end], original: edit.original,
       replacement: edit.replacement, status: outcome, evidence: 'reexecuted' };
     if (outcome !== 'survived') return { mutant };
@@ -239,7 +261,7 @@ export async function analyzeWitnesses(project, files, options) {
     explicit.edits.length === plan.edits.length && explicit.edits.every(edit => plan.edits.some(other =>
       edit.file === other.file && edit.line === other.line && edit.original === other.original && edit.replacement === other.replacement))));
   const discovered = prepareContracts({ witnessPlans: automatic }, selection, snapshots, { discovered: true });
-  await evaluateContracts([...plans, ...discovered], attempt, baseline, snapshots, verifyAppend, report, concurrency);
+  await evaluateContracts([...plans, ...discovered], attempt, baseline, snapshots, verifyAppend, report, concurrency, options);
   // A trial the runner could not finish is neither a kill nor a survivor.
   if (report.mutants.some(mutant => mutant.status === 'error')) report.evaluation = 'incomplete';
   return report;

@@ -64,10 +64,27 @@ export const builtinMutatorNames = [
   'UpdateOperator',
 ];
 
+const witnessRules = [
+  'contract-source/v1',
+  'paired-source/v1',
+  'substitute-number/v1',
+  'first-to-last-index/v1',
+  'any-to-all-flags/v1',
+  'include-next-element/v1',
+  'code-point-to-utf8-length/v1',
+  'code-unit-to-code-point-length/v1',
+  'divide-before-multiply/v1',
+  'composite-key-omit/v1',
+  'omit-sort-tiebreaker/v1',
+  'reverse-sort-direction/v1',
+  'swap-sort-keys/v1',
+];
+
 export const KNOWN_MUTATION_RULES = new Set([
   ...Object.values(targetedRules),
   ...focusedRules,
   ...builtinMutatorNames,
+  ...witnessRules,
 ]);
 
 const KNOWN_RULE_CANONICAL = new Map();

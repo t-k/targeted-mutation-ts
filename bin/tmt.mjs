@@ -586,7 +586,7 @@ try {
         );
       }
     }
-    if (result.evaluation !== 'baseline_error' && !runValues.witnesses) {
+    if (result.evaluation !== 'baseline_error') {
       const extractedFiles = [...new Set((result.extraction ?? []).filter(entry => entry.path !== 'diagnostic' && entry.file).map(entry => entry.file))];
       const fileTexts = [];
       for (const relFile of extractedFiles) {

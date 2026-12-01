@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { verdict } from './analysis.mjs';
+import { matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { inParallel } from './in-parallel.mjs';
 
 const isValue = value => value === null || ['string', 'boolean'].includes(typeof value) || (Number.isFinite(value) && !Object.is(value, -0));
@@ -38,7 +39,7 @@ export function prepareContracts(specification, selection, snapshots, { discover
         throw new Error(`Expected one exact source edit match in ${edit.file}:${edit.line}`);
       }
       const start = lineStart + first;
-      return { ...edit, start, end: start + edit.original.length };
+      return { ...edit, start, end: start + edit.original.length, column: first + 1 };
     });
     if (edits.length === 2 && edits[0].file === edits[1].file &&
         edits[0].start < edits[1].end && edits[1].start < edits[0].end) {
@@ -53,8 +54,17 @@ export function confirmsContract(status, seedPassed, singletons, checked) {
   return status === 'survived' && seedPassed && singletons.every(result => result.status === 'killed' && result.seedFailed) && checked;
 }
 
-export async function evaluateContracts(plans, attempt, baseline, snapshots, verifyAppend, report, concurrency = 1) {
+export async function evaluateContracts(plans, attempt, baseline, snapshots, verifyAppend, report, concurrency = 1, options = {}) {
   const testFiles = new Set(baseline.tests.map(test => test.file));
+  const auditIgnores = options['audit-ignores'] === true;
+  const ignoreDirectivesByFile = new Map();
+  const directivesFor = file => {
+    if (ignoreDirectivesByFile.has(file)) return ignoreDirectivesByFile.get(file);
+    const source = snapshots.get(file);
+    const parsed = source !== undefined ? tmtIgnoreDirectives(source) : new Map();
+    ignoreDirectivesByFile.set(file, parsed);
+    return parsed;
+  };
   const evaluated = await inParallel(plans, concurrency, async plan => {
     const { id, edits, name, seedTest, testFile, expected, alternate, requirement, observe, expectation, borrowedFrom, observation, connection } = plan;
     const rule = edits.length === 2 ? 'paired-source/v1' : 'contract-source/v1';
@@ -64,14 +74,53 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     });
     const seeds = baseline.tests.filter(test => test.file === testFile && test.name === seedTest);
     const seed = seeds.length === 1 && seeds[0].status === 'passed' && !seeds[0].retry && !seeds[0].repeats ? seeds[0] : null;
-    const result = { id, rule, name, edits: scope, location: { file: scope[0].file, line: scope[0].line,
-      start: scope[0].start, end: scope[0].end }, status: 'unevaluated' };
+    const result = {
+      id,
+      rule,
+      name,
+      edits: scope,
+      location: {
+        file: scope[0].file,
+        line: scope[0].line,
+        ...(scope[0].column !== undefined ? { column: scope[0].column } : {}),
+        start: scope[0].start,
+        end: scope[0].end,
+      },
+      status: 'unevaluated',
+    };
+    let ignoredMatch = null;
+    for (const edit of edits) {
+      const hit = matchTmtIgnoreDetail(directivesFor(edit.file), edit.line - 1, rule, {
+        ...(edit.column !== undefined ? { column: edit.column } : {}),
+        ...(edit.start !== undefined ? { offset: edit.start } : {}),
+      });
+      if (hit) {
+        ignoredMatch = hit;
+        break;
+      }
+    }
+    if (ignoredMatch && !auditIgnores) {
+      result.status = 'ignored';
+      result.evidence = 'ignored';
+      result.statusReason = ignoredMatch.reason;
+      result[tmtIgnoreLineSymbol] = ignoredMatch.key;
+      return { result };
+    }
     if (!seed || edits.some(edit => testFiles.has(edit.file)) || !snapshots.has(testFile)) {
       result.statusReason = 'Expected one passing, unmodified seed test';
       return { result };
     }
     const raw = await attempt(edits);
-    result.status = verdict(raw, baseline);
+    const actualStatus = verdict(raw, baseline);
+    if (ignoredMatch && auditIgnores) {
+      result.status = 'ignored';
+      result.evidence = 'ignored';
+      result.statusReason = ignoredMatch.reason;
+      result[tmtIgnoreLineSymbol] = ignoredMatch.key;
+      result.auditStatus = actualStatus;
+      return { result };
+    }
+    result.status = actualStatus;
     result.evidence = 'reexecuted';
     if (result.status !== 'survived') return { result };
     const singletons = edits.length === 2 ? await Promise.all(edits.map(async edit => {

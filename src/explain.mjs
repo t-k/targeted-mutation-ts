@@ -21,6 +21,9 @@ function defaultIgnoreSelector(mutant, diagnostic) {
     return `// tmt:ignore[${raw}] <reason>`;
   }
   const rule = shortRuleName(diagnostic?.rule ?? mutant?.rule ?? mutant?.mutatorName);
+  if (rule === 'change-undone') {
+    return 'not supported via tmt:ignore (use --baseline to suppress diff-reversion findings)';
+  }
   const col = diagnostic?.location?.column ?? mutant?.location?.column;
   if (rule && Number.isInteger(col) && col > 0) return `// tmt:ignore[${singleLine(rule)}@${col}] <reason>`;
   if (rule) return `// tmt:ignore[${singleLine(rule)}] <reason>`;

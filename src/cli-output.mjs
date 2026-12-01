@@ -297,7 +297,13 @@ function headCutSlice(text, wrapperStart, cutHead, end) {
   return text.slice(0, end);
 }
 
-const at = location => location ? `${printable(location.file)}:${location.line}:${location.column}` : '(unknown location)';
+const at = location => {
+  if (!location) return '(unknown location)';
+  const file = printable(location.file);
+  if (location.line !== undefined && location.column !== undefined) return `${file}:${location.line}:${location.column}`;
+  if (location.line !== undefined) return `${file}:${location.line}`;
+  return file;
+};
 
 function describeEdit(mutant) {
   const name = mutant.mutatorName ?? mutant.rule ?? 'edit';

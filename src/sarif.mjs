@@ -80,22 +80,63 @@ function ruleIdFor(diagnostic) {
   }
 }
 
+function formatWitnessSummary(diagnostic) {
+  const w = diagnostic.witness;
+  if (!w) return '';
+  const lhs = diagnostic.comparison?.left;
+  const target = w.input !== undefined
+    ? (lhs ? `${lhs} = ${JSON.stringify(w.input)}` : JSON.stringify(w.input))
+    : Array.isArray(w.operands)
+      ? `[${w.operands.map(v => JSON.stringify(v)).join(', ')}]`
+      : Array.isArray(w.arguments)
+        ? `(${w.arguments.map(v => JSON.stringify(v)).join(', ')})`
+        : w.expression ?? '';
+  if (!target) return '';
+  if (w.original !== undefined && w.mutant !== undefined) {
+    return `${target} (original ${JSON.stringify(w.original)}, edited ${JSON.stringify(w.mutant)})`;
+  }
+  return target;
+}
+
 function messageFor(diagnostic) {
   const parts = [];
   const kind = diagnostic.kind ?? 'GAP';
-  const rule = diagnostic.rule ? ` (${diagnostic.rule})` : '';
+  const ruleName = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
+  const rule = ruleName ? ` (${ruleName})` : '';
   if (diagnostic.expression !== undefined) {
     const edit = diagnostic.mutations?.[0]?.replacement;
     parts.push(`${kind}${rule}: \`${String(diagnostic.expression).trim()}\` passes every test as \`${String(edit ?? '').trim()}\`.`);
+  } else if (diagnostic.comparison?.expression) {
+    const expr = String(diagnostic.comparison.expression).trim();
+    if (kind === 'INPUT GAP') {
+      const witnessSummary = formatWitnessSummary(diagnostic);
+      parts.push(witnessSummary
+        ? `${kind}${rule}: \`${expr}\` never saw ${witnessSummary}.`
+        : `${kind}${rule}: \`${expr}\`.`);
+    } else if (kind === 'ASSERTION GAP') {
+      const ex = diagnostic.example;
+      const exText = ex?.operands
+        ? `[${ex.operands.map(v => JSON.stringify(v)).join(', ')}] (original ${JSON.stringify(ex.original)}, edited ${JSON.stringify(ex.mutant)})`
+        : '';
+      const testNames = (diagnostic.tests ?? []).map(t => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
+      const testText = testNames.length ? ` in ${testNames.slice(0, 2).join(', ')}` : '';
+      parts.push(exText
+        ? `${kind}${rule}: \`${expr}\` saw ${exText}${testText}, but no assertion failed.`
+        : `${kind}${rule}: \`${expr}\`${testText}.`);
+    } else {
+      parts.push(`${kind}${rule}: \`${expr}\`.`);
+    }
   } else if (diagnostic.kind === 'UNTESTED CHANGE') {
     parts.push(`UNTESTED CHANGE: tests pass with this change reverted to ${String(diagnostic.since ?? '').slice(0, 12)}.`);
   } else {
-    parts.push(`${kind}${rule}.`);
+    const witnessSummary = formatWitnessSummary(diagnostic);
+    parts.push(witnessSummary ? `${kind}${rule}: ${witnessSummary}.` : `${kind}${rule}.`);
   }
   if (diagnostic.missing) parts.push(`Add ${diagnostic.missing}.`);
   else if (diagnostic.advice) parts.push(diagnostic.advice);
   if (diagnostic.note) parts.push(`Note: ${diagnostic.note}.`);
   if (diagnostic.suggestedTest) parts.push(`Suggested test: ${diagnostic.suggestedTest}`);
+  else if (diagnostic.exampleCall) parts.push(`Example call: ${diagnostic.exampleCall}`);
   if (diagnostic.weakened) {
     parts.push(`Weakened test: tests as they were at ${String(diagnostic.weakened.since).slice(0, 12)} caught this.`);
   }
@@ -106,6 +147,7 @@ export function renderSarif(report, { version = '0.0.0' } = {}) {
   const annotated = annotateFindingIds(report.diagnostics ?? []);
   const results = annotated.map(diagnostic => {
     const ruleId = ruleIdFor(diagnostic);
+    const ruleName = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
     const location = diagnostic.location ?? {};
     const result = {
       ruleId,
@@ -116,7 +158,21 @@ export function renderSarif(report, { version = '0.0.0' } = {}) {
       },
       properties: {
         kind: diagnostic.kind ?? 'GAP',
-        ...(diagnostic.rule ? { rule: diagnostic.rule } : {}),
+        ...(diagnostic.findingId ? { findingId: diagnostic.findingId } : {}),
+        ...(ruleName ? { rule: ruleName } : {}),
+        ...(diagnostic.comparison ? { comparison: diagnostic.comparison } : {}),
+        ...(diagnostic.witness ? { witness: diagnostic.witness } : {}),
+        ...(diagnostic.example ? { example: diagnostic.example } : {}),
+        ...(diagnostic.missing ? { missing: diagnostic.missing } : {}),
+        ...(diagnostic.advice ? { advice: diagnostic.advice } : {}),
+        ...(diagnostic.exampleCall ? { exampleCall: diagnostic.exampleCall } : {}),
+        ...(diagnostic.tests?.length ? { tests: diagnostic.tests } : {}),
+        ...(diagnostic.mutations?.length ? { mutations: diagnostic.mutations } : {}),
+        ...(diagnostic.feasibleThresholds ? { feasibleThresholds: diagnostic.feasibleThresholds } : {}),
+        ...(diagnostic.feasibleMargins ? { feasibleMargins: diagnostic.feasibleMargins } : {}),
+        ...(diagnostic.observedInputs ? { observedInputs: diagnostic.observedInputs } : {}),
+        ...(diagnostic.ignoreSelector ? { ignoreSelector: diagnostic.ignoreSelector } : {}),
+        ...(diagnostic.verification ? { verification: diagnostic.verification } : {}),
         ...(diagnostic.equivalenceHint ? { equivalenceHint: diagnostic.equivalenceHint } : {}),
         ...(diagnostic.note ? { note: diagnostic.note } : {}),
         ...(diagnostic.suggestedTest ? { suggestedTest: diagnostic.suggestedTest } : {}),
@@ -125,13 +181,16 @@ export function renderSarif(report, { version = '0.0.0' } = {}) {
     };
     const artifactUri = location.file ? toArtifactUri(location.file) : null;
     if (artifactUri) {
+      const region = {
+        startLine: Math.max(1, Number(location.line) || 1),
+      };
+      if (Number.isInteger(location.column) && location.column >= 1) {
+        region.startColumn = location.column;
+      }
       result.locations = [{
         physicalLocation: {
           artifactLocation: { uri: artifactUri },
-          region: {
-            startLine: Math.max(1, Number(location.line) || 1),
-            startColumn: Math.max(1, Number(location.column) || 1),
-          },
+          region,
         },
       }];
     }
