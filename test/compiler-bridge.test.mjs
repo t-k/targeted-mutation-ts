@@ -100,7 +100,9 @@ test('type erasure preserves globals, runtime exports and Unicode position paddi
     'interface Config { /** 構成 */ value: number }\nexport function read(x: Config) { return x.value; }';
   const result = compile(input);
   assert.equal(result.backend, 'pulse');
-  assert.equal(result.code, stripTypeScriptTypes(input));
+  // Node 26 updated stripTypeScriptTypes to pad erased non-ASCII code points with ASCII spaces instead of U+2002;
+  // both preserve exact UTF-16 code-unit positions and line breaks.
+  assert.equal(result.code.replaceAll('\u2002', ' '), stripTypeScriptTypes(input).replaceAll('\u2002', ' '));
   const loaded = await import('data:text/javascript;base64,' + Buffer.from(result.code).toString('base64'));
   assert.equal(loaded.read({ value: 42 }), 42);
 });
