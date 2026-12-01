@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.2
+
+- Add HTTP 1xx status boundary notes and ready-to-paste `tmt:ignore` selectors (`comparison-boundary@col` / `comparison-threshold@col` / `comparison-margin@col`) for `INPUT GAP` diagnostics on HTTP status checks (`res.status < 200`, `resp.statusCode < 200`, `statusCode < 200`, or same-operand HTTP range comparisons such as `status < 200 || status >= 300`), surfaced consistently in text, Markdown, `explain`, and SARIF output without suppressing real gaps or conflating them with `likely-equivalent`.
+- Fix CLI positional resolution (`resolveAnalyzePositionals`) so an absolute path to a non-project subdirectory inside the current project root resolves symmetrically with relative subdirectory paths (`project: "."`), while preserving lexical inside-cwd validation for relative symlinks pointing outside the project root.
+- Improve `no_sites` diagnostics across `--list`, Vitest, Playwright, and `node:test` (in both text and Markdown) to distinguish directories with zero JavaScript/TypeScript source files (`no JavaScript/TypeScript source files matched`) from scanned files that contain zero edit candidates (`scanned N file(s)`).
+- Avoid redundant isolated fresh-run timeout re-execution in Vitest multi-module sessions (`settleInThread`) when one test module has already timed out and sibling modules remain `open`, while preserving `killed` precedence across arrival orders by deferring provisional `timeout` streaming until sibling modules finish.
+- Count `timeout` edits as exercised under `--require-exercised` on reachability-instrumented runners (keeping non-instrumented `--runner node` fallback strict to `killed` only), and report per-file `timeout` counts separately from `other` in text file summaries and Markdown tables.
+
 ## 0.11.1
 
 - Fix SARIF 2.1.0 output: add a dedicated `survived-mutation` rule for unclassified `SURVIVED` findings (preserving `input-gap` strictly for diagnosed input gaps and recognizing both Vitest and Playwright confirmed witnesses as `witness-gap`), and percent-encode URI path segments in `artifactLocation.uri` while rejecting out-of-root, drive-letter, UNC, and root-relative paths.
