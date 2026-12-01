@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { matchPriorKilled, selectSampledPriorIds } from './baseline.mjs';
+import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { formatSessionFailure } from './cli-output.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
@@ -469,8 +469,19 @@ export async function analyzePlaywrightSession(project, files, options) {
   }
   const sampledPriorIds = selectSampledPriorIds(priorMatches, options['sample-prior-killed']);
   const priorKilledById = new Map();
+  const sampledPriorById = new Map();
+  const sampledPriorKeys = new Set();
+  const mutantById = new Map(mutants.map(m => [m.id, m]));
   for (const entry of priorMatches) {
-    if (!sampledPriorIds.has(entry.id)) priorKilledById.set(entry.id, entry.hit);
+    if (!sampledPriorIds.has(entry.id)) {
+      priorKilledById.set(entry.id, entry.hit);
+    } else {
+      sampledPriorById.set(entry.id, entry.hit);
+      const m = mutantById.get(entry.id);
+      if (m) {
+        for (const key of priorKilledKeysForMutant(m)) sampledPriorKeys.add(key);
+      }
+    }
   }
   const cachedById = new Map();
   if (ckpt) {
@@ -691,7 +702,7 @@ export async function analyzePlaywrightSession(project, files, options) {
           if (baseEvent.baseline.status === 'passed') {
             if (typeof options.onBaselineRecorded === 'function') {
               Promise.resolve()
-                .then(() => options.onBaselineRecorded(baseEvent))
+                .then(() => options.onBaselineRecorded({ ...baseEvent, sampledPriorKeys, sampledPriorCount: sampledPriorIds.size }))
                 .then(list => list ?? [])
                 .then(list => {
                   if (finished || sessionAbort.signal.aborted) return;
@@ -855,7 +866,13 @@ export async function analyzePlaywrightSession(project, files, options) {
       }
       if (result?.status === 'ignored') return { ...mutant, ...result };
       if (result) {
-        return { ...mutant, ...result, evidence: result.evidence ?? (result.status === 'unreached' ? 'coverage' : 'reexecuted') };
+        const prior = sampledPriorById.get(mutant.id);
+        return {
+          ...mutant,
+          ...result,
+          evidence: result.evidence ?? (result.status === 'unreached' ? 'coverage' : 'reexecuted'),
+          ...(prior ? { priorKilled: priorProvenance(prior) } : {}),
+        };
       }
       const unevaluatedReason = interrupted
         ? `Interrupted by signal (${options.signal?.reason || 'SIGTERM'})`
@@ -877,7 +894,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     }
 
     const unevaluatedCount = judged.filter(m => m.status === 'unevaluated').length;
-    return {
+    const out = {
       ...report,
       baseline: { status: 'passed', tests: baseline.tests.length },
       baselineSnapshot: baseline,
@@ -890,6 +907,10 @@ export async function analyzePlaywrightSession(project, files, options) {
       mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, auditIgnoreReason: _air, ...mutant }) => mutant),
       diagnostics,
     };
+    if (sampledPriorKeys.size) {
+      Object.defineProperty(out, sampledPriorKeysSymbol, { value: sampledPriorKeys, enumerable: false, configurable: true });
+    }
+    return out;
   }, {
     exclude: options['copy-exclude'],
     include: options['copy-include'],

@@ -7,7 +7,7 @@ import { callableComparisonSites, isZeroDiffBoundaryEquivalent, synthesizeExampl
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
-import { matchPriorKilled, matchTmtIgnoreDetail, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
+import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { runAfterFailedTrialHook } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
@@ -1555,32 +1555,40 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
       report.mutants.push(result);
       continue;
     }
-    // Prior-report kills take precedence even over --deterministic predicted survival (except under audit modes).
+    // Prior-report kills take precedence even over --deterministic predicted survival (except under audit modes
+    // or when explicitly selected by --sample-prior-killed for re-evaluation in the current runner).
+    const priorCandidate = {
+      location: site.location,
+      edit: trial.edit,
+      rule: trial.rule,
+      operator: site.operator,
+      original: editOriginal,
+      replacement: trial.replacement,
+    };
+    const isSampledPrior = isSampledPriorMutant(options.sampledPriorKeys, priorCandidate);
+    let sampledPriorHit = null;
     if (!options.audit && !auditIgnored && options.skipKilledMap?.size) {
-      const prior = matchPriorKilled(options.skipKilledMap, {
-        location: site.location,
-        edit: trial.edit,
-        rule: trial.rule,
-        operator: site.operator,
-        original: editOriginal,
-        replacement: trial.replacement,
-      });
+      const prior = matchPriorKilled(options.skipKilledMap, priorCandidate);
       if (prior) {
-        result.status = 'killed';
-        result.evidence = 'prior-report';
-        if (prior.tests) result.tests = prior.tests;
-        report.mutants.push(result);
-        continue;
+        if (isSampledPrior) {
+          sampledPriorHit = prior;
+        } else {
+          result.status = 'killed';
+          result.evidence = 'prior-report';
+          if (prior.tests) result.tests = prior.tests;
+          report.mutants.push(result);
+          continue;
+        }
       }
     }
     let audit;
-    if (!predicted || options.audit || auditIgnored) {
+    if (!predicted || options.audit || auditIgnored || isSampledPrior) {
       let known = options.audit ? undefined : settled(trial);
-      if (!known && !options.audit && !auditIgnored && options.checkpointStore) {
+      if (!known && !options.audit && !auditIgnored && !isSampledPrior && options.checkpointStore) {
         const hit = options.checkpointStore.get(checkpointKeyForTrial(trial));
         if (hit) known = { ...hit, [checkpointRestoredSymbol]: true };
       }
-      if (known?.evidence === 'prior-report' && !auditIgnored) {
+      if (known?.evidence === 'prior-report' && !auditIgnored && !isSampledPrior) {
         result.status = 'killed';
         result.evidence = 'prior-report';
         if (known.tests) result.tests = known.tests;
@@ -1622,14 +1630,18 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
         report.mutants.push(result);
         continue;
       }
-      if (!predicted) {
+      if (!predicted || isSampledPrior) {
         result.status = actual;
         if (known?.evidence) result.evidence = known.evidence;
+        else if (isSampledPrior && !result.evidence) result.evidence = 'reexecuted';
         const reason = known?.statusReason ?? source?.statusReason;
         if (reason) result.statusReason = reason;
         if (actual === 'killed') result.tests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);
         if (known?.reachedTests?.length) result.reachedTests = known.reachedTests;
         if (known?.fallback) result.fallback = known.fallback;
+        if (known?.uiDiffs?.length) result.uiDiffs = known.uiDiffs;
+        if (known?.priorKilled) result.priorKilled = known.priorKilled;
+        else if (sampledPriorHit) result.priorKilled = priorProvenance(sampledPriorHit);
       }
 
       if (options.audit) {
@@ -1660,6 +1672,8 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
     // The runner broke down in this trial, which is neither a kill nor a survivor: the analysis is not complete.
     if (result.status === 'error') report.evaluation = 'incomplete';
     const gap = diagnose(trial, result, root);
+    if (gap && result.uiDiffs?.length) gap.uiDiffs = result.uiDiffs;
+    if (gap && result.priorKilled) gap.priorKilled = result.priorKilled;
     if (options.checkpointStore) {
       options.checkpointStore.record(checkpointKeyForTrial(result), result, gap ?? undefined);
     }
@@ -1676,6 +1690,8 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
           const existing = new Set(duplicate.tests.map(identity));
           duplicate.tests.push(...gap.tests.filter(test => !existing.has(identity(test))));
         }
+        if (gap.uiDiffs?.length && !duplicate.uiDiffs?.length) duplicate.uiDiffs = gap.uiDiffs;
+        if (gap.priorKilled && !duplicate.priorKilled) duplicate.priorKilled = gap.priorKilled;
         duplicate.mutations.push(mutationEntry);
       } else {
         report.diagnostics.push({ ...gap, mutations: [mutationEntry] });

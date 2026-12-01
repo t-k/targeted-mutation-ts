@@ -162,6 +162,7 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
     isolatedTrials: !!options['isolated-trials'],
     ...(options['playwright-locator-hints'] ? { locatorHints: true } : {}),
     ...(options['verify-trials'] ? { verifyTrials: options['verify-trials'] } : {}),
+    ...(options['sample-prior-killed'] ? { samplePriorKilled: options['sample-prior-killed'] } : {}),
   });
   const optionsHash = createHash('sha256').update(optionsPayload).digest('hex');
   const context = createHash('sha256').update(filesHash).update('\0').update(optionsHash).digest('hex');

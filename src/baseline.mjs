@@ -777,7 +777,9 @@ export function collectAuditedKilledTmtIgnores(fileTexts, report) {
   return warnings;
 }
 
-function priorKilledKeysForMutant(mutant) {
+export const sampledPriorKeysSymbol = Symbol('tmtSampledPriorKeys');
+
+export function priorKilledKeysForMutant(mutant) {
   const file = normalizePosixPath(mutant.location?.file ?? '');
   if (!file) return [];
   const rule = String(mutant.rule ?? mutant.mutatorName ?? '').toLowerCase();
@@ -800,6 +802,19 @@ function priorKilledKeysForMutant(mutant) {
     keys.push(`${file}:swap:${editStart}:${replacement}`);
   }
   return keys;
+}
+
+export function isSampledPriorMutant(sampledPriorKeys, mutant) {
+  if (!sampledPriorKeys?.size || !mutant) return false;
+  return priorKilledKeysForMutant(mutant).some(key => sampledPriorKeys.has(key));
+}
+
+export function priorProvenance(prior) {
+  if (!prior) return undefined;
+  return {
+    status: 'killed',
+    ...(Array.isArray(prior.tests) && prior.tests.length ? { tests: prior.tests } : {}),
+  };
 }
 
 export function loadKilledMutantsFromReports(paths = [], { root = null } = {}) {

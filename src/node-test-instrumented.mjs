@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { baselineRunSymbol, completeAnalysis, prepareAnalysisFromTrace, sourceTrialsAsync, verdict } from './analysis.mjs';
-import { matchPriorKilled, selectSampledPriorIds } from './baseline.mjs';
+import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
@@ -193,8 +193,25 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
   }
   const sampledFocusedIndices = selectSampledPriorIds(focusedPriorMatches, options['sample-prior-killed']);
   const focusedPriorByIndex = new Map();
+  const sampledPriorKeys = new Set();
   for (const entry of focusedPriorMatches) {
-    if (!sampledFocusedIndices.has(entry.id)) focusedPriorByIndex.set(entry.id, entry.prior);
+    if (!sampledFocusedIndices.has(entry.id)) {
+      focusedPriorByIndex.set(entry.id, entry.prior);
+    } else {
+      const trial = focusedTrials[entry.id];
+      const text = inputByFile.get(trial.site.location.file);
+      const original = text ? text.subarray(trial.edit[0], trial.edit[1]).toString('utf8') : undefined;
+      for (const key of priorKilledKeysForMutant({
+        location: trial.site.location,
+        edit: trial.edit,
+        rule: trial.rule,
+        operator: trial.site.operator,
+        original,
+        replacement: trial.replacement,
+      })) {
+        sampledPriorKeys.add(key);
+      }
+    }
   }
 
   const focusedVerdicts = new Map();
@@ -244,6 +261,29 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     inShard(m) &&
     !(m.operatorSwap && focusedBoundaryKeys.has(`${m.location.file}:${m.operatorSwap.join(':')}`)));
 
+  const nonCompPriorMatches = [];
+  if (options.skipKilledMap?.size) {
+    for (const mutant of nonComparisonMutants) {
+      if (mutant.status === 'ignored' || mutant.auditIgnoreReason !== undefined) continue;
+      const prior = matchPriorKilled(options.skipKilledMap, mutant);
+      if (prior) {
+        nonCompPriorMatches.push({
+          id: mutant.id,
+          sortKey: candidateKey({ location: mutant.location, rule: mutant.mutatorName, replacement: mutant.replacement }),
+          prior,
+        });
+      }
+    }
+  }
+  const remainingSampleBudget = Math.max(0, (Number(options['sample-prior-killed']) || 0) - sampledFocusedIndices.size);
+  const sampledNonCompIds = selectSampledPriorIds(nonCompPriorMatches, remainingSampleBudget);
+  const nonCompPriorById = new Map();
+  const sampledNonCompPriorById = new Map();
+  for (const entry of nonCompPriorMatches) {
+    if (!sampledNonCompIds.has(entry.id)) nonCompPriorById.set(entry.id, entry.prior);
+    else sampledNonCompPriorById.set(entry.id, entry.prior);
+  }
+
   const nonCompResults = new Map();
   const nonCompTasks = [];
   for (const mutant of nonComparisonMutants) {
@@ -252,8 +292,8 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
       continue;
     }
     const isAuditIgnore = mutant.auditIgnoreReason !== undefined;
-    if (!isAuditIgnore) {
-      const prior = matchPriorKilled(options.skipKilledMap, mutant);
+    if (!isAuditIgnore && !sampledNonCompIds.has(mutant.id)) {
+      const prior = nonCompPriorById.get(mutant.id);
       if (prior) {
         nonCompResults.set(mutant.id, { ...mutant, status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) });
         continue;
@@ -343,6 +383,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
       });
     } else {
       const reachedTests = [...cov.covered].map(id => passedTests.get(id)).filter(Boolean).map(testcase);
+      const sampledPrior = sampledNonCompPriorById.get(mutant.id);
       nonCompResults.set(mutant.id, {
         ...mutant,
         status,
@@ -350,6 +391,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         ...(runResult.statusReason ? { statusReason: runResult.statusReason } : {}),
         ...(failedList ? { tests: failedList } : {}),
         ...(reachedTests.length ? { reachedTests } : {}),
+        ...(sampledPrior ? { priorKilled: priorProvenance(sampledPrior) } : {}),
       });
     }
     done++;
@@ -357,9 +399,12 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
   });
 
   const trialIndexMap = new Map(focusedTrials.map((t, i) => [t, i]));
-  const completedFocused = focusedPrep.trials
-    ? completeAnalysis(focusedPrep, trial => focusedVerdicts.get(trialIndexMap.get(trial)))
-    : focusedPrep.report;
+  const focusedPrepWithSampling = focusedPrep.options && sampledPriorKeys.size
+    ? { ...focusedPrep, options: { ...focusedPrep.options, sampledPriorKeys } }
+    : focusedPrep;
+  const completedFocused = focusedPrepWithSampling.trials
+    ? completeAnalysis(focusedPrepWithSampling, trial => focusedVerdicts.get(trialIndexMap.get(trial)))
+    : focusedPrepWithSampling.report;
 
   const nonCompMutantsFinal = [];
   const nonCompDiagnostics = [];

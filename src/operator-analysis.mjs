@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { analyze, analyzeNodeAsync, baselineRunSymbol, completeAnalysis, prepareAnalysis, prepareAnalysisFromTrace, verdict } from './analysis.mjs';
 import { analyzeNodeInstrumentedAsync } from './node-test-instrumented.mjs';
-import { matchPriorKilled } from './baseline.mjs';
+import { isSampledPriorMutant, matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol, computeCampaignContextDetails, openCheckpoint } from './checkpoint.mjs';
 import { analyzeConventional } from './conventional.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
@@ -66,21 +66,48 @@ function trialPriorCandidate(trial, inputByFile = null) {
 
 // The trials the session can run through a comparison's shift switch, without the ones a recorded run,
 // prior report, or checkpoint already decided (except under audit modes that require fresh execution).
-export function shiftTrials(prepared) {
+export function shiftTrials(prepared, { sampledPriorKeys = null, remainingSampleBudget = 0 } = {}) {
   const listed = new Map();
   const auditIgnores = prepared.options?.['audit-ignores'] === true;
   const isAuditReplay = prepared.options?.audit === true;
   const skipKilledMap = prepared.options?.skipKilledMap;
   const checkpointStore = prepared.options?.checkpointStore;
   const inputByFile = new Map((prepared.subjects ?? []).map(subject => [subject.file, subject.input]));
+  const priorDerivedMatches = [];
+  if (!isAuditReplay && skipKilledMap?.size && remainingSampleBudget > 0) {
+    for (const [index, trial] of (prepared.trials ?? []).entries()) {
+      const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
+      if (trial.ignored !== undefined && !isAuditIgnore) continue;
+      const shift = shiftOf(trial);
+      if (shift === undefined || prepared.skips?.has(index)) continue;
+      const candidate = trialPriorCandidate(trial, inputByFile);
+      if (sampledPriorKeys && isSampledPriorMutant(sampledPriorKeys, candidate)) continue;
+      if (matchPriorKilled(skipKilledMap, candidate)) {
+        priorDerivedMatches.push({
+          id: index,
+          sortKey: `${trial.site.location.file}:${trial.edit[0]}:${trial.edit[1]}:${trial.rule}:${trial.replacement}`,
+          candidate,
+        });
+      }
+    }
+    const picked = selectSampledPriorIds(priorDerivedMatches, remainingSampleBudget);
+    if (sampledPriorKeys && picked.size) {
+      for (const entry of priorDerivedMatches) {
+        if (!picked.has(entry.id)) continue;
+        for (const key of priorKilledKeysForMutant(entry.candidate)) sampledPriorKeys.add(key);
+      }
+    }
+  }
   for (const [index, trial] of (prepared.trials ?? []).entries()) {
     const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
     if (trial.ignored !== undefined && !isAuditIgnore) continue;
     const shift = shiftOf(trial);
     if (shift === undefined || prepared.skips?.has(index)) continue;
     if (!isAuditReplay && !isAuditIgnore) {
-      if (skipKilledMap?.size && matchPriorKilled(skipKilledMap, trialPriorCandidate(trial, inputByFile))) continue;
-      if (checkpointStore?.get(checkpointKeyForTrial(trial))) continue;
+      const candidate = trialPriorCandidate(trial, inputByFile);
+      const isSampled = isSampledPriorMutant(sampledPriorKeys, candidate);
+      if (!isSampled && skipKilledMap?.size && matchPriorKilled(skipKilledMap, candidate)) continue;
+      if (!isSampled && checkpointStore?.get(checkpointKeyForTrial(trial))) continue;
     }
     listed.set(shiftKey(trial, shift), {
       file: trial.site.location.file,
@@ -118,6 +145,8 @@ function sessionVerdicts(session, extras = [], { trustUnreached = false } = {}) 
       ...(mutant.reachedTests?.length ? { reachedTests: mutant.reachedTests } : {}),
       ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
       ...(mutant.fallback ? { fallback: mutant.fallback } : {}),
+      ...(mutant.uiDiffs?.length ? { uiDiffs: mutant.uiDiffs } : {}),
+      ...(mutant.priorKilled ? { priorKilled: mutant.priorKilled } : {}),
     };
   };
 }
@@ -373,11 +402,15 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
 
   let prepared = null;
   let extras = [];
+  const sampledPriorKeys = new Set();
 
   const session = await sessionFn(project, files, {
     ...runOptions,
     mutators: profile,
     onBaselineRecorded(baseEvent) {
+      if (baseEvent.sampledPriorKeys) {
+        for (const key of baseEvent.sampledPriorKeys) sampledPriorKeys.add(key);
+      }
       const passedMap = new Map(baseEvent.baseline.tests.filter(t => t.status === 'passed').map(t => [t.id, t]));
       const probePrep = prepareFromTraceFn(project, files, runOptions, {
         baseline: baseEvent.baseline,
@@ -397,7 +430,12 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
         deterministicStable: baseEvent.deterministicStable,
         deterministicCoverageByKey: baseEvent.deterministicCoverageByKey,
       });
-      extras = shiftTrials(prepared);
+      const sampleTarget = Number(runOptions['sample-prior-killed']) || 0;
+      const staticSampled = baseEvent.sampledPriorCount ?? (sampledPriorKeys.size > 0 ? 1 : 0);
+      extras = shiftTrials(prepared, {
+        sampledPriorKeys,
+        remainingSampleBudget: Math.max(0, sampleTarget - staticSampled),
+      });
       return extras;
     },
   });
@@ -429,19 +467,34 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
     });
   }
 
+  if (session[sampledPriorKeysSymbol]) {
+    for (const key of session[sampledPriorKeysSymbol]) sampledPriorKeys.add(key);
+  }
+  if (prepared?.options && sampledPriorKeys.size) {
+    prepared = { ...prepared, options: { ...prepared.options, sampledPriorKeys } };
+  }
+
   const baseSettled = sessionVerdicts(session, extras, { trustUnreached: session.sourceApplication !== 'unconfirmed' });
   const inputByFile = new Map((prepared.subjects ?? []).map(subject => [subject.file, subject.input]));
   const settled = trial => {
     const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
-    if (!runOptions.audit && !isAuditIgnore) {
-      const prior = matchPriorKilled(runOptions.skipKilledMap, trialPriorCandidate(trial, inputByFile));
+    const candidate = trialPriorCandidate(trial, inputByFile);
+    const isSampled = isSampledPriorMutant(sampledPriorKeys, candidate);
+    const prior = !runOptions.audit && !isAuditIgnore
+      ? matchPriorKilled(runOptions.skipKilledMap, candidate)
+      : null;
+    if (!runOptions.audit && !isAuditIgnore && !isSampled) {
       if (prior) return { status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
       if (runOptions.checkpointStore) {
         const hit = runOptions.checkpointStore.get(checkpointKeyForTrial(trial));
         if (hit) return { ...hit, [checkpointRestoredSymbol]: true };
       }
     }
-    return baseSettled(trial);
+    const verdictResult = baseSettled(trial);
+    if (verdictResult && isSampled && prior && !verdictResult.priorKilled) {
+      return { ...verdictResult, priorKilled: priorProvenance(prior) };
+    }
+    return verdictResult;
   };
   const completed = prepared.trials ? completeFn(prepared, settled) : prepared.report;
   if (runOptions.checkpointStore) {
@@ -624,21 +677,33 @@ export async function analyzeOperators(
   if (stopped) return carryBaseline(finalize({ ...ended, mutators: profile }), ended);
   if (error) throw error;
   if (session.evaluation === 'baseline_error') return rewriting();
+  const vitestSampledPriorKeys = new Set(session[sampledPriorKeysSymbol] ?? []);
+  const preparedWithSampling = prepared?.options && vitestSampledPriorKeys.size
+    ? { ...prepared, options: { ...prepared.options, sampledPriorKeys: vitestSampledPriorKeys } }
+    : prepared;
   const baseSettled = sessionVerdicts(session, extras);
-  const vitestInputByFile = new Map((prepared.subjects ?? []).map(subject => [subject.file, subject.input]));
+  const vitestInputByFile = new Map((preparedWithSampling.subjects ?? []).map(subject => [subject.file, subject.input]));
   const settled = trial => {
     const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
-    if (!runOptions.audit && !isAuditIgnore) {
-      const prior = matchPriorKilled(runOptions.skipKilledMap, trialPriorCandidate(trial, vitestInputByFile));
+    const candidate = trialPriorCandidate(trial, vitestInputByFile);
+    const isSampled = isSampledPriorMutant(vitestSampledPriorKeys, candidate);
+    const prior = !runOptions.audit && !isAuditIgnore
+      ? matchPriorKilled(runOptions.skipKilledMap, candidate)
+      : null;
+    if (!runOptions.audit && !isAuditIgnore && !isSampled) {
       if (prior) return { status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
       if (checkpointStore) {
         const hit = checkpointStore.get(checkpointKeyForTrial(trial));
         if (hit) return { ...hit, [checkpointRestoredSymbol]: true };
       }
     }
-    return baseSettled(trial);
+    const verdictResult = baseSettled(trial);
+    if (verdictResult && isSampled && prior && !verdictResult.priorKilled) {
+      return { ...verdictResult, priorKilled: priorProvenance(prior) };
+    }
+    return verdictResult;
   };
-  const completed = ended ?? run.completeAnalysis(prepared, settled);
+  const completed = ended ?? run.completeAnalysis(preparedWithSampling, settled);
   if (checkpointStore) {
     for (const mutant of completed.mutants ?? []) {
       if (mutant.evidence === 'prior-report' || mutant.status === 'ignored') continue;

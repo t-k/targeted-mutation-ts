@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { formatSessionFailure } from './cli-output.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
-import { checkpointKeyForTrial } from './checkpoint.mjs';
-import { matchPriorKilled } from './baseline.mjs';
+import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
+import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { candidateKey } from './shard.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -97,20 +97,36 @@ export async function analyzeConventional(project, files, options) {
   }));
   const mutants = prepared.filter(mutant => !mutant.parametric && inShard(mutant));
   const ckpt = options.checkpointStore;
+  const priorMatches = [];
+  if (options.skipKilledMap?.size) {
+    for (const mutant of mutants) {
+      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined) continue;
+      const hit = matchPriorKilled(options.skipKilledMap, mutant);
+      if (hit) priorMatches.push({ id: mutant.id, sortKey: candidateKey({ location: mutant.location, rule: mutant.mutatorName, replacement: mutant.replacement }), hit });
+    }
+  }
+  const sampledPriorIds = selectSampledPriorIds(priorMatches, options['sample-prior-killed']);
+  const priorKilledById = new Map();
+  const sampledPriorById = new Map();
+  const sampledPriorKeys = new Set();
+  const mutantById = new Map(mutants.map(m => [m.id, m]));
+  for (const entry of priorMatches) {
+    if (!sampledPriorIds.has(entry.id)) {
+      priorKilledById.set(entry.id, entry.hit);
+    } else {
+      sampledPriorById.set(entry.id, entry.hit);
+      const m = mutantById.get(entry.id);
+      if (m) {
+        for (const key of priorKilledKeysForMutant(m)) sampledPriorKeys.add(key);
+      }
+    }
+  }
   const cachedById = new Map();
   if (ckpt) {
     for (const mutant of mutants) {
-      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined) continue;
+      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined || priorKilledById.has(mutant.id) || sampledPriorIds.has(mutant.id)) continue;
       const hit = ckpt.get(checkpointKeyForTrial(mutant));
       if (hit) cachedById.set(mutant.id, hit);
-    }
-  }
-  const priorKilledById = new Map();
-  if (options.skipKilledMap?.size) {
-    for (const mutant of mutants) {
-      if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined || cachedById.has(mutant.id)) continue;
-      const hit = matchPriorKilled(options.skipKilledMap, mutant);
-      if (hit) priorKilledById.set(mutant.id, hit);
     }
   }
   const runnable = prepared.filter(mutant => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id) && !priorKilledById.has(mutant.id));
@@ -405,7 +421,7 @@ export async function analyzeConventional(project, files, options) {
       const cached = cachedById.get(mutant.id);
       if (cached) {
         const { diagnostic: _diag, ...outcome } = cached;
-        return { ...mutant, ...outcome, id: mutant.id, evidence: outcome.evidence ?? 'checkpoint', _cachedDiagnostic: cached.diagnostic };
+        return { ...mutant, ...outcome, id: mutant.id, evidence: outcome.evidence ?? 'checkpoint', _cachedDiagnostic: cached.diagnostic, [checkpointRestoredSymbol]: true };
       }
       const rawResult = results.get(mutant.id) ?? (mutant.sharedWith ? results.get(mutant.sharedWith) : undefined);
       const result = rawResult ? { ...rawResult, id: mutant.id } : undefined;
@@ -423,7 +439,13 @@ export async function analyzeConventional(project, files, options) {
       // An edit the session left out was not run.
       if (result?.status === 'ignored') return { ...mutant, ...result };
       if (result) {
-        return { ...mutant, ...result, evidence: result.evidence ?? (result.status === 'unreached' ? 'coverage' : 'reexecuted') };
+        const prior = sampledPriorById.get(mutant.id);
+        return {
+          ...mutant,
+          ...result,
+          evidence: result.evidence ?? (result.status === 'unreached' ? 'coverage' : 'reexecuted'),
+          ...(prior ? { priorKilled: priorProvenance(prior) } : {}),
+        };
       }
       const unevaluatedReason = interrupted
         ? `Interrupted by signal (${options.signal?.reason || 'SIGTERM'})`
@@ -462,7 +484,7 @@ export async function analyzeConventional(project, files, options) {
       if (unloaded.length) unloadedFiles = unloaded.sort();
     }
     const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
-    return {
+    const out = {
       ...report, baseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: events.find(event => event.trials)?.trials,
       ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
       ...(sessionFailure ? { sessionFailure } : {}),
@@ -474,6 +496,10 @@ export async function analyzeConventional(project, files, options) {
       }),
       diagnostics,
     };
+    if (sampledPriorKeys.size) {
+      Object.defineProperty(out, sampledPriorKeysSymbol, { value: sampledPriorKeys, enumerable: false, configurable: true });
+    }
+    return out;
   }, {
     exclude: options['copy-exclude'],
     include: options['copy-include'],
