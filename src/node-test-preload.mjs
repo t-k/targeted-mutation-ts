@@ -1,6 +1,7 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import cp from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join, relative, resolve, sep } from 'node:path';
 
 const obsDir = process.env.TMT_NODE_OBS_DIR;
@@ -30,31 +31,40 @@ if (obsDir && rawWorkspace) {
   globalThis[sessionKey] = { phase: 'baseline' };
   const ns = globalThis.__stryker__ || (globalThis.__stryker__ = {});
   ns.activeMutant = undefined;
+  ns.currentTestId = undefined;
   ns.mutantCoverage = ns.mutantCoverage || { static: {}, perTest: {} };
   ns.observed = ns.observed || {};
   ns.comparisons = ns.comparisons || {};
   ns.loadedComparisons = ns.loadedComparisons || [];
   ns.loadedFiles = ns.loadedFiles || [];
 
-  // Use AsyncLocalStorage so concurrent subtests keep isolated currentTestId bindings.
-  const testContext = new AsyncLocalStorage();
-  Object.defineProperty(ns, 'currentTestId', {
-    enumerable: true,
-    configurable: true,
-    get() {
-      return testContext.getStore();
-    },
-    set() {
-      // Managed per async execution context via AsyncLocalStorage.
-    },
-  });
+  let untrackedChildSpawned = false;
+  const checkSpawnArgs = args => {
+    const opts = args.find(a => a && typeof a === 'object' && !Array.isArray(a));
+    if (opts && Object.hasOwn(opts, 'env') && opts.env) {
+      if (!opts.env.TMT_NODE_OBS_DIR || !String(opts.env.NODE_OPTIONS ?? '').includes('node-test-preload.mjs')) {
+        untrackedChildSpawned = true;
+      }
+    }
+  };
+  for (const fnName of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
+    const orig = cp[fnName];
+    if (typeof orig !== 'function') continue;
+    cp[fnName] = function wrappedChildProcess(...args) {
+      try { checkSpawnArgs(args); } catch {}
+      return orig.apply(this, args);
+    };
+  }
+  try { syncBuiltinESMExports(); } catch {}
 
+  const activeTests = [];
+  let concurrentTestsDetected = false;
   const occurrences = new Map();
   let observedFile = normalizeFile(workspace, process.argv[1] ?? '');
 
   // Only register node:test hooks inside test runner processes (not child processes spawned by tests).
   if (process.env.NODE_TEST_CONTEXT) {
-    const { beforeEach } = await import('node:test');
+    const { afterEach, beforeEach } = await import('node:test');
     beforeEach(t => {
       const relFile = normalizeFile(workspace, t?.filePath) || observedFile;
       if (relFile && !observedFile) observedFile = relFile;
@@ -63,7 +73,17 @@ if (obsDir && rawWorkspace) {
       const occ = occurrences.get(occKey) ?? 0;
       occurrences.set(occKey, occ + 1);
       const testId = JSON.stringify([relFile, fullName, occ]);
-      testContext.enterWith(testId);
+      activeTests.push(testId);
+      if (activeTests.length > 1) {
+        concurrentTestsDetected = true;
+        ns.currentTestId = undefined;
+      } else {
+        ns.currentTestId = testId;
+      }
+    });
+    afterEach(() => {
+      if (activeTests.length) activeTests.pop();
+      ns.currentTestId = activeTests.length === 1 && !concurrentTestsDetected ? activeTests[0] : undefined;
     });
   }
 
@@ -75,6 +95,8 @@ if (obsDir && rawWorkspace) {
       const payload = {
         file: observedFile,
         isChildProcess: !process.env.NODE_TEST_CONTEXT,
+        ...(untrackedChildSpawned ? { untrackedChildSpawned: true } : {}),
+        ...(concurrentTestsDetected ? { concurrentTestsDetected: true } : {}),
         coverage: ns.mutantCoverage ?? { static: {}, perTest: {} },
         observed: ns.observed ?? {},
         comparisons: ns.comparisons ?? {},

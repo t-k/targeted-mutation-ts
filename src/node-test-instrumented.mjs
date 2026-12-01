@@ -113,6 +113,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
   if (baseline.status !== 'passed' || !hasCompleteNodeObservations(baseline.files, baseline.observations)) {
     return null;
   }
+  const hasUntrackedChild = baseline.observations.some(rec => rec?.untrackedChildSpawned === true);
 
   const passedTests = new Map(baseline.tests.filter(t => t.status === 'passed').map(t => [t.id, t]));
   const normalized = baseline.observations.map(rec => ({
@@ -219,7 +220,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
       ? boundarySwitchByKey.get(`${file}:${trial.edit[0]}:${trial.replacement}`)
       : shiftSwitchByKey.get(`${file}:${opAt}`);
     const cov = switchId !== undefined ? coverageOf(switchId) : null;
-    if (cov && cov.hits === 0 && (trial.observation?.rows?.length ?? 0) === 0) {
+    if (!hasUntrackedChild && cov && cov.hits === 0 && (trial.observation?.rows?.length ?? 0) === 0) {
       focusedVerdicts.set(index, { status: 'unreached', evidence: 'coverage' });
       continue;
     }
@@ -265,7 +266,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
       }
     }
     const cov = coverageOf(mutant.id);
-    if (cov.hits === 0) {
+    if (!hasUntrackedChild && cov.hits === 0) {
       if (isAuditIgnore) {
         nonCompResults.set(mutant.id, { ...mutant, status: 'ignored', statusReason: mutant.auditIgnoreReason, evidence: 'ignored', auditStatus: 'unreached' });
       } else {

@@ -138,4 +138,38 @@ describe('Wave 2B: instrumented --runner node (operand recording, threshold synt
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('does not misclassify clean-env child-process hits as unreached', () => {
+    const dir = makeFixture({
+      'package.json': '{"type":"module"}\n',
+      'src/cli-lib.js': 'export function isEligible(n) {\n  return n >= 10;\n}\n',
+      'src/entry.js': "import { isEligible } from './cli-lib.js';\nconsole.log(isEligible(Number(process.argv[2])));\n",
+      'test/clean-env.test.mjs': [
+        "import { test } from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { execFileSync } from 'node:child_process';",
+        "import { fileURLToPath } from 'node:url';",
+        "const entry = fileURLToPath(new URL('../src/entry.js', import.meta.url));",
+        "test('clean-env child process kills boundary', () => {",
+        "  assert.equal(execFileSync(process.execPath, [entry, '10'], { encoding: 'utf8', env: {} }).trim(), 'true');",
+        "  assert.equal(execFileSync(process.execPath, [entry, '9'], { encoding: 'utf8', env: {} }).trim(), 'false');",
+        '});',
+        '',
+      ].join('\n'),
+    });
+    try {
+      const res = spawnSync(process.execPath, [
+        cli, 'analyze', dir, 'src/cli-lib.js',
+        '--runner', 'node', '--test', 'test/clean-env.test.mjs',
+        '--format', 'json',
+      ], { encoding: 'utf8', timeout: 30_000 });
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const report = JSON.parse(res.stdout);
+      const boundary = report.mutants.find(m => m.rule === 'comparison-boundary/v1');
+      assert.ok(boundary, 'expected boundary mutant');
+      assert.equal(boundary.status, 'killed', `clean-env child process must not be marked unreached: ${JSON.stringify(boundary)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

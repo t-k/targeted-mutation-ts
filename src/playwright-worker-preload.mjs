@@ -347,7 +347,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
             comparisons: bucket.comparisons,
             loadedComparisons: bucket.loadedComparisons,
             loadedFiles: bucket.loadedFiles,
-            ...(activeTestSlot?.locatorSnapshot ? { locatorSnapshot: activeTestSlot.locatorSnapshot } : {}),
+            ...(slot.locatorSnapshot ? { locatorSnapshot: slot.locatorSnapshot } : {}),
           }) + '\n');
         }
       }, { auto: true, box: true }],

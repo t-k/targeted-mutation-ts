@@ -43,6 +43,7 @@ const {
   runTimeout = 60_000,
   baselineTimeout = runTimeout,
   afterFailedTrial,
+  locatorHints = false,
   mutants = [],
 } = input;
 
@@ -136,7 +137,7 @@ async function runSession() {
   process.env.TMT_PW_ORIGINS_FILE = originsFile;
   if (pidsFile) process.env.TMT_PW_PIDS_FILE = pidsFile;
   process.env.TMT_PW_TOKEN = token;
-  if (manifest.locatorHints) process.env.TMT_PW_LOCATOR_HINTS = '1';
+  if (locatorHints) process.env.TMT_PW_LOCATOR_HINTS = '1';
   const baseNodeOptions = process.env.NODE_OPTIONS ?? '';
   if (!baseNodeOptions.includes(workerPreloadUrl)) {
     process.env.NODE_OPTIONS = `${baseNodeOptions} --import ${workerPreloadUrl}`.trim();
@@ -927,7 +928,7 @@ async function runSession() {
             };
           }
           let uiDiffsObj = {};
-          if (manifest.locatorHints && classified.result.status === 'survived') {
+          if (locatorHints && classified.result.status === 'survived') {
             const baseSnap = {};
             for (const rec of baselinePass.records ?? []) {
               if (rec?.locatorSnapshot && executedTestIds.includes(rec.testId)) {
