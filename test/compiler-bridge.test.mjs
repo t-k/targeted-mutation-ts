@@ -181,7 +181,9 @@ for (const row of annotationRows) {
     }
     assert.equal(result.backend, 'pulse', input);
     const code = lateType ? result.code.replace(/^;(?= +$)/gm, ' ') : result.code;
-    assert.equal(code, stripTypeScriptTypes(input));
+    // Node 26 pads erased non-ASCII scalars with ASCII spaces instead of byte-width-matched whitespace (U+00A0/U+2002/U+FEFF).
+    const normalize = (s) => s.replace(/[\u00a0\u2002\ufeff]/g, ' ');
+    assert.equal(normalize(code), normalize(stripTypeScriptTypes(input)));
     const module = await import('data:text/javascript;base64,' + Buffer.from(result.code).toString('base64'));
     assert.equal(module.value, 6);
   });
