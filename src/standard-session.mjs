@@ -552,13 +552,11 @@ try {
         };
         const { first, rest } = cheapestFirst(plans);
         const firstEvents = await inLanes(first);
-        const settledEarly = new Set([...settleInThread(first, firstEvents, tests)]
-          .filter(([, verdict]) => verdict.status === 'killed' || verdict.status === 'timeout')
-          .map(([id]) => id));
-        const restEvents = await inLanes(withoutMutations(rest, settledEarly));
-        // A mutation killed or timed out in the first step is settled by that step alone. The others need every test file's answer.
+        const killed = new Set([...settleInThread(first, firstEvents, tests)].filter(([, verdict]) => verdict.status === 'killed').map(([id]) => id));
+        const restEvents = await inLanes(withoutMutations(rest, killed));
+        // A mutation killed in the first step is settled by that step alone. The others need every test file's answer.
         const decisive = Object.fromEntries(Object.entries(plans).map(([module, list]) =>
-          [module, list.filter(plan => !settledEarly.has(plan.id) || first[module]?.includes(plan))]).filter(([, list]) => list.length));
+          [module, list.filter(plan => !killed.has(plan.id) || first[module]?.includes(plan))]).filter(([, list]) => list.length));
         const allEvents = [...firstEvents, ...restEvents];
         settled = settleInThread(decisive, allEvents, tests);
         reasons = openReasons(decisive, allEvents);

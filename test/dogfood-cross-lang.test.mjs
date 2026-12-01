@@ -211,6 +211,16 @@ describe('Cross-language dogfooding improvements', () => {
         location: { file: 'src/job.ts', line: 3, column: 17 },
       });
       assert.equal(adjacentLineRes, null);
+
+      const unrelatedSameLineRes = detectHttp1xxStatusBoundaryNote({
+        rule: 'comparison-boundary/v1',
+        lhsExpr: 'job.status',
+        rhsValue: 200,
+        witnessLhs: 199,
+        sourceText: 'export function check(job, retryMs) {\n  return job.status < 200 && retryMs >= 300;\n}\n',
+        location: { file: 'src/job.ts', line: 2, column: 21 },
+      });
+      assert.equal(unrelatedSameLineRes, null);
     });
   });
 
