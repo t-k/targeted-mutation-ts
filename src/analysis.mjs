@@ -6,7 +6,7 @@ import { byteLocations, byteOffsets, extract, sourceDialect } from './extract.mj
 import { callableComparisonSites, isZeroDiffBoundaryEquivalent, synthesizeExampleCall } from './prototype.mjs';
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
-import { checkpointKeyForTrial } from './checkpoint.mjs';
+import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { matchPriorKilled, matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { runAfterFailedTrialHook } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
@@ -772,23 +772,13 @@ function analyzePlaywright(root, subjects, report, options, specification) {
   });
   const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
   const attempt = settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks, settings, options['copy-include']);
-  const baseline = attempt({ isBaseline: true });
-  report.baseline = playwrightSummary(baseline);
-  if (baseline.status !== 'passed') {
-    return { ...report, evaluation: 'baseline_error', baseline: {
-      ...report.baseline,
-      ...(baseline.status === 'timeout' ? { timeoutSeconds: baselineTimeoutSeconds } : {}),
-      ...(baseline.files?.length ? { files: baseline.files } : {}),
-      ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
-      output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
-    } };
-  }
 
-  report.evaluation = 'evaluated';
-  Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
-  report.instrumented = { status: 'unavailable', reason: 'browser-observations-unavailable' };
+  // Pre-plan sites so runs where every selected edit is already resolved (ignored / prior-report / checkpoint)
+  // avoid starting a redundant browser baseline or executing any trials.
   const directivesByFile = new Map();
   const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
+  const planned = [];
+  let needsExecution = false;
   for (const subject of subjects) {
     for (const site of subject.sites) {
       if (excludedRuleSet.has(site.rule)) continue;
@@ -798,81 +788,162 @@ function analyzePlaywright(root, subjects, report, options, specification) {
       const ignored = matchComparisonSiteIgnore(subject, site, site.rule, site.replacement, directivesByFile);
       const auditIgnored = ignored !== undefined && options['audit-ignores'] === true;
       if (ignored !== undefined && !auditIgnored) {
-        report.mutants.push({
-          id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+        planned.push({ kind: 'ignored', subject, site, ignored });
+        continue;
+      }
+      if (!options.audit && !auditIgnored) {
+        const prior = matchPriorKilled(options.skipKilledMap, {
+          location: site.location,
+          edit: site.edit,
+          rule: site.rule,
+          operator: site.operator,
           original: site.original ?? site.operator,
-          edit: site.edit, replacement: site.replacement, status: 'ignored', statusReason: ignored.reason,
-          evidence: 'ignored',
-          [tmtIgnoreLineSymbol]: ignored.key,
+          replacement: site.replacement,
         });
-        continue;
-      }
-      const trial = { site, edit: site.edit, replacement: site.replacement, source: site.source };
-      const mutant = attempt({ trial });
-      const actualStatus = verdict(mutant, baseline);
-      if (auditIgnored) {
-        report.mutants.push({
-          id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
-          original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
-          edit: site.edit, replacement: site.replacement, status: 'ignored', statusReason: ignored.reason,
-          evidence: 'ignored',
-          auditStatus: actualStatus,
-          ...(actualStatus === 'killed' ? { auditTests: mutant.tests.filter(test => test.status === 'failed').map(testcase) } : {}),
-          [tmtIgnoreLineSymbol]: ignored.key,
-        });
-        continue;
-      }
-      const result = {
-        id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
-        original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
-        edit: site.edit,
-        replacement: site.replacement, status: actualStatus, evidence: 'reexecuted', run: playwrightSummary(mutant),
-        ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
-      };
-      if (result.status === 'killed') result.tests = mutant.tests.filter(test => test.status === 'failed').map(testcase);
-      if (options.audit) {
-        const replay = attempt({ trial });
-        const replayed = verdict(replay, baseline);
-        const agrees = ['killed', 'survived'].includes(replayed) && replayed === result.status;
-        result.audit = { status: agrees ? 'agreed' : 'mismatch', source: replayed, run: playwrightSummary(replay) };
-        if (!agrees && ['killed', 'survived'].includes(result.status)) result.status = 'unstable';
-      }
-      report.mutants.push(result);
-      if (result.status === 'error') report.evaluation = 'incomplete';
-
-      const match = Array.isArray(specification.playwright) && specification.playwright.find(entry =>
-        entry.file === subject.file && entry.operator === site.operator && entry.rule === site.rule &&
-        (entry.line === undefined || entry.line === site.location.line));
-      if (result.status === 'survived') {
-        if (match?.witness && typeof match.requirement === 'string') {
-          const witness = {
-            content: match.witness, name: 'tmt-witness-' + randomUUID() + '.spec.ts',
-            directory: match.witnessDirectory ?? dirname(baseline.tests.find(test => test.status === 'passed').file),
-          };
-          const original = attempt({ witness });
-          const changed = attempt({ witness, trial });
-          report.diagnostics.push({
-            kind: 'SURVIVED', site: site.id, location: site.location, requirement: match.requirement, suggestedTestFile: match.witness,
-            verification: verifyWitnessRuns(baseline, original, changed),
-          });
-        } else if (!options.spec) {
-          report.diagnostics.push({
-            kind: 'SURVIVED',
-            site: site.id,
-            location: site.location,
-            rule: site.rule,
-            ...(site.original !== undefined ? { expression: site.original } : {}),
-            ...(site.equivalenceHint ? { equivalenceHint: site.equivalenceHint, equivalenceReason: site.equivalenceReason } : {}),
-            mutations: [{
-              rule: site.rule,
-              edit: site.edit,
-              replacement: site.replacement,
-              evidence: 'reexecuted',
-              ...(site.original !== undefined ? { original: site.original } : {}),
-            }],
-          });
+        if (prior) {
+          planned.push({ kind: 'prior', subject, site, prior });
+          continue;
+        }
+        const cached = options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }));
+        if (cached) {
+          planned.push({ kind: 'cached', subject, site, cached });
+          continue;
         }
       }
+      needsExecution = true;
+      planned.push({ kind: 'run', subject, site, ignored, auditIgnored });
+    }
+  }
+  if (!planned.length) return report;
+
+  let baseline = null;
+  if (needsExecution) {
+    baseline = attempt({ isBaseline: true });
+    report.baseline = playwrightSummary(baseline);
+    if (baseline.status !== 'passed') {
+      return { ...report, evaluation: 'baseline_error', baseline: {
+        ...report.baseline,
+        ...(baseline.status === 'timeout' ? { timeoutSeconds: baselineTimeoutSeconds } : {}),
+        ...(baseline.files?.length ? { files: baseline.files } : {}),
+        ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
+        output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
+      } };
+    }
+    Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
+  } else {
+    const reason = planned.some(p => p.kind === 'cached') ? 'checkpoint'
+      : planned.some(p => p.kind === 'prior') ? 'prior-report' : 'ignored';
+    report.baseline = { status: 'skipped', reason };
+  }
+
+  report.evaluation = 'evaluated';
+  report.instrumented = { status: 'unavailable', reason: 'browser-observations-unavailable' };
+  for (const item of planned) {
+    const { subject, site } = item;
+    if (item.kind === 'ignored') {
+      report.mutants.push({
+        id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+        original: site.original ?? site.operator,
+        edit: site.edit, replacement: site.replacement, status: 'ignored', statusReason: item.ignored.reason,
+        evidence: 'ignored',
+        [tmtIgnoreLineSymbol]: item.ignored.key,
+      });
+      continue;
+    }
+    if (item.kind === 'prior') {
+      report.mutants.push({
+        id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+        original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
+        edit: site.edit, replacement: site.replacement, status: 'killed', evidence: 'prior-report',
+        ...(item.prior.tests ? { tests: item.prior.tests } : {}),
+      });
+      continue;
+    }
+    if (item.kind === 'cached') {
+      const { diagnostic, ...outcome } = item.cached;
+      report.mutants.push({
+        id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+        original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
+        edit: site.edit, replacement: site.replacement,
+        ...outcome,
+        evidence: outcome.evidence ?? 'checkpoint',
+        [checkpointRestoredSymbol]: true,
+      });
+      if (diagnostic) report.diagnostics.push(diagnostic);
+      continue;
+    }
+    const { ignored, auditIgnored } = item;
+    const trial = { site, edit: site.edit, replacement: site.replacement, source: site.source };
+    const mutant = attempt({ trial });
+    const actualStatus = verdict(mutant, baseline);
+    if (auditIgnored) {
+      report.mutants.push({
+        id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+        original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
+        edit: site.edit, replacement: site.replacement, status: 'ignored', statusReason: ignored.reason,
+        evidence: 'ignored',
+        auditStatus: actualStatus,
+        ...(actualStatus === 'killed' ? { auditTests: mutant.tests.filter(test => test.status === 'failed').map(testcase) } : {}),
+        [tmtIgnoreLineSymbol]: ignored.key,
+      });
+      continue;
+    }
+    const result = {
+      id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+      original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
+      edit: site.edit,
+      replacement: site.replacement, status: actualStatus, evidence: 'reexecuted', run: playwrightSummary(mutant),
+      ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
+    };
+    if (result.status === 'killed') result.tests = mutant.tests.filter(test => test.status === 'failed').map(testcase);
+    if (options.audit) {
+      const replay = attempt({ trial });
+      const replayed = verdict(replay, baseline);
+      const agrees = ['killed', 'survived'].includes(replayed) && replayed === result.status;
+      result.audit = { status: agrees ? 'agreed' : 'mismatch', source: replayed, run: playwrightSummary(replay) };
+      if (!agrees && ['killed', 'survived'].includes(result.status)) result.status = 'unstable';
+    }
+    report.mutants.push(result);
+    if (result.status === 'error') report.evaluation = 'incomplete';
+
+    let diagnostic = null;
+    const match = Array.isArray(specification.playwright) && specification.playwright.find(entry =>
+      entry.file === subject.file && entry.operator === site.operator && entry.rule === site.rule &&
+      (entry.line === undefined || entry.line === site.location.line));
+    if (result.status === 'survived') {
+      if (match?.witness && typeof match.requirement === 'string') {
+        const witness = {
+          content: match.witness, name: 'tmt-witness-' + randomUUID() + '.spec.ts',
+          directory: match.witnessDirectory ?? dirname(baseline.tests.find(test => test.status === 'passed').file),
+        };
+        const original = attempt({ witness });
+        const changed = attempt({ witness, trial });
+        diagnostic = {
+          kind: 'SURVIVED', site: site.id, location: site.location, requirement: match.requirement, suggestedTestFile: match.witness,
+          verification: verifyWitnessRuns(baseline, original, changed),
+        };
+        report.diagnostics.push(diagnostic);
+      } else if (!options.spec) {
+        diagnostic = {
+          kind: 'SURVIVED',
+          site: site.id,
+          location: site.location,
+          rule: site.rule,
+          ...(site.original !== undefined ? { expression: site.original } : {}),
+          ...(site.equivalenceHint ? { equivalenceHint: site.equivalenceHint, equivalenceReason: site.equivalenceReason } : {}),
+          mutations: [{
+            rule: site.rule,
+            edit: site.edit,
+            replacement: site.replacement,
+            evidence: 'reexecuted',
+            ...(site.original !== undefined ? { original: site.original } : {}),
+          }],
+        };
+        report.diagnostics.push(diagnostic);
+      }
+    }
+    if (options.checkpointStore && !options.deferCheckpointRecord) {
+      options.checkpointStore.record(checkpointKeyForTrial(result), result, diagnostic ?? undefined);
     }
   }
   return report;
@@ -1415,9 +1486,31 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
       report.mutants.push(result);
       continue;
     }
+    // Prior-report kills take precedence even over --deterministic predicted survival (except under audit modes).
+    if (!options.audit && !auditIgnored && options.skipKilledMap?.size) {
+      const prior = matchPriorKilled(options.skipKilledMap, {
+        location: site.location,
+        edit: trial.edit,
+        rule: trial.rule,
+        operator: site.operator,
+        original: editOriginal,
+        replacement: trial.replacement,
+      });
+      if (prior) {
+        result.status = 'killed';
+        result.evidence = 'prior-report';
+        if (prior.tests) result.tests = prior.tests;
+        report.mutants.push(result);
+        continue;
+      }
+    }
     let audit;
     if (!predicted || options.audit || auditIgnored) {
-      const known = options.audit ? undefined : settled(trial);
+      let known = options.audit ? undefined : settled(trial);
+      if (!known && !options.audit && !auditIgnored && options.checkpointStore) {
+        const hit = options.checkpointStore.get(checkpointKeyForTrial(trial));
+        if (hit) known = { ...hit, [checkpointRestoredSymbol]: true };
+      }
       if (known?.evidence === 'prior-report' && !auditIgnored) {
         result.status = 'killed';
         result.evidence = 'prior-report';

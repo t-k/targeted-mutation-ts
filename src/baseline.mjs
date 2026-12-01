@@ -721,10 +721,10 @@ function priorKilledKeysForMutant(mutant) {
     if (!keys.includes(locKey)) keys.push(locKey);
   }
   if (Array.isArray(mutant.operatorSwap)) {
-    keys.push(`${file}:swap:${mutant.operatorSwap[0]}:${original}:${mutant.operatorSwap[1]}`);
+    keys.push(`${file}:swap:${mutant.operatorSwap[0]}:${mutant.operatorSwap[1]}`);
   }
   if (rule === 'comparison-boundary/v1' && editStart !== undefined) {
-    keys.push(`${file}:swap:${editStart}:${original}:${replacement}`);
+    keys.push(`${file}:swap:${editStart}:${replacement}`);
   }
   return keys;
 }
@@ -774,9 +774,9 @@ export function loadKilledMutantsFromReports(paths = [], { root = null } = {}) {
       if (mutant?.status !== 'killed') continue;
       const relFile = normalizePosixPath(mutant.location?.file ?? '');
       const priorHash = reportHashes.get(relFile);
-      if (priorHash && root) {
+      if (root) {
         const nowHash = currentSha(relFile);
-        if (nowHash && nowHash !== priorHash) continue;
+        if (!priorHash || !nowHash || nowHash !== priorHash) continue;
       }
       const entry = {
         tests: Array.isArray(mutant.tests) ? mutant.tests : undefined,

@@ -4,6 +4,7 @@ import { dirname, relative, resolve, sep } from 'node:path';
 import { canonicalPath, copyPathIsExcluded, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
 const CHECKPOINT_VERSION = 1;
+export const checkpointRestoredSymbol = Symbol.for('targeted-mutation-ts/checkpoint-restored');
 const REUSABLE_STATUSES = new Set(['killed', 'survived', 'timeout', 'unreached']);
 const CONTEXT_SKIP_DIRS = new Set(['.git', '.worktree', '.worktrees', 'node_modules', 'dist', 'build', 'coverage', 'docs.local', '.stryker-tmp']);
 const CONTEXT_FILE_RE = /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|^(?:package\.json|tsconfig(?:\.[^.]+)?\.json|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s))$/;
@@ -138,6 +139,7 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
     mutators: options.mutators ?? 'targeted',
     runner: options.runner ?? 'vitest',
     config: options.config ?? null,
+    ...(options.project?.length ? { projects: options.project } : {}),
     test: options.test ?? null,
     ...(options.testSpecs?.length ? { testSpecs: options.testSpecs } : {}),
     lines: options.lines ?? null,

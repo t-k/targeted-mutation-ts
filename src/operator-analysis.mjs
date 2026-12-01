@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { analyze, analyzeNodeAsync, baselineRunSymbol, completeAnalysis, prepareAnalysis, prepareAnalysisFromTrace, verdict } from './analysis.mjs';
 import { matchPriorKilled } from './baseline.mjs';
-import { checkpointKeyForTrial, computeCampaignContextDetails, openCheckpoint } from './checkpoint.mjs';
+import { checkpointKeyForTrial, checkpointRestoredSymbol, computeCampaignContextDetails, openCheckpoint } from './checkpoint.mjs';
 import { analyzeConventional } from './conventional.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
@@ -47,14 +47,40 @@ function shiftOf(trial) {
 }
 const shiftKey = (trial, shift) => `${trial.site.location.file}:${(trial.site.operatorEdit ?? trial.site.edit)[0]}:${shift}`;
 
-// The trials the session can run through a comparison's shift switch, without the ones a recorded run already decided.
+function trialPriorCandidate(trial, inputByFile = null) {
+  const file = trial.site?.location?.file;
+  const sourceBytes = file ? inputByFile?.get(file) : undefined;
+  const original = sourceBytes && Array.isArray(trial.edit)
+    ? sourceBytes.subarray(trial.edit[0], trial.edit[1]).toString('utf8')
+    : (trial.site?.original ?? trial.site?.operator);
+  return {
+    location: trial.site.location,
+    edit: trial.edit,
+    rule: trial.rule,
+    operator: trial.site.operator,
+    original,
+    replacement: trial.replacement,
+  };
+}
+
+// The trials the session can run through a comparison's shift switch, without the ones a recorded run,
+// prior report, or checkpoint already decided (except under audit modes that require fresh execution).
 export function shiftTrials(prepared) {
   const listed = new Map();
   const auditIgnores = prepared.options?.['audit-ignores'] === true;
+  const isAuditReplay = prepared.options?.audit === true;
+  const skipKilledMap = prepared.options?.skipKilledMap;
+  const checkpointStore = prepared.options?.checkpointStore;
+  const inputByFile = new Map((prepared.subjects ?? []).map(subject => [subject.file, subject.input]));
   for (const [index, trial] of (prepared.trials ?? []).entries()) {
-    if (trial.ignored !== undefined && !auditIgnores) continue;
+    const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
+    if (trial.ignored !== undefined && !isAuditIgnore) continue;
     const shift = shiftOf(trial);
     if (shift === undefined || prepared.skips?.has(index)) continue;
+    if (!isAuditReplay && !isAuditIgnore) {
+      if (skipKilledMap?.size && matchPriorKilled(skipKilledMap, trialPriorCandidate(trial, inputByFile))) continue;
+      if (checkpointStore?.get(checkpointKeyForTrial(trial))) continue;
+    }
     listed.set(shiftKey(trial, shift), {
       file: trial.site.location.file,
       ...(trial.site.location?.line !== undefined ? { line: trial.site.location.line } : {}),
@@ -403,20 +429,15 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
   }
 
   const baseSettled = sessionVerdicts(session, extras, { trustUnreached: session.sourceApplication !== 'unconfirmed' });
+  const inputByFile = new Map((prepared.subjects ?? []).map(subject => [subject.file, subject.input]));
   const settled = trial => {
     const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
-    if (!isAuditIgnore) {
-      const prior = matchPriorKilled(runOptions.skipKilledMap, {
-        location: trial.site.location,
-        edit: trial.edit,
-        rule: trial.rule,
-        original: trial.site.original,
-        replacement: trial.replacement,
-      });
+    if (!runOptions.audit && !isAuditIgnore) {
+      const prior = matchPriorKilled(runOptions.skipKilledMap, trialPriorCandidate(trial, inputByFile));
       if (prior) return { status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
       if (runOptions.checkpointStore) {
         const hit = runOptions.checkpointStore.get(checkpointKeyForTrial(trial));
-        if (hit) return hit;
+        if (hit) return { ...hit, [checkpointRestoredSymbol]: true };
       }
     }
     return baseSettled(trial);
@@ -465,7 +486,7 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
   }), focused);
 }
 
-function annotatePlaywrightSourceRewriteFallback(report, fallbackReason) {
+export function annotatePlaywrightSourceRewriteFallback(report, fallbackReason) {
   if (!fallbackReason) return report;
   const withReason = { ...report, sessionFallbackReason: fallbackReason };
   if (fallbackReason !== 'no-runtime-switch-observations') return withReason;
@@ -476,7 +497,9 @@ function annotatePlaywrightSourceRewriteFallback(report, fallbackReason) {
   const confirmedFiles = new Set();
   const confirmedSites = new Set();
   for (const mutant of mutants) {
-    if (mutant.status === 'killed') {
+    // Only kills observed in THIS run's source-rewrite trials prove edits reached the running app;
+    // prior-report kills and checkpoint-restored kills must never confirm other unconfirmed edits in the same file.
+    if (mutant.status === 'killed' && mutant.evidence !== 'prior-report' && !mutant[checkpointRestoredSymbol]) {
       const file = mutant.location?.file;
       if (file) confirmedFiles.add(file);
       const key = mutant.site ?? mutant.id;
@@ -494,10 +517,12 @@ function annotatePlaywrightSourceRewriteFallback(report, fallbackReason) {
     const file = mutant.location?.file;
     return (key && confirmedSites.has(key)) || (file && confirmedFiles.has(file));
   };
+  const isSettledExternally = mutant =>
+    mutant.evidence === 'prior-report' || Boolean(mutant[checkpointRestoredSymbol]) || mutant.status === 'ignored';
   let hasUnconfirmedMutant = false;
   const unconfirmedSites = new Set();
   const updatedMutants = mutants.map(mutant => {
-    if (isConfirmed(mutant)) return mutant;
+    if (isConfirmed(mutant) || isSettledExternally(mutant)) return mutant;
     hasUnconfirmedMutant = true;
     const key = mutant.site ?? mutant.id;
     if (mutant.status !== 'survived') return mutant;
@@ -557,10 +582,18 @@ export async function analyzeOperators(
     return out;
   };
   const rewriting = (fallbackReason = undefined) => {
-    const out = run.analyze(project, files, { ...runOptions, mutators: profile });
+    const isPwFallback = runOptions.runner === 'playwright' && Boolean(fallbackReason);
+    const out = run.analyze(project, files, { ...runOptions, mutators: profile, ...(isPwFallback ? { deferCheckpointRecord: true } : {}) });
     const annotated = runOptions.runner === 'playwright'
       ? annotatePlaywrightSourceRewriteFallback(out, fallbackReason)
       : out;
+    if (isPwFallback && checkpointStore) {
+      const diagBySite = new Map((annotated.diagnostics ?? []).map(gap => [gap.site, gap]));
+      for (const mutant of annotated.mutants ?? []) {
+        if (mutant.evidence === 'prior-report' || mutant[checkpointRestoredSymbol] || mutant.status === 'ignored' || mutant.status === 'unevaluated') continue;
+        checkpointStore.record(checkpointKeyForTrial(mutant), mutant, diagBySite.get(mutant.site ?? mutant.id));
+      }
+    }
     return carryBaseline(finalize({ ...annotated, mutators: profile, operatorExecution: 'source-rewrite' }), out);
   };
   if (runOptions.runner === 'node') {
@@ -584,20 +617,15 @@ export async function analyzeOperators(
   if (error) throw error;
   if (session.evaluation === 'baseline_error') return rewriting();
   const baseSettled = sessionVerdicts(session, extras);
+  const vitestInputByFile = new Map((prepared.subjects ?? []).map(subject => [subject.file, subject.input]));
   const settled = trial => {
     const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
-    if (!isAuditIgnore) {
-      const prior = matchPriorKilled(runOptions.skipKilledMap, {
-        location: trial.site.location,
-        edit: trial.edit,
-        rule: trial.rule,
-        original: trial.site.original,
-        replacement: trial.replacement,
-      });
+    if (!runOptions.audit && !isAuditIgnore) {
+      const prior = matchPriorKilled(runOptions.skipKilledMap, trialPriorCandidate(trial, vitestInputByFile));
       if (prior) return { status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
       if (checkpointStore) {
         const hit = checkpointStore.get(checkpointKeyForTrial(trial));
-        if (hit) return hit;
+        if (hit) return { ...hit, [checkpointRestoredSymbol]: true };
       }
     }
     return baseSettled(trial);

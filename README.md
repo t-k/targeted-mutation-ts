@@ -106,6 +106,8 @@ npx targeted-mutation analyze --json-out vitest-report.json . src
 npx targeted-mutation analyze --runner playwright --skip-killed-from vitest-report.json --progress --checkpoint .tmt-pw.jsonl --timeout 120 . src
 ```
 
+> **What `--skip-killed-from` answers:** Skipping unit-killed edits answers *"does at least one test layer catch this regression?"* while cutting browser cost dramatically. It intentionally hides whether the browser E2E suite independently asserts on those unit-killed behaviors; omit `--skip-killed-from` (or scope a focused `--lines` run) when assessing E2E coverage on its own.
+
 `tmts` is a short alias for the same command. `targeted-mutation --help` lists every option. Project defaults (`runner`, `files`, `exclude`, `tests`, `projects`, `mutators`, `timeout`, `baselineTimeout`, `copyExclude`, `copyInclude`, `copyExcludeGitignore`, `excludeRules`, `deterministic`, `displaceThresholds`, `failOnGaps`, etc.) can also be placed in `targeted-mutation.config.json`, `targeted-mutation.config.mjs`, or `package.json#targetedMutation`; see [Project configuration](docs/analysis.md#project-configuration).
 
 > **Exit codes:** `analyze` exits with `0` by default even when test gaps are reported (`1` on baseline/runner/parse/argument errors). Pass `--fail-on-gaps` (or set `"failOnGaps": true` in `targeted-mutation.config.json`) to exit with code `2` when one or more test gaps remain, and `--require-exercised` (or `"requireExercised": true`) to exit with code `1` when no edit sites are selected or zero edits are exercised by tests.

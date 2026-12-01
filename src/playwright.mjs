@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matchPriorKilled } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { formatSessionFailure } from './cli-output.mjs';
-import { checkpointKeyForTrial } from './checkpoint.mjs';
+import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { extract } from './extract.mjs';
 import { selectScope } from './scope.mjs';
 import { candidateKey } from './shard.mjs';
@@ -490,7 +490,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       if (cached?.diagnostic) cachedDiagnostics.push(cached.diagnostic);
       if (!cached) return mutant;
       const { diagnostic: _diag, ...outcome } = cached;
-      return { ...mutant, ...outcome, evidence: outcome.evidence ?? 'checkpoint' };
+      return { ...mutant, ...outcome, evidence: outcome.evidence ?? 'checkpoint', [checkpointRestoredSymbol]: true };
     });
     return { ...report, evaluation: 'evaluated', mutants: mapped, diagnostics: cachedDiagnostics };
   }
@@ -794,7 +794,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       const cached = cachedById.get(mutant.id);
       if (cached) {
         const { diagnostic: _diag, ...outcome } = cached;
-        return { ...mutant, ...outcome, id: mutant.id, evidence: outcome.evidence ?? 'checkpoint', _cachedDiagnostic: cached.diagnostic };
+        return { ...mutant, ...outcome, id: mutant.id, evidence: outcome.evidence ?? 'checkpoint', _cachedDiagnostic: cached.diagnostic, [checkpointRestoredSymbol]: true };
       }
       const rawResult = results.get(mutant.id) ?? (mutant.sharedWith ? results.get(mutant.sharedWith) : undefined);
       const result = rawResult ? { ...rawResult, id: mutant.id } : undefined;
