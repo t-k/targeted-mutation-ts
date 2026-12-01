@@ -32,7 +32,7 @@ for (const [format, terminal, outcome] of scenarios) {
     const text = renderText(reports[outcome]);
     if (outcome === 'Gaps') {
       assert.doesNotMatch(text, /^src\/cart\.ts:4:13 {2}survived/m);
-      assert.match(text, /^INPUT GAP src\/cart\.ts:4:13$/m);
+      assert.match(text, /^INPUT GAP src\/cart\.ts:4:13 {2}\[tmt-[0-9a-f]{16}\]$/m);
       assert.match(text, /^ {2}operands \(5000, 5000\): original true, edited false$/m);
       assert.match(text, /^ {2}suggested test: expect\(shippingFee\(5000\)\)\.toBe\(0\)$/m);
       assert.match(text, /^vitest, 5 baseline tests: 2 edits \(1 survived, 1 killed\), 1 test gap$/m);
@@ -74,11 +74,11 @@ test('text output covers source rewrites, witnesses, parse failures and a silent
   assert.match(text, /^SKIPPED src\/bad\.ts: outside-l1\n {2}Expression expected\.$/m);
   assert.match(text, /killed {2}ArrowFunction: \(a\) => -> \(\) => undefined$/m);
   assert.match(text, /unreached {2}comparison-threshold\/v1: replace with 17$/m);
-  assert.match(text, /^INPUT GAP src\/cart\.ts:4:13 {2}substitute-number\/v1$/m);
+  assert.match(text, /^INPUT GAP src\/cart\.ts:4:13 {2}substitute-number\/v1 {2}\[tmt-[0-9a-f]{16}\]$/m);
   assert.match(text, /^ {2}arguments \(90, 100\): original true, edited false$/m);
   assert.match(text, /^ {2}based on: test\/q\.test\.ts > accepts$/m);
   assert.match(text, /^ {2}verification: confirmed$/m);
-  assert.match(text, /^GAP \(unknown location\)$/m);
+  assert.match(text, /^GAP \(unknown location\) {2}\[tmt-[0-9a-f]{16}\]$/m);
   assert.match(text, /^vitest, 2 baseline tests: 2 edits \(1 killed, 1 unreached\), 2 test gaps, evaluation incomplete$/m);
   const silent = renderText({ evaluation: 'baseline_error', baseline: { status: 'error', output: 'line 1\nconfig broke\n' } });
   assert.match(silent, /baseline error/);
@@ -97,7 +97,7 @@ test('help starts with usage and names every option the CLI parses', () => {
 test('the text report has an exact layout', () => {
   assert.equal(renderText(reports.Gaps), [
     'Test gaps:',
-    'INPUT GAP src/cart.ts:4:13',
+    'INPUT GAP src/cart.ts:4:13  [tmt-7577eeeb9650642c]',
     '  operands (5000, 5000): original true, edited false',
     '  suggested test: expect(shippingFee(5000)).toBe(0)',
     '',
@@ -108,7 +108,7 @@ test('the text report has an exact layout', () => {
     'src/cart.ts:9:13  killed  comparison-boundary/v1: >= -> >',
     '',
     'Test gaps:',
-    'INPUT GAP src/cart.ts:4:13',
+    'INPUT GAP src/cart.ts:4:13  [tmt-7577eeeb9650642c]',
     '  operands (5000, 5000): original true, edited false',
     '  suggested test: expect(shippingFee(5000)).toBe(0)',
     '',
@@ -135,7 +135,7 @@ test('sparse reports render without invented entries', () => {
     'src/cart.ts:4:13  killed  edit: replace with >',
     'src/cart.ts:4:13  killed  edit: replace with >x',
     'src/cart.ts:4:13  killed  edit: replace with x>=',
-    '', 'Test gaps:', 'INPUT GAP src/cart.ts:4:13', '',
+    '', 'Test gaps:', 'INPUT GAP src/cart.ts:4:13  [tmt-7577eeeb9650642c]', '',
     'vitest: 3 edits (3 killed), 1 test gap',
   ].join('\n'));
   assert.equal(renderText({ evaluation: 'no_sites', extraction: [{ file: 'b.ts', path: 'diagnostic' }, { file: 'c.ts', path: 'diagnostic', reason: 'source-limit' }] }),
@@ -168,7 +168,7 @@ test('a Playwright witness gap shows its requirement, test file and verification
   assert.equal(text, [
     'src/cart.ts:4:13  survived  logical-operand/v1: replace with !valid',
     'src/cart.ts:4:13  killed  logical-operator/v1: || -> &&',
-    '', 'Test gaps:', 'SURVIVED src/cart.ts:4:13',
+    '', 'Test gaps:', 'SURVIVED src/cart.ts:4:13  [tmt-c91e616fb41e7862]',
     '  requirement: Saving disables the button.',
     '  suggested test file: variants/pending.ts',
     '  verification: original passed, edited failed',
