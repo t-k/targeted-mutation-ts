@@ -799,6 +799,30 @@ export function matchPriorKilled(priorKilledMap, mutant) {
   return null;
 }
 
+// Deterministically drop `sampleCount` unique prior-killed entries from `priorKilledMap`
+// so the current runner independently re-evaluates a repeatable sample of unit-killed edits.
+export function samplePriorKilledMap(priorKilledMap, sampleCount) {
+  const count = Number(sampleCount ?? 0);
+  if (!priorKilledMap || !priorKilledMap.size || !Number.isFinite(count) || count <= 0) {
+    return priorKilledMap;
+  }
+  const entryCanonicalKey = new Map();
+  for (const [key, entry] of priorKilledMap) {
+    const prev = entryCanonicalKey.get(entry);
+    if (prev === undefined || key < prev) entryCanonicalKey.set(entry, key);
+  }
+  const orderedEntries = [...entryCanonicalKey.entries()]
+    .sort((a, b) => a[1].localeCompare(b[1]))
+    .map(([entry]) => entry);
+  if (count >= orderedEntries.length) return new Map();
+  const dropped = new Set(orderedEntries.slice(0, count));
+  const out = new Map();
+  for (const [key, entry] of priorKilledMap) {
+    if (!dropped.has(entry)) out.set(key, entry);
+  }
+  return out;
+}
+
 export function applyBaseline(report, baseline) {
   const annotated = annotateFindingIds(report.diagnostics ?? []);
   const baselineIds = baseline instanceof Set ? baseline : baseline?.ids;

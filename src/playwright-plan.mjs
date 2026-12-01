@@ -792,6 +792,27 @@ export function formatPlaywrightTimeoutReason(timeoutMs, timing = {}) {
     : headline;
 }
 
+export function diffLocatorSnapshots(baselineSnap, mutantSnap, limit = 3) {
+  if (!baselineSnap || !mutantSnap || typeof baselineSnap !== 'object' || typeof mutantSnap !== 'object') {
+    return [];
+  }
+  const diffs = [];
+  const keys = [...new Set([...Object.keys(baselineSnap), ...Object.keys(mutantSnap)])].sort();
+  for (const locator of keys) {
+    const orig = baselineSnap[locator] ?? '';
+    const edited = mutantSnap[locator] ?? '';
+    if (orig !== edited) {
+      diffs.push({
+        locator,
+        originalText: String(orig),
+        editedText: String(edited),
+      });
+      if (diffs.length >= limit) break;
+    }
+  }
+  return diffs;
+}
+
 export function classifyIsolatedStartupFailure({ plan, started, startupHitCount, passedTests, fallbackReason, serverStartMs }) {
   if (plan?.serverStatic && Number(startupHitCount ?? 0) > 0) {
     return {

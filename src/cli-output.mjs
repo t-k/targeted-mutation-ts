@@ -67,6 +67,8 @@ Profiles (analyze):
   --audit-ignores               Evaluate tmt:ignore-matched mutants and warn if any are killed by tests.
   --skip-killed-from FILE       Skip mutants already killed in a prior JSON report (e.g. Vitest before Playwright;
                                 with --list, keeps shard order and annotates matching rows). Repeatable.
+  --sample-prior-killed N       With --skip-killed-from: deterministically re-evaluate N unit-killed edits in the current runner.
+  --playwright-locator-hints    Opt-in Playwright UI diff hints comparing observed locator text between baseline and surviving trials.
   --deterministic               Declare a deterministic suite so recorded comparisons can decide a trial.
   --audit                       Re-run predicted trials against the rewritten source.
   --displace-thresholds         Also try displaced thresholds (Vitest and Playwright).
@@ -93,6 +95,7 @@ Runner (analyze):
 Output & Baselines:
   --format text|json|jsonl|sarif|markdown
                                 Output format (analyze defaults to text on a terminal and json otherwise).
+  --markdown-summary            With --format markdown: collapse per-gap details inside a <details> block for compact PR summaries.
   --verbose                     Include killed edits in text output (hidden by default).
   --only-gaps                   Show only test gaps and summary in text output.
   --fail-on-gaps                Exit with code 2 when one or more test gaps are reported.
@@ -475,6 +478,9 @@ function describeGap(gap, { grouped = false } = {}) {
         `it gives ${printable(gap.strengthens.original)}, and ${printable(gap.strengthens.edited)} with the edit`);
     }
   }
+  for (const ui of gap.uiDiffs ?? []) {
+    lines.push(`${indent}UI diff (${printable(ui.locator)}): "${printable(ui.originalText)}" -> "${printable(ui.editedText)}"`);
+  }
   if (gap.equivalenceHint) {
     lines.push(`${indent}note: ${printable(gap.equivalenceReason ?? gap.equivalenceHint)}`);
   }
@@ -828,7 +834,7 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   return lines.join('\n');
 }
 
-export function renderMarkdown(report) {
+export function renderMarkdown(report, { summaryOnly = false } = {}) {
   const lines = ['# targeted-mutation'];
   const skipped = (report.extraction ?? []).filter(file => file.path === 'diagnostic');
   if (skipped.length > 0) {
@@ -886,7 +892,11 @@ export function renderMarkdown(report) {
     }
   }
   if (renderedGaps.length > 0) {
-    lines.push('', '## Test gaps');
+    if (summaryOnly) {
+      lines.push('', '<details>', `<summary>Test gaps (${renderedGaps.length})</summary>`);
+    } else {
+      lines.push('', '## Test gaps');
+    }
     for (const group of groupGapsByLocation(renderedGaps)) {
       lines.push('', `### \`${group.loc}\``);
       for (const gap of group.gaps) {
@@ -896,6 +906,9 @@ export function renderMarkdown(report) {
           lines.push(`  - ${extra.trim()}`);
         }
       }
+    }
+    if (summaryOnly) {
+      lines.push('', '</details>');
     }
   }
   return lines.join('\n');

@@ -42,6 +42,7 @@ const CLI_OPTIONS = {
   'no-config': { type: 'boolean' },
   progress: { type: 'boolean' },
   format: { type: 'string' },
+  'markdown-summary': { type: 'boolean' },
   verbose: { type: 'boolean' },
   'only-gaps': { type: 'boolean' },
   'fail-on-gaps': { type: 'boolean' },
@@ -61,6 +62,8 @@ const CLI_OPTIONS = {
   'after-failed-trial': { type: 'string' },
   'audit-ignores': { type: 'boolean' },
   'skip-killed-from': { type: 'string', multiple: true },
+  'sample-prior-killed': { type: 'string' },
+  'playwright-locator-hints': { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
 };
@@ -301,15 +304,22 @@ try {
         seenOutputs.set(key, flag);
       }
     }
+    if (runValues['sample-prior-killed'] !== undefined) {
+      if (!/^\d{1,6}$/.test(runValues['sample-prior-killed'])) throw new Error('Expected --sample-prior-killed to be a non-negative integer');
+      runValues['sample-prior-killed'] = Number(runValues['sample-prior-killed']);
+    }
     const { parseShard, parseShardingStrategy, listCandidates } = await import('../src/shard.mjs');
     const shard = parseShard(runValues.shard);
     const sharding = parseShardingStrategy(runValues.sharding);
-    const { collectAuditedKilledTmtIgnores, collectReportUnusedTmtIgnores, loadBaselineWithReasons, loadKilledMutantsFromReports, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
+    const { collectAuditedKilledTmtIgnores, collectReportUnusedTmtIgnores, loadBaselineWithReasons, loadKilledMutantsFromReports, samplePriorKilledMap, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
     const baselineData = runValues.baseline ? loadBaselineWithReasons(runValues.baseline) : null;
     // Validate project paths and expand any globs before copying the project to a temporary directory.
     const validated = validateAndExpandInputs(project, merged.files, runValues);
     if (runValues['skip-killed-from']?.length) {
-      runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
+      const loadedPrior = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
+      runValues.skipKilledMap = runValues['sample-prior-killed'] > 0
+        ? samplePriorKilledMap(loadedPrior, runValues['sample-prior-killed'])
+        : loadedPrior;
     }
     const files = validated.files;
     if (runValues['emit-todos'] !== undefined && files?.length) {
@@ -641,7 +651,7 @@ try {
     } else if (format === 'sarif') {
       console.log(sarifPayload);
     } else if (format === 'markdown') {
-      console.log(renderMarkdown(result));
+      console.log(renderMarkdown(result, { summaryOnly: runValues['markdown-summary'] === true }));
     } else {
       console.log(renderText(result, { verbose: runValues.verbose === true, onlyGaps: runValues['only-gaps'] === true }));
     }
