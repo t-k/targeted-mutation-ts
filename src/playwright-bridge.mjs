@@ -233,7 +233,8 @@ export function comparisonRecordsToTrace(records, tests, subjects) {
       for (const site of targetSites) {
         loadedIds.add(site.id);
         for (const [testId, slot] of Object.entries(byTest)) {
-          const test = testId ? tests.get(testId) : null;
+          const isConcurrent = testId === '__tmt_concurrent__';
+          const test = testId && !isConcurrent ? tests.get(testId) : null;
           const identity = test ? { id: test.id, project: test.project, file: test.file } : null;
           const pairs = [...(slot?.rows ?? [])];
           if (slot?.overflow) {
@@ -244,10 +245,10 @@ export function comparisonRecordsToTrace(records, tests, subjects) {
             }
           }
           for (const [lhs, rhs, result] of pairs) {
-            rows.push({ site: site.id, identity, operands: [lhs, rhs], result, operator: site.operator });
+            rows.push({ site: site.id, identity, operands: [lhs, rhs], result, operator: site.operator, ...(isConcurrent ? { concurrent: true } : {}) });
           }
           if (slot?.invalid) {
-            rows.push({ site: site.id, identity, operands: null, result: null, operator: site.operator });
+            rows.push({ site: site.id, identity, operands: null, result: null, operator: site.operator, ...(isConcurrent ? { concurrent: true } : {}) });
           }
         }
       }

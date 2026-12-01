@@ -172,4 +172,42 @@ describe('Wave 2B: instrumented --runner node (operand recording, threshold synt
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('still synthesizes the 23-hour refund threshold gap under concurrent node:test subtests (exit 2)', () => {
+    const dir = makeFixture({
+      'package.json': '{"type":"module"}\n',
+      'src/refund.js': 'export function canRefund(hoursBeforeDeparture) {\n  return hoursBeforeDeparture >= 24;\n}\n',
+      'test/refund-parallel.test.mjs': [
+        "import { describe, it } from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { canRefund } from '../src/refund.js';",
+        "describe('refund parallel', { concurrency: true }, () => {",
+        "  it('accepts 24h', async () => {",
+        '    await new Promise(r => setTimeout(r, 20));',
+        '    assert.equal(canRefund(24), true);',
+        '  });',
+        "  it('rejects 4h', async () => {",
+        '    await new Promise(r => setTimeout(r, 10));',
+        '    assert.equal(canRefund(4), false);',
+        '  });',
+        '});',
+        '',
+      ].join('\n'),
+    });
+    try {
+      const res = spawnSync(process.execPath, [
+        cli, 'analyze', dir, 'src/refund.js',
+        '--runner', 'node', '--test', 'test/refund-parallel.test.mjs',
+        '--fail-on-gaps', '--format', 'json',
+      ], { encoding: 'utf8', timeout: 30_000 });
+      assert.equal(res.status, 2, res.stderr || res.stdout);
+      const report = JSON.parse(res.stdout);
+      const threshold = report.mutants.find(m => m.rule === 'comparison-threshold/v1');
+      assert.ok(threshold, `expected comparison-threshold/v1 under concurrent subtests:\n${res.stdout}`);
+      assert.equal(threshold.status, 'survived');
+      assert.equal(threshold.replacement, '23');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

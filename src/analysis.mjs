@@ -7,7 +7,7 @@ import { callableComparisonSites, isZeroDiffBoundaryEquivalent, synthesizeExampl
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
-import { matchPriorKilled, matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
+import { matchPriorKilled, matchTmtIgnoreDetail, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { runAfterFailedTrialHook } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
@@ -311,11 +311,12 @@ function matchObservations(site, { tests, bySite, loaded }) {
   let complete = rows.length > 0;
   for (const row of rows) {
     const key = row.identity ? identity(row.identity) : null;
-    if (!tests.has(key) || !Array.isArray(row.operands) || row.operands.length !== 2 ||
+    const hasValidIdentity = tests.has(key) || row.concurrent === true;
+    if (!hasValidIdentity || !Array.isArray(row.operands) || row.operands.length !== 2 ||
         !row.operands.every(Number.isSafeInteger) || row.operator !== site.operator ||
         compare(site.operator, ...row.operands) !== row.result) {
       complete = false;
-    } else {
+    } else if (tests.has(key)) {
       if (!observed.has(key)) observed.set(key, []);
       observed.get(key).push(row.operands);
     }
@@ -779,6 +780,9 @@ function analyzePlaywright(root, subjects, report, options, specification) {
   const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
   const planned = [];
   let needsExecution = false;
+  // First pass: identify scoped prior-killed matches so --sample-prior-killed N applies inside the active scope.
+  const scopedCandidates = [];
+  const priorMatches = [];
   for (const subject of subjects) {
     for (const site of subject.sites) {
       if (excludedRuleSet.has(site.rule)) continue;
@@ -787,32 +791,46 @@ function analyzePlaywright(root, subjects, report, options, specification) {
       )) continue;
       const ignored = matchComparisonSiteIgnore(subject, site, site.rule, site.replacement, directivesByFile);
       const auditIgnored = ignored !== undefined && options['audit-ignores'] === true;
-      if (ignored !== undefined && !auditIgnored) {
-        planned.push({ kind: 'ignored', subject, site, ignored });
-        continue;
-      }
-      if (!options.audit && !auditIgnored) {
-        const prior = matchPriorKilled(options.skipKilledMap, {
+      const prior = (!options.audit && !auditIgnored && ignored === undefined)
+        ? matchPriorKilled(options.skipKilledMap, {
           location: site.location,
           edit: site.edit,
           rule: site.rule,
           operator: site.operator,
           original: site.original ?? site.operator,
           replacement: site.replacement,
+        })
+        : null;
+      const idx = scopedCandidates.length;
+      scopedCandidates.push({ subject, site, ignored, auditIgnored, prior });
+      if (prior) {
+        priorMatches.push({
+          id: idx,
+          sortKey: `${site.location.file}:${site.location.start}:${site.location.end}:${site.rule}:${site.replacement}`,
         });
-        if (prior) {
-          planned.push({ kind: 'prior', subject, site, prior });
-          continue;
-        }
-        const cached = options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }));
-        if (cached) {
-          planned.push({ kind: 'cached', subject, site, cached });
-          continue;
-        }
       }
-      needsExecution = true;
-      planned.push({ kind: 'run', subject, site, ignored, auditIgnored });
     }
+  }
+  const sampledPriorIndices = selectSampledPriorIds(priorMatches, options['sample-prior-killed']);
+
+  for (const [idx, { subject, site, ignored, auditIgnored, prior }] of scopedCandidates.entries()) {
+    if (ignored !== undefined && !auditIgnored) {
+      planned.push({ kind: 'ignored', subject, site, ignored });
+      continue;
+    }
+    if (!options.audit && !auditIgnored && !sampledPriorIndices.has(idx)) {
+      if (prior) {
+        planned.push({ kind: 'prior', subject, site, prior });
+        continue;
+      }
+      const cached = options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }));
+      if (cached) {
+        planned.push({ kind: 'cached', subject, site, cached });
+        continue;
+      }
+    }
+    needsExecution = true;
+    planned.push({ kind: 'run', subject, site, ignored, auditIgnored });
   }
   if (!planned.length) return report;
 

@@ -76,14 +76,16 @@ if (obsDir && rawWorkspace) {
       activeTests.push(testId);
       if (activeTests.length > 1) {
         concurrentTestsDetected = true;
-        ns.currentTestId = undefined;
+        ns.currentTestId = '__tmt_concurrent__';
       } else {
         ns.currentTestId = testId;
       }
     });
     afterEach(() => {
       if (activeTests.length) activeTests.pop();
-      ns.currentTestId = activeTests.length === 1 && !concurrentTestsDetected ? activeTests[0] : undefined;
+      ns.currentTestId = activeTests.length > 1 ? '__tmt_concurrent__'
+        : activeTests.length === 1 ? (concurrentTestsDetected ? '__tmt_concurrent__' : activeTests[0])
+          : undefined;
     });
   }
 

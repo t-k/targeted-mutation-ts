@@ -160,6 +160,7 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
     ...(options['copy-include']?.length ? { copyInclude: options['copy-include'] } : {}),
     ...(options.exclude?.length ? { exclude: options.exclude } : {}),
     isolatedTrials: !!options['isolated-trials'],
+    ...(options['playwright-locator-hints'] ? { locatorHints: true } : {}),
     ...(options['verify-trials'] ? { verifyTrials: options['verify-trials'] } : {}),
   });
   const optionsHash = createHash('sha256').update(optionsPayload).digest('hex');

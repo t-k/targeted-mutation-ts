@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { samplePriorKilledMap } from '../src/baseline.mjs';
+import { computeCampaignContextDetails } from '../src/checkpoint.mjs';
 import { renderMarkdown, renderText } from '../src/cli-output.mjs';
 import { diffLocatorSnapshots } from '../src/playwright-plan.mjs';
 
@@ -104,5 +105,13 @@ describe('Wave 4: --markdown-summary, --sample-prior-killed, and Playwright loca
     assert.match(help, /--markdown-summary/);
     assert.match(help, /--sample-prior-killed/);
     assert.match(help, /--playwright-locator-hints/);
+  });
+
+  it('keys checkpoint campaign context by --playwright-locator-hints so off/on caches never collide', () => {
+    const targets = [{ file: 'src/fees.ts', input: Buffer.from('export const f = (a: number) => a - 2;\n') }];
+    const off = computeCampaignContextDetails(targets, { runner: 'playwright', 'playwright-locator-hints': false });
+    const on = computeCampaignContextDetails(targets, { runner: 'playwright', 'playwright-locator-hints': true });
+    assert.notEqual(off.optionsHash, on.optionsHash);
+    assert.notEqual(off.context, on.context);
   });
 });
