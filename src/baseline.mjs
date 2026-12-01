@@ -439,6 +439,11 @@ function normalizePosixPath(file) {
   return String(file ?? '').replaceAll('\\', '/');
 }
 
+function normalizeComparisonExpression(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim();
+}
+
 function normalizeCodeSnippet(diagnostic) {
   const raw = diagnostic.expression ??
     diagnostic.mutations?.[0]?.original ??
@@ -448,8 +453,8 @@ function normalizeCodeSnippet(diagnostic) {
   return String(raw).replace(/\s+/g, ' ').trim();
 }
 
-// Stable finding key without line numbers so findings survive edits and line moves.
-export function findingKeyBase(diagnostic) {
+// Legacy finding key without comparison expression (used for guarded v2 baseline migration).
+function legacyFindingKeyBase(diagnostic) {
   const kind = String(diagnostic.kind ?? 'GAP');
   const file = normalizePosixPath(diagnostic.location?.file);
   const rule = String(diagnostic.rule ?? diagnostic.mutations?.[0]?.rule ?? '');
@@ -457,9 +462,27 @@ export function findingKeyBase(diagnostic) {
   return JSON.stringify([kind, file, rule, code]);
 }
 
-export function findingId(diagnostic, occurrence = 0) {
-  const payload = JSON.stringify([findingKeyBase(diagnostic), occurrence]);
+function findingIdFromBase(base, occurrence = 0) {
+  const payload = JSON.stringify([base, occurrence]);
   return `tmt-${createHash('sha256').update(payload).digest('hex').slice(0, 16)}`;
+}
+
+// Stable finding key without line numbers so findings survive edits and line moves.
+// Comparison diagnostics include the normalized comparison expression so distinct comparisons
+// in the same file never collide on bare operator/threshold tokens.
+export function findingKeyBase(diagnostic) {
+  const kind = String(diagnostic.kind ?? 'GAP');
+  const file = normalizePosixPath(diagnostic.location?.file);
+  const rule = String(diagnostic.rule ?? diagnostic.mutations?.[0]?.rule ?? '');
+  const code = normalizeCodeSnippet(diagnostic);
+  const comparison = normalizeComparisonExpression(diagnostic.comparison?.expression);
+  return comparison
+    ? JSON.stringify([kind, file, rule, code, comparison])
+    : JSON.stringify([kind, file, rule, code]);
+}
+
+export function findingId(diagnostic, occurrence = 0) {
+  return findingIdFromBase(findingKeyBase(diagnostic), occurrence);
 }
 
 // Assign deterministic stable IDs to diagnostics, preserving any pre-assigned findingId
@@ -478,9 +501,47 @@ export function annotateFindingIds(diagnostics) {
   });
 }
 
-export function serializeBaseline(diagnostics, existingReasons = new Map()) {
+function baselineEntryHasMetadata(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  return Boolean(entry.file || entry.rule || entry.comparison || entry.code || entry.replacement);
+}
+
+function baselineEntryMatchesDiagnostic(entry, diagnostic, options = {}) {
+  const { allowNullishKindMigration = false } = options;
+  if (!baselineEntryHasMetadata(entry)) return true;
+  const diagFile = normalizePosixPath(diagnostic.location?.file);
+  if (entry.file && normalizePosixPath(entry.file) !== diagFile) return false;
+  const diagKind = String(diagnostic.kind ?? 'GAP');
+  if (entry.kind && entry.kind !== 'GAP' && entry.kind !== diagKind) {
+    const nullishMigrated = allowNullishKindMigration &&
+      entry.rule === 'nullish-fallback/v1' &&
+      entry.kind === 'ASSERTION GAP' &&
+      diagKind === 'INPUT GAP';
+    if (!nullishMigrated) return false;
+  }
+  const diagRule = String(diagnostic.rule ?? diagnostic.mutations?.[0]?.rule ?? '');
+  if (entry.rule && diagRule && entry.rule !== diagRule) return false;
+  const entryComparison = normalizeComparisonExpression(entry.comparison);
+  const diagComparison = normalizeComparisonExpression(diagnostic.comparison?.expression);
+  if (entryComparison || diagComparison) {
+    if (!entryComparison || !diagComparison || entryComparison !== diagComparison) {
+      return false;
+    }
+  }
+  const diagReplacement = diagnostic.mutations?.[0]?.replacement !== undefined
+    ? String(diagnostic.mutations[0].replacement)
+    : '';
+  if (entry.replacement !== undefined && diagReplacement && String(entry.replacement) !== diagReplacement) {
+    return false;
+  }
+  return true;
+}
+
+export function serializeBaseline(diagnostics, existingReasons = new Map(), existingEntries = []) {
   const annotated = annotateFindingIds(diagnostics);
-  const legacyCounts = new Map();
+  const legacyNullishCounts = new Map();
+  const legacyComparisonCounts = new Map();
+  const entriesById = new Map(existingEntries.map(e => [e.id, e]));
   return {
     version: BASELINE_VERSION,
     findings: annotated.map(item => {
@@ -488,10 +549,22 @@ export function serializeBaseline(diagnostics, existingReasons = new Map()) {
       if (item.rule === 'nullish-fallback/v1' && (item.kind === 'ASSERTION GAP' || (item.kind === 'INPUT GAP' && item.uncertain))) {
         const legacyDiag = { ...item, kind: 'ASSERTION GAP' };
         const legacyBase = findingKeyBase(legacyDiag);
-        const legacyOcc = legacyCounts.get(legacyBase) ?? 0;
-        legacyCounts.set(legacyBase, legacyOcc + 1);
+        const legacyOcc = legacyNullishCounts.get(legacyBase) ?? 0;
+        legacyNullishCounts.set(legacyBase, legacyOcc + 1);
         if (!reason && item.kind === 'INPUT GAP') {
           reason = existingReasons.get(findingId(legacyDiag, legacyOcc)) ?? '';
+        }
+      }
+      if (normalizeComparisonExpression(item.comparison?.expression)) {
+        const legacyBase = legacyFindingKeyBase(item);
+        const legacyOcc = legacyComparisonCounts.get(legacyBase) ?? 0;
+        legacyComparisonCounts.set(legacyBase, legacyOcc + 1);
+        if (!reason) {
+          const legacyId = findingIdFromBase(legacyBase, legacyOcc);
+          const legacyEntry = entriesById.get(legacyId);
+          if (legacyEntry && baselineEntryMatchesDiagnostic(legacyEntry, item)) {
+            reason = existingReasons.get(legacyId) ?? '';
+          }
         }
       }
       return {
@@ -607,7 +680,7 @@ export function writeBaseline(path, diagnostics, options = {}) {
     };
   }
 
-  const fresh = serializeBaseline(diagnostics, existingReasons);
+  const fresh = serializeBaseline(diagnostics, existingReasons, existingEntries);
   let finalFindings = fresh.findings;
 
   if (!replace && existingEntries.length > 0 && (scopedFiles !== null || partialInFile)) {
@@ -838,30 +911,106 @@ export function applyBaseline(report, baseline) {
   const annotated = annotateFindingIds(report.diagnostics ?? []);
   const baselineIds = baseline instanceof Set ? baseline : baseline?.ids;
   const baselineReasons = baseline instanceof Set ? null : baseline?.reasons;
+  const baselineEntries = baseline instanceof Set ? [] : (baseline?.entries ?? []);
   if (!baselineIds || !baselineIds.size) {
     return { ...report, diagnostics: annotated };
   }
+  const entriesById = new Map(baselineEntries.map(entry => [entry.id, entry]));
   const kept = [];
   const suppressedIds = [];
   const suppressedReasons = {};
   const suppressedSites = new Set();
   const suppressedEditKeys = new Set();
-  const legacyCounts = new Map();
+  const legacyNullishCounts = new Map();
+  const legacyComparisonCounts = new Map();
   const consumedIds = new Set();
+  const migrated = [];
+  const mismatched = [];
   for (const diagnostic of annotated) {
-    let legacyId = null;
+    let legacyNullishId = null;
     if (diagnostic.rule === 'nullish-fallback/v1' && (diagnostic.kind === 'ASSERTION GAP' || (diagnostic.kind === 'INPUT GAP' && diagnostic.uncertain))) {
       const legacyDiag = { ...diagnostic, kind: 'ASSERTION GAP' };
       const legacyBase = findingKeyBase(legacyDiag);
-      const legacyOcc = legacyCounts.get(legacyBase) ?? 0;
-      legacyCounts.set(legacyBase, legacyOcc + 1);
-      legacyId = findingId(legacyDiag, legacyOcc);
+      const legacyOcc = legacyNullishCounts.get(legacyBase) ?? 0;
+      legacyNullishCounts.set(legacyBase, legacyOcc + 1);
+      legacyNullishId = findingId(legacyDiag, legacyOcc);
     }
-    let matchedId = baselineIds.has(diagnostic.findingId) && !consumedIds.has(diagnostic.findingId)
-      ? diagnostic.findingId
-      : null;
-    if (!matchedId && legacyId && diagnostic.kind === 'INPUT GAP' && baselineIds.has(legacyId) && !consumedIds.has(legacyId)) {
-      matchedId = legacyId;
+    const diagComparison = normalizeComparisonExpression(diagnostic.comparison?.expression);
+    let legacyComparisonId = null;
+    if (diagComparison) {
+      const legacyBase = legacyFindingKeyBase(diagnostic);
+      const legacyOcc = legacyComparisonCounts.get(legacyBase) ?? 0;
+      legacyComparisonCounts.set(legacyBase, legacyOcc + 1);
+      legacyComparisonId = findingIdFromBase(legacyBase, legacyOcc);
+    }
+
+    let matchedId = null;
+    if (baselineIds.has(diagnostic.findingId) && !consumedIds.has(diagnostic.findingId)) {
+      const entry = entriesById.get(diagnostic.findingId);
+      if (!entry || baselineEntryMatchesDiagnostic(entry, diagnostic)) {
+        matchedId = diagnostic.findingId;
+      } else {
+        mismatched.push({
+          id: diagnostic.findingId,
+          findingId: diagnostic.findingId,
+          file: normalizePosixPath(diagnostic.location?.file),
+          ...(entry.comparison ? { expectedComparison: entry.comparison } : {}),
+          ...(diagnostic.comparison?.expression ? { actualComparison: diagnostic.comparison.expression } : {}),
+        });
+      }
+    }
+    if (!matchedId && legacyNullishId && diagnostic.kind === 'INPUT GAP' && baselineIds.has(legacyNullishId) && !consumedIds.has(legacyNullishId)) {
+      const entry = entriesById.get(legacyNullishId);
+      if (!entry || baselineEntryMatchesDiagnostic(entry, diagnostic, { allowNullishKindMigration: true })) {
+        matchedId = legacyNullishId;
+      }
+    }
+    if (!matchedId && diagComparison) {
+      // First check the legacy occurrence-based ID; if a new comparison was inserted above it,
+      // also search unconsumed legacy v2 entries whose metadata & comparison expression match.
+      const candidateLegacyIds = [];
+      if (legacyComparisonId && legacyComparisonId !== diagnostic.findingId && baselineIds.has(legacyComparisonId) && !consumedIds.has(legacyComparisonId)) {
+        candidateLegacyIds.push(legacyComparisonId);
+      }
+      let matchedLegacyEntry = null;
+      for (const candidateId of candidateLegacyIds) {
+        const entry = entriesById.get(candidateId);
+        if (entry && baselineEntryHasMetadata(entry) && baselineEntryMatchesDiagnostic(entry, diagnostic)) {
+          matchedLegacyEntry = entry;
+          break;
+        }
+      }
+      if (!matchedLegacyEntry) {
+        for (const entry of baselineEntries) {
+          if (consumedIds.has(entry.id)) continue;
+          if (!entry.comparison) continue;
+          if (entry.id === diagnostic.findingId) continue;
+          if (baselineEntryMatchesDiagnostic(entry, diagnostic)) {
+            matchedLegacyEntry = entry;
+            break;
+          }
+        }
+      }
+      if (matchedLegacyEntry) {
+        matchedId = matchedLegacyEntry.id;
+        migrated.push({
+          from: matchedLegacyEntry.id,
+          to: diagnostic.findingId,
+          file: normalizePosixPath(diagnostic.location?.file),
+          comparison: diagnostic.comparison.expression,
+        });
+      } else if (candidateLegacyIds.length) {
+        const entry = entriesById.get(candidateLegacyIds[0]);
+        if (entry && baselineEntryHasMetadata(entry)) {
+          mismatched.push({
+            id: candidateLegacyIds[0],
+            findingId: diagnostic.findingId,
+            file: normalizePosixPath(diagnostic.location?.file),
+            ...(entry.comparison ? { expectedComparison: entry.comparison } : {}),
+            ...(diagnostic.comparison?.expression ? { actualComparison: diagnostic.comparison.expression } : {}),
+          });
+        }
+      }
     }
     if (matchedId) {
       consumedIds.add(matchedId);
@@ -903,6 +1052,8 @@ export function applyBaseline(report, baseline) {
       baseline: suppressedIds.length,
       ids: suppressedIds,
       ...(Object.keys(suppressedReasons).length ? { reasons: suppressedReasons } : {}),
+      ...(migrated.length ? { migrated } : {}),
+      ...(mismatched.length ? { mismatched } : {}),
     },
   };
 }

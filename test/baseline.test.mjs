@@ -9,6 +9,7 @@ import {
   findingId,
   loadBaseline,
   parseBaseline,
+  parseBaselineWithReasons,
   serializeBaseline,
   tmtIgnoreLines,
   writeBaseline,
@@ -197,5 +198,74 @@ describe('baseline v2 stable IDs and suppression', () => {
         assert.equal(out.diagnostics.length, 1);
       }
     }
+  });
+
+  it('gives distinct IDs to different comparisons in the same file and blocks stale v2 baseline suppression', () => {
+    const quoteGap = {
+      kind: 'ASSERTION GAP',
+      location: { file: 'src/quote.ts', line: 2, column: 25 },
+      comparison: { expression: 'weightGrams >= 2000', left: 'weightGrams', right: '2000', operator: '>=' },
+      mutations: [{ rule: 'comparison-boundary/v1', original: '>=', replacement: '>' }],
+    };
+    const refundGap = {
+      kind: 'ASSERTION GAP',
+      location: { file: 'src/quote.ts', line: 2, column: 22 },
+      comparison: { expression: 'delayMinutes >= 30', left: 'delayMinutes', right: '30', operator: '>=' },
+      mutations: [{ rule: 'comparison-boundary/v1', original: '>=', replacement: '>' }],
+    };
+
+    assert.notEqual(findingId(quoteGap, 0), findingId(refundGap, 0));
+
+    // Fresh v2 baseline for weightGrams >= 2000 must suppress quoteGap (even moved) but not refundGap.
+    const freshBaseline = parseBaselineWithReasons(JSON.stringify(serializeBaseline([quoteGap])));
+    const movedQuote = { ...quoteGap, location: { file: 'src/quote.ts', line: 12, column: 25 } };
+    const suppressedQuote = applyBaseline({ diagnostics: [movedQuote] }, freshBaseline);
+    assert.equal(suppressedQuote.diagnostics.length, 0);
+    assert.equal(suppressedQuote.suppressed.baseline, 1);
+
+    const unsuppressedRefund = applyBaseline({ diagnostics: [refundGap] }, freshBaseline);
+    assert.equal(unsuppressedRefund.diagnostics.length, 1);
+    assert.equal(unsuppressedRefund.suppressed.baseline, 0);
+
+    // Legacy v2 baseline (pre-0.11.3 ID computed without comparison expression) must NOT suppress a different comparison,
+    // and must expose the mismatch so CI can surface it during migration.
+    const legacyBaseline = parseBaselineWithReasons(JSON.stringify({
+      version: 2,
+      findings: [{
+        id: 'tmt-8197955401add400',
+        kind: 'ASSERTION GAP',
+        file: 'src/quote.ts',
+        line: 2,
+        rule: 'comparison-boundary/v1',
+        code: '>=',
+        comparison: 'weightGrams >= 2000',
+        replacement: '>',
+        reason: 'legacy debt',
+      }],
+    }));
+    const staleAttempt = applyBaseline({ diagnostics: [refundGap] }, legacyBaseline);
+    assert.equal(staleAttempt.diagnostics.length, 1);
+    assert.equal(staleAttempt.suppressed.baseline, 0);
+    assert.equal(staleAttempt.suppressed.mismatched?.length, 1);
+    assert.equal(staleAttempt.suppressed.mismatched[0].id, 'tmt-8197955401add400');
+    assert.equal(staleAttempt.suppressed.mismatched[0].expectedComparison, 'weightGrams >= 2000');
+    assert.equal(staleAttempt.suppressed.mismatched[0].actualComparison, 'delayMinutes >= 30');
+
+    // Legacy v2 baseline MUST still suppress the same comparison when moved, and report migration.
+    const migratedAttempt = applyBaseline({ diagnostics: [movedQuote] }, legacyBaseline);
+    assert.equal(migratedAttempt.diagnostics.length, 0);
+    assert.equal(migratedAttempt.suppressed.baseline, 1);
+    assert.equal(migratedAttempt.suppressed.migrated?.length, 1);
+    assert.equal(migratedAttempt.suppressed.migrated[0].from, 'tmt-8197955401add400');
+    assert.equal(migratedAttempt.suppressed.migrated[0].to, findingId(movedQuote, 0));
+    assert.equal(migratedAttempt.suppressed.reasons['tmt-8197955401add400'], 'legacy debt');
+
+    // When both the newly inserted refundGap AND movedQuote survive, refundGap stays reported while movedQuote migrates cleanly.
+    const bothSurvive = applyBaseline({ diagnostics: [refundGap, movedQuote] }, legacyBaseline);
+    assert.equal(bothSurvive.diagnostics.length, 1);
+    assert.equal(bothSurvive.diagnostics[0].comparison.expression, 'delayMinutes >= 30');
+    assert.equal(bothSurvive.suppressed.baseline, 1);
+    assert.equal(bothSurvive.suppressed.migrated?.length, 1);
+    assert.equal(bothSurvive.suppressed.mismatched?.length, 1);
   });
 });

@@ -571,6 +571,20 @@ try {
     }
     if (!runValues.list && baselineData) {
       result = applyBaseline(result, baselineData);
+      if (result.suppressed?.mismatched?.length) {
+        for (const item of result.suppressed.mismatched) {
+          const expected = item.expectedComparison ? `expected "${item.expectedComparison}"` : 'different baseline metadata';
+          const actual = item.actualComparison ? `found "${item.actualComparison}"` : 'current finding differed';
+          process.stderr.write(
+            `Warning: Baseline entry ${item.id} (${item.file || 'unknown file'}) was not applied because ${expected}, ${actual}. Re-generate the baseline with --write-baseline to review and update suppressed entries.\n`,
+          );
+        }
+      }
+      if (result.suppressed?.migrated?.length) {
+        process.stderr.write(
+          `Note: ${result.suppressed.migrated.length} legacy baseline comparison entry(s) matched by expression and can be refreshed to the new comparison-scoped IDs with --write-baseline.\n`,
+        );
+      }
     }
     if (result.evaluation !== 'baseline_error' && !runValues.witnesses) {
       const extractedFiles = [...new Set((result.extraction ?? []).filter(entry => entry.path !== 'diagnostic' && entry.file).map(entry => entry.file))];
