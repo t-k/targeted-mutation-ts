@@ -636,8 +636,9 @@ function diagnose(trial, result, root) {
   };
   const tests = [...observation.observed].filter(([, operands]) => operands.some(differs))
     .map(([key]) => testcase(observation.tests.get(key)));
-  if (tests.length) {
-    const example = observation.rows.find(row => differs(row.operands))?.operands;
+  const differingRow = observation.rows.find(row => Array.isArray(row.operands) && differs(row.operands));
+  if (tests.length || differingRow) {
+    const example = differingRow?.operands;
     const zeroDiffEq = trial.rule === 'comparison-boundary/v1' &&
       isZeroDiffBoundaryEquivalent(trial.subjectText, site.location?.file, site.location, site.operator);
     return {
@@ -648,6 +649,7 @@ function diagnose(trial, result, root) {
       ...(trial.comparison ? { comparison: trial.comparison } : {}),
       location: site.location,
       tests,
+      ...(!tests.length && differingRow?.concurrent ? { concurrentTests: true } : {}),
       ...(example ? { example: { operands: example, ...values(...example) } } : {}),
       ...(zeroDiffEq ? {
         equivalenceHint: 'likely-equivalent',

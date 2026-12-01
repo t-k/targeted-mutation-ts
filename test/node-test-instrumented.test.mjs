@@ -210,4 +210,42 @@ describe('Wave 2B: instrumented --runner node (operand recording, threshold synt
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('classifies a weakly-asserted boundary input under concurrent node:test subtests as ASSERTION GAP (not INPUT GAP)', () => {
+    const dir = makeFixture({
+      'package.json': '{"type":"module"}\n',
+      'src/refund.js': 'export function canRefund(hoursBeforeDeparture) {\n  return hoursBeforeDeparture >= 24;\n}\n',
+      'test/refund-parallel-weak.test.mjs': [
+        "import { describe, it } from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { canRefund } from '../src/refund.js';",
+        "describe('refund parallel weak', { concurrency: true }, () => {",
+        "  it('checks type at 24h', async () => {",
+        '    await new Promise(r => setTimeout(r, 20));',
+        "    assert.equal(typeof canRefund(24), 'boolean');",
+        '  });',
+        "  it('rejects 4h', async () => {",
+        '    await new Promise(r => setTimeout(r, 10));',
+        '    assert.equal(canRefund(4), false);',
+        '  });',
+        '});',
+        '',
+      ].join('\n'),
+    });
+    try {
+      const res = spawnSync(process.execPath, [
+        cli, 'analyze', dir, 'src/refund.js',
+        '--runner', 'node', '--test', 'test/refund-parallel-weak.test.mjs',
+        '--fail-on-gaps', '--format', 'json',
+      ], { encoding: 'utf8', timeout: 30_000 });
+      assert.equal(res.status, 2, res.stderr || res.stdout);
+      const report = JSON.parse(res.stdout);
+      const boundaryGap = report.diagnostics.find(d => d.rule === 'comparison-boundary/v1' || d.mutations?.some(m => m.rule === 'comparison-boundary/v1'));
+      assert.ok(boundaryGap, `expected diagnostic for boundary edit:\n${res.stdout}`);
+      assert.equal(boundaryGap.kind, 'ASSERTION GAP', `must classify observed boundary 24 as ASSERTION GAP, got: ${JSON.stringify(boundaryGap)}`);
+      assert.deepEqual(boundaryGap.example?.operands, [24, 24]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -378,7 +378,7 @@ function formatAssertionDetails(gap) {
   const lines = [];
   const shown = (gap.tests ?? []).slice(0, 3).map(test => `${printable(test.file)} > ${printable(test.name)}`);
   const more = (gap.tests?.length ?? 0) - shown.length;
-  const where = [...shown, ...(more > 0 ? [`${more} more`] : []), ...(gap.outsideTests ? ['code outside the tests'] : [])].join('; ');
+  const where = [...shown, ...(more > 0 ? [`${more} more`] : []), ...(gap.outsideTests ? ['code outside the tests'] : []), ...(gap.concurrentTests ? ['concurrent tests'] : [])].join('; ');
   const operands = gap.example?.operands ? ` (operands ${gap.example.operands.map(printable).join(', ')})` : '';
   if (where || operands) {
     lines.push(`  the edit gives another value in: ${where || '(unknown test)'}${operands}`);
