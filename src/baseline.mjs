@@ -441,7 +441,7 @@ function normalizePosixPath(file) {
 
 // Collapse whitespace outside string/template literals so formatting differences don't break
 // comparison matching while preserving literal contents like "a b" vs "a  b".
-function normalizeComparisonExpression(value) {
+export function normalizeComparisonExpression(value) {
   if (typeof value !== 'string') return '';
   let out = '';
   let quote = null;
@@ -590,7 +590,7 @@ export function serializeBaseline(diagnostics, existingReasons = new Map(), exis
   const annotated = annotateFindingIds(diagnostics);
   const legacyNullishCounts = new Map();
   const entriesById = new Map(existingEntries.map(e => [e.id, e]));
-  const legacyComparisonEntries = existingEntries.filter(e => isLegacyComparisonEntry(e, existingEntries.length));
+  const legacyComparisonEntries = existingEntries.filter(e => isLegacyComparisonEntry(e, Math.max(existingEntries.length, 64)));
   const consumedLegacyReasonIds = new Set();
   return {
     version: BASELINE_VERSION,
@@ -982,7 +982,7 @@ export function applyBaseline(report, baseline) {
   const entriesById = new Map(baselineEntries.map(entry => [entry.id, entry]));
   const legacyComparisonEntryIds = new Set(
     baselineEntries
-      .filter(entry => isLegacyComparisonEntry(entry, baselineEntries.length))
+      .filter(entry => isLegacyComparisonEntry(entry, Math.max(baselineEntries.length, 64)))
       .map(entry => entry.id),
   );
   const kept = [];

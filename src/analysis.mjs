@@ -7,7 +7,7 @@ import { callableComparisonSites, isZeroDiffBoundaryEquivalent, synthesizeExampl
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
-import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
+import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { runAfterFailedTrialHook } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
@@ -490,9 +490,9 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
     if (callable && constant) callable.gap = constant.gap;
     const comparisonMeta = site.left && site.right
       ? {
-        expression: subject.input.subarray(site.left[0], site.right[1]).toString('utf8').replace(/\s+/g, ' ').trim(),
-        left: subject.input.subarray(...site.left).toString('utf8').replace(/\s+/g, ' ').trim(),
-        right: subject.input.subarray(...site.right).toString('utf8').replace(/\s+/g, ' ').trim(),
+        expression: normalizeComparisonExpression(subject.input.subarray(site.left[0], site.right[1]).toString('utf8')),
+        left: normalizeComparisonExpression(subject.input.subarray(...site.left).toString('utf8')),
+        right: normalizeComparisonExpression(subject.input.subarray(...site.right).toString('utf8')),
         operator: site.operator,
       }
       : undefined;
@@ -1051,6 +1051,7 @@ function restoreNodeCheckpointMutant(site, cached) {
       replacement: site.replacement,
       ...outcome,
       evidence: outcome.evidence ?? 'checkpoint',
+      [checkpointRestoredSymbol]: true,
     },
     diagnostic: diagnostic ?? null,
   };
@@ -1209,7 +1210,7 @@ export async function analyzeNodeAsync(project, files, options) {
 
   const entries = collectNodeSites(subjects, options);
   const nodePriorMatches = [];
-  if (options.skipKilledMap?.size) {
+  if (!options.audit && options.skipKilledMap?.size) {
     for (const [idx, { site, ignored }] of entries.entries()) {
       if (ignored !== undefined) continue;
       const hit = matchPriorKilled(options.skipKilledMap, site);
@@ -1259,7 +1260,7 @@ export async function analyzeNodeAsync(project, files, options) {
         diagnostic: null,
       };
     }
-    const cached = !sampledPrior ? options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location })) : null;
+    const cached = (!options.audit && !sampledPrior) ? options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location })) : null;
     if (cached && ignored === undefined) {
       const restored = restoreNodeCheckpointMutant(site, cached);
       done++;
@@ -1322,7 +1323,7 @@ export async function analyzeNodeAsync(project, files, options) {
   });
   for (const { result, diagnostic } of outcomes) {
     report.mutants.push(result);
-    if (result.status === 'error' || result.status === 'unevaluated') report.evaluation = 'incomplete';
+    if (result.status === 'error' || result.status === 'unevaluated' || result.auditStatus === 'error') report.evaluation = 'incomplete';
     if (diagnostic) report.diagnostics.push(diagnostic);
   }
   if (options.signal?.aborted) {
@@ -1664,6 +1665,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
         result.evidence = 'ignored';
         result.statusReason = trial.ignored;
         result.auditStatus = actual;
+        if (actual === 'error') report.evaluation = 'incomplete';
         if (actual === 'killed') {
           result.auditTests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);
         }

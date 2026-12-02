@@ -167,6 +167,8 @@ async function besideSession(project, files, options, run, profile, stopsSession
   else options.signal?.addEventListener('abort', onOuterAbort, { once: true });
   let listExtras;
   const extras = new Promise(resolveList => { listExtras = resolveList; });
+  let resolveStaticSampled;
+  const staticSampledPromise = new Promise(res => { resolveStaticSampled = res; });
   const started = run.analyzeConventional(project, files, {
     mutators: profile, lines: options.lines, since: options.since, config: options.config, test: options.test,
     'copy-exclude': options['copy-exclude'], dialect: options.dialect, 'isolated-trials': options['isolated-trials'],
@@ -174,7 +176,7 @@ async function besideSession(project, files, options, run, profile, stopsSession
     ...(options['after-failed-trial'] ? { 'after-failed-trial': options['after-failed-trial'] } : {}),
     ...(options['audit-ignores'] ? { 'audit-ignores': true } : {}),
     ...(options.skipKilledMap ? { skipKilledMap: options.skipKilledMap } : {}),
-    ...(options['sample-prior-killed'] !== undefined ? { 'sample-prior-killed': options['sample-prior-killed'] } : {}),
+    ...(options['sample-prior-killed'] !== undefined ? { 'sample-prior-killed': options['sample-prior-killed'], onStaticSampled: count => resolveStaticSampled(count) } : {}),
     ...(options.emptyScope ? { emptyScope: true } : {}),
     ...(options['copy-include']?.length ? { 'copy-include': options['copy-include'] } : {}),
     ...(options.exclude?.length ? { exclude: options.exclude } : {}),
@@ -206,9 +208,17 @@ async function besideSession(project, files, options, run, profile, stopsSession
   const ended = prepared.trials ? null : prepared.report;
   const derivedSampledPriorKeys = new Set();
   const sampleTarget = Number(options['sample-prior-killed']) || 0;
+  let staticSampledCount = 0;
+  if (sampleTarget > 0) {
+    // Wait briefly for conventional session preparation (or session completion if mocked without callback).
+    staticSampledCount = await Promise.race([
+      staticSampledPromise,
+      started.then(() => 0),
+    ]);
+  }
   const listed = shiftTrials(prepared, {
     sampledPriorKeys: derivedSampledPriorKeys,
-    remainingSampleBudget: sampleTarget,
+    remainingSampleBudget: Math.max(0, sampleTarget - staticSampledCount),
   });
   listExtras(listed);
   if (ended && stopsSession(ended)) {

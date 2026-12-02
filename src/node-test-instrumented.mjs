@@ -441,7 +441,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
   const unloadedFiles = targets.map(t => t.file).filter(f => !loadedFileSet.has(f));
   const interrupted = Boolean(options.signal?.aborted);
   const hasIncomplete = interrupted || completedFocused.evaluation === 'incomplete' ||
-    mergedMutants.some(m => m.status === 'error' || m.status === 'unevaluated');
+    mergedMutants.some(m => m.status === 'error' || m.status === 'unevaluated' || m.auditStatus === 'error');
 
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const finalReport = {

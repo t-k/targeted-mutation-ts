@@ -106,6 +106,7 @@ export async function analyzeConventional(project, files, options) {
     }
   }
   const sampledPriorIds = selectSampledPriorIds(priorMatches, options['sample-prior-killed']);
+  options.onStaticSampled?.(sampledPriorIds.size);
   const priorKilledById = new Map();
   const sampledPriorById = new Map();
   const sampledPriorKeys = new Set();
