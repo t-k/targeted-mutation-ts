@@ -550,7 +550,7 @@ const SHARED_CONFIG_KEYS = new Set([
   'concurrency', 'config', 'tsconfig', 'spec', 'baseline', 'related', 'copyExclude', 'copyInclude', 'copyExcludeGitignore',
   'excludeRules', 'typeCheck', 'deterministic', 'displaceThresholds', 'isolatedTrials', 'verifyTrials',
   'progress', 'failOnGaps', 'requireExercised', 'verbose', 'onlyGaps',
-  'afterFailedTrial', 'auditIgnores', 'skipKilledFrom',
+  'afterFailedTrial', 'auditIgnores', 'skipKilledFrom', 'checkpointFiles', 'checkpointEnv',
 ]);
 
 const KNOWN_CONFIG_KEYS = new Set([
@@ -686,6 +686,8 @@ export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName 
   if (values['after-failed-trial'] === undefined && typeof effectiveConfig.afterFailedTrial === 'string') assignFromConfig('after-failed-trial', effectiveConfig.afterFailedTrial);
   if (values['audit-ignores'] === undefined && effectiveConfig.auditIgnores === true) assignFromConfig('audit-ignores', true);
   if (!values['skip-killed-from']?.length && Array.isArray(effectiveConfig.skipKilledFrom)) assignFromConfig('skip-killed-from', effectiveConfig.skipKilledFrom.map(String));
+  if (!values['checkpoint-file']?.length && Array.isArray(effectiveConfig.checkpointFiles)) assignFromConfig('checkpoint-file', effectiveConfig.checkpointFiles.map(String));
+  if (!values['checkpoint-env']?.length && Array.isArray(effectiveConfig.checkpointEnv)) assignFromConfig('checkpoint-env', effectiveConfig.checkpointEnv.map(String));
   const configFiles = Array.isArray(effectiveConfig.files) ? effectiveConfig.files.map(String) : [];
   const hasPositiveCliFile = cliFiles.some(entry => !(typeof entry === 'string' && entry.startsWith('!') && entry.length > 1));
   const files = hasPositiveCliFile ? cliFiles : [...configFiles, ...cliFiles];

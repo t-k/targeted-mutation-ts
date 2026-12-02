@@ -632,8 +632,8 @@ export async function analyzeOperators(
     const targets = selectScope(root, files, options).map(subject => ({
       ...subject, input: readFileSync(inside(root, subject.file)),
     }));
-    const { context, filesHash, optionsHash } = computeCampaignContextDetails(targets, { ...options, mutators: profile }, root);
-    checkpointStore = openCheckpoint(options.checkpoint, context, { mutators: profile, filesHash, optionsHash });
+    const { context, filesHash, sourceHash, fixtureHash, envHash, optionsHash } = computeCampaignContextDetails(targets, { ...options, mutators: profile }, root);
+    checkpointStore = openCheckpoint(options.checkpoint, context, { mutators: profile, filesHash, sourceHash, fixtureHash, envHash, optionsHash });
     if (checkpointStore.invalidationReason) {
       options.onProgress?.(`Checkpoint invalidated (${checkpointStore.invalidationReason}); starting fresh.`);
     }

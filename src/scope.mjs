@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { canonicalPath, copyPathIsExcluded, inside, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
-const sourceName = /(?<!\.d|\.test|\.spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
-const runnerConfig = /^(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/;
+const sourceName = /(?<!\.d|\.test|\.spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const runnerConfig = /^(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
 const EXCLUDE_GLOB_CHARS = /[*?[\]{]/;
 
 export function normalizeExcludePattern(root, rawPattern) {
@@ -144,7 +144,7 @@ function* patchLines(fd) {
 
 function diffRanges(root, revision, files) {
   const pathspecs = sep === '/' ? files : files.map(file => file.replaceAll(sep, '/'));
-  const args = ['-c', 'core.quotePath=true', 'diff', '--relative', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
+  const args = ['-c', 'core.quotePath=true', 'diff', '--text', '--relative', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
     '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', revision, '--', ...pathspecs];
   try {
     return readPatchRanges([git(root, args)], files);

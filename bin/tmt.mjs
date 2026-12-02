@@ -59,6 +59,8 @@ const CLI_OPTIONS = {
   shard: { type: 'string' },
   sharding: { type: 'string' },
   checkpoint: { type: 'string' },
+  'checkpoint-file': { type: 'string', multiple: true },
+  'checkpoint-env': { type: 'string', multiple: true },
   'after-failed-trial': { type: 'string' },
   'audit-ignores': { type: 'boolean' },
   'skip-killed-from': { type: 'string', multiple: true },

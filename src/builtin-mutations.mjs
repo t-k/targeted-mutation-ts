@@ -274,7 +274,17 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     if (excludedRuleSet.has(name)) return;
     const start = begin(node);
     if (extra?.targeted && unprobed.some(([from, to]) => from <= start && node.end <= to)) return;
-    for (let line = lineOf(start); line <= lineOf(node.end); line++) if (!selected(line + 1)) return;
+    if (extra?.selectionSpan) {
+      const [selStart, selEnd] = extra.selectionSpan;
+      const lastOffset = Math.max(selStart, selEnd - 1);
+      let inSelected = false;
+      for (let line = lineOf(selStart); line <= lineOf(lastOffset) && !inSelected; line++) {
+        inSelected = selected(line + 1);
+      }
+      if (!inSelected) return;
+    } else {
+      for (let line = lineOf(start); line <= lineOf(node.end); line++) if (!selected(line + 1)) return;
+    }
     const exprLine = lineOf(start);
     const exprCol = start - starts[exprLine] + 1;
     const reportStart = extra?.reportOffset ?? start;
@@ -751,11 +761,12 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const canAbsorb = ['===', '!==', '==', '!='].includes(operator) || Boolean(shared.pureRightGuard);
     const guardInfo = enclosingPureGuard(node, canAbsorb);
     return (rule, form, replacement, more) => {
-      const { ignored, reportOffset, ...targetedMore } = more ?? {};
+      const { ignored, reportOffset, selectionSpan, ...targetedMore } = more ?? {};
       return add(rule, node, replacement, { kind: 'observed', placement: [begin(node), node.end], statement,
         leading: !statement && begin(node) === statementStart, mutated: ` ${replacement} ` },
       { targeted: { operator, form, boolean, left: source(operands[0]), ...(guardInfo ?? {}), ...shared, ...targetedMore }, operands: spans,
         ...(reportOffset === undefined ? {} : { reportOffset }),
+        ...(selectionSpan === undefined ? {} : { selectionSpan }),
         ...(ignored === undefined ? {} : { ignored }) });
     };
   }
@@ -948,12 +959,13 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const isChainedLeft = isLogical(leftStripped);
       edit(targetedRules.ignored, 'left', `(${left}, ${right})`, {
         ...more,
-        ...(isChainedLeft ? { reportOffset: begin(token) } : {}),
+        ...(isChainedLeft ? { reportOffset: begin(token), selectionSpan: [begin(token), token.end] } : { selectionSpan: [begin(leftStripped), leftStripped.end] }),
         leftSpan: [begin(leftStripped), leftStripped.end],
       });
       edit(targetedRules.ignored, 'right', `(${left} ${operator} (${right}, ${ignoredValue[operator]}))`, {
         ...more,
         reportOffset: begin(node.right),
+        selectionSpan: [begin(node.right), node.right.end],
       });
       // Only `??` and non-boolean `||` can emit `nullish-fallback/v1`; avoid triggering lazy type-checking for `&&`.
       const canEmitFallback = operator === '??' || (operator === '||' && !boolean);
@@ -979,6 +991,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         } : {}),
         evidence: true,
         reportOffset: begin(token),
+        selectionSpan: [begin(token), token.end],
       };
       if (operator === '??') edit(targetedRules.fallback, 'or', `(${operand(node.left)} || ${operand(node.right)})`, fallbackMore);
       else edit(targetedRules.fallback, 'nullish', `(${operand(node.left)} ?? ${operand(node.right)})`, fallbackMore);

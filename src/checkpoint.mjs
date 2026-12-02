@@ -1,13 +1,18 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, truncateSync, writeFileSync } from 'node:fs';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { canonicalPath, copyPathIsExcluded, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
 const CHECKPOINT_VERSION = 1;
 export const checkpointRestoredSymbol = Symbol.for('targeted-mutation-ts/checkpoint-restored');
 const REUSABLE_STATUSES = new Set(['killed', 'survived', 'timeout', 'unreached']);
-const CONTEXT_SKIP_DIRS = new Set(['.git', '.worktree', '.worktrees', 'node_modules', 'dist', 'build', 'coverage', 'docs.local', '.stryker-tmp']);
-const CONTEXT_FILE_RE = /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|^(?:package\.json|tsconfig(?:\.[^.]+)?\.json|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s))$/;
+const CONTEXT_SKIP_DIRS = new Set([
+  '.git', '.worktree', '.worktrees', 'node_modules', 'dist', 'build', 'coverage',
+  'docs.local', '.stryker-tmp', 'playwright-report', 'test-results', 'blob-report', 'reports',
+]);
+const CONTEXT_SOURCE_FILE_RE = /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|^(?:package\.json|tsconfig(?:\.[^.]+)?\.json|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s))$/i;
+const DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
+const HASH_CHUNK_BYTES = 64 * 1024;
 
 const normalizePathKey = value => (process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value);
 const PROTECTED_INPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
@@ -84,7 +89,20 @@ function resolveOutputPathKeys(options = {}, targets = [], root = null) {
   return keys;
 }
 
-function collectProjectContextFiles(root, dir = root, out = [], exclusions = [], inclusions = [], ignoredOutputs = new Set()) {
+function hashFileStreaming(hasher, fullPath) {
+  const fd = openSync(fullPath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+    let bytesRead;
+    while ((bytesRead = readSync(fd, buf, 0, buf.length, null)) > 0) {
+      hasher.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function collectProjectContextFiles(root, dir = root, out = { source: [], fixture: [] }, exclusions = [], inclusions = [], ignoredOutputs = new Set()) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (CONTEXT_SKIP_DIRS.has(entry.name) || entry.name.startsWith('.tmt-')) continue;
     if (entry.isDirectory() && entry.name.startsWith('.')) continue;
@@ -93,22 +111,71 @@ function collectProjectContextFiles(root, dir = root, out = [], exclusions = [],
     if (copyPathIsExcluded(root, full, exclusions, inclusions)) continue;
     if (entry.isDirectory()) {
       collectProjectContextFiles(root, full, out, exclusions, inclusions, ignoredOutputs);
-    } else if (entry.isFile() && CONTEXT_FILE_RE.test(entry.name)) {
+    } else if (entry.isFile()) {
       const size = statSync(full, { throwIfNoEntry: false })?.size ?? 0;
-      if (size <= 2 * 1024 * 1024) {
-        out.push(relative(root, full));
+      if (size <= DEFAULT_MAX_FILE_BYTES) {
+        const rel = relative(root, full);
+        if (CONTEXT_SOURCE_FILE_RE.test(entry.name)) {
+          out.source.push(rel);
+        } else {
+          out.fixture.push(rel);
+        }
       }
     }
   }
   return out;
 }
 
-// Hash all relevant source, test, and config files plus execution options so any edit to tests,
-// dependencies, or runner configs invalidates cached checkpoint outcomes while ignoring outputs
-// owned by the same invocation.
-export function computeCampaignContextDetails(targets, options = {}, root = null) {
-  const filesHasher = createHash('sha256');
+function normalizeDeclaredList(raw) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map(v => String(v ?? '').trim()).filter(Boolean))].sort();
+}
+
+function hashFileList(canonicalRoot, relFiles) {
+  const hasher = createHash('sha256');
+  for (const rel of relFiles) {
+    hasher.update(rel.replaceAll(sep, '/'));
+    hasher.update('\0');
+    const full = resolve(canonicalRoot, rel);
+    const st = statSync(full, { throwIfNoEntry: false });
+    if (st?.isFile()) {
+      hasher.update('file\0');
+      hashFileStreaming(hasher, full);
+    } else {
+      hasher.update('missing\0');
+    }
+    hasher.update('\0');
+  }
+  return hasher.digest('hex');
+}
+
+function hashEnvKeys(envKeys, env = process.env) {
+  const hasher = createHash('sha256');
+  for (const key of envKeys) {
+    hasher.update(key);
+    hasher.update('\0');
+    if (Object.hasOwn(env, key) && env[key] !== undefined) {
+      hasher.update('1\0');
+      hasher.update(String(env[key]));
+    } else {
+      hasher.update('0');
+    }
+    hasher.update('\0');
+  }
+  return hasher.digest('hex');
+}
+
+// Hash all relevant source, test, config, and copied fixture files plus declared extra files,
+// behavior-relevant environment keys (never stored in plaintext), and execution options so any
+// edit to code, fixtures, dependencies, env, or runner configs invalidates cached checkpoint
+// outcomes while ignoring outputs owned by the same invocation.
+export function computeCampaignContextDetails(targets, options = {}, root = null, env = process.env) {
   const ignoredOutputs = resolveOutputPathKeys(options, targets, root);
+  const declaredFiles = normalizeDeclaredList(options['checkpoint-file'] ?? options.checkpointFiles);
+  const declaredEnvKeys = normalizeDeclaredList(options['checkpoint-env'] ?? options.checkpointEnv);
+  let sourceHash;
+  let fixtureHash;
+
   if (root && existsSync(root)) {
     const canonicalRoot = canonicalPath(root);
     const exclusions = options['copy-exclude']?.length
@@ -117,23 +184,31 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
     const inclusions = options['copy-include']?.length
       ? resolveCopyInclusions(canonicalRoot, options['copy-include'], { onMissing: () => {} })
       : [];
-    const projectFiles = collectProjectContextFiles(canonicalRoot, canonicalRoot, [], exclusions, inclusions, ignoredOutputs).sort();
-    for (const rel of projectFiles) {
-      filesHasher.update(rel.replaceAll(sep, '/'));
-      filesHasher.update('\0');
-      filesHasher.update(readFileSync(resolve(canonicalRoot, rel)));
-      filesHasher.update('\0');
+    const collected = collectProjectContextFiles(canonicalRoot, canonicalRoot, { source: [], fixture: [] }, exclusions, inclusions, ignoredOutputs);
+    const sourceSet = new Set(collected.source);
+    const fixtureSet = new Set(collected.fixture);
+    for (const extra of declaredFiles) {
+      const resolvedExtra = resolve(canonicalRoot, extra);
+      const rel = relative(canonicalRoot, resolvedExtra);
+      const normalizedRel = (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) ? resolvedExtra : rel;
+      if (!sourceSet.has(normalizedRel)) fixtureSet.add(normalizedRel);
     }
+    sourceHash = hashFileList(canonicalRoot, [...sourceSet].sort());
+    fixtureHash = hashFileList(canonicalRoot, [...fixtureSet].sort());
   } else {
+    const sourceHasher = createHash('sha256');
     const sortedTargets = [...targets].sort((a, b) => a.file.localeCompare(b.file));
     for (const target of sortedTargets) {
-      filesHasher.update(target.file);
-      filesHasher.update('\0');
-      filesHasher.update(target.input);
-      filesHasher.update('\0');
+      sourceHasher.update(target.file);
+      sourceHasher.update('\0');
+      sourceHasher.update(target.input);
+      sourceHasher.update('\0');
     }
+    sourceHash = sourceHasher.digest('hex');
+    fixtureHash = createHash('sha256').digest('hex');
   }
-  const filesHash = filesHasher.digest('hex');
+  const filesHash = createHash('sha256').update(sourceHash).update('\0').update(fixtureHash).digest('hex');
+  const envHash = hashEnvKeys(declaredEnvKeys, env);
 
   const optionsPayload = JSON.stringify({
     mutators: options.mutators ?? 'targeted',
@@ -159,14 +234,20 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
     copyExclude: options['copy-exclude'] ?? null,
     ...(options['copy-include']?.length ? { copyInclude: options['copy-include'] } : {}),
     ...(options.exclude?.length ? { exclude: options.exclude } : {}),
+    ...(declaredFiles.length ? { checkpointFiles: declaredFiles } : {}),
+    ...(declaredEnvKeys.length ? { checkpointEnv: declaredEnvKeys } : {}),
     isolatedTrials: !!options['isolated-trials'],
     ...(options['playwright-locator-hints'] ? { locatorHints: true } : {}),
     ...(options['verify-trials'] ? { verifyTrials: options['verify-trials'] } : {}),
     ...(options['sample-prior-killed'] ? { samplePriorKilled: options['sample-prior-killed'] } : {}),
   });
   const optionsHash = createHash('sha256').update(optionsPayload).digest('hex');
-  const context = createHash('sha256').update(filesHash).update('\0').update(optionsHash).digest('hex');
-  return { context, filesHash, optionsHash };
+  const context = createHash('sha256')
+    .update(filesHash).update('\0')
+    .update(envHash).update('\0')
+    .update(optionsHash)
+    .digest('hex');
+  return { context, filesHash, sourceHash, fixtureHash, envHash, optionsHash };
 }
 
 export function computeCampaignContext(targets, options = {}, root = null) {
@@ -190,6 +271,7 @@ export function openCheckpoint(path, context, metadata = {}) {
   let recorded = 0;
   let matched = false;
   let invalidationReason = null;
+  let invalidationCategories = [];
 
   if (existsSync(path)) {
     const raw = readFileSync(path, 'utf8');
@@ -244,17 +326,47 @@ export function openCheckpoint(path, context, metadata = {}) {
         }
         reused = stored.size;
       } else if (sawFormat && logContext !== null) {
-        const prevFiles = logMetadata?.filesHash;
-        const prevOptions = logMetadata?.optionsHash;
-        const curFiles = metadata?.filesHash;
-        const curOptions = metadata?.optionsHash;
-        if (prevFiles && curFiles && prevOptions && curOptions) {
-          const filesChanged = prevFiles !== curFiles;
-          const optionsChanged = prevOptions !== curOptions;
-          if (filesChanged && optionsChanged) invalidationReason = 'project files and analysis options changed';
-          else if (filesChanged) invalidationReason = 'project files changed';
-          else if (optionsChanged) invalidationReason = 'analysis options changed';
-          else invalidationReason = 'campaign context changed';
+        const categories = [];
+        const labels = [];
+        const hasGranular = Boolean(logMetadata?.sourceHash && metadata?.sourceHash && logMetadata?.fixtureHash && metadata?.fixtureHash);
+        if (hasGranular) {
+          if (logMetadata.sourceHash !== metadata.sourceHash) {
+            categories.push('source');
+            labels.push('source/config files');
+          }
+          if (logMetadata.fixtureHash !== metadata.fixtureHash) {
+            categories.push('fixture');
+            labels.push('fixture files');
+          }
+          if (logMetadata.envHash && metadata.envHash && logMetadata.envHash !== metadata.envHash) {
+            categories.push('env');
+            labels.push('environment variables');
+          }
+          if (logMetadata.optionsHash && metadata.optionsHash && logMetadata.optionsHash !== metadata.optionsHash) {
+            categories.push('options');
+            labels.push('analysis options');
+          }
+        } else {
+          const prevFiles = logMetadata?.filesHash;
+          const prevOptions = logMetadata?.optionsHash;
+          const curFiles = metadata?.filesHash;
+          const curOptions = metadata?.optionsHash;
+          if (prevFiles && curFiles && prevFiles !== curFiles) {
+            categories.push('files');
+            labels.push('project files');
+          }
+          if (prevOptions && curOptions && prevOptions !== curOptions) {
+            categories.push('options');
+            labels.push('analysis options');
+          }
+        }
+        invalidationCategories = categories;
+        if (labels.length === 1) {
+          invalidationReason = `${labels[0]} changed`;
+        } else if (labels.length === 2) {
+          invalidationReason = `${labels[0]} and ${labels[1]} changed`;
+        } else if (labels.length > 2) {
+          invalidationReason = `${labels.slice(0, -1).join(', ')}, and ${labels.at(-1)} changed`;
         } else {
           invalidationReason = 'campaign context changed';
         }
@@ -275,6 +387,7 @@ export function openCheckpoint(path, context, metadata = {}) {
     context,
     matched,
     invalidationReason,
+    invalidationCategories,
     get reused() { return reused; },
     get applied() { return appliedKeys.size; },
     get recorded() { return recorded; },
@@ -313,6 +426,7 @@ export function openCheckpoint(path, context, metadata = {}) {
         recorded,
         resumed: matched,
         ...(invalidationReason ? { invalidationReason } : {}),
+        ...(invalidationCategories.length ? { invalidationCategories } : {}),
       };
     },
   };

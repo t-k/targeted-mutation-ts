@@ -63,7 +63,9 @@ Profiles (analyze):
   --list                        Preview scoped mutation candidates without running tests.
   --shard K/N                   Run zero-based shard K of N total shards.
   --sharding slice|round-robin  Candidate distribution across shards (default: slice).
-  --checkpoint [FILE]           Record and resume completed mutant outcomes via a JSONL checkpoint file.
+  --checkpoint FILE             Record and resume completed mutant outcomes via a JSONL checkpoint file.
+  --checkpoint-file PATH        Include an additional file in the checkpoint fingerprint (repeatable).
+  --checkpoint-env NAME         Include an environment variable in the checkpoint fingerprint without storing its value (repeatable).
   --audit-ignores               Evaluate tmt:ignore-matched mutants and warn if any are killed by tests.
   --skip-killed-from FILE       Skip mutants already killed in a prior JSON report (e.g. Vitest before Playwright;
                                 with --list, keeps shard order and annotates matching rows). Repeatable.
