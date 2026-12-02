@@ -292,6 +292,7 @@ export function openCheckpoint(path, context, metadata = {}) {
         ...(outcome.fallback ? { fallback: outcome.fallback } : {}),
         ...(outcome.tests ? { tests: outcome.tests } : {}),
         ...(outcome.reachedTests?.length ? { reachedTests: outcome.reachedTests } : {}),
+        ...(outcome.uiDiffs?.length ? { uiDiffs: outcome.uiDiffs } : {}),
         ...(outcome.evidence ? { evidence: outcome.evidence } : {}),
         ...(diagnostic ? { diagnostic } : {}),
       };

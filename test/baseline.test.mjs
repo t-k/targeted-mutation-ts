@@ -267,5 +267,34 @@ describe('baseline v2 stable IDs and suppression', () => {
     assert.equal(bothSurvive.suppressed.baseline, 1);
     assert.equal(bothSurvive.suppressed.migrated?.length, 1);
     assert.equal(bothSurvive.suppressed.mismatched?.length, 1);
+
+    // Current-format entry for occurrence 1 of identical comparison must NOT be consumed by occurrence 0.
+    const dup1 = { ...quoteGap, location: { file: 'src/quote.ts', line: 5, column: 10 } };
+    const dup2 = { ...quoteGap, location: { file: 'src/quote.ts', line: 20, column: 10 } };
+    const occ1Only = parseBaselineWithReasons(JSON.stringify({
+      version: 2,
+      findings: [serializeBaseline([dup1, dup2]).findings[1]],
+    }));
+    const dupRes = applyBaseline({ diagnostics: [dup1, dup2] }, occ1Only);
+    assert.equal(dupRes.diagnostics.length, 1);
+    assert.equal(dupRes.diagnostics[0].location.line, 5);
+    assert.equal(dupRes.suppressed.baseline, 1);
+    assert.equal(dupRes.suppressed.migrated, undefined);
+
+    // Whitespace inside string literals must NOT be collapsed in comparison identity.
+    const lit1 = { ...quoteGap, comparison: { expression: 'tag >= "a b"', left: 'tag', right: '"a b"', operator: '>=' } };
+    const lit2 = { ...quoteGap, comparison: { expression: 'tag >= "a  b"', left: 'tag', right: '"a  b"', operator: '>=' } };
+    assert.notEqual(findingId(lit1, 0), findingId(lit2, 0));
+
+    // Legacy entry with different code must NOT suppress a finding even with the same comparison expression.
+    const diffCodeGap = { ...quoteGap, mutations: [{ rule: 'comparison-boundary/v1', original: '>', replacement: '>=' }] };
+    const diffCodeRes = applyBaseline({ diagnostics: [diffCodeGap] }, legacyBaseline);
+    assert.equal(diffCodeRes.diagnostics.length, 1);
+    assert.equal(diffCodeRes.suppressed.baseline, 0);
+
+    // Re-serializing after inserting refundGap before movedQuote must preserve movedQuote's legacy reason.
+    const refreshed = serializeBaseline([refundGap, movedQuote], legacyBaseline.reasons, legacyBaseline.entries);
+    assert.equal(refreshed.findings[0].reason, '');
+    assert.equal(refreshed.findings[1].reason, 'legacy debt');
   });
 });

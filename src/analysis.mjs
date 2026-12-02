@@ -882,7 +882,8 @@ function analyzePlaywright(root, subjects, report, options, specification) {
       }
     }
     needsExecution = true;
-    planned.push({ kind: 'run', subject, site, ignored, auditIgnored });
+    const sampledPrior = sampledPriorIndices.has(idx) ? prior : null;
+    planned.push({ kind: 'run', subject, site, ignored, auditIgnored, sampledPrior });
   }
   if (!planned.length) return report;
 
@@ -964,6 +965,7 @@ function analyzePlaywright(root, subjects, report, options, specification) {
       edit: site.edit,
       replacement: site.replacement, status: actualStatus, evidence: 'reexecuted', run: playwrightSummary(mutant),
       ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
+      ...(item.sampledPrior ? { priorKilled: priorProvenance(item.sampledPrior) } : {}),
     };
     if (result.status === 'killed') result.tests = mutant.tests.filter(test => test.status === 'failed').map(testcase);
     if (options.audit) {
@@ -1206,15 +1208,38 @@ export async function analyzeNodeAsync(project, files, options) {
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
 
   const entries = collectNodeSites(subjects, options);
+  const nodePriorMatches = [];
+  if (options.skipKilledMap?.size) {
+    for (const [idx, { site, ignored }] of entries.entries()) {
+      if (ignored !== undefined) continue;
+      const hit = matchPriorKilled(options.skipKilledMap, site);
+      if (hit) {
+        nodePriorMatches.push({
+          id: idx,
+          sortKey: `${site.location.file}:${site.location.start}:${site.location.end}:${site.rule}:${site.replacement}`,
+          hit,
+        });
+      }
+    }
+  }
+  const sampledNodeIndices = selectSampledPriorIds(nodePriorMatches, options['sample-prior-killed']);
+  const nodePriorByIndex = new Map();
+  const sampledNodePriorByIndex = new Map();
+  for (const m of nodePriorMatches) {
+    if (!sampledNodeIndices.has(m.id)) nodePriorByIndex.set(m.id, m.hit);
+    else sampledNodePriorByIndex.set(m.id, m.hit);
+  }
   const concurrency = options.concurrency ?? Math.max(1, Math.min(4, availableParallelism() - 1));
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests). Running ${entries.length} mutant(s)...`);
   let done = 0;
-  const outcomes = await inParallel(entries, concurrency, async ({ site, trial, ignored }) => {
+  const indexedEntries = entries.map((entry, idx) => ({ ...entry, idx }));
+  const outcomes = await inParallel(indexedEntries, concurrency, async ({ site, trial, ignored, idx }) => {
     if (ignored !== undefined && !options['audit-ignores']) {
       done++;
       return buildNodeIgnoredResult(site, ignored);
     }
-    const prior = matchPriorKilled(options.skipKilledMap, site);
+    const prior = nodePriorByIndex.get(idx);
+    const sampledPrior = sampledNodePriorByIndex.get(idx);
     if (prior && ignored === undefined) {
       done++;
       return {
@@ -1234,7 +1259,7 @@ export async function analyzeNodeAsync(project, files, options) {
         diagnostic: null,
       };
     }
-    const cached = options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }));
+    const cached = !sampledPrior ? options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location })) : null;
     if (cached && ignored === undefined) {
       const restored = restoreNodeCheckpointMutant(site, cached);
       done++;
@@ -1261,6 +1286,10 @@ export async function analyzeNodeAsync(project, files, options) {
     }
     const mutant = await attempt({ trial });
     const built = buildNodeTrialResult(site, mutant, baseline);
+    if (sampledPrior) {
+      built.result.priorKilled = priorProvenance(sampledPrior);
+      if (built.diagnostic) built.diagnostic.priorKilled = priorProvenance(sampledPrior);
+    }
     if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(built.result.status)) {
       runAfterFailedTrialHook(options['after-failed-trial'], {
         cwd: root,
@@ -1644,7 +1673,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
       if (!predicted || isSampledPrior) {
         result.status = actual;
         if (known?.evidence) result.evidence = known.evidence;
-        else if (isSampledPrior && !result.evidence) result.evidence = 'reexecuted';
+        else if (isSampledPrior) result.evidence = 'reexecuted';
         if (known?.[checkpointRestoredSymbol]) result[checkpointRestoredSymbol] = true;
         const reason = known?.statusReason ?? source?.statusReason;
         if (reason) result.statusReason = reason;

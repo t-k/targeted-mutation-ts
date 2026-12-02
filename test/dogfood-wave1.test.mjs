@@ -365,7 +365,7 @@ test('W1-3 (PICT): covers all 32 rows of feat+dogfood-wave1.pict.tsv for logical
   }
 });
 
-test('W1-4 (OB-10, OB-11): comparison INPUT GAP renders expression/operands without changing findingId, and collapses duplicate witnesses', () => {
+test('W1-4 (OB-10, OB-11): comparison INPUT GAP renders expression/operands with comparison-scoped findingId, and collapses duplicate witnesses', () => {
   const legacyDiag = {
     kind: 'INPUT GAP',
     site: 'site-1',
@@ -377,7 +377,7 @@ test('W1-4 (OB-10, OB-11): comparison INPUT GAP renders expression/operands with
     ...legacyDiag,
     comparison: { expression: 'days <= GRACE_DAYS', left: 'days', right: 'GRACE_DAYS', operator: '<=' },
   };
-  assert.equal(findingId(enrichedDiag), findingId(legacyDiag), 'adding comparison display metadata must NOT change findingId');
+  assert.notEqual(findingId(enrichedDiag), findingId(legacyDiag), 'comparison expression scopes findingId to prevent collisions across comparisons');
 
   const dupDiag = {
     kind: 'INPUT GAP',

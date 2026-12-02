@@ -149,7 +149,7 @@ export async function analyzeConventional(project, files, options) {
       if (cached?.diagnostic) cachedDiagnostics.push(cached.diagnostic);
       if (!cached) return mutant;
       const { diagnostic: _diag, ...outcome } = cached;
-      return { ...mutant, ...outcome, evidence: outcome.evidence ?? 'checkpoint' };
+      return { ...mutant, ...outcome, evidence: outcome.evidence ?? 'checkpoint', [checkpointRestoredSymbol]: true };
     });
     return {
       ...report,

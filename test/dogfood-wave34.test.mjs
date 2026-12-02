@@ -167,7 +167,11 @@ test('PICT matrix: explain & emit-todos across all 15 combinations', () => {
     const out = renderExplain(report, query);
     assert.match(out, /Mutant: src\/pricing\.ts:12:18/);
     assert.match(out, /Location: src\/pricing\.ts:12:18/);
-    assert.match(out, /Ignore selector: \/\/ tmt:ignore/);
+    if (row.GapKind === 'untested_change') {
+      assert.match(out, /Ignore selector: not supported via tmt:ignore/);
+    } else {
+      assert.match(out, /Ignore selector: \/\/ tmt:ignore/);
+    }
     if (row.GapKind === 'killed_only') {
       assert.match(out, /Killed by:/);
     } else {

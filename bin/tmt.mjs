@@ -630,7 +630,12 @@ try {
       }
     }
     if (!runValues.list && result && typeof result === 'object') {
-      const toolVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+      let toolVersion = '0.0.0';
+      try {
+        toolVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+      } catch {
+        // Standalone test copies may omit package.json next to bin/tmt.mjs.
+      }
       const runnerName = result.runner ?? runValues.runner ?? 'vitest';
       const isSourceRewrite = result.operatorExecution === 'source-rewrite' || runValues.audit === true;
       const defaultCapabilities = {

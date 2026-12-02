@@ -206,22 +206,28 @@ export async function analyzeWitnesses(project, files, options) {
     return proposals.length ? [{ candidate, fixtures, proposals }] : [];
   });
   report.evaluation = 'evaluated';
-  witnessSearch.unmatched = candidates.length - witnessSearch.matched;
-  witnessSearch.evaluated = Math.min(prepared.length, candidateLimit);
-  witnessSearch.omitted = Math.max(0, prepared.length - candidateLimit);
-
   const auditIgnores = options['audit-ignores'] === true;
-  const tried = await inParallel(prepared.slice(0, candidateLimit), concurrency, async ({ candidate, fixtures, proposals }) => {
+  const ignoredPrepared = [];
+  const activePrepared = [];
+  for (const item of prepared) {
+    if (item.candidate.ignored && !auditIgnores) ignoredPrepared.push(item);
+    else activePrepared.push(item);
+  }
+  witnessSearch.unmatched = candidates.length - witnessSearch.matched;
+  witnessSearch.evaluated = Math.min(activePrepared.length, candidateLimit);
+  witnessSearch.omitted = Math.max(0, activePrepared.length - candidateLimit);
+
+  for (const { candidate } of ignoredPrepared) {
     const { id, location, rule, edit, ignored } = candidate;
-    if (ignored && !auditIgnores) {
-      return {
-        mutant: {
-          id, location, rule, edit: [location.start, location.end], original: edit.original,
-          replacement: edit.replacement, status: 'ignored', evidence: 'ignored',
-          statusReason: ignored.reason, [tmtIgnoreLineSymbol]: ignored.key,
-        },
-      };
-    }
+    report.mutants.push({
+      id, location, rule, edit: [location.start, location.end], original: edit.original,
+      replacement: edit.replacement, status: 'ignored', evidence: 'ignored',
+      statusReason: ignored.reason, [tmtIgnoreLineSymbol]: ignored.key,
+    });
+  }
+
+  const tried = await inParallel(activePrepared.slice(0, candidateLimit), concurrency, async ({ candidate, fixtures, proposals }) => {
+    const { id, location, rule, edit, ignored } = candidate;
     const outcome = verdict(await attempt([edit]), baseline);
     if (ignored && auditIgnores) {
       return {
@@ -263,6 +269,6 @@ export async function analyzeWitnesses(project, files, options) {
   const discovered = prepareContracts({ witnessPlans: automatic }, selection, snapshots, { discovered: true });
   await evaluateContracts([...plans, ...discovered], attempt, baseline, snapshots, verifyAppend, report, concurrency, options);
   // A trial the runner could not finish is neither a kill nor a survivor.
-  if (report.mutants.some(mutant => mutant.status === 'error')) report.evaluation = 'incomplete';
+  if (report.mutants.some(mutant => mutant.status === 'error' || mutant.auditStatus === 'error')) report.evaluation = 'incomplete';
   return report;
 }

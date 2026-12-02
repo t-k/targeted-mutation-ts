@@ -439,9 +439,40 @@ function normalizePosixPath(file) {
   return String(file ?? '').replaceAll('\\', '/');
 }
 
+// Collapse whitespace outside string/template literals so formatting differences don't break
+// comparison matching while preserving literal contents like "a b" vs "a  b".
 function normalizeComparisonExpression(value) {
   if (typeof value !== 'string') return '';
-  return value.replace(/\s+/g, ' ').trim();
+  let out = '';
+  let quote = null;
+  let pendingSpace = false;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < value.length) {
+        out += value[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      if (pendingSpace && out.length) out += ' ';
+      pendingSpace = false;
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace && out.length) out += ' ';
+    pendingSpace = false;
+    out += ch;
+  }
+  return out;
 }
 
 function normalizeCodeSnippet(diagnostic) {
@@ -506,6 +537,20 @@ function baselineEntryHasMetadata(entry) {
   return Boolean(entry.file || entry.rule || entry.comparison || entry.code || entry.replacement);
 }
 
+function isLegacyComparisonEntry(entry, maxOccurrence) {
+  if (!entry || typeof entry !== 'object' || !entry.comparison) return false;
+  const legacyBase = JSON.stringify([
+    String(entry.kind ?? 'GAP'),
+    normalizePosixPath(entry.file),
+    String(entry.rule ?? ''),
+    String(entry.code ?? ''),
+  ]);
+  for (let occ = 0; occ <= maxOccurrence; occ++) {
+    if (findingIdFromBase(legacyBase, occ) === entry.id) return true;
+  }
+  return false;
+}
+
 function baselineEntryMatchesDiagnostic(entry, diagnostic, options = {}) {
   const { allowNullishKindMigration = false } = options;
   if (!baselineEntryHasMetadata(entry)) return true;
@@ -521,6 +566,10 @@ function baselineEntryMatchesDiagnostic(entry, diagnostic, options = {}) {
   }
   const diagRule = String(diagnostic.rule ?? diagnostic.mutations?.[0]?.rule ?? '');
   if (entry.rule && diagRule && entry.rule !== diagRule) return false;
+  if (entry.code) {
+    const diagCode = normalizeCodeSnippet(diagnostic);
+    if (diagCode !== entry.code) return false;
+  }
   const entryComparison = normalizeComparisonExpression(entry.comparison);
   const diagComparison = normalizeComparisonExpression(diagnostic.comparison?.expression);
   if (entryComparison || diagComparison) {
@@ -540,8 +589,9 @@ function baselineEntryMatchesDiagnostic(entry, diagnostic, options = {}) {
 export function serializeBaseline(diagnostics, existingReasons = new Map(), existingEntries = []) {
   const annotated = annotateFindingIds(diagnostics);
   const legacyNullishCounts = new Map();
-  const legacyComparisonCounts = new Map();
   const entriesById = new Map(existingEntries.map(e => [e.id, e]));
+  const legacyComparisonEntries = existingEntries.filter(e => isLegacyComparisonEntry(e, existingEntries.length));
+  const consumedLegacyReasonIds = new Set();
   return {
     version: BASELINE_VERSION,
     findings: annotated.map(item => {
@@ -555,16 +605,15 @@ export function serializeBaseline(diagnostics, existingReasons = new Map(), exis
           reason = existingReasons.get(findingId(legacyDiag, legacyOcc)) ?? '';
         }
       }
-      if (normalizeComparisonExpression(item.comparison?.expression)) {
-        const legacyBase = legacyFindingKeyBase(item);
-        const legacyOcc = legacyComparisonCounts.get(legacyBase) ?? 0;
-        legacyComparisonCounts.set(legacyBase, legacyOcc + 1);
-        if (!reason) {
-          const legacyId = findingIdFromBase(legacyBase, legacyOcc);
-          const legacyEntry = entriesById.get(legacyId);
-          if (legacyEntry && baselineEntryMatchesDiagnostic(legacyEntry, item)) {
-            reason = existingReasons.get(legacyId) ?? '';
-          }
+      if (!reason && normalizeComparisonExpression(item.comparison?.expression)) {
+        const legacyEntry = legacyComparisonEntries.find(e =>
+          !consumedLegacyReasonIds.has(e.id) &&
+          e.id !== item.findingId &&
+          baselineEntryMatchesDiagnostic(e, item),
+        );
+        if (legacyEntry) {
+          consumedLegacyReasonIds.add(legacyEntry.id);
+          reason = existingReasons.get(legacyEntry.id) ?? entriesById.get(legacyEntry.id)?.reason ?? '';
         }
       }
       return {
@@ -931,6 +980,11 @@ export function applyBaseline(report, baseline) {
     return { ...report, diagnostics: annotated };
   }
   const entriesById = new Map(baselineEntries.map(entry => [entry.id, entry]));
+  const legacyComparisonEntryIds = new Set(
+    baselineEntries
+      .filter(entry => isLegacyComparisonEntry(entry, baselineEntries.length))
+      .map(entry => entry.id),
+  );
   const kept = [];
   const suppressedIds = [];
   const suppressedReasons = {};
@@ -998,7 +1052,7 @@ export function applyBaseline(report, baseline) {
       if (!matchedLegacyEntry) {
         for (const entry of baselineEntries) {
           if (consumedIds.has(entry.id)) continue;
-          if (!entry.comparison) continue;
+          if (!legacyComparisonEntryIds.has(entry.id)) continue;
           if (entry.id === diagnostic.findingId) continue;
           if (baselineEntryMatchesDiagnostic(entry, diagnostic)) {
             matchedLegacyEntry = entry;

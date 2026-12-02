@@ -174,6 +174,8 @@ async function besideSession(project, files, options, run, profile, stopsSession
     ...(options['after-failed-trial'] ? { 'after-failed-trial': options['after-failed-trial'] } : {}),
     ...(options['audit-ignores'] ? { 'audit-ignores': true } : {}),
     ...(options.skipKilledMap ? { skipKilledMap: options.skipKilledMap } : {}),
+    ...(options['sample-prior-killed'] !== undefined ? { 'sample-prior-killed': options['sample-prior-killed'] } : {}),
+    ...(options.emptyScope ? { emptyScope: true } : {}),
     ...(options['copy-include']?.length ? { 'copy-include': options['copy-include'] } : {}),
     ...(options.exclude?.length ? { exclude: options.exclude } : {}),
     ...(options.shardKeys ? { shardKeys: options.shardKeys } : {}),
@@ -202,14 +204,19 @@ async function besideSession(project, files, options, run, profile, stopsSession
   }
   // Without planned trials the focused analysis ended in its preparation.
   const ended = prepared.trials ? null : prepared.report;
-  const listed = shiftTrials(prepared);
+  const derivedSampledPriorKeys = new Set();
+  const sampleTarget = Number(options['sample-prior-killed']) || 0;
+  const listed = shiftTrials(prepared, {
+    sampledPriorKeys: derivedSampledPriorKeys,
+    remainingSampleBudget: sampleTarget,
+  });
   listExtras(listed);
   if (ended && stopsSession(ended)) {
     stop.abort();
     await started;
-    return { prepared, ended, stopped: true, extras: listed };
+    return { prepared, ended, stopped: true, extras: listed, derivedSampledPriorKeys };
   }
-  return { prepared, ended, extras: listed, ...await started };
+  return { prepared, ended, extras: listed, derivedSampledPriorKeys, ...await started };
 }
 
 const RELATIONAL_COMPLEMENT = { '<': '>=', '<=': '>', '>': '<=', '>=': '<' };
@@ -687,12 +694,15 @@ export async function analyzeOperators(
     }
     return rewriting(fallbackReason);
   }
-  const { prepared, ended, stopped, extras, report: session, error } = await besideSession(project, files, runOptions, run, profile,
+  const { prepared, ended, stopped, extras, derivedSampledPriorKeys, report: session, error } = await besideSession(project, files, runOptions, run, profile,
     report => report.evaluation === 'baseline_error' || report.extraction.some(file => file.path === 'diagnostic'));
   if (stopped) return carryBaseline(finalize({ ...ended, mutators: profile }), ended);
   if (error) throw error;
   if (session.evaluation === 'baseline_error') return rewriting();
-  const vitestSampledPriorKeys = new Set(session[sampledPriorKeysSymbol] ?? []);
+  const vitestSampledPriorKeys = new Set([
+    ...(session[sampledPriorKeysSymbol] ?? []),
+    ...(derivedSampledPriorKeys ?? []),
+  ]);
   const preparedWithSampling = prepared?.options && vitestSampledPriorKeys.size
     ? { ...prepared, options: { ...prepared.options, sampledPriorKeys: vitestSampledPriorKeys } }
     : prepared;
