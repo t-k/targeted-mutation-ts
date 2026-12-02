@@ -6,6 +6,11 @@ import { parseArgs } from 'node:util';
 import { chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 
+process.stdout.on('error', error => {
+  if (error?.code === 'EPIPE') process.exit(0);
+  throw error;
+});
+
 const CLI_OPTIONS = {
   spec: { type: 'string' },
   mode: { type: 'string' },
@@ -167,6 +172,13 @@ try {
       throw new Error('--copy-exclude-gitignore cannot be combined with --no-copy-exclude-gitignore');
     }
     const loadedConfig = values['no-config'] ? null : await loadProjectConfig(project, { allowCodeConfig: !values.list });
+    if (loadedConfig?.skippedCodeConfig) {
+      const fallbackScope = loadedConfig.source ?? 'default project discovery';
+      process.stderr.write(
+        `Warning: Skipped executable config ${loadedConfig.skippedCodeConfig} in --list mode; ` +
+        `using ${fallbackScope} instead. For matching CI previews, provide a data-only targeted-mutation.config.json.\n`,
+      );
+    }
     const merged = mergeProjectConfig(loadedConfig?.config, values, rawFiles, {
       sourceName: loadedConfig?.source,
       onWarning: msg => process.stderr.write(`Warning: ${msg}\n`),
@@ -655,6 +667,57 @@ try {
           toolVersion,
           runner: runnerName,
         },
+      };
+    }
+    if (loadedConfig?.skippedCodeConfig) {
+      result.configNotice = {
+        skipped: loadedConfig.skippedCodeConfig,
+        used: loadedConfig.source ?? 'default',
+        recommendation: 'Provide a data-only targeted-mutation.config.json for matching --list previews.',
+      };
+    }
+    const gateActive = !runValues.list && (runValues['fail-on-gaps'] || runValues['require-exercised'] || runValues['ignore-likely-equivalent']);
+    let computedExitCode = 0;
+    let gateReason = null;
+    if (interruptedSignal) {
+      computedExitCode = interruptedSignal === 'SIGINT' ? 130 : 143;
+      gateReason = `interrupted:${interruptedSignal}`;
+    } else if (hasAnalysisError) {
+      computedExitCode = 1;
+      gateReason = result.evaluation ?? 'error';
+    } else if (!runValues.list && runValues['require-exercised']) {
+      const mutants = result.mutants ?? [];
+      const hasReachability = result.runner !== 'node' || result.capabilities?.reachability === true;
+      const exercisedStatuses = hasReachability ? ['killed', 'survived', 'timeout'] : ['killed'];
+      const exercised = mutants.filter(m => exercisedStatuses.includes(m.status) && m.evidence !== 'prior-report').length;
+      if (result.evaluation === 'no_sites' || mutants.length === 0) {
+        gateReason = 'require-exercised:no-sites';
+        computedExitCode = 1;
+      } else if (exercised === 0) {
+        gateReason = 'require-exercised:none-exercised';
+        computedExitCode = 1;
+      } else if (runValues['fail-on-gaps'] && countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }) > 0) {
+        gateReason = 'fail-on-gaps';
+        computedExitCode = 2;
+      } else {
+        gateReason = 'passed';
+      }
+    } else if (runValues['fail-on-gaps']) {
+      if (countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }) > 0) {
+        gateReason = 'fail-on-gaps';
+        computedExitCode = 2;
+      } else {
+        gateReason = 'passed';
+      }
+    }
+    if (gateActive) {
+      result.gate = {
+        failOnGaps: runValues['fail-on-gaps'] === true,
+        requireExercised: runValues['require-exercised'] === true,
+        ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true,
+        gapCount: countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }),
+        exitCode: computedExitCode,
+        ...(gateReason ? { reason: gateReason } : {}),
       };
     }
     logProgress(formatProgressSummary(result));

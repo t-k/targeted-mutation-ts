@@ -19,7 +19,7 @@ export function byteOffsets(source) {
 }
 
 export function sourceDialect(file) {
-  return /\.[jt]sx$/.test(file) ? 'tsx' : 'ts';
+  return /\.[jt]sx$/i.test(file) ? 'tsx' : 'ts';
 }
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });

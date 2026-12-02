@@ -520,7 +520,8 @@ export async function loadProjectConfig(project, { allowCodeConfig = true } = {}
     return { source: CONFIG_JSON, config: data };
   }
   const mjsPath = resolve(root, CONFIG_MJS);
-  if (allowCodeConfig && existsSync(mjsPath)) {
+  const mjsExists = existsSync(mjsPath);
+  if (allowCodeConfig && mjsExists) {
     const mod = await import(pathToFileURL(mjsPath).href);
     const data = mod.default;
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
@@ -528,18 +529,23 @@ export async function loadProjectConfig(project, { allowCodeConfig = true } = {}
     }
     return { source: CONFIG_MJS, config: data };
   }
+  const skippedCodeConfig = (!allowCodeConfig && mjsExists) ? CONFIG_MJS : null;
   const pkgPath = resolve(root, 'package.json');
   if (existsSync(pkgPath)) {
     try {
       const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
       if (pkg?.targetedMutation && typeof pkg.targetedMutation === 'object' && !Array.isArray(pkg.targetedMutation)) {
-        return { source: 'package.json#targetedMutation', config: pkg.targetedMutation };
+        return {
+          source: 'package.json#targetedMutation',
+          config: pkg.targetedMutation,
+          ...(skippedCodeConfig ? { skippedCodeConfig } : {}),
+        };
       }
     } catch {
       // Ignore invalid package.json here; downstream runner will report if needed.
     }
   }
-  return null;
+  return skippedCodeConfig ? { source: null, config: null, skippedCodeConfig } : null;
 }
 
 const RUNNER_SECTION_KEYS = new Set(['vitest', 'playwright', 'node']);

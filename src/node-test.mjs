@@ -22,8 +22,20 @@ function isSameFileName(name, relFile) {
 function extractStderrDetail(stderrText) {
   if (!stderrText) return '';
   const lines = String(stderrText).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const errorLine = lines.find(line => /^(?:[A-Z]\w*Error|Error|ERR_[A-Z0-9_]+):/.test(line) || /\bERR_MODULE_NOT_FOUND\b/.test(line));
-  return errorLine ?? lines[0] ?? '';
+  const errorLine = lines.find(line =>
+    /^(?:[A-Z]\w*Error|Error|ERR_[A-Z0-9_]+)(?:\s*\[[^\]]+\])?:/.test(line) ||
+    /\bERR_MODULE_NOT_FOUND\b/.test(line),
+  );
+  const appFrame = lines.find(line =>
+    /^at\s+/.test(line) &&
+    !/\bnode:(?:internal|test|diagnostics_channel)\b/.test(line) &&
+    !/\(\s*node:/.test(line),
+  );
+  const summary = errorLine ?? lines[0] ?? '';
+  if (summary && appFrame && !summary.includes(appFrame)) {
+    return `${summary} (${appFrame})`;
+  }
+  return summary;
 }
 
 // Classify structured events emitted by `node:test`'s `run()` into TMT's standard run outcome shape.

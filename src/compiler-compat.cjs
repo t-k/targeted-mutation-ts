@@ -29,7 +29,56 @@ function commonJsError(code, file) {
   }
 }
 
+const JSX_NUMERIC_ENTITY_RE = /&#(?:x([0-9a-fA-F]+)|([0-9]+));/g;
+
+function findInvalidJsxEntity(source, file) {
+  if (!/\.[jt]sx$/i.test(file) || !source.includes('&#')) return null;
+  const ts = require('typescript');
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, false,
+    /\.jsx$/i.test(file) ? ts.ScriptKind.JSX : ts.ScriptKind.TSX);
+  let found = null;
+  function scanSpan(raw, baseOffset) {
+    JSX_NUMERIC_ENTITY_RE.lastIndex = 0;
+    let match;
+    while ((match = JSX_NUMERIC_ENTITY_RE.exec(raw)) !== null) {
+      const codePoint = match[1] !== undefined
+        ? Number.parseInt(match[1], 16)
+        : Number.parseInt(match[2], 10);
+      if (!Number.isSafeInteger(codePoint) || codePoint > 0x10ffff) {
+        const start = baseOffset + match.index;
+        found = {
+          file,
+          code: 'INVALID_JSX_ENTITY',
+          severity: 'error',
+          message: `Invalid JSX numeric character reference '${match[0]}': code point exceeds Unicode maximum (U+10FFFF)`,
+          start,
+          end: start + match[0].length,
+        };
+        return;
+      }
+    }
+  }
+  function walk(node) {
+    if (found) return;
+    if (ts.isJsxAttribute(node) && node.initializer && ts.isStringLiteral(node.initializer)) {
+      const start = node.initializer.getStart(tree);
+      scanSpan(source.slice(start, node.initializer.end), start);
+      return;
+    }
+    if (ts.isJsxText(node)) {
+      const start = node.getStart(tree);
+      scanSpan(source.slice(start, node.end), start);
+      return;
+    }
+    ts.forEachChild(node, walk);
+  }
+  walk(tree);
+  return found;
+}
+
 function transform(source, { file, target, outputModule, jsx, sourceMap }, verifyRuntimeExports, fail) {
+  const invalidEntity = findInvalidJsxEntity(source, file);
+  if (invalidEntity) return fail('typescript', [invalidEntity]);
   const ts = require('typescript');
   const extraDiagnostics = [];
   const compilerFile = file.replace(/\.[cm]([jt]s)$/i, '.$1');
@@ -106,3 +155,4 @@ function hasSplitDeclare(source, code) {
 
 exports.transform = transform;
 exports.hasSplitDeclare = hasSplitDeclare;
+exports.findInvalidJsxEntity = findInvalidJsxEntity;

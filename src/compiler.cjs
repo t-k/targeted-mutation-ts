@@ -85,7 +85,8 @@ function compile(input, options) {
     } else if (kind >= 0) {
       const source = Buffer.isBuffer(input) ? input :
         typeof input === 'string' && input.isWellFormed() ? Buffer.from(input) : null;
-      const emit = source === null ? undefined : (pulse ??= nativeAddon('compiler-module.node')).emitTypeScript;
+      const mayHaveJsxEntity = (kind & tsx) !== 0 && source !== null && source.includes('&#');
+      const emit = (source === null || mayHaveJsxEntity) ? undefined : (pulse ??= nativeAddon('compiler-module.node')).emitTypeScript;
       if (emit !== undefined) {
         const code = emit(source, kind | flags);
         if (code !== undefined) return { backend: 'pulse', code, sourceMap: null, diagnostics: [] };

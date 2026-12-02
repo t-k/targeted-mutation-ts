@@ -50,7 +50,7 @@ function builtInSites(comparisons, input, file, dialect, selected, options = {})
     .filter(mutant => mutant.status === undefined &&
       !(mutant.operatorSwap && focused.has(mutant.operatorSwap.join(':'))) &&
       !(mutant.targeted?.form === 'left' && droppedLeft.has(`${mutant.edit[0]}:${mutant.edit[1]}`)))
-    .map(mutant => ({ rule: mutant.mutatorName, original: mutant.original, replacement: mutant.replacement, edit: mutant.edit,
+    .map(mutant => ({ stableId: mutant.id, rule: mutant.mutatorName, original: mutant.original, replacement: mutant.replacement, edit: mutant.edit,
       reportLocation: mutant.location,
       left: [mutant.edit[0], mutant.edit[0]], right: [mutant.edit[1], mutant.edit[1]], source: mutant.source, unobserved: true,
       ...(mutant.targeted?.equivalenceHint ? {
@@ -118,11 +118,12 @@ export function collectComparisons(root, files, options) {
       for (let line = lineAt.get(reach[index][0]); line <= lineAt.get(reach[index][1]) && !inScope; line++) inScope = selected(line);
       if (!inScope) return [];
       digest ??= sha(input);
-      const { reportLocation: _rl, ...stableCandidate } = candidate;
-      return [{ ...stableCandidate, location, id: sha(JSON.stringify([
+      const { reportLocation: _rl, stableId, ...stableCandidate } = candidate;
+      const id = stableId ?? sha(JSON.stringify([
         file, digest, options.mode ?? 'module', options.dialect ?? sourceDialect(file),
         stableCandidate,
-      ])) }];
+      ]));
+      return [{ ...stableCandidate, location, id }];
     });
     if (sites.length) subjects.push({ file, input, sites, digest });
   }
@@ -599,6 +600,16 @@ function leanSkips(trials, baseline, deterministic, coverage) {
   if (!deterministic || baseline.tests.some(test => test.retry || test.repeats || test.concurrent)) return new Set();
   const requests = [];
   const indices = [];
+  const phaseStart = Date.now();
+  const totalTrials = trials.length;
+  let rewriteCount = 0;
+  let auditProbeCount = 0;
+  let witnessCount = 0;
+  let completedTrials = 0;
+  const phaseLabel = options.audit ? 'Audit' : 'Source-rewrite';
+  if (totalTrials > 0 && options.audit) {
+    options.onProgress?.(`${phaseLabel}: running ${totalTrials} trial(s)...`);
+  }
   for (const [index, trial] of trials.entries()) {
     const { site, rule, observation } = trial;
     if (!observation.complete) continue;
@@ -1391,6 +1402,8 @@ export function prepareAnalysis(project, files, options) {
   const attempt = settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks, settings, options['copy-include']);
   // Beside a session, which runs the suite on its own, the recording run stands for the baseline when it passes.
   // Otherwise the plain baseline runs first, so a failing suite is reported as before.
+  const baselineStart = Date.now();
+  if (!options.traceIsBaseline) options.onProgress?.('Running baseline tests...');
   const recorded = options.traceIsBaseline ? attempt({ tracing: true, isBaseline: true }) : null;
   // Do not re-run a plain baseline when the recording run already timed out under the same suite/limit.
   const plainBaseline = recorded?.status === 'passed' || recorded?.status === 'timeout' ? null : attempt({ isBaseline: true });
@@ -1405,12 +1418,20 @@ export function prepareAnalysis(project, files, options) {
       output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
     } } };
   }
+  const baselineElapsed = ((Date.now() - baselineStart) / 1000).toFixed(1);
+  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests, ${baselineElapsed}s).`);
   report.baseline = { status: 'passed', tests: baseline.tests.length };
   if (plainBaseline) {
     Object.defineProperty(report, baselineRunSymbol, { value: { status: plainBaseline.status, tests: plainBaseline.tests, plain: true }, enumerable: false, configurable: true });
   }
 
+  const recordStart = Date.now();
+  if (!(recorded?.status === 'passed')) options.onProgress?.('Recording comparison observations...');
   const traced = recorded?.status === 'passed' ? recorded : attempt({ tracing: true, isBaseline: true });
+  if (!(recorded?.status === 'passed')) {
+    const recordElapsed = ((Date.now() - recordStart) / 1000).toFixed(1);
+    options.onProgress?.(`Recording completed (${recordElapsed}s).`);
+  }
   const tracedStatus = verdict(traced, baseline);
   const instrumentedSummary = { status: tracedStatus === 'survived' ? 'passed' : tracedStatus };
   if (tracedStatus !== 'survived') {
@@ -1572,6 +1593,16 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
   let plainFallbackBaseline = null;
   const inputByFile = new Map((subjects ?? []).map(subject => [subject.file, subject.input]));
 
+  const phaseStart = Date.now();
+  const totalTrials = trials.length;
+  let rewriteCount = 0;
+  let auditProbeCount = 0;
+  let witnessCount = 0;
+  let completedTrials = 0;
+  const phaseLabel = options.audit ? 'Audit' : 'Source-rewrite';
+  if (totalTrials > 0 && options.audit) {
+    options.onProgress?.(`${phaseLabel}: running ${totalTrials} trial(s)...`);
+  }
   for (const [index, trial] of trials.entries()) {
     const predicted = skips.has(index);
     const { site } = trial;
@@ -1645,6 +1676,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
         continue;
       }
       const source = known ? null : attempt({ trial });
+      if (!known) rewriteCount++;
       let referenceBaseline = baseline;
       if (!known && report.runner === 'playwright' && report[baselineRunSymbol]?.plain === false) {
         if (!plainFallbackBaseline) {
@@ -1690,6 +1722,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
       if (options.audit) {
         const focused = trial.rule === site.rule && trace && trial.observation.rows.length
           ? attempt({ tracing: true, activate: site.id, synchronousTrace: traced.synchronousTrace }) : null;
+        if (focused) auditProbeCount++;
         const activation = focused?.trace?.some(row => row.site === site.id && row.operator === site.replacement);
         audit = { source: actual, probe: focused ? (activation ? verdict(focused, baseline) : 'unevaluated') : null };
       }
@@ -1721,7 +1754,10 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
       options.checkpointStore.record(checkpointKeyForTrial(result), result, gap ?? undefined);
     }
     if (gap) {
-      if (options.audit && gap.suggestedTest) gap.verification = verifyVitestWitness(root, attempt, baseline, trial, gap);
+      if (options.audit && gap.suggestedTest) {
+        witnessCount++;
+        gap.verification = verifyVitestWitness(root, attempt, baseline, trial, gap);
+      }
       const duplicate = trial.adjustment === undefined && report.diagnostics.find(other => other.site === gap.site && other.kind === gap.kind &&
         (gap.kind === 'ASSERTION GAP' || gap.witness.operands.every((value, index) => value === other.witness.operands[index])));
       const mutationEntry = {
@@ -1740,6 +1776,18 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
         report.diagnostics.push({ ...gap, mutations: [mutationEntry] });
       }
     }
+    completedTrials++;
+    if (options.audit || rewriteCount > 0) {
+      const elapsedSec = ((Date.now() - phaseStart) / 1000).toFixed(1);
+      options.onProgress?.(`${phaseLabel}: ${completedTrials}/${totalTrials} completed (${elapsedSec}s elapsed)`);
+    }
+  }
+  if (totalTrials > 0 && (options.audit || rewriteCount > 0)) {
+    const elapsedSec = ((Date.now() - phaseStart) / 1000).toFixed(1);
+    const parts = [`${rewriteCount} source-rewrite`];
+    if (auditProbeCount > 0) parts.push(`${auditProbeCount} probe-audit`);
+    if (witnessCount > 0) parts.push(`${witnessCount} witness`);
+    options.onProgress?.(`${phaseLabel} finished: ${completedTrials}/${totalTrials} settled (${parts.join(', ')}, ${elapsedSec}s).`);
   }
   return report;
 }

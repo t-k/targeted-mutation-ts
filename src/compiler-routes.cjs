@@ -288,6 +288,15 @@ function compile(input, options = {}) {
   const format = outputFormat(file, module);
   const typed = /\.(?:m?ts|tsx)$/i.test(file);
   const jsxFile = /\.[jt]sx$/i.test(file);
+  if (jsxFile) {
+    const rawHasEntity = Buffer.isBuffer(input) ? input.includes('&#') : (typeof input === 'string' && input.includes('&#'));
+    if (rawHasEntity) {
+      const textSource = compilerSource(snapshot(input));
+      if (textSource === null) return inputError(file, 'INVALID_ENCODING', 'Expected well-formed UTF-8');
+      const invalidEntity = require('./compiler-compat.cjs').findInvalidJsxEntity(textSource, file);
+      if (invalidEntity) return { backend: 'diagnostic', code: null, sourceMap: null, diagnostics: [invalidEntity] };
+    }
+  }
   if (sourceMap && typed && jsx !== 'preserve' && target === 'esnext' && format !== 'cjs') {
     // The entry calls the same function, so both callers publish the same result.
     const mapper = loadModuleAddon();

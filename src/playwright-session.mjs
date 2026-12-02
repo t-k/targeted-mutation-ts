@@ -200,7 +200,20 @@ async function runSession() {
   const origins = existsSync(originsFile) ? JSON.parse(readFileSync(originsFile, 'utf8')) : [];
   const projectBrowserMap = new Map();
   const topConfigTimeout = loadedConfig.config?.metadata?.tmtConfigTimeoutMs ?? loadedConfig.config?.timeout ?? loadedConfig.timeout;
-  const activeProjects = (loadedConfig.projects ?? []).filter(proj =>
+  const configuredProjects = loadedConfig.projects ?? [];
+  if (projects.length) {
+    const available = configuredProjects.map(proj => proj.project?.name ?? proj.name).filter(Boolean);
+    const missing = projects.filter(name => !available.includes(name));
+    if (missing.length) {
+      const missingList = missing.map(name => `"${name}"`).join(', ');
+      const availableList = available.length ? available.map(name => `"${name}"`).join(', ') : '(none)';
+      const message = `Project(s) ${missingList} not found. Available projects: ${availableList}.`;
+      record({ baseline: { status: 'error', output: message, errors: [message] } });
+      exitStatus = 0;
+      return;
+    }
+  }
+  const activeProjects = configuredProjects.filter(proj =>
     !projects.length || projects.includes(proj.project?.name ?? proj.name));
   const topRepeatEach = Number(loadedConfig.config?.repeatEach ?? loadedConfig.repeatEach ?? 1);
   if (topRepeatEach > 1 || activeProjects.some(proj => Number((proj.project ?? proj)?.repeatEach ?? 1) > 1)) {

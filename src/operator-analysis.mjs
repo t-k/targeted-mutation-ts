@@ -342,8 +342,19 @@ function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants) {
   }
 
   const out = seededDiagnostics.map(gap => {
-    const mutant = allMutants.find(m => (m.site ?? m.id) === gap.site);
-    const rule = gap.rule ?? mutant?.rule ?? mutant?.mutatorName ?? gap.mutations?.[0]?.rule;
+    const gapRule = gap.rule ?? gap.mutations?.[0]?.rule;
+    const gapEdit = gap.mutations?.[0]?.edit;
+    const gapReplacement = gap.mutations?.[0]?.replacement;
+    const mutant = allMutants.find(m =>
+      (m.site ?? m.id) === gap.site &&
+      (!gapRule || (m.rule ?? m.mutatorName) === gapRule) &&
+      (!gapEdit || (Array.isArray(m.edit) && m.edit[0] === gapEdit[0] && m.edit[1] === gapEdit[1])) &&
+      (gapReplacement === undefined || m.replacement === gapReplacement),
+    ) ?? allMutants.find(m =>
+      (m.site ?? m.id) === gap.site &&
+      (!gapRule || (m.rule ?? m.mutatorName) === gapRule),
+    ) ?? allMutants.find(m => (m.site ?? m.id) === gap.site);
+    const rule = gapRule ?? mutant?.rule ?? mutant?.mutatorName;
     const operator = gap.operator ?? mutant?.operator;
     const match = pwSpecs.find(entry => {
       if (entry.file !== gap.location?.file) return false;
