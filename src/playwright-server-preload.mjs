@@ -117,6 +117,10 @@ function wrapServerEmit(Proto) {
   };
 }
 
+if (pidsFile) {
+  recordServerPid();
+}
+
 if (stateFile && token) {
   recordServerPid();
   syncState();

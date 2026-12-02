@@ -305,7 +305,7 @@ function relationalComplementDiagnostics(prepared, profile, sessionMutants, exis
   return out;
 }
 
-function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants) {
+export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants) {
   const pwSpecs = prepared?.specification?.playwright;
   if (!Array.isArray(pwSpecs) || !pwSpecs.length || !prepared?.attempt) return { diagnostics, plainBaseline: null };
 

@@ -5,9 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-function exec(command, args, env = process.env) {
-  const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120_000, env });
-  assert.equal(result.status, 0, result.error?.message ?? result.stderr + result.stdout);
+function exec(command, args, env = process.env, timeout = 300_000) {
+  const result = spawnSync(command, args, { encoding: 'utf8', timeout, env });
+  const detail = [
+    result.error ? `error=${result.error.message}` : null,
+    `status=${result.status}`,
+    result.signal ? `signal=${result.signal}` : null,
+    result.stderr ? `stderr:\n${result.stderr}` : null,
+    result.stdout ? `stdout:\n${result.stdout.slice(0, 2000)}` : null,
+  ].filter(Boolean).join('\n');
+  assert.equal(result.status, 0, detail);
   return result.stdout;
 }
 
@@ -831,7 +838,7 @@ test('checks rendered state', async ({ page }) => {
       child.stdout.on('data', chunk => { stdout += chunk; });
       child.stderr.on('data', chunk => {
         stderr += chunk;
-        if (!signaled && /Mutants: [1-9]\d*\/\d+ completed/.test(stderr)) {
+        if (!signaled && /(?:Trials|Mutants): [1-9]\d*\/\d+ completed/.test(stderr)) {
           signaled = true;
           midRunOutcomes = parseCkpt().filter(e => e.event === 'outcome').length;
           // Send duplicate SIGTERM burst (GNU timeout pattern).

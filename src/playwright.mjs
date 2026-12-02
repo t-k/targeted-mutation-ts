@@ -251,41 +251,77 @@ export function buildPlaywrightTestArgs({ wrapper, timeout = 60_000, outputDir, 
   ];
 }
 
+function extractPlaywrightCliError(output) {
+  if (!output) return [];
+  const lines = String(output).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const match = lines.find(line => /^(?:Error:|Project\(s\)|No tests found)/i.test(line));
+  return [match ?? lines[0]].filter(Boolean);
+}
+
 export function runPlaywright(root, temp, { config, projects = [], tests = [], timeout = 60_000, original, wrapperOptions, extraEnv } = {}) {
   const bin = resolve(dirname(runnerPackage(root, 'playwright')), 'cli.js');
-  const wrapper = createPlaywrightConfigWrapper(root, config, wrapperOptions);
+  const pidsFile = resolve(temp, 'playwright-rewrite-pids.jsonl');
+  const effectiveWrapperOptions = {
+    ...(wrapperOptions ?? {}),
+    serverPreload: wrapperOptions?.serverPreload ?? serverPreloadUrl,
+    bridgeEnv: {
+      ...(wrapperOptions?.bridgeEnv ?? {}),
+      TMT_PW_PIDS_FILE: pidsFile,
+    },
+  };
+  const wrapper = createPlaywrightConfigWrapper(root, config, effectiveWrapperOptions);
   const report = resolve(temp, 'playwright.json');
   const pid = resolve(temp, 'playwright.pid');
   const server = resolve(temp, 'server.pid');
   const attempt = randomUUID();
-  const child = spawnSync(process.execPath, [supervisor, pid, String(timeout), bin,
-    ...buildPlaywrightTestArgs({
-      wrapper,
-      timeout,
-      outputDir: resolve(temp, 'results'),
-      projects,
-      filters: exactTestFilters(root, tests),
-    }),
-  ], {
-    cwd: root, encoding: 'utf8', timeout: timeout + 5000, maxBuffer: 4 * 1024 * 1024,
-    env: {
-      ...process.env, CI: 'true', PLAYWRIGHT_JSON_OUTPUT_FILE: report, TMT_RUN_ID: attempt, TMT_SERVER_PID_FILE: server,
-      TMT_WORKSPACE: root, TMT_ORIGINAL: original ?? '',
-      ...(extraEnv ?? {}),
-    },
-  });
+  let child;
+  try {
+    child = spawnSync(process.execPath, [supervisor, pid, String(timeout), bin,
+      ...buildPlaywrightTestArgs({
+        wrapper,
+        timeout,
+        outputDir: resolve(temp, 'results'),
+        projects,
+        filters: exactTestFilters(root, tests),
+      }),
+    ], {
+      cwd: root, encoding: 'utf8', timeout: timeout + 5000, maxBuffer: 4 * 1024 * 1024,
+      env: {
+        ...process.env, CI: 'true', PLAYWRIGHT_JSON_OUTPUT_FILE: report, TMT_RUN_ID: attempt, TMT_SERVER_PID_FILE: server,
+        TMT_WORKSPACE: root, TMT_ORIGINAL: original ?? '',
+        ...(extraEnv ?? {}),
+      },
+    });
+  } finally {
+    terminateRecordedPids(pidsFile);
+  }
   const output = child.error?.message ?? child.stderr + child.stdout;
   const runnerPid = existsSync(pid) ? Number(readFileSync(pid, 'utf8')) : undefined;
   const serverPid = existsSync(server) ? Number(readFileSync(server, 'utf8')) : undefined;
+  if (Number.isInteger(serverPid) && serverPid > 1 && serverPid !== process.pid) {
+    try {
+      if (process.platform !== 'win32') process.kill(-serverPid, 'SIGTERM');
+    } catch {}
+    try { process.kill(serverPid, 'SIGTERM'); } catch {}
+  }
   const metadata = { output, attempt, runnerPid, serverPid };
   if (child.status === 124 || child.error?.code === 'ETIMEDOUT') {
     return { status: 'timeout', statusReason: `Playwright timed out after ${Math.round(timeout / 1000)}s`, ...metadata };
   }
-  if (child.error || !existsSync(report)) return { status: 'error', ...metadata };
+  if (child.error || !existsSync(report)) {
+    const errors = extractPlaywrightCliError(output);
+    return { status: 'error', ...(errors.length ? { errors } : {}), ...metadata };
+  }
   try {
-    return { ...classifyPlaywright(JSON.parse(readFileSync(report, 'utf8')), child.status, root), ...metadata };
+    const classified = classifyPlaywright(JSON.parse(readFileSync(report, 'utf8')), child.status, root);
+    if (classified.status === 'error' && (!classified.errors || !classified.errors.length)) {
+      const cliErrors = extractPlaywrightCliError(output);
+      if (cliErrors.length) classified.errors = cliErrors;
+    }
+    return { ...classified, ...metadata };
   } catch (error) {
-    return { status: 'error', ...metadata, output: output + '\n' + error.message };
+    const errors = extractPlaywrightCliError(output);
+    return { status: 'error', errors: errors.length ? errors : [error.message], ...metadata, output: output + '\n' + error.message };
   }
 }
 
