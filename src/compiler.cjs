@@ -54,6 +54,12 @@ function compile(input, options) {
   let flags = 0;
   let defaults = options === undefined;
   if (!defaults && options !== null && typeof options === 'object') {
+    const optFile = typeof options.file === 'string' ? options.file : file;
+    const mayHaveJsxEntity = /\.[jt]sx$/i.test(optFile) &&
+      ((Buffer.isBuffer(input) && input.includes('&#')) || (typeof input === 'string' && input.includes('&#')));
+    if (mayHaveJsxEntity) {
+      return (routes ??= require('./compiler-routes.cjs').compile)(input, options);
+    }
     if (options.mode === undefined && options.target === undefined && options.module === undefined && options.sourceMap === undefined) {
       const name = options.file;
       const jsx = options.jsx;

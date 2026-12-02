@@ -201,9 +201,15 @@ async function runSession() {
   const projectBrowserMap = new Map();
   const topConfigTimeout = loadedConfig.config?.metadata?.tmtConfigTimeoutMs ?? loadedConfig.config?.timeout ?? loadedConfig.timeout;
   const configuredProjects = loadedConfig.projects ?? [];
+  const matchesProjectFilter = (projectName, filter) => {
+    const pattern = String(filter ?? '');
+    if (!pattern.includes('*')) return String(projectName ?? '').toLowerCase() === pattern.toLowerCase();
+    const regex = new RegExp('^' + pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i');
+    return regex.test(String(projectName ?? ''));
+  };
   if (projects.length) {
     const available = configuredProjects.map(proj => proj.project?.name ?? proj.name).filter(Boolean);
-    const missing = projects.filter(name => !available.includes(name));
+    const missing = projects.filter(filter => !available.some(name => matchesProjectFilter(name, filter)));
     if (missing.length) {
       const missingList = missing.map(name => `"${name}"`).join(', ');
       const availableList = available.length ? available.map(name => `"${name}"`).join(', ') : '(none)';
@@ -214,7 +220,7 @@ async function runSession() {
     }
   }
   const activeProjects = configuredProjects.filter(proj =>
-    !projects.length || projects.includes(proj.project?.name ?? proj.name));
+    !projects.length || projects.some(filter => matchesProjectFilter(proj.project?.name ?? proj.name, filter)));
   const topRepeatEach = Number(loadedConfig.config?.repeatEach ?? loadedConfig.repeatEach ?? 1);
   if (topRepeatEach > 1 || activeProjects.some(proj => Number((proj.project ?? proj)?.repeatEach ?? 1) > 1)) {
     record({ unsupportedSession: 'repeat-each-configured' });

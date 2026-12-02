@@ -600,16 +600,6 @@ function leanSkips(trials, baseline, deterministic, coverage) {
   if (!deterministic || baseline.tests.some(test => test.retry || test.repeats || test.concurrent)) return new Set();
   const requests = [];
   const indices = [];
-  const phaseStart = Date.now();
-  const totalTrials = trials.length;
-  let rewriteCount = 0;
-  let auditProbeCount = 0;
-  let witnessCount = 0;
-  let completedTrials = 0;
-  const phaseLabel = options.audit ? 'Audit' : 'Source-rewrite';
-  if (totalTrials > 0 && options.audit) {
-    options.onProgress?.(`${phaseLabel}: running ${totalTrials} trial(s)...`);
-  }
   for (const [index, trial] of trials.entries()) {
     const { site, rule, observation } = trial;
     if (!observation.complete) continue;
@@ -1649,6 +1639,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
           result.evidence = 'prior-report';
           if (prior.tests) result.tests = prior.tests;
           report.mutants.push(result);
+          completedTrials++;
           continue;
         }
       }
@@ -1665,6 +1656,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
         result.evidence = 'prior-report';
         if (known.tests) result.tests = known.tests;
         report.mutants.push(result);
+        completedTrials++;
         continue;
       }
       if (!known && options.signal?.aborted) {
@@ -1673,6 +1665,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
         report.evaluation = 'incomplete';
         report.interrupted = true;
         report.mutants.push(result);
+        completedTrials++;
         continue;
       }
       const source = known ? null : attempt({ trial });
@@ -1702,6 +1695,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
           result.auditTests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);
         }
         report.mutants.push(result);
+        completedTrials++;
         continue;
       }
       if (!predicted || isSampledPrior) {

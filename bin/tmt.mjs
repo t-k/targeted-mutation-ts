@@ -7,7 +7,7 @@ import { chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, ren
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 
 process.stdout.on('error', error => {
-  if (error?.code === 'EPIPE') process.exit(0);
+  if (error?.code === 'EPIPE') process.exit(process.exitCode ?? 0);
   throw error;
 });
 
@@ -291,6 +291,13 @@ try {
     for (const inputFlag of ['config', 'tsconfig', 'spec']) {
       if (typeof runValues[inputFlag] === 'string' && runValues[inputFlag].trim()) {
         for (const key of canonicalOutputKeys(resolve(project, runValues[inputFlag]))) {
+          protectedInputKeys.add(key);
+        }
+      }
+    }
+    for (const extraFile of runValues['checkpoint-file'] ?? []) {
+      if (typeof extraFile === 'string' && extraFile.trim()) {
+        for (const key of canonicalOutputKeys(resolve(project, extraFile))) {
           protectedInputKeys.add(key);
         }
       }
@@ -679,6 +686,8 @@ try {
     const gateActive = !runValues.list && (runValues['fail-on-gaps'] || runValues['require-exercised'] || runValues['ignore-likely-equivalent']);
     let computedExitCode = 0;
     let gateReason = null;
+    let requireExercisedError = null;
+    const gateGapCount = countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true });
     if (interruptedSignal) {
       computedExitCode = interruptedSignal === 'SIGINT' ? 130 : 143;
       gateReason = `interrupted:${interruptedSignal}`;
@@ -692,18 +701,26 @@ try {
       const exercised = mutants.filter(m => exercisedStatuses.includes(m.status) && m.evidence !== 'prior-report').length;
       if (result.evaluation === 'no_sites' || mutants.length === 0) {
         gateReason = 'require-exercised:no-sites';
+        requireExercisedError = 'Error: --require-exercised failed: no edit sites in the selected scope.\n';
         computedExitCode = 1;
       } else if (exercised === 0) {
+        const counts = new Map();
+        for (const m of mutants) counts.set(m.status, (counts.get(m.status) ?? 0) + 1);
+        const breakdown = [...counts].map(([status, count]) => `${count} ${status}`).join(', ');
+        const detail = !hasReachability
+          ? `--runner node does not record reachability and 0 of ${mutants.length} selected edit(s) were killed (${breakdown})`
+          : `0 of ${mutants.length} selected edit(s) were exercised by tests (${breakdown})`;
         gateReason = 'require-exercised:none-exercised';
+        requireExercisedError = `Error: --require-exercised failed: ${detail}.\n`;
         computedExitCode = 1;
-      } else if (runValues['fail-on-gaps'] && countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }) > 0) {
+      } else if (runValues['fail-on-gaps'] && gateGapCount > 0) {
         gateReason = 'fail-on-gaps';
         computedExitCode = 2;
       } else {
         gateReason = 'passed';
       }
     } else if (runValues['fail-on-gaps']) {
-      if (countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }) > 0) {
+      if (gateGapCount > 0) {
         gateReason = 'fail-on-gaps';
         computedExitCode = 2;
       } else {
@@ -715,11 +732,13 @@ try {
         failOnGaps: runValues['fail-on-gaps'] === true,
         requireExercised: runValues['require-exercised'] === true,
         ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true,
-        gapCount: countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }),
+        gapCount: gateGapCount,
         exitCode: computedExitCode,
         ...(gateReason ? { reason: gateReason } : {}),
       };
     }
+    // Set exitCode before writing stdout so an EPIPE on a closed downstream pipe preserves the gate/error code.
+    if (computedExitCode !== 0) process.exitCode = computedExitCode;
     logProgress(formatProgressSummary(result));
     const jsonPayload = (format === 'json' || runValues['json-out']) ? JSON.stringify(result, null, 2) : null;
     let sarifPayload = null;
@@ -757,32 +776,8 @@ try {
     } else {
       console.log(renderText(result, { verbose: runValues.verbose === true, onlyGaps: runValues['only-gaps'] === true }));
     }
-    if (interruptedSignal) {
-      process.exitCode = interruptedSignal === 'SIGINT' ? 130 : 143;
-    } else if (hasAnalysisError) {
-      process.exitCode = 1;
-    } else if (!runValues.list && runValues['require-exercised']) {
-      const mutants = result.mutants ?? [];
-      const hasReachability = result.runner !== 'node' || result.capabilities?.reachability === true;
-      const exercisedStatuses = hasReachability ? ['killed', 'survived', 'timeout'] : ['killed'];
-      const exercised = mutants.filter(m => exercisedStatuses.includes(m.status) && m.evidence !== 'prior-report').length;
-      if (result.evaluation === 'no_sites' || mutants.length === 0) {
-        process.stderr.write('Error: --require-exercised failed: no edit sites in the selected scope.\n');
-        process.exitCode = 1;
-      } else if (exercised === 0) {
-        const counts = new Map();
-        for (const m of mutants) counts.set(m.status, (counts.get(m.status) ?? 0) + 1);
-        const breakdown = [...counts].map(([status, count]) => `${count} ${status}`).join(', ');
-        const detail = !hasReachability
-          ? `--runner node does not record reachability and 0 of ${mutants.length} selected edit(s) were killed (${breakdown})`
-          : `0 of ${mutants.length} selected edit(s) were exercised by tests (${breakdown})`;
-        process.stderr.write(`Error: --require-exercised failed: ${detail}.\n`);
-        process.exitCode = 1;
-      } else if (runValues['fail-on-gaps'] && countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }) > 0) {
-        process.exitCode = 2;
-      }
-    } else if (runValues['fail-on-gaps'] && countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true }) > 0) {
-      process.exitCode = 2;
+    if (requireExercisedError) {
+      process.stderr.write(requireExercisedError);
     }
     } finally {
       restoreGracefulSignal?.();

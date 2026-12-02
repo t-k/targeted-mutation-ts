@@ -269,10 +269,15 @@ test('O9: extract and sourceDialect infer TSX case-insensitively for .TSX files'
   assert.equal(ext.candidates[0].operator, '>=');
 });
 
-test('O10: standalone compiler applies one diagnostic policy to invalid JSX entities across native and es2018 targets', () => {
+test('O10: standalone compiler applies one diagnostic policy to invalid JSX entities across native, explicit, sourcemap, and es2018 targets', () => {
   const invalidSrc = 'export const a = <div title="&#x110000;" />;\n';
   const validBoundary = 'export const a = <div title="&#x10FFFF;" />;\n';
-  for (const opts of [{ file: 'a.tsx' }, { file: 'a.tsx', target: 'es2018' }]) {
+  for (const opts of [
+    { file: 'a.tsx' },
+    { file: 'a.tsx', module: 'esm' },
+    { file: 'a.tsx', sourceMap: true },
+    { file: 'a.tsx', target: 'es2018' },
+  ]) {
     const res = compile(invalidSrc, opts);
     assert.equal(res.code, null, `expected diagnostic rejection for ${JSON.stringify(opts)}`);
     assert.ok(res.diagnostics.length >= 1);
@@ -382,6 +387,54 @@ test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity withou
   const { diagnostics: singleOut } = attachPlaywrightSpecWitnesses(singleSpecPrepared, diagnostics, allMutants);
   assert.equal(singleOut[0].requirement, 'Boundary at 10 must be covered');
   assert.equal(singleOut[1].requirement, undefined);
+
+  // When only comparison-boundary/v1 is diagnosed initially, a survived sibling comparison-threshold/v1
+  // at the same site still receives its own spec witness with exact trial edit/replacement.
+  const seenTrials = [];
+  const thresholdOnlySpec = {
+    specification: { playwright: [prepared.specification.playwright[1]] },
+    attempt: args => {
+      if (args.trial) seenTrials.push(args.trial);
+      return prepared.attempt(args);
+    },
+  };
+  const { diagnostics: seededOut } = attachPlaywrightSpecWitnesses(thresholdOnlySpec, [diagnostics[0]], allMutants);
+  assert.equal(seededOut.length, 2);
+  assert.equal(seededOut[0].requirement, undefined);
+  assert.equal(seededOut[1].rule, 'comparison-threshold/v1');
+  assert.equal(seededOut[1].requirement, 'Threshold at 11 must be covered');
+  assert.equal(seenTrials.length, 1);
+  assert.deepEqual(seenTrials[0].edit, [100, 105]);
+  assert.equal(seenTrials[0].replacement, '>= (10 + 1)');
+});
+
+test('O1/O2 extra: >4MiB fixture change invalidates checkpoint and --checkpoint-file is protected from --json-out overwrite', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-v0114-large-ckpt-'));
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'fixtures'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'large-ckpt', type: 'module' }));
+    writeFileSync(join(root, 'src/a.mjs'), 'export const f = x => x >= 1;\n');
+    const bigPath = join(root, 'fixtures/big.csv');
+    const pad = 'a'.repeat(4 * 1024 * 1024 + 1024);
+    writeFileSync(bigPath, pad + '1\n');
+    const d1 = computeCampaignContextDetails([], { runner: 'node' }, root);
+    writeFileSync(bigPath, pad + '2\n');
+    const d2 = computeCampaignContextDetails([], { runner: 'node' }, root);
+    assert.notEqual(d1.fixtureHash, d2.fixtureHash, 'changing a >4MiB fixture at identical byte size must change fixtureHash');
+    assert.notEqual(d1.context, d2.context);
+
+    // Output collision protection for --checkpoint-file
+    const declaredPath = join(root, 'fixtures/cases.txt');
+    writeFileSync(declaredPath, 'original-content\n');
+    const bad = runCli(['analyze', root, 'src/a.mjs', '--runner', 'node', '--list',
+      '--checkpoint-file', 'fixtures/cases.txt', '--json-out', declaredPath]);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /Refusing to use project input file as --json-out output/);
+    assert.equal(readFileSync(declaredPath, 'utf8'), 'original-content\n');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('O14: terminateRecordedPids stops a detached child process group cleanly', async () => {

@@ -11,7 +11,6 @@ const CONTEXT_SKIP_DIRS = new Set([
   'docs.local', '.stryker-tmp', 'playwright-report', 'test-results', 'blob-report', 'reports',
 ]);
 const CONTEXT_SOURCE_FILE_RE = /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|^(?:package\.json|tsconfig(?:\.[^.]+)?\.json|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s))$/i;
-const DEFAULT_MAX_FILE_BYTES = 4 * 1024 * 1024;
 const HASH_CHUNK_BYTES = 64 * 1024;
 
 const normalizePathKey = value => (process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value);
@@ -46,6 +45,9 @@ function resolveOutputPathKeys(options = {}, targets = [], root = null) {
       if (typeof options[optKey] === 'string' && options[optKey].trim()) {
         addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, options[optKey]));
       }
+    }
+    for (const extraFile of normalizeDeclaredList(options['checkpoint-file'] ?? options.checkpointFiles)) {
+      addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, extraFile));
     }
   }
   const keys = new Set();
@@ -112,14 +114,11 @@ function collectProjectContextFiles(root, dir = root, out = { source: [], fixtur
     if (entry.isDirectory()) {
       collectProjectContextFiles(root, full, out, exclusions, inclusions, ignoredOutputs);
     } else if (entry.isFile()) {
-      const size = statSync(full, { throwIfNoEntry: false })?.size ?? 0;
-      if (size <= DEFAULT_MAX_FILE_BYTES) {
-        const rel = relative(root, full);
-        if (CONTEXT_SOURCE_FILE_RE.test(entry.name)) {
-          out.source.push(rel);
-        } else {
-          out.fixture.push(rel);
-        }
+      const rel = relative(root, full);
+      if (CONTEXT_SOURCE_FILE_RE.test(entry.name)) {
+        out.source.push(rel);
+      } else {
+        out.fixture.push(rel);
       }
     }
   }

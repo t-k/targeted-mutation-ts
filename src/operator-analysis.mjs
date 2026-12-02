@@ -316,58 +316,84 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants)
   };
 
   // Ensure surviving mutants matched by `specification.playwright` that lacked an operand-level diagnostic
-  // (for example non-integer comparisons) still receive a `SURVIVED` witness diagnostic entry.
-  const diagnosedSites = new Set(diagnostics.map(gap => gap.site));
+  // (for example non-integer comparisons or a sibling threshold edit at the same site) still receive a `SURVIVED` witness diagnostic entry.
+  const editKeyOf = (site, rule, edit, replacement) =>
+    `${site ?? ''}|${rule ?? ''}|${Array.isArray(edit) ? `${edit[0]}:${edit[1]}` : ''}|${replacement ?? ''}`;
+  const diagnosedEdits = new Set();
+  for (const gap of diagnostics) {
+    if (Array.isArray(gap.mutations) && gap.mutations.length) {
+      for (const m of gap.mutations) {
+        diagnosedEdits.add(editKeyOf(gap.site, m.rule ?? gap.rule, m.edit, m.replacement));
+      }
+    } else {
+      diagnosedEdits.add(editKeyOf(gap.site, gap.rule, undefined, undefined));
+    }
+  }
   const seededDiagnostics = [...diagnostics];
   for (const mutant of allMutants) {
     const key = mutant.site ?? mutant.id;
-    if (mutant.status !== 'survived' || diagnosedSites.has(key)) continue;
     const rule = mutant.rule ?? mutant.mutatorName;
+    const editKey = editKeyOf(key, rule, mutant.edit, mutant.replacement);
+    if (mutant.status !== 'survived' || diagnosedEdits.has(editKey) || diagnosedEdits.has(editKeyOf(key, rule, undefined, undefined))) continue;
     const hasSpec = pwSpecs.some(entry =>
       entry.file === mutant.location?.file &&
       (entry.line === undefined || entry.line === mutant.location?.line) &&
       entry.rule === rule &&
       (entry.operator === undefined || mutant.operator === undefined || entry.operator === mutant.operator));
     if (hasSpec) {
-      diagnosedSites.add(key);
+      diagnosedEdits.add(editKey);
       seededDiagnostics.push({
         kind: 'SURVIVED',
         site: key,
         location: mutant.location,
         rule,
         ...(mutant.operator ? { operator: mutant.operator } : {}),
-        mutations: [{ rule, edit: mutant.edit, replacement: mutant.replacement, evidence: mutant.evidence ?? 'reexecuted' }],
+        mutations: [{ rule, edit: mutant.edit, replacement: mutant.replacement, ...(mutant.source ? { source: mutant.source } : {}), evidence: mutant.evidence ?? 'reexecuted' }],
       });
     }
   }
 
   const out = seededDiagnostics.map(gap => {
-    const gapRule = gap.rule ?? gap.mutations?.[0]?.rule;
-    const gapEdit = gap.mutations?.[0]?.edit;
-    const gapReplacement = gap.mutations?.[0]?.replacement;
-    const mutant = allMutants.find(m =>
-      (m.site ?? m.id) === gap.site &&
-      (!gapRule || (m.rule ?? m.mutatorName) === gapRule) &&
-      (!gapEdit || (Array.isArray(m.edit) && m.edit[0] === gapEdit[0] && m.edit[1] === gapEdit[1])) &&
-      (gapReplacement === undefined || m.replacement === gapReplacement),
-    ) ?? allMutants.find(m =>
-      (m.site ?? m.id) === gap.site &&
-      (!gapRule || (m.rule ?? m.mutatorName) === gapRule),
-    ) ?? allMutants.find(m => (m.site ?? m.id) === gap.site);
-    const rule = gapRule ?? mutant?.rule ?? mutant?.mutatorName;
-    const operator = gap.operator ?? mutant?.operator;
-    const match = pwSpecs.find(entry => {
-      if (entry.file !== gap.location?.file) return false;
-      if (entry.line !== undefined && entry.line !== gap.location?.line) return false;
-      if (entry.rule === rule) {
-        return entry.operator === undefined || operator === undefined || entry.operator === operator;
+    const candidates = (Array.isArray(gap.mutations) && gap.mutations.length)
+      ? gap.mutations
+      : [{ rule: gap.rule, edit: undefined, replacement: undefined }];
+    let matchedSpec = null;
+    let matchedMutation = null;
+    let matchedMutant = null;
+    for (const candidate of candidates) {
+      const cRule = candidate.rule ?? gap.rule;
+      const mutant = allMutants.find(m =>
+        (m.site ?? m.id) === gap.site &&
+        (!cRule || (m.rule ?? m.mutatorName) === cRule) &&
+        (!candidate.edit || (Array.isArray(m.edit) && m.edit[0] === candidate.edit[0] && m.edit[1] === candidate.edit[1])) &&
+        (candidate.replacement === undefined || m.replacement === candidate.replacement),
+      ) ?? allMutants.find(m =>
+        (m.site ?? m.id) === gap.site &&
+        (!cRule || (m.rule ?? m.mutatorName) === cRule),
+      );
+      const rule = cRule ?? mutant?.rule ?? mutant?.mutatorName;
+      const operator = gap.operator ?? mutant?.operator;
+      const match = pwSpecs.find(entry => {
+        if (entry.file !== gap.location?.file) return false;
+        if (entry.line !== undefined && entry.line !== gap.location?.line) return false;
+        if (entry.rule === rule) {
+          return entry.operator === undefined || operator === undefined || entry.operator === operator;
+        }
+        return entry.rule === 'jsx-disabled-drop-left/v1' &&
+          rule === 'ignored-operand/v1' &&
+          entry.operator === '||' &&
+          String(candidate.replacement ?? mutant?.replacement ?? '').startsWith('(');
+      });
+      if (match?.witness && typeof match.requirement === 'string') {
+        matchedSpec = match;
+        matchedMutation = candidate;
+        matchedMutant = mutant;
+        break;
       }
-      return entry.rule === 'jsx-disabled-drop-left/v1' &&
-        rule === 'ignored-operand/v1' &&
-        entry.operator === '||' &&
-        String(gap.mutations?.[0]?.replacement ?? mutant?.replacement ?? '').startsWith('(');
-    });
-    if (!match?.witness || typeof match.requirement !== 'string') return gap;
+    }
+    if (!matchedSpec) return gap;
+    const match = matchedSpec;
+    const mutant = matchedMutant;
 
     const base = ensurePlainBaseline();
     const passedTest = base.tests?.find(t => t.status === 'passed');
@@ -385,9 +411,9 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants)
       name: 'tmt-witness-' + randomUUID() + '.spec.ts',
       directory: match.witnessDirectory ?? dirname(passedTest.file),
     };
-    const edit = gap.mutations?.[0]?.edit ?? mutant?.edit;
-    const replacement = gap.mutations?.[0]?.replacement ?? mutant?.replacement;
-    const sourceEdit = gap.mutations?.[0]?.source ?? mutant?.source;
+    const edit = matchedMutation?.edit ?? mutant?.edit;
+    const replacement = matchedMutation?.replacement ?? mutant?.replacement;
+    const sourceEdit = matchedMutation?.source ?? mutant?.source;
     const trial = {
       site: { location: gap.location },
       edit,

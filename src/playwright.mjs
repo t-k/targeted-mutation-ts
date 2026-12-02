@@ -263,7 +263,7 @@ export function runPlaywright(root, temp, { config, projects = [], tests = [], t
   const pidsFile = resolve(temp, 'playwright-rewrite-pids.jsonl');
   const effectiveWrapperOptions = {
     ...(wrapperOptions ?? {}),
-    serverPreload: wrapperOptions?.serverPreload ?? serverPreloadUrl,
+    injectServerPreload: wrapperOptions?.injectServerPreload ?? true,
     bridgeEnv: {
       ...(wrapperOptions?.bridgeEnv ?? {}),
       TMT_PW_PIDS_FILE: pidsFile,
@@ -298,12 +298,6 @@ export function runPlaywright(root, temp, { config, projects = [], tests = [], t
   const output = child.error?.message ?? child.stderr + child.stdout;
   const runnerPid = existsSync(pid) ? Number(readFileSync(pid, 'utf8')) : undefined;
   const serverPid = existsSync(server) ? Number(readFileSync(server, 'utf8')) : undefined;
-  if (Number.isInteger(serverPid) && serverPid > 1 && serverPid !== process.pid) {
-    try {
-      if (process.platform !== 'win32') process.kill(-serverPid, 'SIGTERM');
-    } catch {}
-    try { process.kill(serverPid, 'SIGTERM'); } catch {}
-  }
   const metadata = { output, attempt, runnerPid, serverPid };
   if (child.status === 124 || child.error?.code === 'ETIMEDOUT') {
     return { status: 'timeout', statusReason: `Playwright timed out after ${Math.round(timeout / 1000)}s`, ...metadata };
