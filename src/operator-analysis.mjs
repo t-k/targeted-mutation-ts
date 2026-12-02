@@ -379,10 +379,13 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants)
         if (entry.rule === rule) {
           return entry.operator === undefined || operator === undefined || entry.operator === operator;
         }
+        const repText = String(candidate.replacement ?? mutant?.replacement ?? '');
+        const isOrLeftDrop = operator === '||' &&
+          (mutant?.targeted?.form === 'left' || (repText.startsWith('(') && repText.includes(',') && !repText.includes('||')));
         return entry.rule === 'jsx-disabled-drop-left/v1' &&
           rule === 'ignored-operand/v1' &&
           entry.operator === '||' &&
-          String(candidate.replacement ?? mutant?.replacement ?? '').startsWith('(');
+          isOrLeftDrop;
       });
       if (match?.witness && typeof match.requirement === 'string') {
         matchedSpec = match;

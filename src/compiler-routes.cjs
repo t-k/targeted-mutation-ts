@@ -288,10 +288,13 @@ function compile(input, options = {}) {
   const format = outputFormat(file, module);
   const typed = /\.(?:m?ts|tsx)$/i.test(file);
   const jsxFile = /\.[jt]sx$/i.test(file);
+  const stableInput = snapshot(input);
   if (jsxFile) {
-    const rawHasEntity = Buffer.isBuffer(input) ? input.includes('&#') : (typeof input === 'string' && input.includes('&#'));
+    const rawHasEntity = Buffer.isBuffer(stableInput)
+      ? stableInput.includes('&#')
+      : (typeof stableInput === 'string' && stableInput.includes('&#'));
     if (rawHasEntity) {
-      const textSource = compilerSource(snapshot(input));
+      const textSource = compilerSource(stableInput);
       if (textSource === null) return inputError(file, 'INVALID_ENCODING', 'Expected well-formed UTF-8');
       const invalidEntity = require('./compiler-compat.cjs').findInvalidJsxEntity(textSource, file);
       if (invalidEntity) return { backend: 'diagnostic', code: null, sourceMap: null, diagnostics: [invalidEntity] };
@@ -308,11 +311,10 @@ function compile(input, options = {}) {
   }
   let direct;
   if (typed && !jsxFile && target === 'esnext' && format !== 'cjs' && !sourceMap &&
-      Buffer.isBuffer(input) && input.length > 0 && input.length <= 512) {
-    direct = loadDirectAddon()?.compileAscii?.(input);
+      Buffer.isBuffer(stableInput) && stableInput.length > 0 && stableInput.length <= 512) {
+    direct = loadDirectAddon()?.compileAscii?.(stableInput);
     if (typeof direct === 'string') return { backend: 'pulse', code: direct, sourceMap: null, diagnostics: [] };
   }
-  const stableInput = snapshot(input);
   if ((typed || jsxFile) && target === 'esnext' && format !== 'cjs' && !sourceMap) {
     const source = Buffer.isBuffer(stableInput) ? stableInput :
       typeof stableInput === 'string' && stableInput.isWellFormed() ? Buffer.from(stableInput) : null;

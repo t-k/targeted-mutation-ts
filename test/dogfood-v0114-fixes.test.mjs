@@ -9,7 +9,7 @@ import { compile } from '../src/compiler.mjs';
 import { extract, sourceDialect } from '../src/extract.mjs';
 import { classifyNodeTestEvents } from '../src/node-test.mjs';
 import { attachPlaywrightSpecWitnesses } from '../src/operator-analysis.mjs';
-import { terminateRecordedPids } from '../src/playwright.mjs';
+import { readPidStartSignature, terminateRecordedPids } from '../src/playwright.mjs';
 import { selectScope } from '../src/scope.mjs';
 
 const CLI = join(process.cwd(), 'bin/tmt.mjs');
@@ -269,22 +269,30 @@ test('O9: extract and sourceDialect infer TSX case-insensitively for .TSX files'
   assert.equal(ext.candidates[0].operator, '>=');
 });
 
-test('O10: standalone compiler applies one diagnostic policy to invalid JSX entities across native, explicit, sourcemap, and es2018 targets', () => {
+test('O10: standalone compiler applies one diagnostic policy to invalid JSX entities across native, explicit, sourcemap, es2018, and SharedArrayBuffer inputs', () => {
   const invalidSrc = 'export const a = <div title="&#x110000;" />;\n';
   const validBoundary = 'export const a = <div title="&#x10FFFF;" />;\n';
-  for (const opts of [
-    { file: 'a.tsx' },
-    { file: 'a.tsx', module: 'esm' },
-    { file: 'a.tsx', sourceMap: true },
-    { file: 'a.tsx', target: 'es2018' },
-  ]) {
-    const res = compile(invalidSrc, opts);
-    assert.equal(res.code, null, `expected diagnostic rejection for ${JSON.stringify(opts)}`);
-    assert.ok(res.diagnostics.length >= 1);
-    assert.equal(res.diagnostics[0].code, 'INVALID_JSX_ENTITY');
-    assert.equal(res.diagnostics[0].file, 'a.tsx');
-    assert.ok(res.diagnostics[0].start > 0 && res.diagnostics[0].end > res.diagnostics[0].start);
+  const invalidBytes = Buffer.from(invalidSrc, 'utf8');
+  const sab = new SharedArrayBuffer(invalidBytes.length);
+  const sabView = new Uint8Array(sab);
+  sabView.set(invalidBytes);
 
+  for (const input of [invalidSrc, invalidBytes, sab, sabView]) {
+    for (const opts of [
+      { file: 'a.tsx' },
+      { file: 'a.tsx', module: 'esm' },
+      { file: 'a.tsx', sourceMap: true },
+      { file: 'a.tsx', target: 'es2018' },
+    ]) {
+      const res = compile(input, opts);
+      assert.equal(res.code, null, `expected diagnostic rejection for ${JSON.stringify(opts)}`);
+      assert.ok(res.diagnostics.length >= 1);
+      assert.equal(res.diagnostics[0].code, 'INVALID_JSX_ENTITY');
+      assert.equal(res.diagnostics[0].file, 'a.tsx');
+      assert.ok(res.diagnostics[0].start > 0 && res.diagnostics[0].end > res.diagnostics[0].start);
+    }
+  }
+  for (const opts of [{ file: 'a.tsx' }, { file: 'a.tsx', target: 'es2018' }]) {
     const ok = compile(validBoundary, opts);
     assert.equal(typeof ok.code, 'string', `expected U+10FFFF boundary entity to compile for ${JSON.stringify(opts)}`);
     assert.equal(ok.diagnostics.length, 0);
@@ -408,11 +416,11 @@ test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity withou
   assert.equal(seenTrials[0].replacement, '>= (10 + 1)');
 });
 
-test('O1/O2 extra: >4MiB fixture change invalidates checkpoint and --checkpoint-file is protected from --json-out overwrite', () => {
+test('O1/O2 extra: >4MiB fixture, nested fixtures/test-results/expected.json, and trimmed --checkpoint-file protection', () => {
   const root = mkdtempSync(join(tmpdir(), 'tmt-v0114-large-ckpt-'));
   try {
     mkdirSync(join(root, 'src'), { recursive: true });
-    mkdirSync(join(root, 'fixtures'), { recursive: true });
+    mkdirSync(join(root, 'fixtures', 'test-results'), { recursive: true });
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'large-ckpt', type: 'module' }));
     writeFileSync(join(root, 'src/a.mjs'), 'export const f = x => x >= 1;\n');
     const bigPath = join(root, 'fixtures/big.csv');
@@ -424,11 +432,19 @@ test('O1/O2 extra: >4MiB fixture change invalidates checkpoint and --checkpoint-
     assert.notEqual(d1.fixtureHash, d2.fixtureHash, 'changing a >4MiB fixture at identical byte size must change fixtureHash');
     assert.notEqual(d1.context, d2.context);
 
-    // Output collision protection for --checkpoint-file
+    // Nested fixtures/test-results/expected.json must NOT be skipped
+    const nestedFixture = join(root, 'fixtures/test-results/expected.json');
+    writeFileSync(nestedFixture, '{"ok":true}\n');
+    const d3 = computeCampaignContextDetails([], { runner: 'node' }, root);
+    writeFileSync(nestedFixture, '{"ok":false}\n');
+    const d4 = computeCampaignContextDetails([], { runner: 'node' }, root);
+    assert.notEqual(d3.context, d4.context, 'changing fixtures/test-results/expected.json must invalidate checkpoint');
+
+    // Output collision protection for --checkpoint-file including whitespace trimming
     const declaredPath = join(root, 'fixtures/cases.txt');
     writeFileSync(declaredPath, 'original-content\n');
     const bad = runCli(['analyze', root, 'src/a.mjs', '--runner', 'node', '--list',
-      '--checkpoint-file', 'fixtures/cases.txt', '--json-out', declaredPath]);
+      '--checkpoint-file', ' fixtures/cases.txt ', '--json-out', declaredPath]);
     assert.equal(bad.status, 1);
     assert.match(bad.stderr, /Refusing to use project input file as --json-out output/);
     assert.equal(readFileSync(declaredPath, 'utf8'), 'original-content\n');
@@ -437,26 +453,36 @@ test('O1/O2 extra: >4MiB fixture change invalidates checkpoint and --checkpoint-
   }
 });
 
-test('O14: terminateRecordedPids stops a detached child process group cleanly', async () => {
+test('O14: terminateRecordedPids requires matching lstart signature on Unix and refuses missing or mismatched signatures', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tmt-v0114-pids-'));
   const pidsFile = join(root, 'pids.jsonl');
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
     detached: process.platform !== 'win32',
     stdio: 'ignore',
   });
+  const isAlive = pid => {
+    try { process.kill(pid, 0); return true; } catch { return false; }
+  };
   try {
     assert.ok(child.pid > 1);
-    writeFileSync(pidsFile, JSON.stringify({ kind: 'webServer', pid: child.pid }) + '\n', 'utf8');
+    if (process.platform !== 'win32') {
+      // 1. Missing lstart must NOT kill the process.
+      writeFileSync(pidsFile, JSON.stringify({ kind: 'webServer', pid: child.pid }) + '\n', 'utf8');
+      terminateRecordedPids(pidsFile);
+      assert.equal(isAlive(child.pid), true, 'PID without lstart must not be killed on Unix');
+
+      // 2. Mismatched lstart must NOT kill the process.
+      writeFileSync(pidsFile, JSON.stringify({ kind: 'webServer', pid: child.pid, lstart: 'Mon Jan  1 00:00:00 1970' }) + '\n', 'utf8');
+      terminateRecordedPids(pidsFile);
+      assert.equal(isAlive(child.pid), true, 'PID with mismatched lstart must not be killed on Unix');
+    }
+
+    // 3. Matching lstart MUST terminate the process.
+    const sig = readPidStartSignature(child.pid);
+    writeFileSync(pidsFile, JSON.stringify({ kind: 'webServer', pid: child.pid, ...(sig ? { lstart: sig } : {}) }) + '\n', 'utf8');
     terminateRecordedPids(pidsFile);
     await new Promise(resolveWait => setTimeout(resolveWait, 150));
-    let alive = false;
-    try {
-      process.kill(child.pid, 0);
-      alive = true;
-    } catch {
-      alive = false;
-    }
-    assert.equal(alive, false, `expected recorded PID ${child.pid} to be terminated`);
+    assert.equal(isAlive(child.pid), false, `expected recorded PID ${child.pid} with matching lstart to be terminated`);
   } finally {
     try { child.kill('SIGKILL'); } catch {}
     rmSync(root, { recursive: true, force: true });

@@ -68,6 +68,7 @@ function recordServerPid() {
   recordedSelf = true;
   try {
     const lstart = readProcessSignature(process.pid);
+    if (process.platform !== 'win32' && !lstart) return;
     appendFileSync(pidsFile, JSON.stringify({ kind: 'webServer', pid: process.pid, ...(lstart ? { lstart } : {}) }) + '\n', 'utf8');
   } catch {}
 }

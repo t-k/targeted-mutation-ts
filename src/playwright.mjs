@@ -381,7 +381,8 @@ export function terminateRecordedPids(pidsFile, { readStartSignature = readPidSt
     } catch {}
   }
   const matchesIdentity = (pid, expectedLstart) => {
-    if (!expectedLstart || process.platform === 'win32') return true;
+    if (process.platform === 'win32') return true;
+    if (!expectedLstart) return false;
     const current = readStartSignature(pid);
     return Boolean(current && current === expectedLstart);
   };

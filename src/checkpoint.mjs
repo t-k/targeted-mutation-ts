@@ -8,7 +8,7 @@ export const checkpointRestoredSymbol = Symbol.for('targeted-mutation-ts/checkpo
 const REUSABLE_STATUSES = new Set(['killed', 'survived', 'timeout', 'unreached']);
 const CONTEXT_SKIP_DIRS = new Set([
   '.git', '.worktree', '.worktrees', 'node_modules', 'dist', 'build', 'coverage',
-  'docs.local', '.stryker-tmp', 'playwright-report', 'test-results', 'blob-report', 'reports',
+  'docs.local', '.stryker-tmp',
 ]);
 const CONTEXT_SOURCE_FILE_RE = /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|^(?:package\.json|tsconfig(?:\.[^.]+)?\.json|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s))$/i;
 const HASH_CHUNK_BYTES = 64 * 1024;

@@ -55,8 +55,11 @@ function compile(input, options) {
   let defaults = options === undefined;
   if (!defaults && options !== null && typeof options === 'object') {
     const optFile = typeof options.file === 'string' ? options.file : file;
-    const mayHaveJsxEntity = /\.[jt]sx$/i.test(optFile) &&
-      ((Buffer.isBuffer(input) && input.includes('&#')) || (typeof input === 'string' && input.includes('&#')));
+    const mayHaveJsxEntity = /\.[jt]sx$/i.test(optFile) && (
+      (Buffer.isBuffer(input) && input.includes('&#')) ||
+      (typeof input === 'string' && input.includes('&#')) ||
+      (typeof input !== 'string' && !Buffer.isBuffer(input))
+    );
     if (mayHaveJsxEntity) {
       return (routes ??= require('./compiler-routes.cjs').compile)(input, options);
     }

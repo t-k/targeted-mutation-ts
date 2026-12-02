@@ -207,20 +207,22 @@ async function runSession() {
     const regex = new RegExp('^' + pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i');
     return regex.test(String(projectName ?? ''));
   };
+  const activeProjects = configuredProjects.filter(proj =>
+    !projects.length || projects.some(filter => matchesProjectFilter(proj.project?.name ?? proj.name ?? '', filter)));
   if (projects.length) {
-    const available = configuredProjects.map(proj => proj.project?.name ?? proj.name).filter(Boolean);
-    const missing = projects.filter(filter => !available.some(name => matchesProjectFilter(name, filter)));
-    if (missing.length) {
+    const availableNames = configuredProjects.map(proj => proj.project?.name ?? proj.name ?? '');
+    const missingExact = projects.filter(filter => !String(filter).includes('*') && !availableNames.some(name => matchesProjectFilter(name, filter)));
+    if (missingExact.length || !activeProjects.length) {
+      const missing = missingExact.length ? missingExact : projects;
       const missingList = missing.map(name => `"${name}"`).join(', ');
-      const availableList = available.length ? available.map(name => `"${name}"`).join(', ') : '(none)';
+      const namedAvailable = availableNames.filter(Boolean);
+      const availableList = namedAvailable.length ? namedAvailable.map(name => `"${name}"`).join(', ') : '(default unnamed project)';
       const message = `Project(s) ${missingList} not found. Available projects: ${availableList}.`;
       record({ baseline: { status: 'error', output: message, errors: [message] } });
       exitStatus = 0;
       return;
     }
   }
-  const activeProjects = configuredProjects.filter(proj =>
-    !projects.length || projects.some(filter => matchesProjectFilter(proj.project?.name ?? proj.name, filter)));
   const topRepeatEach = Number(loadedConfig.config?.repeatEach ?? loadedConfig.repeatEach ?? 1);
   if (topRepeatEach > 1 || activeProjects.some(proj => Number((proj.project ?? proj)?.repeatEach ?? 1) > 1)) {
     record({ unsupportedSession: 'repeat-each-configured' });

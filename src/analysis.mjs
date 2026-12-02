@@ -1615,6 +1615,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
     const auditIgnored = trial.ignored !== undefined && options['audit-ignores'] === true;
     if (trial.ignored !== undefined && !auditIgnored) {
       report.mutants.push(result);
+      completedTrials++;
       continue;
     }
     // Prior-report kills take precedence even over --deterministic predicted survival (except under audit modes

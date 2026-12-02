@@ -296,8 +296,9 @@ try {
       }
     }
     for (const extraFile of runValues['checkpoint-file'] ?? []) {
-      if (typeof extraFile === 'string' && extraFile.trim()) {
-        for (const key of canonicalOutputKeys(resolve(project, extraFile))) {
+      const trimmed = typeof extraFile === 'string' ? extraFile.trim() : '';
+      if (trimmed) {
+        for (const key of canonicalOutputKeys(resolve(project, trimmed))) {
           protectedInputKeys.add(key);
         }
       }
