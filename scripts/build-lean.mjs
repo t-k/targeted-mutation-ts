@@ -8,6 +8,7 @@ import { decisionBinaryName } from '../src/runtime-binaries.mjs';
 const cwd = fileURLToPath(new URL('../proof/lean/', import.meta.url));
 const filename = decisionBinaryName();
 const builtBinary = resolve(cwd, '.lake/build/bin', filename);
+const trackedConfigFiles = new Set(['lean-toolchain', 'lake-manifest.json', 'lakefile.toml']);
 
 function latestInputMtimeMs(dir) {
   let latest = 0;
@@ -16,7 +17,7 @@ function latestInputMtimeMs(dir) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       latest = Math.max(latest, latestInputMtimeMs(full));
-    } else if (entry.isFile() && (entry.name.endsWith('.lean') || entry.name === 'lean-toolchain' || entry.name === 'lake-manifest.json')) {
+    } else if (entry.isFile() && (entry.name.endsWith('.lean') || trackedConfigFiles.has(entry.name))) {
       latest = Math.max(latest, statSync(full).mtimeMs);
     }
   }
@@ -31,8 +32,11 @@ const needsBuild = process.env.TMT_FORCE_LEAN_BUILD === '1' ||
 if (needsBuild) {
   const elan = resolve(homedir(), '.elan/bin', process.platform === 'win32' ? 'lake.exe' : 'lake');
   const lake = process.env.LAKE ?? (existsSync(elan) ? elan : 'lake');
-  const shell = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(lake);
-  const built = spawnSync(lake, ['build'], { cwd, stdio: 'inherit', shell });
+  const isBatchWrapper = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(lake);
+  const built = isBatchWrapper
+    ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', `""${lake}" build"`],
+      { cwd, stdio: 'inherit', windowsVerbatimArguments: true })
+    : spawnSync(lake, ['build'], { cwd, stdio: 'inherit' });
   if (built.error) throw built.error;
   if (built.status !== 0) process.exit(built.status ?? 1);
 }

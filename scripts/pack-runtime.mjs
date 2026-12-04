@@ -40,10 +40,18 @@ function staged(build) {
   }
 }
 
+const syntaxAssetNames = ['typescript-syntax.cjs', 'LICENSE.txt', 'ThirdPartyNoticeText.txt'];
+
 function reusableSyntaxAssets() {
-  const files = ['typescript-syntax.cjs', 'LICENSE.txt', 'ThirdPartyNoticeText.txt'].map(name => resolve(syntax, name));
+  const files = syntaxAssetNames.map(name => resolve(syntax, name));
   if (!files.every(file => existsSync(file))) return false;
-  const builtAt = statSync(files[0]).mtimeMs;
+  let tsEntry;
+  try {
+    tsEntry = createRequire(import.meta.url).resolve('typescript');
+  } catch {
+    return false;
+  }
+  const builtAt = Math.min(...files.map(file => statSync(file).mtimeMs));
   const inputs = [
     'package.json',
     'package-lock.json',
@@ -53,7 +61,7 @@ function reusableSyntaxAssets() {
     'src/typescript-bindings.mjs',
     'src/probe.mjs',
     'src/prototype.mjs',
-    createRequire(import.meta.url).resolve('typescript'),
+    tsEntry,
   ];
   return inputs.every(input => existsSync(resolve(input)) && statSync(resolve(input)).mtimeMs <= builtAt);
 }
@@ -62,7 +70,9 @@ function packMain() {
   staged(staging => {
     const manifest = mainManifest(root);
     if (reusableSyntaxAssets()) {
-      cpSync(resolve(syntax), join(staging, syntax), { recursive: true });
+      const targetSyntax = join(staging, syntax);
+      mkdirSync(targetSyntax, { recursive: true });
+      for (const name of syntaxAssetNames) copyFileSync(resolve(syntax, name), join(targetSyntax, name));
     } else {
       run(process.execPath, ['scripts/build-typescript-syntax.mjs', join(staging, syntax)]);
     }

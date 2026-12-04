@@ -712,3 +712,14 @@ test('non-logical throws are recorded as unsure, string indexOf does not coerce 
     }
   }
 });
+
+test('shared run VM context isolates session state across throwing and alternating recording runs', () => {
+  const source = prelude + "function f(x) { if (x < 0) throw new Error('neg'); return x === 0 || x; }\n";
+  const { output } = render(source);
+  const recState = {};
+  assert.deepEqual(run(output, [[-1], [2]], recState, true), ['["string threw Error",[]]', '["number 2",[]]']);
+  assert.ok(recState.observed !== undefined);
+  const nonRecState = {};
+  assert.deepEqual(run(output, [[2], [0]], nonRecState, false), ['["number 2",[]]', '["boolean true",[]]']);
+  assert.equal(nonRecState.observed, undefined);
+});

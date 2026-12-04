@@ -99,7 +99,9 @@ try {
       if (result.status !== 0) throw new Error(result.stderr || built.stderr);
     })());
   }
-  await Promise.all(pendingJobs);
+  const settled = await Promise.allSettled(pendingJobs);
+  const failed = settled.find(entry => entry.status === 'rejected');
+  if (failed) throw failed.reason;
   for (const name of binaries) renameSync(resolve(scratch, name), resolve(output, name));
   if (checked.status !== 0) rmSync(resolve(output, javascript), { force: true });
 } finally {
