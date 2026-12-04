@@ -45,11 +45,11 @@ try {
   writeFileSync(join(cwd, 'package.json'), JSON.stringify(project));
   const platformPackage = join(cwd, 'node_modules', platformName);
   const install = (...packages) => {
-    run(npm, ['install', ...packages, '--prefer-offline', '--no-audit', '--no-fund']);
+    run(npm, ['install', ...packages, '--no-audit', '--no-fund']);
     if (portable && existsSync(platformPackage)) rmSync(platformPackage, { recursive: true, force: true });
   };
   // The syntax projection is generated from this compiler release. Other releases use the full compiler.
-  run(npm, ['install', './main-runtime.tgz', 'typescript@6.0.3', '--prefer-offline', '--no-audit', '--no-fund', ...(portable ? ['--omit=optional'] : [])]);
+  run(npm, ['install', './main-runtime.tgz', 'typescript@6.0.3', '--no-audit', '--no-fund', ...(portable ? ['--omit=optional'] : [])]);
   const installed = join(cwd, 'node_modules/targeted-mutation');
   const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
   let platformManifest = null;
@@ -156,7 +156,8 @@ registerHooks({ load(url, context, next) {
     Full: ['fixture', 'src/eligibility.ts', '--mutators', 'full', '--test', 'test/eligibility.test.ts'],
     Witnesses: ['witnesses', 'src/queries.ts', '--witnesses', '--test', 'test/queries.test.ts', '--lines', 'src/queries.ts:5-5'],
   };
-  install('vitest@4.1.12');
+  // npm 10's #loadPeerSet crashes on vitest@4.1.x optional @vitejs/devtools-vitest peer cycles unless peer auto-install is skipped here.
+  install('vitest@4.1.12', '--legacy-peer-deps');
   // Built-in targeted and full profiles need no external instrumenter package.
   assert.equal(existsSync(join(cwd, 'node_modules/@stryker-mutator')), false);
   const builtIn = JSON.parse(run(process.execPath, [entry, 'analyze', 'fixture', 'src/eligibility.ts', '--mutators', 'full', '--test', 'test/eligibility.test.ts']));

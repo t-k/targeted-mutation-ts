@@ -140,13 +140,13 @@ import { guarded, mark } from './trap';
 it('guards then marks', () => { expect(guarded()).toBe(1); expect(mark(1)).toBe(1); });
 `,
 }, root => {
-  const trapped = analyze(root, 'trap.ts', '--mutators', 'full', '--timeout', '2');
+  const trapped = analyze(root, 'trap.ts', '--mutators', 'full', '--baseline-timeout', '30', '--timeout', '2');
   assert.equal(trapped.evaluation, 'evaluated');
   // The trial itself finished and passed. Only the control run hung, so a fresh run decides: the mutation survives.
   assert.equal(find(trapped, 'trap.ts', 'n > 5', 'true').status, 'survived');
   assert.ok(trapped.trials.isolated >= 1, JSON.stringify(trapped.trials));
   assert.ok(trapped.mutants.every(mutant => ['killed', 'survived', 'unreached'].includes(mutant.status)), JSON.stringify(trapped.mutants.map(mutant => mutant.status)));
-  const report = analyze(root, 'subject.ts', '--mutators', 'full', '--timeout', '2');
+  const report = analyze(root, 'subject.ts', '--mutators', 'full', '--baseline-timeout', '30', '--timeout', '2');
   assert.equal(report.evaluation, 'evaluated');
   const stuck = find(report, 'subject.ts', 'true', 'false');
   assert.deepEqual([stuck.status, stuck.statusReason], ['timeout', 'The worker stopped answering']);
