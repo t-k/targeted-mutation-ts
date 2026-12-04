@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import test from 'node:test';
+import test, { before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { auditCases, referenceObjections } from '../scripts/audit-compiler-v8.mjs';
 import { ambiguityCases, certificationCases } from '../scripts/generate-compiler-validation-cases.mjs';
@@ -71,9 +71,12 @@ test('every certification fixture keeps the backend, code and diagnostics of the
   }
 });
 
-test('the audit build certifies exactly the expected shapes and V8 accepts every certified projection', { timeout: 120_000 }, () => {
+before(() => {
   const built = spawnSync(process.execPath, ['scripts/build-compiler.mjs', '--audit-v8'], { cwd: root, encoding: 'utf8' });
   assert.equal(built.status, 0, built.stderr);
+});
+
+test('the audit build certifies exactly the expected shapes and V8 accepts every certified projection', { timeout: 120_000 }, () => {
   const selected = rows.map(row => {
     const [shape, dialect, newline, position] = row.split('\t');
     return { shape, row, ...byName.get(`certification/${shape}/${newline}/${position}.${dialect}`) };
@@ -96,8 +99,6 @@ test('the audit build certifies exactly the expected shapes and V8 accepts every
 });
 
 test('published projections the retired guard objects to have the syntax TypeScript emits', { timeout: 180_000 }, async () => {
-  const built = spawnSync(process.execPath, ['scripts/build-compiler.mjs', '--audit-v8'], { cwd: root, encoding: 'utf8' });
-  assert.equal(built.status, 0, built.stderr);
   const cases = ambiguityCases();
   assert.deepEqual(cases, ambiguityCases());
   const report = auditCases(cases);
@@ -110,8 +111,6 @@ test('published projections the retired guard objects to have the syntax TypeScr
 });
 
 test('a JavaScript module is published from the certified parse and other JavaScript still asks V8', { timeout: 120_000 }, () => {
-  const built = spawnSync(process.execPath, ['scripts/build-compiler.mjs', '--audit-v8'], { cwd: root, encoding: 'utf8' });
-  assert.equal(built.status, 0, built.stderr);
   const source = text => Buffer.from(text).toString('base64');
   const module = 'import { x } from "./x.js";\n/** doc */\nexport const n = x < 1 ? [x] : `${x}`;\n';
   const cases = [

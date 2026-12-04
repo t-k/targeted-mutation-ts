@@ -14,22 +14,36 @@ const edited = (source, mutant) => {
 };
 const session = Symbol.for('targeted-mutation-ts/session');
 
+const sharedRunContext = vm.createContext({});
+
 // Runs `f` on each input as a test of its own and returns what it gave and which operands it evaluated, per input.
 // An error is named by its kind: its message quotes the source, which a probe replaces.
 // A result is named by the operand it is, so two runs can be compared without sharing objects.
 function run(code, inputs, state = {}, recording = false) {
-  const context = vm.createContext({ __stryker__: state, inputs, results: [] });
-  if (recording) context[session] = { phase: 'baseline' };
-  vm.runInContext(`${code}
-for (var n = 0; n < inputs.length; n++) {
+  const results = [];
+  sharedRunContext.__stryker__ = state;
+  sharedRunContext.__tmtInputs = inputs;
+  sharedRunContext.__tmtResults = results;
+  if (recording) sharedRunContext[session] = { phase: 'baseline' };
+  else delete sharedRunContext[session];
+  try {
+    vm.runInContext(`(function () {
+${code}
+for (var n = 0; n < __tmtInputs.length; n++) {
   __stryker__.currentTestId = ${recording ? "'t' + n" : 'undefined'};
   trace.length = 0;
-  var given = inputs[n], out;
+  var given = __tmtInputs[n], out;
   try { out = f.apply(null, given); } catch (error) { out = 'threw ' + error.name; }
   var at = given.indexOf(out);
-  results.push(JSON.stringify([at >= 0 && typeof out === 'object' && out !== null ? 'operand ' + at : typeof out + ' ' + String(out), trace.slice()]));
-}`, context, { timeout: 2_000 });
-  return context.results;
+  __tmtResults.push(JSON.stringify([at >= 0 && typeof out === 'object' && out !== null ? 'operand ' + at : typeof out + ' ' + String(out), trace.slice()]));
+}
+})();`, sharedRunContext, { timeout: 2_000 });
+    return results;
+  } finally {
+    delete sharedRunContext[session];
+    delete sharedRunContext.__tmtInputs;
+    delete sharedRunContext.__tmtResults;
+  }
 }
 const prelude = 'var trace = [];\nfunction see(name, value) { trace.push(name); return value; }\n';
 

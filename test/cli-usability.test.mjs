@@ -151,19 +151,19 @@ test('--timeout bounds one run of the suite and is checked before anything runs'
   'subject.ts': 'export const adult = (n: number) => n >= 18;\n',
   'subject.test.ts': `import { expect, it } from 'vitest';
 import { adult } from './subject';
-it('slow', async () => { await new Promise(resolve => setTimeout(resolve, 6000)); expect(adult(18)).toBe(true); }, 20000);
+it('slow', async () => { await new Promise(resolve => setTimeout(resolve, 2500)); expect(adult(18)).toBe(true); }, 20000);
 `,
 }, project => {
   for (const value of ['0', '1.5', 'soon', '-3']) {
     assert.match(cli('analyze', project, `--timeout=${value}`).stderr, /Expected --timeout to be a number of seconds/);
   }
   const started = Date.now();
-  const short = cli('analyze', project, 'subject.ts', '--timeout', '2', '--format', 'json');
+  const short = cli('analyze', project, 'subject.ts', '--timeout', '1', '--format', 'json');
   const report = JSON.parse(short.stdout);
   assert.deepEqual([report.evaluation, report.baseline.status, short.status], ['baseline_error', 'timeout', 1]);
   assert.ok(Date.now() - started < 30_000);
   // With room for the slow test the same suite is analyzed.
-  const long = JSON.parse(cli('analyze', project, 'subject.ts', '--timeout', '90', '--format', 'json').stdout);
+  const long = JSON.parse(cli('analyze', project, 'subject.ts', '--timeout', '30', '--format', 'json').stdout);
   assert.equal(long.evaluation, 'evaluated');
   assert.ok(long.mutants.length >= 1);
 }));

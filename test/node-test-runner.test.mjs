@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -289,17 +289,26 @@ test('shard size', () => {
 
 test('CLI validates --runner node flags and supports runner in project config', () => {
   const bin = resolve('bin/tmt.mjs');
-  for (const badArgs of [
-    ['analyze', '--runner', 'node', '--related'],
-    ['analyze', '--runner', 'node', '--suggest-assertions'],
-    ['analyze', '--runner', 'node', '--displace-thresholds'],
-    ['analyze', '--runner', 'node', '--isolated-trials'],
-    ['analyze', '--runner', 'node', '--witnesses'],
-    ['analyze', '--runner', 'node', '--config', 'vitest.config.ts'],
-    ['analyze', '--runner', 'node', '--audit'],
-    ['analyze', '--runner', 'jest'],
-  ]) {
-    assert.throws(() => execFileSync(process.execPath, [bin, ...badArgs], { stdio: 'pipe' }), /Error|Command failed/);
+  const dir = mkdtempSync(join(tmpdir(), 'tmt-node-flags-'));
+  try {
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'flags-demo', type: 'module' }));
+    writeFileSync(join(dir, 'src/a.mjs'), 'export const f = x => x > 0;\n');
+    for (const [badArgs, expectedMessage] of [
+      [['analyze', dir, '--runner', 'node', '--related'], /--related requires Vitest/],
+      [['analyze', dir, '--runner', 'node', '--suggest-assertions'], /--suggest-assertions applies to the targeted and full profiles on Vitest/],
+      [['analyze', dir, '--runner', 'node', '--displace-thresholds'], /--displace-thresholds does not apply to --runner node/],
+      [['analyze', dir, '--runner', 'node', '--isolated-trials'], /--isolated-trials and --verify-trials apply to Vitest and Playwright sessions/],
+      [['analyze', dir, 'src/a.mjs', '--runner', 'node', '--witnesses'], /--witnesses runs its own Vitest source trials/],
+      [['analyze', dir, '--runner', 'node', '--config', 'vitest.config.ts'], /--config does not apply to --runner node/],
+      [['analyze', dir, '--runner', 'jest'], /Expected --runner vitest\|playwright\|node/],
+    ]) {
+      const res = spawnSync(process.execPath, [bin, ...badArgs], { cwd: dir, encoding: 'utf8', timeout: 10_000 });
+      assert.notEqual(res.status, 0, badArgs.join(' '));
+      assert.match(res.stderr, expectedMessage, badArgs.join(' '));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
   const merged = mergeProjectConfig({ runner: 'node', tests: ['test/*.test.mjs'] }, {}, []);
   assert.equal(merged.values.runner, 'node');

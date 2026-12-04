@@ -37,7 +37,7 @@
     "build:native": "node scripts/build-native.mjs",
     "build:typescript-syntax": "node scripts/build-typescript-syntax.mjs",
     "verify:fstar": "sh scripts/verify-fstar.sh",
-    "pretest": "npm run build:native && npm run build:compiler && npm run build:typescript-syntax && npm run build:lean",
+    "pretest": "node scripts/build-all.mjs",
     "audit:extraction": "node scripts/audit-extraction.mjs",
     "build:lean": "node scripts/build-lean.mjs",
     "build:typescript-cache": "node scripts/prepare-typescript.mjs",
@@ -61,8 +61,12 @@
     "@stryker-mutator/instrumenter": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "esbuild": "0.28.2",
-    "vitest": "4.0.18",
+    "vitest": "4.1.12",
     "yuku-parser": "0.19.0"
+  },
+  "overrides": {
+    "minimatch": "^11.0.10",
+    "qs": "^6.17.1"
   },
   "files": [
     "bin/",

@@ -6,6 +6,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: verify-fstar-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify-fstar:
     name: F* proofs and generated C
@@ -15,7 +19,7 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - uses: actions/checkout@v6.0.2
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -43,14 +47,24 @@ jobs:
           node-version: 24.14.0
           package-manager-cache: false
 
+      - name: Cache pinned F* archive
+        if: steps.changes.outputs.relevant == 'true'
+        uses: actions/cache@v5.1.0
+        with:
+          path: ~/.cache/tmt-fstar
+          key: fstar-v2026.11.15-linux-x64-375b811af042d36c38641995799c4d4146a521b1db4014efc9d018c713e5177b
+
       - name: Install the pinned F* and KaRaMeL release
         if: steps.changes.outputs.relevant == 'true'
         shell: bash
         run: |
           asset='https://github.com/FStarLang/FStar/releases/download/v2026.11.15/fstar-v2026.11.15-Linux-x86_64.tar.gz'
           sha256='375b811af042d36c38641995799c4d4146a521b1db4014efc9d018c713e5177b'
-          archive="$RUNNER_TEMP/fstar.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 --output "$archive" "$asset"
+          mkdir -p "$HOME/.cache/tmt-fstar"
+          archive="$HOME/.cache/tmt-fstar/fstar.tar.gz"
+          if [[ ! -f "$archive" ]] || ! printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -; then
+            curl --fail --silent --show-error --location --retry 3 --output "$archive" "$asset"
+          fi
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP"
 

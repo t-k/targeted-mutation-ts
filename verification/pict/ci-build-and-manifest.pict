@@ -1,0 +1,6 @@
+BuildMode: Ordinary, AuditV8
+LeanBuildState: FreshBinary, StaleBinary, MissingBinary, ForceEnv
+ManifestOverrides: Absent, Present
+NodeRunnerFlag: AuditAllowed, RelatedRejected, WitnessesRejected, ConfigRejected, InvalidRunner
+
+IF [BuildMode] = "AuditV8" THEN [LeanBuildState] <> "ForceEnv";

@@ -2,7 +2,7 @@ import { decisionBinaryName, platformPackage, supportedTargets } from '../src/ru
 
 // The checkout manifest stays private. Only these generated manifests are published.
 export function mainManifest(root) {
-  const { private: _private, scripts: _scripts, devDependencies: _development, ...published } = root;
+  const { private: _private, scripts: _scripts, devDependencies: _development, overrides: _overrides, ...published } = root;
   return {
     ...published,
     optionalDependencies: Object.fromEntries(supportedTargets.map(target => {

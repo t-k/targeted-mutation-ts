@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -39,10 +40,32 @@ function staged(build) {
   }
 }
 
+function reusableSyntaxAssets() {
+  const files = ['typescript-syntax.cjs', 'LICENSE.txt', 'ThirdPartyNoticeText.txt'].map(name => resolve(syntax, name));
+  if (!files.every(file => existsSync(file))) return false;
+  const builtAt = statSync(files[0]).mtimeMs;
+  const inputs = [
+    'package.json',
+    'package-lock.json',
+    'scripts/build-typescript-syntax.mjs',
+    'src/typescript-extraction.mjs',
+    'src/typescript-grammar.mjs',
+    'src/typescript-bindings.mjs',
+    'src/probe.mjs',
+    'src/prototype.mjs',
+    createRequire(import.meta.url).resolve('typescript'),
+  ];
+  return inputs.every(input => existsSync(resolve(input)) && statSync(resolve(input)).mtimeMs <= builtAt);
+}
+
 function packMain() {
   staged(staging => {
     const manifest = mainManifest(root);
-    run(process.execPath, ['scripts/build-typescript-syntax.mjs', join(staging, syntax)]);
+    if (reusableSyntaxAssets()) {
+      cpSync(resolve(syntax), join(staging, syntax), { recursive: true });
+    } else {
+      run(process.execPath, ['scripts/build-typescript-syntax.mjs', join(staging, syntax)]);
+    }
     for (const file of manifest.files) {
       if (file === syntax) continue;
       const target = join(staging, file);

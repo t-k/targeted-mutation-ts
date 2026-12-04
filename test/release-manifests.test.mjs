@@ -12,8 +12,8 @@ test('the checkout manifest cannot be published by accident', () => {
 });
 
 test('the main manifest is public and depends on every platform package at its own version', () => {
-  const main = mainManifest(root);
-  for (const field of ['private', 'scripts', 'devDependencies']) assert.equal(Object.hasOwn(main, field), false, field);
+  const main = mainManifest({ ...root, overrides: { minimatch: '^11.0.10' } });
+  for (const field of ['private', 'scripts', 'devDependencies', 'overrides']) assert.equal(Object.hasOwn(main, field), false, field);
   assert.equal(main.name, 'targeted-mutation');
   assert.equal(main.license, 'Apache-2.0');
   assert.deepEqual(main.bin, { 'targeted-mutation': 'bin/tmt.mjs', tmts: 'bin/tmt.mjs' });

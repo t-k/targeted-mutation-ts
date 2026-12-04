@@ -1,0 +1,6 @@
+BuildMode	LeanBuildState	ManifestOverrides	NodeRunnerFlag
+Ordinary	FreshBinary	Present	AuditAllowed
+AuditV8	FreshBinary	Present	RelatedRejected
+Ordinary	MissingBinary	Present	WitnessesRejected
+Ordinary	StaleBinary	Absent	ConfigRejected
+Ordinary	ForceEnv	Present	InvalidRunner
