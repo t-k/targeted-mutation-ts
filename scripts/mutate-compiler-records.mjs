@@ -184,7 +184,10 @@ function prepare(scratch, label, mutate) {
   symlinkSync(join(root, 'node_modules'), join(directory, 'node_modules'));
   const script = join(directory, 'scripts/build-compiler.mjs');
   // A dropped record can leave a value unused. Only the behavior of the mutant matters here.
-  writeFileSync(script, readFileSync(script, 'utf8').replace("'-Werror',", '').replace("'-O3', ...inlining,", "'-O3',"));
+  const originalScript = readFileSync(script, 'utf8');
+  assert.ok(originalScript.includes("'-Werror',") && originalScript.includes('optFlag, ...inlining,'),
+    'Expected -Werror and optFlag/inlining anchors in scripts/build-compiler.mjs');
+  writeFileSync(script, originalScript.replace("'-Werror',", '').replace('optFlag, ...inlining,', 'optFlag,'));
   if (mutate) {
     const path = join(directory, generated);
     writeFileSync(path, mutate(readFileSync(path, 'utf8')));

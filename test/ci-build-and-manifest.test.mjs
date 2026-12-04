@@ -79,6 +79,10 @@ for arg in "$@"; do
   prev="$arg"
 done
 case "$out" in
+  *validate-js.o)
+    printf 'ok' > "$out"
+    exit 0
+    ;;
   *compiler.node)
     echo "direct-compiler-boom" >&2
     exit 2
@@ -86,10 +90,11 @@ case "$out" in
   *)
     sleep 0.25
     dir="$(dirname "$out")"
+    base="$(basename "$out")"
     if [ -d "$dir" ]; then
-      echo "scratch-alive" >> "${logFile}"
+      echo "scratch-alive:$base" >> "${logFile}"
     else
-      echo "scratch-deleted-early" >> "${logFile}"
+      echo "scratch-deleted-early:$base" >> "${logFile}"
     fi
     printf 'ok' > "$out"
     exit 0
@@ -105,9 +110,8 @@ esac
     });
     assert.notEqual(res.status, 0);
     assert.match(res.stderr, /direct-compiler-boom/);
-    const lines = readFileSync(logFile, 'utf8').trim().split(/\r?\n/);
-    assert.ok(lines.length >= 1 && lines.every(line => line === 'scratch-alive'),
-      `expected scratch to stay alive until sibling compilers finish, got: ${lines.join(', ')}`);
+    const lines = readFileSync(logFile, 'utf8').trim().split(/\r?\n/).sort();
+    assert.deepEqual(lines, ['scratch-alive:compiler-js.node', 'scratch-alive:compiler-module.node']);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
