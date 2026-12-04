@@ -44,7 +44,7 @@ Conventional mutation testing treats the test suite as a black box: it enumerate
 - **Focuses on unguarded behavior, not syntactic noise.** Combining value-aware semantic rules with diff-level reversion (`--since REV --undo-changes`, down to individual added `&&`/`||` terms and object properties) tests the degrees of freedom your suite actually leaves open.
 - **Makes mutation testing practical even for E2E tests.** By focusing on targeted mutants and keeping Playwright's `webServer` and browser warm across trials, mutation testing becomes practical for Playwright E2E suites as well as unit tests.
 
-![Why Targeted Mutation Testing](docs/why-targeted.svg)
+![Classic Mutation Testing vs. Targeted Mutation Testing](docs/classic-vs-targeted.svg)
 
 ## How it works (and how it differs from conventional mutation testing)
 
