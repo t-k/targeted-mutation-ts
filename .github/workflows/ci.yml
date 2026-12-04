@@ -192,7 +192,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:lean
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test test/runtime-binaries.test.mjs test/release-manifests.test.mjs test/extract.test.mjs test/positions.test.mjs test/pulse-native-limits.test.mjs test/lean.test.mjs test/margin-gaps.test.mjs
+          node --test test/runtime-binaries.test.mjs test/release-manifests.test.mjs test/ci-build-and-manifest.test.mjs test/extract.test.mjs test/positions.test.mjs test/pulse-native-limits.test.mjs test/lean.test.mjs test/margin-gaps.test.mjs
 
       - name: Pack and test the installed packages
         run: |

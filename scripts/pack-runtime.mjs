@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -40,42 +39,10 @@ function staged(build) {
   }
 }
 
-const syntaxAssetNames = ['typescript-syntax.cjs', 'LICENSE.txt', 'ThirdPartyNoticeText.txt'];
-
-function reusableSyntaxAssets() {
-  const files = syntaxAssetNames.map(name => resolve(syntax, name));
-  if (!files.every(file => existsSync(file))) return false;
-  let tsEntry;
-  try {
-    tsEntry = createRequire(import.meta.url).resolve('typescript');
-  } catch {
-    return false;
-  }
-  const builtAt = Math.min(...files.map(file => statSync(file).mtimeMs));
-  const inputs = [
-    'package.json',
-    'package-lock.json',
-    'scripts/build-typescript-syntax.mjs',
-    'src/typescript-extraction.mjs',
-    'src/typescript-grammar.mjs',
-    'src/typescript-bindings.mjs',
-    'src/probe.mjs',
-    'src/prototype.mjs',
-    tsEntry,
-  ];
-  return inputs.every(input => existsSync(resolve(input)) && statSync(resolve(input)).mtimeMs <= builtAt);
-}
-
 function packMain() {
   staged(staging => {
     const manifest = mainManifest(root);
-    if (reusableSyntaxAssets()) {
-      const targetSyntax = join(staging, syntax);
-      mkdirSync(targetSyntax, { recursive: true });
-      for (const name of syntaxAssetNames) copyFileSync(resolve(syntax, name), join(targetSyntax, name));
-    } else {
-      run(process.execPath, ['scripts/build-typescript-syntax.mjs', join(staging, syntax)]);
-    }
+    run(process.execPath, ['scripts/build-typescript-syntax.mjs', join(staging, syntax)]);
     for (const file of manifest.files) {
       if (file === syntax) continue;
       const target = join(staging, file);

@@ -54,7 +54,13 @@ test('switched TypeScript and TSX sources still parse, and so does every plain s
   const formatDiagnostics = (text, diagnostics) => diagnostics.map(problem =>
     `${ts.flattenDiagnosticMessageText(problem.messageText, ' ')} near ${JSON.stringify(text.slice(Math.max(0, problem.start - 40), problem.start + 40))}`);
   const parses = (file, text) => formatDiagnostics(text, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false).parseDiagnostics);
-  function checkIncrementalEdits(file, source, edits = null) {
+  const diagnosticSignature = diagnostics => diagnostics.map(problem => [
+    problem.code,
+    problem.start,
+    problem.length,
+    ts.flattenDiagnosticMessageText(problem.messageText, ' '),
+  ]);
+  function checkIncrementalEdits(file, source, edits = null, compareFull = false) {
     const baseText = source.toString();
     const byteToChar = new Int32Array(source.length + 1);
     for (let c = 0, b = 0; c < baseText.length; c++) {
@@ -83,11 +89,16 @@ test('switched TypeScript and TSX sources still parse, and so does every plain s
         span: { start, length: currentText.length - suffixLen - start },
         newLength: edited.length - suffixLen - start,
       });
-      if (edits) {
+      if (compareFull) {
         const expectedBuf = Buffer.concat([source.subarray(0, mutant.source.edit[0]),
           Buffer.from(mutant.source.replacement), source.subarray(mutant.source.edit[1])]).toString();
         assert.equal(edited, expectedBuf);
-        outcomes.push([currentTree.parseDiagnostics.length > 0, parses(file, expectedBuf).length > 0]);
+        const fullTree = ts.createSourceFile(file, expectedBuf, ts.ScriptTarget.Latest, false);
+        const incSig = diagnosticSignature(currentTree.parseDiagnostics);
+        const fullSig = diagnosticSignature(fullTree.parseDiagnostics);
+        assert.deepEqual(incSig, fullSig, `${file} edit #${index}`);
+        if (!edits) assert.deepEqual(incSig, [], `${file} ${mutant.mutatorName} ${mutant.location.line}:${mutant.location.column}`);
+        outcomes.push(incSig);
       } else if (currentTree.parseDiagnostics.length !== 0) {
         assert.deepEqual(formatDiagnostics(edited, currentTree.parseDiagnostics), [],
           `${file} ${mutant.mutatorName} ${mutant.location.line}:${mutant.location.column}`);
@@ -99,15 +110,16 @@ test('switched TypeScript and TSX sources still parse, and so does every plain s
     return outcomes;
   }
 
+  const smallFixtures = new Set(['fixtures/mutations/sample.ts', 'fixtures/mutations/component.tsx', 'fixtures/mutations/runtime.js']);
   for (const file of ['fixtures/mutations/sample.ts', 'fixtures/mutations/component.tsx', 'fixtures/mutations/runtime.js',
     'src/analysis.mjs', 'src/typescript-grammar.mjs', 'src/builtin-mutations.mjs']) {
     const source = readFileSync(file);
     const rendered = renderBuiltinSwitches(source, file);
     assert.deepEqual(parses(file, rendered.output), [], file);
-    checkIncrementalEdits(file, source, null);
+    checkIncrementalEdits(file, source, null, smallFixtures.has(file));
   }
 
-  // Verify multibyte UTF-8, surrogate-pair emoji, CRLF, out-of-order and invalid edits match full parses.
+  // Verify multibyte UTF-8, surrogate-pair emoji, CRLF, out-of-order and invalid edits match full parses in code/start/length/message.
   const unicodeTsx = Buffer.from(
     'const label = "日本語😀🎉";\r\nexport const View = (n: number) => <span title="絵文字🚀">{n >= 10 ? n + 1 : n - 1}</span>;\r\n',
   );
@@ -119,9 +131,8 @@ test('switched TypeScript and TSX sources still parse, and so does every plain s
     { source: { edit: [invalidAtPlus, invalidAtPlus + 3], replacement: '+ )' } },
     ...unicodeRendered.mutants.slice().reverse(),
   ];
-  const unicodeOutcomes = checkIncrementalEdits('unicode.tsx', unicodeTsx, mixedEdits);
-  assert.ok(unicodeOutcomes.some(([inc]) => inc === true));
-  for (const [incHasErr, fullHasErr] of unicodeOutcomes) assert.equal(incHasErr, fullHasErr);
+  const unicodeOutcomes = checkIncrementalEdits('unicode.tsx', unicodeTsx, mixedEdits, true);
+  assert.ok(unicodeOutcomes.some(sig => sig.length > 0));
 });
 
 test('a file without mutations is returned unchanged and line selection limits the switches', () => {

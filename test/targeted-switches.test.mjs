@@ -41,6 +41,7 @@ for (var n = 0; n < __tmtInputs.length; n++) {
     return results;
   } finally {
     delete sharedRunContext[session];
+    delete sharedRunContext.__stryker__;
     delete sharedRunContext.__tmtInputs;
     delete sharedRunContext.__tmtResults;
   }
@@ -713,9 +714,13 @@ test('non-logical throws are recorded as unsure, string indexOf does not coerce 
   }
 });
 
-test('shared run VM context isolates session state across throwing and alternating recording runs', () => {
+test('shared run VM context isolates session state across top-level VM throws and alternating recording runs', () => {
   const source = prelude + "function f(x) { if (x < 0) throw new Error('neg'); return x === 0 || x; }\n";
   const { output } = render(source);
+  const topThrowState = {};
+  assert.throws(() => run("throw new SyntaxError('top-level-boom');\n" + output, [[1]], topThrowState, true), /top-level-boom/);
+  assert.equal(sharedRunContext[session], undefined);
+  assert.equal(sharedRunContext.__stryker__, undefined);
   const recState = {};
   assert.deepEqual(run(output, [[-1], [2]], recState, true), ['["string threw Error",[]]', '["number 2",[]]']);
   assert.ok(recState.observed !== undefined);
