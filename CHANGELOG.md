@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.6
 
 - Stop dropping source directories by name (`src/vitest.mjs`, `src/scope.mjs`): `reports` and `docs.local` are tool output only directly under the project root, and discovery skips `build`, `dist` and `coverage` only at a package root (the project root or beside a `package.json`). `src/reports/` and `src/build/` were silently left out of copies and discovery before.
 - Make the checkpoint context follow the trial copy (`src/checkpoint.mjs`): files under `build`, `dist` and dot directories other than known tool-state directories (`.claude`, `.vscode`, `.next`, ...) now invalidate a checkpoint when they change, and so does another tool version. Existing checkpoints are not reused after the upgrade.
