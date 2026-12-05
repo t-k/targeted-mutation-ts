@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { formatDurationEstimate, formatInitialEta } from '../src/cli-output.mjs';
+import { formatBaselineElapsed, formatDurationEstimate, formatInitialEta } from '../src/cli-output.mjs';
 import { selectScope } from '../src/scope.mjs';
 
 const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
@@ -63,6 +63,11 @@ for (const [baselineKey, runnableKey, concurrencyKey] of etaRows) {
     } else {
       assert.doesNotMatch(out, /workers/);
     }
+
+    const workers = concurrencyKey === 'Multi' ? 4 : 1;
+    const expectedEst = formatDurationEstimate((baselineMs * runnableCount) / workers);
+    const expected = workers > 1 ? ` (est. ${expectedEst} with ${workers} workers)` : ` (est. ${expectedEst})`;
+    assert.equal(out, expected);
   });
 }
 
@@ -79,6 +84,22 @@ test('formatDurationEstimate handles sub-second, minute, and hour rounding bound
   assert.equal(formatDurationEstimate(3_599_499), '~59m 59s');
   assert.equal(formatDurationEstimate(3_599_500), '~1h');
   assert.equal(formatDurationEstimate(3_660_000), '~1h 1m');
+  assert.equal(formatDurationEstimate(5_500_000), '~1h 31m');
+  assert.equal(formatDurationEstimate(3_640_000), '~1h');
+});
+
+test('formatInitialEta and formatBaselineElapsed validate edge inputs accurately', () => {
+  assert.equal(formatInitialEta(-10, 5, 2), '');
+  assert.equal(formatInitialEta(Number.POSITIVE_INFINITY, 5, 2), '');
+  assert.equal(formatInitialEta(2000, Number.POSITIVE_INFINITY, 2), '');
+  assert.equal(formatInitialEta(2000, 4, Number.POSITIVE_INFINITY), ' (est. ~8s)');
+  assert.equal(formatInitialEta(2000, 4, 2.9), ' (est. ~4s with 2 workers)');
+  assert.equal(formatInitialEta(2000, 4, 1.9), ' (est. ~8s)');
+  assert.equal(formatBaselineElapsed(-1), '');
+  assert.equal(formatBaselineElapsed(Number.NaN), '');
+  assert.equal(formatBaselineElapsed(Number.POSITIVE_INFINITY), '');
+  assert.equal(formatBaselineElapsed(0), ', 0.0s');
+  assert.equal(formatBaselineElapsed(4200), ', 4.2s');
 });
 
 test('Node runner emits initial ETA on stderr only when --progress is enabled', () => {
