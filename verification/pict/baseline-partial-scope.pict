@@ -1,0 +1,8 @@
+Scope: Full, Partial
+TextOccurrences: Zero, One, Many
+BaselinedSameKey: One, All
+Line: Same, Shifted, Missing
+
+# With a single textual occurrence one baselined entry already covers every occurrence.
+IF [TextOccurrences] = "One" THEN [BaselinedSameKey] = "All";
+IF [TextOccurrences] = "Zero" THEN [BaselinedSameKey] = "One";

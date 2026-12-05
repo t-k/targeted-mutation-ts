@@ -592,7 +592,23 @@ try {
       }
     }
     if (!runValues.list && baselineData) {
-      result = applyBaseline(result, baselineData);
+      // A run over part of the files' findings cannot tell which of several identical findings it sees.
+      const partialBaselineScope = Boolean(
+        runValues.lines?.length || runValues.since !== undefined || runValues.shard !== undefined,
+      );
+      result = applyBaseline(result, baselineData, {
+        partialScope: partialBaselineScope,
+        readSource: relFile => readFileSync(resolve(validated.root, relFile), 'utf8'),
+      });
+      if (result.suppressed?.ambiguous?.length) {
+        for (const item of result.suppressed.ambiguous) {
+          const where = `${item.file || 'unknown file'}${item.line !== undefined ? `:${item.line}` : ''}`;
+          const recorded = item.baselineLine !== undefined ? ` recorded at line ${item.baselineLine}` : '';
+          process.stderr.write(
+            `Warning: Baseline entry ${item.id}${recorded} was not applied to ${where}: the same code occurs elsewhere in the file and this run covers only part of it, so the finding may be a new one. Run without --since/--lines/--shard, or refresh the baseline with --write-baseline, to settle it.\n`,
+          );
+        }
+      }
       if (result.suppressed?.mismatched?.length) {
         for (const item of result.suppressed.mismatched) {
           const expected = item.expectedComparison ? `expected "${item.expectedComparison}"` : 'different baseline metadata';

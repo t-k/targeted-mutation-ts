@@ -971,7 +971,61 @@ export function samplePriorKilledMap(priorKilledMap, sampleCount) {
   return out;
 }
 
-export function applyBaseline(report, baseline) {
+// The key an entry was written under, rebuilt from what the baseline file keeps of it.
+function baselineEntryKeyBase(entry) {
+  const kind = String(entry.kind ?? 'GAP');
+  const file = normalizePosixPath(entry.file);
+  const rule = String(entry.rule ?? '');
+  const code = String(entry.code ?? '');
+  const comparison = normalizeComparisonExpression(entry.comparison);
+  return comparison ? JSON.stringify([kind, file, rule, code, comparison]) : JSON.stringify([kind, file, rule, code]);
+}
+
+function countOccurrences(text, snippet) {
+  let count = 0;
+  for (let at = text.indexOf(snippet); at !== -1; at = text.indexOf(snippet, at + snippet.length)) count++;
+  return count;
+}
+
+// A finding ID ends in the position of the finding among the findings that share its file, rule and code. A run
+// over part of a file (`--since`, `--lines`, `--shard`) does not see the others, so the position it computes
+// can be the one of a different, already recorded finding. Such a run may take an entry only when that cannot
+// matter: every place the code occurs in the file is recorded, or the entry sits on the finding's own line.
+function createPartialScopeGuard(baselineEntries, readSource) {
+  const recorded = new Map();
+  for (const entry of baselineEntries) {
+    if (!baselineEntryHasMetadata(entry)) continue;
+    const base = baselineEntryKeyBase(entry);
+    recorded.set(base, (recorded.get(base) ?? 0) + 1);
+  }
+  const sources = new Map();
+  const collapsedSource = file => {
+    if (!sources.has(file)) {
+      let text = null;
+      try {
+        const raw = readSource?.(file);
+        if (typeof raw === 'string') text = raw.replace(/\s+/g, ' ');
+      } catch {
+        // An unreadable file leaves the question open, and the line decides.
+      }
+      sources.set(file, text);
+    }
+    return sources.get(file);
+  };
+  return (entry, diagnostic) => {
+    if (!entry || !baselineEntryHasMetadata(entry)) return true;
+    const file = normalizePosixPath(diagnostic.location?.file);
+    // The whole comparison where there is one: the replaced token alone (`>=`) occurs all over a file.
+    const snippet = String(diagnostic.comparison?.expression ?? diagnostic.expression ?? diagnostic.mutations?.[0]?.original ?? '')
+      .replace(/\s+/g, ' ').trim();
+    const text = snippet ? collapsedSource(file) : null;
+    const occurrences = text ? countOccurrences(text, snippet) : 0;
+    if (occurrences > 0 && (recorded.get(baselineEntryKeyBase(entry)) ?? 0) >= occurrences) return true;
+    return entry.line !== undefined && entry.line === diagnostic.location?.line;
+  };
+}
+
+export function applyBaseline(report, baseline, { partialScope = false, readSource } = {}) {
   const annotated = annotateFindingIds(report.diagnostics ?? []);
   const baselineIds = baseline instanceof Set ? baseline : baseline?.ids;
   const baselineReasons = baseline instanceof Set ? null : baseline?.reasons;
@@ -995,6 +1049,8 @@ export function applyBaseline(report, baseline) {
   const consumedIds = new Set();
   const migrated = [];
   const mismatched = [];
+  const ambiguous = [];
+  const unambiguous = partialScope ? createPartialScopeGuard(baselineEntries, readSource) : () => true;
   for (const diagnostic of annotated) {
     let legacyNullishId = null;
     if (diagnostic.rule === 'nullish-fallback/v1' && (diagnostic.kind === 'ASSERTION GAP' || (diagnostic.kind === 'INPUT GAP' && diagnostic.uncertain))) {
@@ -1016,7 +1072,14 @@ export function applyBaseline(report, baseline) {
     let matchedId = null;
     if (baselineIds.has(diagnostic.findingId) && !consumedIds.has(diagnostic.findingId)) {
       const entry = entriesById.get(diagnostic.findingId);
-      if (!entry || baselineEntryMatchesDiagnostic(entry, diagnostic)) {
+      if (entry && baselineEntryMatchesDiagnostic(entry, diagnostic) && !unambiguous(entry, diagnostic)) {
+        ambiguous.push({
+          id: diagnostic.findingId,
+          file: normalizePosixPath(diagnostic.location?.file),
+          ...(diagnostic.location?.line !== undefined ? { line: diagnostic.location.line } : {}),
+          ...(entry.line !== undefined ? { baselineLine: entry.line } : {}),
+        });
+      } else if (!entry || baselineEntryMatchesDiagnostic(entry, diagnostic)) {
         matchedId = diagnostic.findingId;
       } else {
         mismatched.push({
@@ -1123,6 +1186,7 @@ export function applyBaseline(report, baseline) {
       ...(Object.keys(suppressedReasons).length ? { reasons: suppressedReasons } : {}),
       ...(migrated.length ? { migrated } : {}),
       ...(mismatched.length ? { mismatched } : {}),
+      ...(ambiguous.length ? { ambiguous } : {}),
     },
   };
 }
