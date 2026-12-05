@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.5
+
+- Emit initial evaluation ETA estimates on `stderr` when `--progress` is enabled (`src/cli-output.mjs`, `src/conventional.mjs`, `src/standard-session.mjs`, `src/playwright.mjs`, `src/node-test-instrumented.mjs`, `src/analysis.mjs`, `src/checkpoint.mjs`): compute wave-based estimates (`ceil(runnable / effectiveWorkers)`) from measured baseline elapsed time and actual runnable trial counts across Vitest (`plan.pendingTrials`, serial for `--isolated-trials`), Playwright (both session `plan` and `--audit` / source-rewrite paths using `baseline.elapsedMs`), and `node:test` (instrumented and source-rewrite/audit paths with side-effect-free `checkpointStore.has()`), while keeping `stderr` silent when `--progress` is omitted and preserving the public JSON `baseline` schema.
+- Fail fast with an actionable error (`exit 1`) when explicit `--lines` targets do not match any selected source files or are excluded by `--exclude` (`src/scope.mjs`), including partial mismatches, empty-directory scopes, and mixed unmatched/excluded targets, while preserving `no_sites` (`exit 0`) for clean `--since` diffs and standalone non-JS directories without `--lines`.
+- Improve CI and build reliability (`scripts/`, `.github/workflows/`): speed up builds and test suite execution, resolve Dependabot/Vitest 4.1 peer-set install crashes, and link the C port in documentation.
+
 ## 0.11.4
 
 - Fix checkpoint fingerprinting and stale-reuse CI gate hazards (`src/checkpoint.mjs`, `src/project-config.mjs`, `bin/tmt.mjs`): stream-hash all copied non-code fixture inputs by default (including files > 4 MiB and nested fixture directories), add `--checkpoint-file` / `checkpointFiles` (protected against output-path collisions) and `--checkpoint-env` / `checkpointEnv` (hashed without storing plaintext values), and report granular `invalidationCategories` (`source`, `fixture`, `env`, `options`) alongside human-readable `invalidationReason`.
