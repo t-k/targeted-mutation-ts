@@ -813,6 +813,18 @@ export function diffLocatorSnapshots(baselineSnap, mutantSnap, limit = 3) {
   return diffs;
 }
 
+// The last event of a session. A trial in which the managed server did not stop or start is an `error`: it says
+// nothing about its mutation, so the session ends without `complete` and the campaign is reported incomplete,
+// as it is for a Vitest session whose fresh run broke down. The first such trial is named as the reason.
+export function playwrightSessionEndEvent(outcomes) {
+  const broken = outcomes.find(({ outcome }) => outcome?.status === 'error');
+  if (!broken) return { complete: true };
+  return {
+    error: broken.outcome.statusReason ?? 'Playwright runner broke down during an isolated trial',
+    activeMutants: [{ id: broken.id }],
+  };
+}
+
 export function classifyIsolatedStartupFailure({ plan, started, startupHitCount, passedTests, fallbackReason, serverStartMs }) {
   if (plan?.serverStatic && Number(startupHitCount ?? 0) > 0) {
     return {

@@ -181,7 +181,12 @@ export async function detectWeakenedTests(project, report, options = {}) {
     let childExited = false;
     let childError = null;
     const exitPromise = new Promise(resolveExit => {
-      child.once('exit', () => { childExited = true; resolveExit(); });
+      child.once('exit', () => {
+        childExited = true;
+        // Cleanup stops whatever a PID file names; the number of a process that has ended can be reused.
+        try { rmSync(pidPath, { force: true }); } catch {}
+        resolveExit();
+      });
       child.once('error', err => { childError = err; childExited = true; resolveExit(); });
     });
     const waitExit = ms => {

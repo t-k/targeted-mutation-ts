@@ -888,6 +888,9 @@ function analyzePlaywright(root, subjects, report, options, specification) {
     planned.push({ kind: 'run', subject, site, ignored, auditIgnored, sampledPrior });
   }
   if (!planned.length) return report;
+  // One source rewrite per edit says whether the suite still passes, not whether it ran the edited code: a
+  // survivor here may never have been reached, so it is no proof that the scope was exercised.
+  report.capabilities = { reachability: false };
 
   let baseline = null;
   if (needsExecution) {
@@ -1003,7 +1006,8 @@ function analyzePlaywright(root, subjects, report, options, specification) {
           verification: verifyWitnessRuns(baseline, original, changed),
         };
         report.diagnostics.push(diagnostic);
-      } else if (!options.spec) {
+      } else {
+        // A specification adds witnesses for the edits it names; a survivor it does not name is still a gap.
         diagnostic = {
           kind: 'SURVIVED',
           site: site.id,

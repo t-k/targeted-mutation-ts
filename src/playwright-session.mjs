@@ -8,6 +8,7 @@ import { comparisonRecordsToTrace, createEmptyBucket, drainSpoolDirectory, write
 import {
   assessIsolatedPlaywrightPass,
   classifyIsolatedStartupFailure,
+  playwrightSessionEndEvent,
   classifyPlaywrightWarmTrial,
   diffLocatorSnapshots,
   effectsFromPlaywrightRecords,
@@ -762,12 +763,10 @@ async function runSession() {
 
   // Run an isolated trial with a freshly booted webServer (activating the mutant BEFORE webServer boot so
   // `serverStatic` bindings evaluate with the mutant active) and full worker preload + inventory verification.
-  // A managed server that does not stop or start says nothing about the mutation. Such a trial is an `error`,
-  // and the session then ends without `complete`, so the campaign is reported incomplete (exit 1) like a
-  // Vitest session whose fresh run broke down.
-  let runnerBreakdown = null;
+  // Managed-server breakdowns of isolated trials, for `playwrightSessionEndEvent`.
+  const serverBreakdowns = [];
   const noteRunnerBreakdown = (mutant, outcome) => {
-    if (outcome.status === 'error') runnerBreakdown ??= { reason: outcome.statusReason, mutant: mutant.id };
+    if (outcome.status === 'error') serverBreakdowns.push({ id: mutant.id, outcome });
     return outcome;
   };
   const runIsolatedTrial = async (mutant, plan, fallbackReason) => {
@@ -1078,11 +1077,7 @@ async function runSession() {
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}),
     },
   });
-  if (runnerBreakdown) {
-    record({ error: runnerBreakdown.reason, activeMutants: [{ id: runnerBreakdown.mutant }] });
-  } else {
-    record({ complete: true });
-  }
+  record(playwrightSessionEndEvent(serverBreakdowns));
   exitStatus = 0;
 }
 

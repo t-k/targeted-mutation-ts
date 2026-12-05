@@ -116,9 +116,12 @@ Write a collapsible Markdown summary for PRs and a machine-readable JSON report 
 # One-time: record existing gaps so CI only fails on newly introduced gaps
 npx targeted-mutation analyze --write-baseline tmt-baseline.json . src
 
-# In CI (e.g. GitHub Actions): emit Markdown summary + JSON, gate on new gaps
+# In CI (e.g. GitHub Actions): emit Markdown summary + JSON, gate on new gaps.
+# --since compares the revision with the working tree, so name the merge base: with a bare `origin/main`, changes
+# that landed on main after the branch was cut count as changed lines. The checkout needs the history for it
+# (`fetch-depth: 0` in actions/checkout).
 npx targeted-mutation analyze \
-  --since origin/main \
+  --since "$(git merge-base origin/main HEAD)" \
   --baseline tmt-baseline.json \
   --fail-on-gaps \
   --format markdown --markdown-summary \

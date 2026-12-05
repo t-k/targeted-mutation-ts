@@ -340,6 +340,15 @@ try {
       runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
     }
     const files = validated.files;
+    // What the sources were when the run began. A report vouches for its kills through these digests, so a file
+    // that is edited while the run is under way must not be recorded with the digest of its later content.
+    const digestOf = relFile => createHash('sha256').update(readFileSync(resolve(validated.root, relFile))).digest('hex');
+    const digestsAtStart = new Map();
+    for (const relFile of files) {
+      try {
+        digestsAtStart.set(relFile.replaceAll('\\', '/'), digestOf(relFile));
+      } catch {}
+    }
     if (validated.emptyScope) runValues.emptyScope = true;
     if (runValues['emit-todos'] !== undefined && files?.length) {
       const todoKeys = new Set(canonicalOutputKeys(runValues['emit-todos']));
@@ -660,7 +669,8 @@ try {
         const posixFile = relFile.replaceAll('\\', '/');
         if (Object.hasOwn(sourceDigests, posixFile)) continue;
         try {
-          sourceDigests[posixFile] = createHash('sha256').update(readFileSync(resolve(validated.root, relFile))).digest('hex');
+          const digest = digestOf(relFile);
+          if ((digestsAtStart.get(posixFile) ?? digest) === digest) sourceDigests[posixFile] = digest;
         } catch {}
       }
       if (Object.keys(sourceDigests).length) {
@@ -713,9 +723,9 @@ try {
       gateReason = result.evaluation ?? 'error';
     } else if (!runValues.list && runValues['require-exercised']) {
       const mutants = result.mutants ?? [];
-      const hasReachability = result.runner !== 'node' || result.capabilities?.reachability === true;
-      const exercisedStatuses = hasReachability ? ['killed', 'survived', 'timeout'] : ['killed'];
-      const exercised = mutants.filter(m => exercisedStatuses.includes(m.status) && m.evidence !== 'prior-report').length;
+      const { countExercisedMutants, reportRecordsReachability } = await import('../src/exercise-gate.mjs');
+      const hasReachability = reportRecordsReachability(result);
+      const exercised = countExercisedMutants(result);
       if (result.evaluation === 'no_sites' || mutants.length === 0) {
         gateReason = 'require-exercised:no-sites';
         requireExercisedError = 'Error: --require-exercised failed: no edit sites in the selected scope.\n';
@@ -725,7 +735,7 @@ try {
         for (const m of mutants) counts.set(m.status, (counts.get(m.status) ?? 0) + 1);
         const breakdown = [...counts].map(([status, count]) => `${count} ${status}`).join(', ');
         const detail = !hasReachability
-          ? `--runner node does not record reachability and 0 of ${mutants.length} selected edit(s) were killed (${breakdown})`
+          ? `this ${result.runner === 'node' ? '--runner node ' : ''}run did not record reachability and 0 of ${mutants.length} selected edit(s) were killed (${breakdown})`
           : `0 of ${mutants.length} selected edit(s) were exercised by tests (${breakdown})`;
         gateReason = 'require-exercised:none-exercised';
         requireExercisedError = `Error: --require-exercised failed: ${detail}.\n`;

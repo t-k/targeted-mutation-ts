@@ -2,6 +2,15 @@ name: Verify F*
 
 on:
   pull_request:
+  # Changes pushed straight to main are checked too, and a release calls this workflow before it publishes.
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      always:
+        description: Verify even when no proof or extraction input changed.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,9 +36,29 @@ jobs:
       - name: Detect proof and extraction changes
         id: changes
         shell: bash
+        env:
+          ALWAYS: ${{ inputs.always }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSHED_FROM: ${{ github.event.before }}
         run: |
+          if [[ "$ALWAYS" == 'true' ]]; then
+            echo 'relevant=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # The first parent of the checked-out PR merge commit is the base branch.
-          changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+          base='HEAD^1'
+          if [[ "$EVENT_NAME" == 'push' ]]; then
+            # A push can carry several commits: compare with what the branch pointed at before it. When that
+            # commit cannot be fetched (a new branch, a rewritten history) the proofs are verified regardless.
+            if [[ "$PUSHED_FROM" =~ ^[0-9a-f]{40}$ && ! "$PUSHED_FROM" =~ ^0+$ ]] &&
+               git fetch --quiet --depth=1 origin "$PUSHED_FROM"; then
+              base="$PUSHED_FROM"
+            else
+              echo 'relevant=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          changed=$(git diff --name-only --no-renames "$base" HEAD -- \
             .github/workflows/verify-fstar.yml package.json \
             scripts/verify-fstar.sh scripts/verify-compiler.sh scripts/build-native.mjs scripts/build-compiler.mjs \
             scripts/native-simd-source.mjs proof/fstar/ \

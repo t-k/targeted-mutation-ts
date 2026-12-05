@@ -344,3 +344,82 @@ test('the node runner reaches a mutation in a server that the test stops with SI
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// --- Runner breakdowns and gates ----------------------------------------------------------------------------
+
+test('a Playwright session with a managed-server breakdown does not end as complete', async () => {
+  const { playwrightSessionEndEvent } = await import('../src/playwright-plan.mjs');
+  const { formatSessionFailure } = await import('../src/cli-output.mjs');
+  assert.deepEqual(playwrightSessionEndEvent([]), { complete: true });
+  assert.deepEqual(playwrightSessionEndEvent([{ id: 'm1', outcome: { status: 'killed' } }]), { complete: true });
+  const end = playwrightSessionEndEvent([
+    { id: 'm1', outcome: { status: 'killed' } },
+    { id: 'm2', outcome: { status: 'error', statusReason: 'Playwright webServer failed to start for isolated trial' } },
+    { id: 'm3', outcome: { status: 'error', statusReason: 'later' } },
+  ]);
+  assert.deepEqual(end, { error: 'Playwright webServer failed to start for isolated trial', activeMutants: [{ id: 'm2' }] });
+  assert.equal(end.complete, undefined);
+  assert.equal(playwrightSessionEndEvent([{ id: 'm4', outcome: { status: 'error' } }]).error,
+    'Playwright runner broke down during an isolated trial');
+  // The parent reads the last event: without `complete` the evaluation is incomplete and the reason is reported.
+  const failure = formatSessionFailure({ runnerLabel: 'Playwright', events: [{ id: 'm1', status: 'killed' }, end], run: { status: 0 } });
+  assert.equal(failure.reason, 'Playwright webServer failed to start for isolated trial');
+  assert.deepEqual(failure.activeMutants, [{ id: 'm2' }]);
+});
+
+const gateProject = () => project({
+  'package.json': '{ "type": "module" }',
+  'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
+  'test/limit.test.mjs': [
+    "import assert from 'node:assert/strict';",
+    "import test from 'node:test';",
+    "import { isLarge } from '../src/limit.mjs';",
+    "test('large', () => { assert.equal(isLarge(500), true); assert.equal(isLarge(1), false); });",
+    '',
+  ].join('\n'),
+});
+
+test('a report keeps the digest of a source only while the source is what the run began with', () => {
+  const root = gateProject();
+  try {
+    const args = [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', 'test/limit.test.mjs', '--format', 'json'];
+    const steady = JSON.parse(spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', timeout: 120_000 }).stdout);
+    assert.match(steady.sourceDigests['src/limit.mjs'], /^[0-9a-f]{64}$/);
+    // The test edits the source in the project while the trials run on copies.
+    writeFileSync(join(root, 'test/limit.test.mjs'), [
+      "import assert from 'node:assert/strict';",
+      "import { appendFileSync } from 'node:fs';",
+      "import test from 'node:test';",
+      "import { isLarge } from '../src/limit.mjs';",
+      `test('large', () => { appendFileSync(${JSON.stringify(join(root, 'src/limit.mjs'))}, '// edited\\n'); assert.equal(isLarge(500), true); });`,
+      '',
+    ].join('\n'));
+    const edited = JSON.parse(spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', timeout: 120_000 }).stdout);
+    assert.ok(edited.mutants.length > 0);
+    assert.equal(edited.sourceDigests?.['src/limit.mjs'], undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('--require-exercised takes a survivor as exercised only where reachability is recorded', async () => {
+  const { countExercisedMutants, reportRecordsReachability } = await import('../src/exercise-gate.mjs');
+  const mutants = [
+    { status: 'survived' }, { status: 'timeout' }, { status: 'unreached' }, { status: 'error' },
+    { status: 'killed', evidence: 'prior-report' },
+  ];
+  // A switched session (Vitest, Playwright) records coverage and declares nothing.
+  assert.equal(reportRecordsReachability({ runner: 'playwright' }), true);
+  assert.equal(countExercisedMutants({ runner: 'playwright', mutants }), 2);
+  assert.equal(countExercisedMutants({ runner: 'vitest', mutants: [...mutants, { status: 'killed' }] }), 3);
+  // Source rewrites (`--runner playwright --audit`, or a session that fell back) declare that they do not.
+  const rewrites = { runner: 'playwright', capabilities: { reachability: false }, mutants };
+  assert.equal(reportRecordsReachability(rewrites), false);
+  assert.equal(countExercisedMutants(rewrites), 0);
+  assert.equal(countExercisedMutants({ ...rewrites, mutants: [...mutants, { status: 'killed', evidence: 'reexecuted' }] }), 1);
+  // The node runner: only its instrumented run records reachability.
+  assert.equal(reportRecordsReachability({ runner: 'node' }), false);
+  assert.equal(countExercisedMutants({ runner: 'node', mutants }), 0);
+  assert.equal(countExercisedMutants({ runner: 'node', capabilities: { reachability: true }, mutants }), 2);
+  assert.equal(countExercisedMutants({ runner: 'node' }), 0);
+});
