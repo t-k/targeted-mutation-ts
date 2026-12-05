@@ -544,3 +544,26 @@ test('a partial run reads each occurrence of the recorded code in the file', () 
   assert.equal(apply([bare], baselineOf([bare]), one).diagnostics.length, 0);
   assert.equal(apply([bare], baselineOf([bare]), one + one).diagnostics.length, 1);
 });
+
+test('an entry found by migrating an older ID passes the same partial-run guard', () => {
+  // A baseline written before the comparison became part of the ID: the ID of the key without it.
+  const { findings } = serializeBaseline([gap(10, { comparison: undefined })]);
+  const legacy = { ids: new Set([findings[0].id]), reasons: new Map(), entries: [{ ...findings[0], comparison: 'age >= 18' }] };
+  const line = 'export const f = (age) => age >= 18;\n';
+  const once = applyBaseline({ diagnostics: [gap(15)] }, legacy, { partialScope: true, readSource: () => line });
+  assert.equal(once.diagnostics.length, 0);
+  assert.deepEqual(once.suppressed.migrated?.map(item => item.from), [findings[0].id]);
+  assert.equal(once.suppressed.ambiguous, undefined);
+  const twice = applyBaseline({ diagnostics: [gap(15)] }, legacy, { partialScope: true, readSource: () => line + line });
+  assert.deepEqual(twice.diagnostics.map(item => item.location.line), [15]);
+  assert.equal(twice.suppressed.migrated, undefined);
+  assert.deepEqual(twice.suppressed.ambiguous, [{ id: findings[0].id, file: 'src/a.ts', line: 15, baselineLine: 10 }]);
+  // A full run migrates it as before.
+  const full = applyBaseline({ diagnostics: [gap(15)] }, legacy);
+  assert.equal(full.diagnostics.length, 0);
+  assert.equal(full.suppressed.migrated.length, 1);
+  // The comparison is what is counted, not the looser expression a diagnostic may also carry.
+  const both = gap(1, { expression: 'age' });
+  const source = 'const a = (age) => age >= 18;\n';
+  assert.equal(applyBaseline({ diagnostics: [both] }, baselineOf([both]), { partialScope: true, readSource: () => source }).diagnostics.length, 0);
+});
