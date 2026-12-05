@@ -1152,8 +1152,10 @@ function analyzeNode(root, subjects, report, options) {
   report.capabilities = { operandRecording: false, thresholdSynthesis: false, reachability: false };
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
   const entries = collectNodeSites(subjects, options);
-  const eta = formatInitialEta(baselineMs, entries.length, 1);
-  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${entries.length} mutant(s)${eta}...`);
+  const runnableCount = entries.filter(({ site, ignored }) =>
+    ignored === undefined && !options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }))).length;
+  const eta = formatInitialEta(baselineMs, runnableCount, 1);
+  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
   let done = 0;
   for (const { site, trial, ignored } of entries) {
     if (ignored !== undefined) {
@@ -1238,8 +1240,17 @@ export async function analyzeNodeAsync(project, files, options) {
     else sampledNodePriorByIndex.set(m.id, m.hit);
   }
   const concurrency = options.concurrency ?? Math.max(1, Math.min(4, availableParallelism() - 1));
-  const eta = formatInitialEta(baselineMs, entries.length, concurrency);
-  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${entries.length} mutant(s)${eta}...`);
+  const runnableCount = entries.filter(({ site, ignored }, idx) => {
+    if (ignored !== undefined && !options['audit-ignores']) return false;
+    if (nodePriorByIndex.has(idx) && ignored === undefined) return false;
+    if (options.checkpointStore && !sampledNodePriorByIndex.has(idx) && ignored === undefined &&
+        options.checkpointStore.get(checkpointKeyForTrial({ ...site, location: site.location }))) {
+      return false;
+    }
+    return true;
+  }).length;
+  const eta = formatInitialEta(baselineMs, runnableCount, concurrency);
+  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
   let done = 0;
   const indexedEntries = entries.map((entry, idx) => ({ ...entry, idx }));
   const outcomes = await inParallel(indexedEntries, concurrency, async ({ site, trial, ignored, idx }) => {
@@ -1598,8 +1609,9 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
   let witnessCount = 0;
   let completedTrials = 0;
   const phaseLabel = options.audit ? 'Audit' : 'Source-rewrite';
-  if (totalTrials > 0 && options.audit) {
-    options.onProgress?.(`${phaseLabel}: running ${totalTrials} trial(s)${formatInitialEta(baselineMs, totalTrials, 1)}...`);
+  const runnableTrials = trials.filter(trial => trial.ignored === undefined || options['audit-ignores'] === true).length;
+  if (runnableTrials > 0 && options.audit) {
+    options.onProgress?.(`${phaseLabel}: running ${runnableTrials} trial(s)${formatInitialEta(baselineMs, runnableTrials, 1)}...`);
   }
   for (const [index, trial] of trials.entries()) {
     const predicted = skips.has(index);

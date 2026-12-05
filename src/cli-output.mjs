@@ -681,10 +681,12 @@ export function formatDurationEstimate(ms) {
 export function formatInitialEta(baselineMs, runnableCount, concurrency = 1) {
   if (!Number.isFinite(baselineMs) || baselineMs < 0) return '';
   if (!Number.isFinite(runnableCount) || runnableCount <= 0) return '';
-  const workers = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 1;
-  const est = formatDurationEstimate((baselineMs * runnableCount) / workers);
+  const requestedWorkers = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 1;
+  const effectiveWorkers = Math.min(requestedWorkers, Math.max(1, Math.ceil(runnableCount)));
+  const waves = Math.ceil(runnableCount / effectiveWorkers);
+  const est = formatDurationEstimate(baselineMs * waves);
   if (!est) return '';
-  return workers > 1 ? ` (est. ${est} with ${workers} workers)` : ` (est. ${est})`;
+  return effectiveWorkers > 1 ? ` (est. ${est} with ${effectiveWorkers} workers)` : ` (est. ${est})`;
 }
 
 export function formatBaselineElapsed(ms) {

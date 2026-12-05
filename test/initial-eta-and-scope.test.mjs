@@ -58,16 +58,37 @@ for (const [baselineKey, runnableKey, concurrencyKey] of etaRows) {
     assert.ok(out.endsWith(')'), `expected ETA closing paren, got: ${JSON.stringify(out)}`);
     assert.ok(!/NaN|Infinity|-/.test(out), `unexpected invalid number in ETA: ${out}`);
 
-    if (concurrencyKey === 'Multi') {
+    if (concurrencyKey === 'Multi' && runnableKey !== 'One') {
       assert.match(out, /with 4 workers\)$/);
     } else {
       assert.doesNotMatch(out, /workers/);
     }
 
-    const workers = concurrencyKey === 'Multi' ? 4 : 1;
-    const expectedEst = formatDurationEstimate((baselineMs * runnableCount) / workers);
-    const expected = workers > 1 ? ` (est. ${expectedEst} with ${workers} workers)` : ` (est. ${expectedEst})`;
-    assert.equal(out, expected);
+    const expectedMap = {
+      'Zero:One:1': ' (est. <1s)',
+      'Zero:Few:1': ' (est. <1s)',
+      'Zero:Many:1': ' (est. <1s)',
+      'Zero:Few:4': ' (est. <1s with 4 workers)',
+      'Zero:Many:4': ' (est. <1s with 4 workers)',
+      'SubSecond:One:1': ' (est. <1s)',
+      'SubSecond:Few:1': ' (est. ~4s)',
+      'SubSecond:Many:1': ' (est. ~40s)',
+      'SubSecond:Few:4': ' (est. ~1s with 4 workers)',
+      'SubSecond:Many:4': ' (est. ~10s with 4 workers)',
+      'Seconds:One:1': ' (est. ~4s)',
+      'Seconds:Few:1': ' (est. ~42s)',
+      'Seconds:Many:1': ' (est. ~7m)',
+      'Seconds:Few:4': ' (est. ~13s with 4 workers)',
+      'Seconds:Many:4': ' (est. ~1m 45s with 4 workers)',
+      'Long:One:1': ' (est. ~2m)',
+      'Long:Few:1': ' (est. ~20m)',
+      'Long:Many:1': ' (est. ~3h 20m)',
+      'Long:Few:4': ' (est. ~6m with 4 workers)',
+      'Long:Many:4': ' (est. ~50m with 4 workers)',
+    };
+    const effectiveWorkers = concurrencyKey === 'Multi' && runnableKey !== 'One' ? 4 : 1;
+    const key = `${baselineKey}:${runnableKey}:${effectiveWorkers}`;
+    assert.equal(out, expectedMap[key], `unexpected ETA for ${key}`);
   });
 }
 
@@ -92,6 +113,8 @@ test('formatInitialEta and formatBaselineElapsed validate edge inputs accurately
   assert.equal(formatInitialEta(-10, 5, 2), '');
   assert.equal(formatInitialEta(Number.POSITIVE_INFINITY, 5, 2), '');
   assert.equal(formatInitialEta(2000, Number.POSITIVE_INFINITY, 2), '');
+  assert.equal(formatInitialEta(60_000, 1, 32), ' (est. ~1m)');
+  assert.equal(formatInitialEta(10_000, 3, 2), ' (est. ~20s with 2 workers)');
   assert.equal(formatInitialEta(2000, 4, Number.POSITIVE_INFINITY), ' (est. ~8s)');
   assert.equal(formatInitialEta(2000, 4, 2.9), ' (est. ~4s with 2 workers)');
   assert.equal(formatInitialEta(2000, 4, 1.9), ' (est. ~8s)');
@@ -102,13 +125,14 @@ test('formatInitialEta and formatBaselineElapsed validate edge inputs accurately
   assert.equal(formatBaselineElapsed(4200), ', 4.2s');
 });
 
-test('Node runner emits initial ETA on stderr only when --progress is enabled', () => {
+test('Node runner emits initial ETA on stderr only when --progress is enabled, and omits ETA when 0 runnable', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tmt-eta-node-'));
   try {
     mkdirSync(join(dir, 'src'), { recursive: true });
     mkdirSync(join(dir, 'test'), { recursive: true });
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'eta-node-app', type: 'module' }));
     writeFileSync(join(dir, 'src/math.mjs'), 'export const isAdult = age => age >= 18;\n');
+    writeFileSync(join(dir, 'src/ignored.mjs'), '// tmt:ignore all\nexport const check = x => x > 1;\n');
     writeFileSync(join(dir, 'test/math.test.mjs'), [
       'import assert from "node:assert/strict";',
       'import test from "node:test";',
@@ -121,24 +145,40 @@ test('Node runner emits initial ETA on stderr only when --progress is enabled', 
       cli, 'analyze', dir, 'src/math.mjs', '--runner', 'node', '--concurrency', '2', '--progress', '--format', 'json',
     ], { encoding: 'utf8' });
     assert.equal(withProgress.status, 0, withProgress.stderr);
+    assert.doesNotThrow(() => JSON.parse(withProgress.stdout));
     assert.match(withProgress.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running \d+ .* \(est\. (?:<1s|~\d+[smh])/);
 
     const withoutProgress = spawnSync(process.execPath, [
-      cli, 'analyze', dir, 'src/math.mjs', '--runner', 'node', '--format', 'json',
+      cli, 'analyze', dir, 'src/math.mjs', '--runner', 'node', '--concurrency', '2', '--format', 'json',
     ], { encoding: 'utf8' });
     assert.equal(withoutProgress.status, 0, withoutProgress.stderr);
+    assert.doesNotThrow(() => JSON.parse(withoutProgress.stdout));
     assert.equal(withoutProgress.stderr, '');
+
+    const allIgnored = spawnSync(process.execPath, [
+      cli, 'analyze', dir, 'src/ignored.mjs', '--runner', 'node', '--audit', '--progress', '--format', 'json',
+    ], { encoding: 'utf8' });
+    assert.equal(allIgnored.status, 0, allIgnored.stderr);
+    assert.match(allIgnored.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running 0 mutant\(s\)\.\.\./);
+    assert.doesNotMatch(allIgnored.stderr, /\(est\./);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('Vitest runner emits initial ETA on stderr when --progress is enabled', () => {
-  const run = spawnSync(process.execPath, [
+test('Vitest runner emits initial ETA on stderr when --progress is enabled and uses serial ETA for --isolated-trials', () => {
+  const parallel = spawnSync(process.execPath, [
     cli, 'analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--mutators', 'full', '--concurrency', '2', '--progress', '--format', 'json',
   ], { encoding: 'utf8' });
-  assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running \d+ mutant\(s\) \(est\. (?:<1s|~\d+[smh]).*with 2 workers\)/);
+  assert.equal(parallel.status, 0, parallel.stderr);
+  assert.match(parallel.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running \d+ mutant\(s\) \(est\. (?:<1s|~\d+[smh]).*with 2 workers\)/);
+
+  const isolated = spawnSync(process.execPath, [
+    cli, 'analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--mutators', 'full', '--isolated-trials', '--concurrency', '4', '--progress', '--format', 'json',
+  ], { encoding: 'utf8' });
+  assert.equal(isolated.status, 0, isolated.stderr);
+  assert.match(isolated.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running \d+ mutant\(s\) \(est\. (?:<1s|~\d+[smh])[^)]*\)\.\.\./);
+  assert.doesNotMatch(isolated.stderr, /with \d+ workers/);
 });
 
 const scopeRows = readFileSync(new URL('../verification/pict/scope-unmatched-lines.tsv', import.meta.url), 'utf8')
@@ -246,6 +286,18 @@ test('CLI analyze exits 1 on unmatched --lines without --require-exercised, and 
     ], { encoding: 'utf8' });
     assert.equal(excluded.status, 1);
     assert.match(excluded.stderr, /All --lines target files were excluded by exclude patterns: src\/a\.mjs/);
+
+    const partialDisjoint = spawnSync(process.execPath, [
+      cli, 'analyze', root, 'src/a.mjs', '--runner', 'node', '--lines', 'src/a.mjs:1', '--lines', 'src/b.mjs:1', '--format', 'json',
+    ], { encoding: 'utf8' });
+    assert.equal(partialDisjoint.status, 1);
+    assert.match(partialDisjoint.stderr, /--lines target\(s\) did not match any selected source files: src\/b\.mjs/);
+
+    const partialExcluded = spawnSync(process.execPath, [
+      cli, 'analyze', root, '--runner', 'node', '--lines', 'src/a.mjs:1', '--lines', 'src/b.mjs:1', '--exclude', 'src/b.mjs', '--format', 'json',
+    ], { encoding: 'utf8' });
+    assert.equal(partialExcluded.status, 1);
+    assert.match(partialExcluded.stderr, /--lines target\(s\) were excluded by exclude patterns: src\/b\.mjs/);
 
     const cleanSince = spawnSync(process.execPath, [
       cli, 'analyze', root, 'src/a.mjs', '--runner', 'node', '--lines', 'src/a.mjs:1', '--since', 'HEAD', '--format', 'json',

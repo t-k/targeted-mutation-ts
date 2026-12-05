@@ -250,16 +250,24 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
   }
   const selection = files.length ? files : lines.length ? [...ranges.keys()] : listSource(root, exclusions, root, inclusions);
   const filteredSelection = filterExcludedFiles(root, [...new Set(selection.map(sourceFile))].sort(), exclude);
-  const paths = filteredSelection.filter(file => !lines.length || ranges.has(file));
-  if (lines.length && paths.length === 0) {
+  const filteredSet = new Set(filteredSelection);
+  if (lines.length) {
     const lineKeys = [...ranges.keys()].sort();
-    const lineTargets = lineKeys.map(file => file.replaceAll('\\', '/'));
-    const unexcludedLineTargets = filterExcludedFiles(root, lineKeys, exclude);
-    if (unexcludedLineTargets.length === 0) {
-      throw new Error(`All --lines target files were excluded by exclude patterns: ${lineTargets.join(', ')}`);
+    const unmatched = lineKeys.filter(file => !filteredSet.has(file));
+    if (unmatched.length > 0) {
+      const unexcludedUnmatched = new Set(filterExcludedFiles(root, unmatched, exclude));
+      const excludedUnmatched = unmatched.filter(file => !unexcludedUnmatched.has(file)).map(file => file.replaceAll('\\', '/'));
+      const nonSelectedUnmatched = unmatched.filter(file => unexcludedUnmatched.has(file)).map(file => file.replaceAll('\\', '/'));
+      if (nonSelectedUnmatched.length > 0) {
+        throw new Error(`--lines target(s) did not match any selected source files: ${nonSelectedUnmatched.join(', ')}`);
+      }
+      if (unmatched.length === lineKeys.length) {
+        throw new Error(`All --lines target files were excluded by exclude patterns: ${excludedUnmatched.join(', ')}`);
+      }
+      throw new Error(`--lines target(s) were excluded by exclude patterns: ${excludedUnmatched.join(', ')}`);
     }
-    throw new Error(`--lines target(s) did not match any selected source files: ${lineTargets.join(', ')}`);
   }
+  const paths = filteredSelection.filter(file => !lines.length || ranges.has(file));
   let tracked;
   let patches;
   let discovered;

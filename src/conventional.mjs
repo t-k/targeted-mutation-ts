@@ -290,11 +290,13 @@ export async function analyzeConventional(project, files, options) {
       });
     }
     let progressTimer = null;
+    let pollProgress = null;
     if (options.onProgress || ckpt) {
       const progressIntervalMs = options.progressIntervalMs ?? 5_000;
       const pollIntervalMs = options.onProgress
         ? Math.min(200, Math.max(50, Math.floor(progressIntervalMs / 2)))
         : 200;
+      const etaConcurrency = options['isolated-trials'] === true ? 1 : sessionConcurrency;
       const baselineStartedAt = Date.now();
       let baselineDoneAt = baselineStartedAt;
       let lastReportAt = baselineStartedAt;
@@ -313,7 +315,7 @@ export async function analyzeConventional(project, files, options) {
         if (elapsed !== undefined) parts.push(`${elapsed}s elapsed`);
         return parts.length ? ` (${parts.join(', ')})` : '';
       };
-      const pollProgress = () => {
+      pollProgress = () => {
         const now = Date.now();
         const current = readEvents(output);
         // Flush any newly settled session verdicts to the durable checkpoint BEFORE emitting
@@ -335,7 +337,11 @@ export async function analyzeConventional(project, files, options) {
             baselineDoneAt = now;
             lastReportAt = now;
             const baselineMs = Math.max(0, baselineDoneAt - baselineStartedAt);
-            const eta = formatInitialEta(baselineMs, totalRunnable, sessionConcurrency);
+            const planEvent = current.find(event => event.plan);
+            const pendingCount = typeof planEvent?.plan?.pendingTrials === 'number'
+              ? planEvent.plan.pendingTrials
+              : totalRunnable;
+            const eta = formatInitialEta(baselineMs, pendingCount, etaConcurrency);
             options.onProgress(`Baseline passed (${base.tests} tests${formatBaselineElapsed(baselineMs)}). Running ${totalRunnable} mutant(s)${eta}...`);
           } else if (now - lastReportAt >= progressIntervalMs) {
             lastReportAt = now;
@@ -381,6 +387,7 @@ export async function analyzeConventional(project, files, options) {
     let run;
     try {
       run = await superviseSession(workspace, temp, manifest, limit, sessionAbort.signal);
+      pollProgress?.();
     } finally {
       if (progressTimer) clearInterval(progressTimer);
       finished = true;

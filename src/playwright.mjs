@@ -709,6 +709,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     const progressIntervalMs = options.progressIntervalMs ?? 5_000;
     const baselineStartedAt = Date.now();
     let baselineDoneAt = baselineStartedAt;
+    let baselineElapsedMs = 0;
     let lastReportAt = baselineStartedAt;
     let planReported = false;
     let trialsStartedAt = 0;
@@ -731,6 +732,9 @@ export async function analyzePlaywrightSession(project, files, options) {
         if (baseEvent) {
           baselineDispatched = true;
           baselineDoneAt = now;
+          baselineElapsedMs = Number.isFinite(baseEvent.baseline.elapsedMs) && baseEvent.baseline.elapsedMs >= 0
+            ? baseEvent.baseline.elapsedMs
+            : Math.max(0, baselineDoneAt - baselineStartedAt);
           lastReportAt = now;
           if (baseEvent.baseline.status === 'passed') {
             if (typeof options.onBaselineRecorded === 'function') {
@@ -742,7 +746,7 @@ export async function analyzePlaywrightSession(project, files, options) {
                   totalExpected = baseRunnableCount + list.length;
                   extrasReady = true;
                   lastReportAt = Date.now();
-                  options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected, Math.max(0, baselineDoneAt - baselineStartedAt)));
+                  options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected, baselineElapsedMs));
                   writeFileSync(extrasPath + '.part', JSON.stringify(list));
                   renameSync(extrasPath + '.part', extrasPath);
                 })
@@ -753,7 +757,7 @@ export async function analyzePlaywrightSession(project, files, options) {
                   }
                 });
             } else {
-              options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected, Math.max(0, baselineDoneAt - baselineStartedAt)));
+              options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected, baselineElapsedMs));
             }
           }
         } else if (options.onProgress && now - lastReportAt >= progressIntervalMs) {
@@ -784,7 +788,7 @@ export async function analyzePlaywrightSession(project, files, options) {
             trialsStartedAt = now;
             lastReportAt = now;
             lastDone = doneEvents;
-            const activeEta = formatInitialEta(Math.max(0, baselineDoneAt - baselineStartedAt), activeTotal, 1);
+            const activeEta = formatInitialEta(baselineElapsedMs, activeTotal, 1);
             options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)${activeEta}...`);
             if (activeTotal > 0 && (final || activeDone === activeTotal)) {
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
