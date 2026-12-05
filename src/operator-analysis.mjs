@@ -157,6 +157,22 @@ function carryBaseline(target, source) {
   }
   return target;
 }
+// Options the session takes over from the campaign as they are. An option is passed only when it is set, by the
+// test its kind calls for, so that the session sees its own defaults for the rest.
+const SESSION_OPTIONS_WHEN_TRUTHY = [
+  'after-failed-trial', 'audit-ignores', 'skipKilledMap', 'emptyScope', 'shardKeys', 'checkpointStore', 'exclude-rule',
+  'type-check', 'tsconfig', 'onTypeCheckWarning', 'onProgress', 'reusableCopy',
+];
+const SESSION_OPTIONS_WHEN_DEFINED = ['sample-prior-killed', 'baseline-timeout', 'baseline-workers', 'progressIntervalMs'];
+const SESSION_OPTIONS_WHEN_NOT_EMPTY = ['copy-include', 'exclude', 'testSpecs'];
+
+export function sessionPassThrough(options) {
+  const passed = {};
+  for (const name of SESSION_OPTIONS_WHEN_TRUTHY) if (options[name]) passed[name] = options[name];
+  for (const name of SESSION_OPTIONS_WHEN_DEFINED) if (options[name] !== undefined) passed[name] = options[name];
+  for (const name of SESSION_OPTIONS_WHEN_NOT_EMPTY) if (options[name]?.length) passed[name] = options[name];
+  return passed;
+}
 
 // Starts the session, prepares the focused analysis while it runs, and waits for both.
 // `ended` holds the focused report when that analysis finished in its preparation.
@@ -173,25 +189,8 @@ async function besideSession(project, files, options, run, profile, stopsSession
     mutators: profile, lines: options.lines, since: options.since, config: options.config, test: options.test,
     'copy-exclude': options['copy-exclude'], dialect: options.dialect, 'isolated-trials': options['isolated-trials'],
     concurrency: options.concurrency, 'verify-trials': options['verify-trials'], timeout: options.timeout, signal: stop.signal, extras,
-    ...(options['after-failed-trial'] ? { 'after-failed-trial': options['after-failed-trial'] } : {}),
-    ...(options['audit-ignores'] ? { 'audit-ignores': true } : {}),
-    ...(options.skipKilledMap ? { skipKilledMap: options.skipKilledMap } : {}),
-    ...(options['sample-prior-killed'] !== undefined ? { 'sample-prior-killed': options['sample-prior-killed'], onStaticSampled: count => resolveStaticSampled(count) } : {}),
-    ...(options.emptyScope ? { emptyScope: true } : {}),
-    ...(options['copy-include']?.length ? { 'copy-include': options['copy-include'] } : {}),
-    ...(options.exclude?.length ? { exclude: options.exclude } : {}),
-    ...(options.shardKeys ? { shardKeys: options.shardKeys } : {}),
-    ...(options.checkpointStore ? { checkpointStore: options.checkpointStore } : {}),
-    ...(options['exclude-rule'] ? { 'exclude-rule': options['exclude-rule'] } : {}),
-    ...(options['type-check'] ? { 'type-check': options['type-check'] } : {}),
-    ...(options.tsconfig ? { tsconfig: options.tsconfig } : {}),
-    ...(options.onTypeCheckWarning ? { onTypeCheckWarning: options.onTypeCheckWarning } : {}),
-    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-    ...(options['baseline-timeout'] !== undefined ? { 'baseline-timeout': options['baseline-timeout'] } : {}),
-    ...(options['baseline-workers'] !== undefined ? { 'baseline-workers': options['baseline-workers'] } : {}),
-    ...(options.testSpecs?.length ? { testSpecs: options.testSpecs } : {}),
-    ...(options.reusableCopy ? { reusableCopy: options.reusableCopy } : {}),
-    ...(options.progressIntervalMs !== undefined ? { progressIntervalMs: options.progressIntervalMs } : {}),
+    ...sessionPassThrough(options),
+    ...(options['sample-prior-killed'] !== undefined ? { onStaticSampled: count => resolveStaticSampled(count) } : {}),
   }).then(report => ({ report }), error => ({ error })).finally(() => {
     options.signal?.removeEventListener('abort', onOuterAbort);
   });

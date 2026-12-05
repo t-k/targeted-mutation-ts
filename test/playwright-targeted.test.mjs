@@ -173,7 +173,7 @@ test('coordinator and server preload enforce loopback token auth and merge multi
 
 test('PICT playwright-targeted matrix satisfies every cross-realm, synthesis, and soundness invariant', async () => {
   const { readFileSync } = await import('node:fs');
-  const { simulatePlaywrightMatrixRow } = await import('../src/playwright-plan.mjs');
+  const { simulatePlaywrightMatrixRow } = await import('./support/playwright-matrix.mjs');
 
   const tableLines = readFileSync(new URL('../verification/pict/playwright-targeted.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);
   const seedLines = readFileSync(new URL('../verification/pict/playwright-targeted.seed.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);

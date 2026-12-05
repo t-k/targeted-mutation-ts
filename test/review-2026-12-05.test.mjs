@@ -423,3 +423,25 @@ test('--require-exercised takes a survivor as exercised only where reachability 
   assert.equal(countExercisedMutants({ runner: 'node', capabilities: { reachability: true }, mutants }), 2);
   assert.equal(countExercisedMutants({ runner: 'node' }), 0);
 });
+
+test('the session takes over a campaign option only when it is set', async () => {
+  const { sessionPassThrough } = await import('../src/operator-analysis.mjs');
+  assert.deepEqual(sessionPassThrough({}), {});
+  const onProgress = () => {};
+  const shardKeys = new Set(['a']);
+  assert.deepEqual(sessionPassThrough({
+    'audit-ignores': true, emptyScope: true, shardKeys, onProgress, tsconfig: 'tsconfig.app.json', 'exclude-rule': ['r'],
+    'sample-prior-killed': 0, 'baseline-timeout': 0, 'baseline-workers': 2, progressIntervalMs: 0,
+    'copy-include': ['a'], exclude: ['b'], testSpecs: [{ file: 't' }],
+    lines: ['1'], since: 'main', unknown: 1,
+  }), {
+    'audit-ignores': true, emptyScope: true, shardKeys, onProgress, tsconfig: 'tsconfig.app.json', 'exclude-rule': ['r'],
+    'sample-prior-killed': 0, 'baseline-timeout': 0, 'baseline-workers': 2, progressIntervalMs: 0,
+    'copy-include': ['a'], exclude: ['b'], testSpecs: [{ file: 't' }],
+  });
+  // Unset, false and empty values leave the session's defaults in place.
+  assert.deepEqual(sessionPassThrough({
+    'audit-ignores': false, emptyScope: false, tsconfig: '', 'type-check': undefined,
+    'baseline-timeout': undefined, 'copy-include': [], exclude: [], testSpecs: undefined,
+  }), {});
+});
