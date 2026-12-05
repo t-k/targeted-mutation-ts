@@ -762,6 +762,14 @@ async function runSession() {
 
   // Run an isolated trial with a freshly booted webServer (activating the mutant BEFORE webServer boot so
   // `serverStatic` bindings evaluate with the mutant active) and full worker preload + inventory verification.
+  // A managed server that does not stop or start says nothing about the mutation. Such a trial is an `error`,
+  // and the session then ends without `complete`, so the campaign is reported incomplete (exit 1) like a
+  // Vitest session whose fresh run broke down.
+  let runnerBreakdown = null;
+  const noteRunnerBreakdown = (mutant, outcome) => {
+    if (outcome.status === 'error') runnerBreakdown ??= { reason: outcome.statusReason, mutant: mutant.id };
+    return outcome;
+  };
   const runIsolatedTrial = async (mutant, plan, fallbackReason) => {
     totals.isolated++;
     if (fallbackReason) {
@@ -772,11 +780,11 @@ async function runSession() {
     const stopped = await stopManagedServer();
     const serverStopMs = Date.now() - stopStartedAt;
     if (!stopped) {
-      return {
+      return noteRunnerBreakdown(mutant, {
         status: 'error',
         statusReason: 'Playwright webServer failed to stop cleanly before isolated trial',
         ...(fallbackReason ? { fallback: fallbackReason } : {}),
-      };
+      });
     }
 
     drainSpoolDirectory(spoolDir, createEmptyBucket());
@@ -794,14 +802,14 @@ async function runSession() {
       const startupBucket = createEmptyBucket();
       drainSpoolDirectory(spoolDir, startupBucket);
       invokeAfterFailedTrial('startup-failed', mutant.id);
-      return classifyIsolatedStartupFailure({
+      return noteRunnerBreakdown(mutant, classifyIsolatedStartupFailure({
         plan,
         started,
         startupHitCount: startupBucket.hitCount,
         passedTests,
         fallbackReason,
         serverStartMs,
-      });
+      }));
     }
 
     const expectedTestIds = plan.serverStatic ? [...passedTests.keys()] : plan.orderedTestIds;
@@ -1070,7 +1078,11 @@ async function runSession() {
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}),
     },
   });
-  record({ complete: true });
+  if (runnerBreakdown) {
+    record({ error: runnerBreakdown.reason, activeMutants: [{ id: runnerBreakdown.mutant }] });
+  } else {
+    record({ complete: true });
+  }
   exitStatus = 0;
 }
 

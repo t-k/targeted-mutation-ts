@@ -90,7 +90,7 @@ if (obsDir && rawWorkspace) {
   }
 
   let flushed = false;
-  process.on('exit', () => {
+  const flush = () => {
     if (flushed) return;
     flushed = true;
     try {
@@ -111,5 +111,20 @@ if (obsDir && rawWorkspace) {
     } catch {
       // Missing observation file is detected by the parent and safely triggers fallback.
     }
-  });
+  };
+  process.on('exit', flush);
+
+  // A server that a test starts and then stops with a signal ends without an `exit` event, and what it covered
+  // would be lost: its mutations would read as unreached. Where the program handles the signal itself nothing
+  // changes; otherwise the record is written and the signal is delivered again, so the exit looks the same.
+  // (A process started by a test inherits NODE_TEST_CONTEXT, so the variable does not tell the two apart.)
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    const onSignal = () => {
+      if (process.listenerCount(signal) > 1) return;
+      flush();
+      process.removeListener(signal, onSignal);
+      process.kill(process.pid, signal);
+    };
+    try { process.on(signal, onSignal); } catch {}
+  }
 }

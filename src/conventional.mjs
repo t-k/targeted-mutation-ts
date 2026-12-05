@@ -10,6 +10,7 @@ import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { candidateKey } from './shard.mjs';
+import { clampTimerMs } from './timer-limit.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, inside, runnerPackage, withCopy } from './vitest.mjs';
@@ -263,7 +264,8 @@ export async function analyzeConventional(project, files, options) {
       files: [...new Set((options.test ?? []).map(file => inside(workspace, file)))],
       ...(options.testSpecs?.length ? { selectedSpecs: options.testSpecs.map(({ project, file }) => ({ project, file: inside(workspace, file) })) } : {}),
     }));
-    const limit = 75_000 + baselineTimeoutMs + (runTimeoutMs + 10_000) * sessionRunnable.length;
+    // The supervising spawn adds five seconds to this limit for its own timer.
+    const limit = clampTimerMs(75_000 + baselineTimeoutMs + (runTimeoutMs + 10_000) * sessionRunnable.length, 5_000);
     // The focused analysis names its threshold edits once it has recorded the comparisons.
     // Guarded by `finished` so a late resolution never writes after `withCopy` deletes `temp`,
     // while a write error during a live session aborts the child and propagates to the caller.

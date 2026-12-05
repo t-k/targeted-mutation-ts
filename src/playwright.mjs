@@ -11,6 +11,7 @@ import { extract } from './extract.mjs';
 import { selectScope } from './scope.mjs';
 import { candidateKey } from './shard.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
+import { clampTimerMs } from './timer-limit.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, inside, runnerPackage, withCopy } from './vitest.mjs';
 
@@ -296,7 +297,9 @@ export function runPlaywright(root, temp, { config, projects = [], tests = [], t
     terminateRecordedPids(pidsFile);
   }
   const output = child.error?.message ?? child.stderr + child.stdout;
-  const runnerPid = existsSync(pid) ? Number(readFileSync(pid, 'utf8')) : undefined;
+  // The supervisor renames the file of a runner it has already stopped.
+  const pidRecord = [pid, pid + '.done'].find(path => existsSync(path));
+  const runnerPid = pidRecord ? Number(readFileSync(pidRecord, 'utf8')) : undefined;
   const serverPid = existsSync(server) ? Number(readFileSync(server, 'utf8')) : undefined;
   const metadata = { output, attempt, runnerPid, serverPid };
   if (child.status === 124 || child.error?.code === 'ETIMEDOUT') {
@@ -693,7 +696,8 @@ export async function analyzePlaywrightSession(project, files, options) {
       })),
     }));
 
-    const limit = 90_000 + baselineTimeoutMs * (options.deterministic ? 2 : 1) + runTimeoutMs * Math.max(4, sessionRunnable.length * 2);
+    // The supervising spawn adds five seconds to this limit for its own timer.
+    const limit = clampTimerMs(90_000 + baselineTimeoutMs * (options.deterministic ? 2 : 1) + runTimeoutMs * Math.max(4, sessionRunnable.length * 2), 5_000);
     const sessionAbort = new AbortController();
     const onAbort = () => sessionAbort.abort();
     options.signal?.addEventListener('abort', onAbort, { once: true });

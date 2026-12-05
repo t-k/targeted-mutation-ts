@@ -1,0 +1,346 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { applyBaseline, serializeBaseline } from '../src/baseline.mjs';
+import { computeCampaignContextDetails } from '../src/checkpoint.mjs';
+import { validateAndExpandInputs } from '../src/project-config.mjs';
+import { listSource, matchesExcludePattern } from '../src/scope.mjs';
+import { MAX_TIMER_MS, clampTimerMs } from '../src/timer-limit.mjs';
+import { copyPathIsExcluded, createCopy } from '../src/vitest.mjs';
+
+const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
+const supervisor = fileURLToPath(new URL('../src/runner-process.mjs', import.meta.url));
+
+const table = name => {
+  const [header, ...rows] = readFileSync(new URL(`../verification/pict/${name}.tsv`, import.meta.url), 'utf8').trim().split(/\r?\n/);
+  const names = header.split('\t');
+  return rows.map(row => Object.fromEntries(row.split('\t').map((value, index) => [names[index], value])));
+};
+
+function project(files) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-')));
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), content);
+  }
+  return root;
+}
+
+// --- Reserved directory names -------------------------------------------------------------------------------
+
+const directoryNames = { 'stryker-tmp': '.stryker-tmp', git: '.git', plain: 'helpers' };
+const neverCopied = new Set(['stryker-tmp', 'node_modules', 'git']);
+const copiedOnlyBelowRoot = new Set(['reports', 'docs.local']);
+const packageOutput = new Set(['build', 'dist', 'coverage']);
+
+for (const row of table('reserved-directories')) {
+  const { Name, Depth, PackageSibling, Consumer } = row;
+  test(`reserved directory: ${Name} / ${Depth} / package sibling ${PackageSibling} / ${Consumer}`, () => {
+    const directory = directoryNames[Name] ?? Name;
+    const parent = Depth === 'Root' ? '' : 'src/';
+    const file = `${parent}${directory}/value.ts`;
+    const root = project({
+      'package.json': '{}',
+      'src/keep.ts': 'export const keep = 1;\n',
+      [file]: 'export const value = 1;\n',
+      ...(Depth === 'Nested' && PackageSibling === 'Yes' ? { 'src/package.json': '{}' } : {}),
+    });
+    try {
+      const copied = !neverCopied.has(Name) && !(copiedOnlyBelowRoot.has(Name) && Depth === 'Root');
+      if (Consumer === 'Copy') {
+        assert.equal(copyPathIsExcluded(root, resolve(root, file), [], []), !copied);
+      } else if (Consumer === 'Discovery') {
+        const generated = packageOutput.has(Name) && (Depth === 'Root' || PackageSibling === 'Yes');
+        const listed = listSource(root).map(entry => entry.split(sep).join('/'));
+        assert.equal(listed.includes(file), copied && !generated, `listed: ${listed.join(', ')}`);
+        assert.ok(listed.includes('src/keep.ts'));
+      } else {
+        const before = computeCampaignContextDetails([], {}, root).context;
+        writeFileSync(join(root, file), 'export const value = 2;\n');
+        const after = computeCampaignContextDetails([], {}, root).context;
+        // The coverage directory of a package is rewritten by the runs themselves and is not part of the context.
+        const toolState = Name === 'coverage' && (Depth === 'Root' || PackageSibling === 'Yes');
+        assert.equal(before !== after, copied && !toolState);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('a project copy keeps src/reports and leaves out the reports directory under the root', () => {
+  const root = project({
+    'package.json': '{}',
+    'src/reports/summary.ts': 'export const a = 1;\n',
+    'src/docs.local/note.ts': 'export const b = 1;\n',
+    'reports/mutation.html': '<html></html>\n',
+    'docs.local/log.md': 'log\n',
+  });
+  const copy = createCopy(root);
+  try {
+    assert.ok(existsSync(join(copy.root, 'src/reports/summary.ts')));
+    assert.ok(existsSync(join(copy.root, 'src/docs.local/note.ts')));
+    assert.ok(!existsSync(join(copy.root, 'reports')));
+    assert.ok(!existsSync(join(copy.root, 'docs.local')));
+  } finally {
+    copy.dispose();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the node runner finds and decides an edit in src/reports', () => {
+  const root = project({
+    'package.json': '{ "type": "module" }',
+    'src/reports/summary.mjs': 'export const isLarge = n => n >= 100;\n',
+    'test/summary.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "import { isLarge } from '../src/reports/summary.mjs';",
+      "test('large', () => { assert.equal(isLarge(100), true); assert.equal(isLarge(99), false); });",
+      '',
+    ].join('\n'),
+  });
+  try {
+    const run = spawnSync(process.execPath, [cli, 'analyze', '.', 'src', '--runner', 'node', '--test', 'test/summary.test.mjs', '--format', 'json'],
+      { cwd: root, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(run.status, 0, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.evaluation, 'evaluated');
+    assert.deepEqual([...new Set(report.mutants.map(mutant => mutant.location.file))], ['src/reports/summary.mjs']);
+    assert.ok(report.mutants.some(mutant => mutant.status === 'killed'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a checkpoint context follows files under src/build and dot directories, and not node_modules', () => {
+  const root = project({
+    'package.json': '{}',
+    'src/build/limit.ts': 'export const LIMIT = 100;\n',
+    'src/.config/flags.json': '{ "a": 1 }\n',
+    '.claude/worktrees/other/draft.ts': 'export const draft = 1;\n',
+    'node_modules/dep/index.js': 'module.exports = 1;\n',
+  });
+  try {
+    const context = () => computeCampaignContextDetails([], {}, root);
+    const first = context();
+    writeFileSync(join(root, 'src/build/limit.ts'), 'export const LIMIT = 50;\n');
+    const second = context();
+    assert.notEqual(second.sourceHash, first.sourceHash);
+    writeFileSync(join(root, 'src/.config/flags.json'), '{ "a": 2 }\n');
+    const third = context();
+    assert.notEqual(third.sourceHash, second.sourceHash);
+    writeFileSync(join(root, 'node_modules/dep/index.js'), 'module.exports = 2;\n');
+    writeFileSync(join(root, '.claude/worktrees/other/draft.ts'), 'export const draft = 2;\n');
+    assert.equal(context().context, third.context);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- Baseline entries in a run over part of a file ----------------------------------------------------------
+
+const gap = (line, extra = {}) => ({
+  kind: 'INPUT GAP', site: `site-${line}`, location: { file: 'src/a.ts', line },
+  comparison: { expression: 'age >= 18' },
+  mutations: [{ rule: 'comparison-boundary/v1', edit: [line * 10, line * 10 + 2], replacement: '>', original: '>=' }],
+  ...extra,
+});
+const baselineOf = diagnostics => {
+  const { findings } = serializeBaseline(diagnostics);
+  return { ids: new Set(findings.map(entry => entry.id)), reasons: new Map(), entries: findings };
+};
+
+for (const row of table('baseline-partial-scope')) {
+  const { Scope, TextOccurrences, BaselinedSameKey, Line } = row;
+  test(`baseline entry in a ${Scope} run: text ${TextOccurrences} / baselined ${BaselinedSameKey} / line ${Line}`, () => {
+    const occurrences = { Zero: 0, One: 1, Many: 2 }[TextOccurrences];
+    const source = Array.from({ length: occurrences }, (_, index) => `export const f${index} = (age: number) => age  >=\n  18;`).join('\n') +
+      '\nexport const other = 1;\n';
+    // The recorded findings: one, or one for every place the comparison occurs.
+    const recorded = BaselinedSameKey === 'All' ? Array.from({ length: Math.max(1, occurrences) }, (_, index) => gap(10 + index)) : [gap(10)];
+    const baseline = baselineOf(recorded);
+    if (Line === 'Missing') for (const entry of baseline.entries) delete entry.line;
+    const seen = gap(Line === 'Same' ? 10 : 40);
+    const result = applyBaseline({ diagnostics: [seen] }, baseline, { partialScope: Scope === 'Partial', readSource: () => source });
+    const safe = Scope === 'Full' || (occurrences > 0 && recorded.length >= occurrences) || Line === 'Same';
+    assert.equal(result.diagnostics.length, safe ? 0 : 1);
+    assert.equal(result.suppressed.baseline, safe ? 1 : 0);
+    assert.deepEqual(result.suppressed.ambiguous?.map(item => [item.file, item.line, item.baselineLine]),
+      safe ? undefined : [['src/a.ts', 40, Line === 'Missing' ? undefined : 10]]);
+  });
+}
+
+test('a run over changed lines keeps a new finding that repeats a recorded comparison', () => {
+  const source = 'const a = (age) => age >= 18;\n'.repeat(2);
+  const baseline = baselineOf([gap(1)]);
+  const scoped = applyBaseline({ diagnostics: [gap(2)] }, baseline, { partialScope: true, readSource: () => source });
+  assert.deepEqual(scoped.diagnostics.map(item => item.location.line), [2]);
+  const full = applyBaseline({ diagnostics: [gap(1), gap(2)] }, baseline);
+  assert.deepEqual(full.diagnostics.map(item => item.location.line), [2]);
+  // A file that cannot be read leaves the line to decide.
+  const unreadable = applyBaseline({ diagnostics: [gap(1)] }, baseline, { partialScope: true, readSource: () => { throw new Error('gone'); } });
+  assert.equal(unreadable.diagnostics.length, 0);
+  // An entry without metadata (a list of bare IDs) has nothing to compare and is applied as before.
+  const bare = { ids: baseline.ids, reasons: new Map(), entries: baseline.entries.map(({ id }) => ({ id, kind: 'GAP', file: '', code: '', reason: '' })) };
+  assert.equal(applyBaseline({ diagnostics: [gap(2)] }, bare, { partialScope: true, readSource: () => source }).diagnostics.length, 0);
+});
+
+// --- Watchdog delays ----------------------------------------------------------------------------------------
+
+test('a watchdog delay never exceeds what a timer can hold', () => {
+  assert.equal(MAX_TIMER_MS, 2147483647);
+  assert.equal(clampTimerMs(60_000), 60_000);
+  assert.equal(clampTimerMs('60000'), 60_000);
+  assert.equal(clampTimerMs(MAX_TIMER_MS), MAX_TIMER_MS);
+  assert.equal(clampTimerMs(MAX_TIMER_MS + 1), MAX_TIMER_MS);
+  assert.equal(clampTimerMs(2_160_210_000), MAX_TIMER_MS);
+  assert.equal(clampTimerMs(2_160_210_000, 5_000), MAX_TIMER_MS - 5_000);
+  assert.equal(clampTimerMs(MAX_TIMER_MS - 5_000, 5_000), MAX_TIMER_MS - 5_000);
+  assert.equal(clampTimerMs(MAX_TIMER_MS - 4_999, 5_000), MAX_TIMER_MS - 5_000);
+  assert.equal(clampTimerMs(Infinity), MAX_TIMER_MS);
+  assert.equal(clampTimerMs(0), 1);
+  assert.equal(clampTimerMs(-5), 1);
+  assert.equal(clampTimerMs(NaN), 1);
+  assert.equal(clampTimerMs(1.9), 1);
+});
+
+const supervise = (args, options = {}) => new Promise(settle => {
+  const child = spawn(process.execPath, [supervisor, ...args], { stdio: 'ignore', ...options });
+  child.once('close', status => settle(status));
+});
+
+test('the supervisor outlives a delay beyond the timer range and retires the PID file of a finished child', async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-pid-')));
+  try {
+    const script = join(directory, 'child.mjs');
+    const marker = join(directory, 'ran');
+    writeFileSync(script, `import { writeFileSync } from 'node:fs';\nawait new Promise(done => setTimeout(done, 300));\nwriteFileSync(${JSON.stringify(marker)}, 'ok');\nprocess.exit(7);\n`);
+    const pid = join(directory, 'run.pid');
+    const status = await supervise([pid, '2160210000', script]);
+    // With an unclamped delay the watchdog fires after 1 ms: the child never writes and the status is 124.
+    assert.equal(status, 7);
+    assert.equal(readFileSync(marker, 'utf8'), 'ok');
+    assert.ok(!existsSync(pid), 'a finished child leaves no .pid file for cleanup to signal');
+    assert.match(readFileSync(pid + '.done', 'utf8'), /^\d+$/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the supervisor still ends a child at its deadline', async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-pid-')));
+  try {
+    const script = join(directory, 'child.mjs');
+    writeFileSync(script, 'setInterval(() => {}, 1000);\n');
+    const pid = join(directory, 'run.pid');
+    assert.equal(await supervise([pid, '400', script]), 124);
+    assert.ok(!existsSync(pid));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// --- Names that read as patterns ----------------------------------------------------------------------------
+
+const spellings = {
+  Bracket: { literal: 'src/app/[id]/page.ts', other: 'src/app/i/page.ts' },
+  Brace: { literal: 'src/{a,b}/page.ts', other: 'src/a/page.ts' },
+  Star: { literal: 'src/app/*/page.ts', other: 'src/app/x/page.ts' },
+  Plain: { literal: 'src/app/page.ts', other: 'src/app/other.ts' },
+};
+
+for (const row of table('literal-glob-paths')) {
+  const { Kind, Spelling, LiteralExists } = row;
+  test(`path spelling: ${Kind} / ${Spelling} / literal exists ${LiteralExists}`, () => {
+    const { literal, other } = spellings[Spelling];
+    const suffix = Kind === 'Test' ? name => name.replace(/\.ts$/, '.test.ts') : name => name;
+    const named = suffix(literal);
+    const sibling = suffix(other);
+    const root = project({
+      'package.json': '{}',
+      'src/keep.ts': 'export const keep = 1;\n',
+      [sibling]: 'export const sibling = 1;\n',
+      ...(LiteralExists === 'Yes' ? { [named]: 'export const named = 1;\n' } : {}),
+    });
+    try {
+      const posix = list => list.map(entry => entry.split(sep).join('/'));
+      if (Kind === 'Exclude') {
+        const { files } = validateAndExpandInputs(root, ['src'], { exclude: [named] });
+        const kept = posix(files);
+        if (LiteralExists === 'Yes') {
+          assert.ok(!kept.includes(named), 'the named file is excluded');
+          assert.equal(matchesExcludePattern(named, named), true);
+        }
+        // The pattern reading applies only when no file or directory has the name as written.
+        assert.equal(kept.includes(sibling), Spelling === 'Plain' || LiteralExists === 'Yes');
+        assert.equal(matchesExcludePattern(sibling, named, { literal: true }), false);
+        assert.ok(kept.includes('src/keep.ts'));
+        return;
+      }
+      const select = () => (Kind === 'Source'
+        ? posix(validateAndExpandInputs(root, [named], {}).files)
+        : posix(validateAndExpandInputs(root, [], { test: [named] }).tests));
+      if (LiteralExists === 'Yes') {
+        assert.deepEqual(select(), [named]);
+      } else if (Spelling === 'Plain') {
+        assert.throws(select, /not found/);
+      } else {
+        // Without a file of that name the pattern reading applies.
+        assert.deepEqual(select(), [sibling]);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+// --- Coverage of a child process that a test stops with a signal -------------------------------------------
+
+test('the node runner reaches a mutation in a server that the test stops with SIGTERM', () => {
+  const root = project({
+    'package.json': '{ "type": "module" }',
+    'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
+    'src/server.mjs': [
+      "import { createServer } from 'node:http';",
+      "import { isLarge } from './limit.mjs';",
+      "const server = createServer((request, response) => response.end(String(isLarge(Number(request.url.slice(1))))));",
+      "server.listen(0, '127.0.0.1', () => console.log(server.address().port));",
+      '',
+    ].join('\n'),
+    'test/server.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import { spawn } from 'node:child_process';",
+      "import { once } from 'node:events';",
+      "import test from 'node:test';",
+      "test('the server answers at the limit', async () => {",
+      "  const child = spawn(process.execPath, ['src/server.mjs'], { stdio: ['ignore', 'pipe', 'inherit'] });",
+      "  try {",
+      "    const [chunk] = await once(child.stdout, 'data');",
+      "    const port = Number(String(chunk).trim());",
+      "    assert.equal(await (await fetch(`http://127.0.0.1:${port}/100`)).text(), 'true');",
+      "    assert.equal(await (await fetch(`http://127.0.0.1:${port}/99`)).text(), 'false');",
+      "  } finally {",
+      "    child.kill('SIGTERM');",
+      "    const [, signal] = await once(child, 'exit');",
+      "    assert.equal(signal, 'SIGTERM');",
+      "  }",
+      "});",
+      '',
+    ].join('\n'),
+  });
+  try {
+    const run = spawnSync(process.execPath, [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', 'test/server.test.mjs', '--format', 'json'],
+      { cwd: root, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    const report = JSON.parse(run.stdout);
+    assert.ok(report.mutants.length > 0);
+    assert.deepEqual(report.mutants.filter(mutant => mutant.status !== 'killed').map(mutant => [mutant.replacement, mutant.status]), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

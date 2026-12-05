@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
+import { clampTimerMs } from './timer-limit.mjs';
 
 const [pidReport, timeout, command, ...args] = process.argv.slice(2);
 const parent = process.ppid;
@@ -26,6 +27,17 @@ function signalChild(signal) {
   }
 }
 
+// The parent stops whatever a `.pid` file names when it cleans up after an interruption. Once this supervisor
+// has ended its group the number is free for the system to hand to an unrelated process, so the file is renamed:
+// the number stays readable for reports and is no longer a target.
+function forgetChild() {
+  try {
+    renameSync(pidReport, pidReport + '.done');
+  } catch {
+    // The temporary directory may already be gone.
+  }
+}
+
 function finish(code) {
   if (closed) return;
   closed = true;
@@ -33,11 +45,13 @@ function finish(code) {
   clearInterval(parentWatch);
   status = interrupted ? 124 : code;
   if (!signalChild('SIGTERM')) {
+    forgetChild();
     process.exitCode = status;
     return;
   }
   setTimeout(() => {
     signalChild('SIGKILL');
+    forgetChild();
     process.exitCode = status;
   }, 120);
 }
@@ -45,7 +59,7 @@ function finish(code) {
 const deadline = setTimeout(() => {
   interrupted = true;
   finish(124);
-}, Number(timeout));
+}, clampTimerMs(timeout));
 const parentWatch = process.platform === 'win32' ? null : setInterval(() => {
   if (process.ppid === parent) return;
   interrupted = true;
