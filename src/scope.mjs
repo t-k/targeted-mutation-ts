@@ -258,6 +258,12 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
       const unexcludedUnmatched = new Set(filterExcludedFiles(root, unmatched, exclude));
       const excludedUnmatched = unmatched.filter(file => !unexcludedUnmatched.has(file)).map(file => file.replaceAll('\\', '/'));
       const nonSelectedUnmatched = unmatched.filter(file => unexcludedUnmatched.has(file)).map(file => file.replaceAll('\\', '/'));
+      if (nonSelectedUnmatched.length > 0 && excludedUnmatched.length > 0) {
+        throw new Error(
+          `--lines target(s) did not match any selected source files: ${nonSelectedUnmatched.join(', ')}; ` +
+          `excluded by exclude patterns: ${excludedUnmatched.join(', ')}`,
+        );
+      }
       if (nonSelectedUnmatched.length > 0) {
         throw new Error(`--lines target(s) did not match any selected source files: ${nonSelectedUnmatched.join(', ')}`);
       }

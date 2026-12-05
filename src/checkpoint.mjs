@@ -390,6 +390,9 @@ export function openCheckpoint(path, context, metadata = {}) {
     get reused() { return reused; },
     get applied() { return appliedKeys.size; },
     get recorded() { return recorded; },
+    has(key) {
+      return stored.has(key);
+    },
     get(key) {
       const hit = stored.get(key);
       if (hit && !recordedKeys.has(key)) appliedKeys.add(key);

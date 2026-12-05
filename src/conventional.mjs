@@ -315,7 +315,7 @@ export async function analyzeConventional(project, files, options) {
         if (elapsed !== undefined) parts.push(`${elapsed}s elapsed`);
         return parts.length ? ` (${parts.join(', ')})` : '';
       };
-      pollProgress = () => {
+      pollProgress = ({ final = false } = {}) => {
         const now = Date.now();
         const current = readEvents(output);
         // Flush any newly settled session verdicts to the durable checkpoint BEFORE emitting
@@ -330,27 +330,29 @@ export async function analyzeConventional(project, files, options) {
           return;
         }
         if (!options.onProgress) return;
+        const sessionComplete = current.some(event => event.complete === true);
         if (!baselineReported) {
           const base = current.find(event => event.baseline)?.baseline;
-          if (base?.status === 'passed') {
+          const planEvent = current.find(event => event.plan);
+          if (base?.status === 'passed' && (planEvent || final || sessionComplete)) {
             baselineReported = true;
             baselineDoneAt = now;
             lastReportAt = now;
-            const baselineMs = Math.max(0, baselineDoneAt - baselineStartedAt);
-            const planEvent = current.find(event => event.plan);
+            const baselineMs = Number.isFinite(base.elapsedMs) && base.elapsedMs >= 0
+              ? base.elapsedMs
+              : Math.max(0, baselineDoneAt - baselineStartedAt);
             const pendingCount = typeof planEvent?.plan?.pendingTrials === 'number'
               ? planEvent.plan.pendingTrials
               : totalRunnable;
             const eta = formatInitialEta(baselineMs, pendingCount, etaConcurrency);
-            options.onProgress(`Baseline passed (${base.tests} tests${formatBaselineElapsed(baselineMs)}). Running ${totalRunnable} mutant(s)${eta}...`);
-          } else if (now - lastReportAt >= progressIntervalMs) {
+            options.onProgress(`Baseline passed (${base.tests} tests${formatBaselineElapsed(baselineMs)}). Running ${pendingCount} mutant(s)${eta}...`);
+          } else if (!final && !sessionComplete && now - lastReportAt >= progressIntervalMs) {
             lastReportAt = now;
             const elapsed = Math.max(1, Math.round((now - baselineStartedAt) / 1000));
             options.onProgress(`Running baseline tests... (${elapsed}s elapsed)`);
           }
         }
         if (baselineReported && totalRunnable > 0) {
-          const sessionComplete = current.some(event => event.complete === true);
           const recordedDone = current.filter(event => event.id !== undefined).length;
           let latestProgress = 0;
           let latestStage;
@@ -387,7 +389,7 @@ export async function analyzeConventional(project, files, options) {
     let run;
     try {
       run = await superviseSession(workspace, temp, manifest, limit, sessionAbort.signal);
-      pollProgress?.();
+      pollProgress?.({ final: true });
     } finally {
       if (progressTimer) clearInterval(progressTimer);
       finished = true;
@@ -495,8 +497,9 @@ export async function analyzeConventional(project, files, options) {
       if (unloaded.length) unloadedFiles = unloaded.sort();
     }
     const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
+    const { elapsedMs: _baselineElapsedMs, ...reportedBaseline } = baseline;
     const out = {
-      ...report, baseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: events.find(event => event.trials)?.trials,
+      ...report, baseline: reportedBaseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: events.find(event => event.trials)?.trials,
       ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
       ...(sessionFailure ? { sessionFailure } : {}),
       ...(unloadedFiles ? { unloadedFiles } : {}),

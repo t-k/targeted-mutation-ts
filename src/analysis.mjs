@@ -1153,7 +1153,7 @@ function analyzeNode(root, subjects, report, options) {
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
   const entries = collectNodeSites(subjects, options);
   const runnableCount = entries.filter(({ site, ignored }) =>
-    ignored === undefined && !options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }))).length;
+    ignored === undefined && !options.checkpointStore?.has(checkpointKeyForTrial({ ...site, location: site.location }))).length;
   const eta = formatInitialEta(baselineMs, runnableCount, 1);
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
   let done = 0;
@@ -1243,8 +1243,8 @@ export async function analyzeNodeAsync(project, files, options) {
   const runnableCount = entries.filter(({ site, ignored }, idx) => {
     if (ignored !== undefined && !options['audit-ignores']) return false;
     if (nodePriorByIndex.has(idx) && ignored === undefined) return false;
-    if (options.checkpointStore && !sampledNodePriorByIndex.has(idx) && ignored === undefined &&
-        options.checkpointStore.get(checkpointKeyForTrial({ ...site, location: site.location }))) {
+    if (!options.audit && options.checkpointStore && !sampledNodePriorByIndex.has(idx) && ignored === undefined &&
+        options.checkpointStore.has(checkpointKeyForTrial({ ...site, location: site.location }))) {
       return false;
     }
     return true;

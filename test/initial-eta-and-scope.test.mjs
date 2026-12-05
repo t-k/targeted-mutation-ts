@@ -161,6 +161,19 @@ test('Node runner emits initial ETA on stderr only when --progress is enabled, a
     assert.equal(allIgnored.status, 0, allIgnored.stderr);
     assert.match(allIgnored.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running 0 mutant\(s\)\.\.\./);
     assert.doesNotMatch(allIgnored.stderr, /\(est\./);
+
+    const ckptPath = join(dir, 'audit.ckpt.jsonl');
+    const auditFirst = spawnSync(process.execPath, [
+      cli, 'analyze', dir, 'src/math.mjs', '--runner', 'node', '--audit', '--checkpoint', ckptPath, '--progress', '--format', 'json',
+    ], { encoding: 'utf8' });
+    assert.equal(auditFirst.status, 0, auditFirst.stderr);
+    const auditSecond = spawnSync(process.execPath, [
+      cli, 'analyze', dir, 'src/math.mjs', '--runner', 'node', '--audit', '--checkpoint', ckptPath, '--progress', '--format', 'json',
+    ], { encoding: 'utf8' });
+    assert.equal(auditSecond.status, 0, auditSecond.stderr);
+    const auditSecondReport = JSON.parse(auditSecond.stdout);
+    assert.equal(auditSecondReport.checkpoint?.records?.applied ?? 0, 0);
+    assert.match(auditSecond.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running [1-9]\d* mutant\(s\) \(est\./);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -298,6 +311,15 @@ test('CLI analyze exits 1 on unmatched --lines without --require-exercised, and 
     ], { encoding: 'utf8' });
     assert.equal(partialExcluded.status, 1);
     assert.match(partialExcluded.stderr, /--lines target\(s\) were excluded by exclude patterns: src\/b\.mjs/);
+
+    writeFileSync(join(root, 'src/c.mjs'), 'export const c = x => x > 3;\n');
+    const mixedUnmatched = spawnSync(process.execPath, [
+      cli, 'analyze', root, 'src/a.mjs', '--runner', 'node',
+      '--lines', 'src/a.mjs:1', '--lines', 'src/b.mjs:1', '--lines', 'src/c.mjs:1',
+      '--exclude', 'src/c.mjs', '--format', 'json',
+    ], { encoding: 'utf8' });
+    assert.equal(mixedUnmatched.status, 1);
+    assert.match(mixedUnmatched.stderr, /--lines target\(s\) did not match any selected source files: src\/b\.mjs; excluded by exclude patterns: src\/c\.mjs/);
 
     const cleanSince = spawnSync(process.execPath, [
       cli, 'analyze', root, 'src/a.mjs', '--runner', 'node', '--lines', 'src/a.mjs:1', '--since', 'HEAD', '--format', 'json',

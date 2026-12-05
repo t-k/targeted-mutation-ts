@@ -379,7 +379,7 @@ try {
       output: baseline.snapshot.tests.flatMap(test => test.failures).join('\n'),
       failedTests: failed } });
   } else {
-    record({ baseline: { status: 'passed', tests: baseline.snapshot.tests.length } });
+    record({ baseline: { status: 'passed', tests: baseline.snapshot.tests.length, elapsedMs: baselineTime } });
     const loadedFiles = [...new Set(baseline.records.flatMap(r => Array.isArray(r.loadedFiles) ? r.loadedFiles : []))];
     if (loadedFiles.length) record({ loadedFiles });
     const baselineCoverage = indexCoverage(baseline.records, tests);
