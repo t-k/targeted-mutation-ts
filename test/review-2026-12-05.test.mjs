@@ -174,8 +174,9 @@ for (const row of table('baseline-partial-scope')) {
     const result = applyBaseline({ diagnostics: [seen] }, baseline, { partialScope: Scope === 'Partial', readSource: () => source });
     // Entries without a line cannot be told apart and count as one recorded place. The recorded line itself
     // decides nothing: a new occurrence inserted above an old one takes over its line.
+    // Code that is not found in the file at all leaves nothing to count, and the entry is applied as before.
     const recordedPlaces = Line === 'Missing' ? 1 : recorded.length;
-    const safe = Scope === 'Full' || (occurrences > 0 && recordedPlaces >= occurrences);
+    const safe = Scope === 'Full' || recordedPlaces >= occurrences;
     assert.equal(result.diagnostics.length, safe ? 0 : 1);
     assert.equal(result.suppressed.baseline, safe ? 1 : 0);
     assert.deepEqual(result.suppressed.ambiguous?.map(item => [item.file, item.line, item.baselineLine]),
@@ -197,9 +198,12 @@ test('a run over changed lines keeps a new finding that repeats a recorded compa
   // Two recorded replacements at one place are one recorded place, not two.
   const twice = baselineOf([gap(1), gap(1, { mutations: [{ rule: 'comparison-boundary/v1', edit: [10, 12], replacement: '<', original: '>=' }] })]);
   assert.equal(applyBaseline({ diagnostics: [gap(2)] }, twice, { partialScope: true, readSource: () => source }).diagnostics.length, 1);
-  // A file that cannot be read leaves the question open, and the entry is not applied.
+  // A file that cannot be read leaves nothing to count, and the entry is applied as it was before.
   const unreadable = applyBaseline({ diagnostics: [gap(1)] }, baseline, { partialScope: true, readSource: () => { throw new Error('gone'); } });
-  assert.equal(unreadable.diagnostics.length, 1);
+  assert.equal(unreadable.diagnostics.length, 0);
+  // So does a finding that carries no code, such as an UNTESTED CHANGE.
+  const change = { kind: 'UNTESTED CHANGE', site: 'change-3', location: { file: 'src/a.ts', line: 3 } };
+  assert.equal(applyBaseline({ diagnostics: [change] }, baselineOf([change]), { partialScope: true, readSource: () => source }).diagnostics.length, 0);
   // An entry without metadata (a list of bare IDs) has nothing to compare and is applied as before.
   const bare = { ids: baseline.ids, reasons: new Map(), entries: baseline.entries.map(({ id }) => ({ id, kind: 'GAP', file: '', code: '', reason: '' })) };
   assert.equal(applyBaseline({ diagnostics: [gap(2)] }, bare, { partialScope: true, readSource: () => source }).diagnostics.length, 0);
@@ -320,7 +324,8 @@ for (const row of table('literal-glob-paths')) {
 
 // --- Coverage of a child process that a test stops with a signal -------------------------------------------
 
-test('the node runner reaches a mutation in a server that the test stops with SIGTERM', () => {
+// Windows ends a signalled process without running its code (docs/analysis.md), so the case is POSIX only.
+test('the node runner reaches a mutation in a server that the test stops with SIGTERM', { skip: process.platform === 'win32' }, () => {
   const root = project({
     'package.json': '{ "type": "module" }',
     'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
@@ -404,6 +409,12 @@ test('a report keeps the digest of a source only while the source is what the ru
     const args = [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', 'test/limit.test.mjs', '--format', 'json'];
     const steady = JSON.parse(spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', timeout: 120_000 }).stdout);
     assert.match(steady.sourceDigests['src/limit.mjs'], /^[0-9a-f]{64}$/);
+    // However the file is named or found, the digest is recorded under the name the report uses.
+    for (const scope of [['./src/limit.mjs'], []]) {
+      const other = [...args.slice(0, 3), ...scope, ...args.slice(4)];
+      const report = JSON.parse(spawnSync(process.execPath, other, { cwd: root, encoding: 'utf8', timeout: 120_000 }).stdout);
+      assert.equal(report.sourceDigests?.['src/limit.mjs'], steady.sourceDigests['src/limit.mjs'], `scope ${JSON.stringify(scope)}`);
+    }
     // The test edits the source in the project while the trials run on copies.
     writeFileSync(join(root, 'test/limit.test.mjs'), [
       "import assert from 'node:assert/strict';",
@@ -530,15 +541,15 @@ test('a partial run reads each occurrence of the recorded code in the file', () 
   const apply = (diagnostics, baseline, source) => applyBaseline({ diagnostics }, baseline, { partialScope: true, readSource: () => source });
   assert.equal(apply([call(1)], recorded, one).diagnostics.length, 0);
   assert.equal(apply([call(1)], recorded, one + one).diagnostics.length, 1);
-  assert.equal(apply([call(1)], recorded, 'export const f = n => n;\n').diagnostics.length, 1);
+  assert.equal(apply([call(1)], recorded, 'export const f = n => n;\n').diagnostics.length, 0);
   // The source is read once per file, and a non-text answer leaves the entry unapplied.
   let reads = 0;
   const counted = applyBaseline({ diagnostics: [call(1), call(2)] }, baselineOf([call(1), call(2)]),
     { partialScope: true, readSource: () => { reads++; return one + one; } });
   assert.equal(counted.diagnostics.length, 0);
   assert.equal(reads, 1);
-  assert.equal(applyBaseline({ diagnostics: [call(1)] }, recorded, { partialScope: true, readSource: () => null }).diagnostics.length, 1);
-  assert.equal(applyBaseline({ diagnostics: [call(1)] }, recorded, { partialScope: true }).diagnostics.length, 1);
+  assert.equal(applyBaseline({ diagnostics: [call(1)] }, recorded, { partialScope: true, readSource: () => null }).diagnostics.length, 0);
+  assert.equal(applyBaseline({ diagnostics: [call(1)] }, recorded, { partialScope: true }).diagnostics.length, 0);
   // Only the original text of the mutation is known.
   const bare = call(1, { expression: undefined });
   assert.equal(apply([bare], baselineOf([bare]), one).diagnostics.length, 0);

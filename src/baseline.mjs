@@ -1010,7 +1010,7 @@ function createPartialScopeGuard(baselineEntries, readSource) {
         const raw = readSource?.(file);
         if (typeof raw === 'string') text = raw.replace(/\s+/g, ' ');
       } catch {
-        // An unreadable file leaves the question open, and the entry is not applied.
+        // An unreadable file leaves nothing to count.
       }
       sources.set(file, text);
     }
@@ -1024,7 +1024,10 @@ function createPartialScopeGuard(baselineEntries, readSource) {
       .replace(/\s+/g, ' ').trim();
     const text = snippet ? collapsedSource(file) : null;
     const occurrences = text ? countOccurrences(text, snippet) : 0;
-    return occurrences > 0 && (recordedPlaces.get(baselineEntryKeyBase(entry))?.size ?? 0) >= occurrences;
+    // Nothing to count (an `UNTESTED CHANGE` carries no code, the file cannot be read, or the code is not
+    // spelled this way in it): the question cannot be put, and the entry is applied as it always was.
+    if (occurrences === 0) return true;
+    return (recordedPlaces.get(baselineEntryKeyBase(entry))?.size ?? 0) >= occurrences;
   };
 }
 

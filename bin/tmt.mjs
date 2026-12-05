@@ -354,7 +354,8 @@ try {
     }
     for (const relFile of digestScope) {
       try {
-        digestsAtStart.set(relFile.replaceAll('\\', '/'), digestOf(relFile));
+        // Keyed the way a report names files, whatever the argument was spelled like (`./src/a.ts`).
+        digestsAtStart.set(relative(validated.root, resolve(validated.root, relFile)).replaceAll('\\', '/'), digestOf(relFile));
       } catch {}
     }
     if (validated.emptyScope) runValues.emptyScope = true;

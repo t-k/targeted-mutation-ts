@@ -856,12 +856,15 @@ async function runSession() {
 
     // A kill stands on the failed test. Any other reading of a trial whose server then did not stop is not
     // trusted: the server may have been in that state while the tests ran.
-    if (!stoppedAfterTrial && assessed.status !== 'killed') {
-      return noteRunnerBreakdown(mutant, {
+    if (!stoppedAfterTrial) {
+      const breakdown = {
         status: 'error',
         statusReason: 'Playwright webServer failed to stop cleanly after isolated trial',
         ...(fallbackReason ? { fallback: fallbackReason } : {}),
-      });
+      };
+      noteRunnerBreakdown(mutant, breakdown);
+      // The kill is kept; the session is still reported as broken down.
+      if (assessed.status !== 'killed') return breakdown;
     }
 
     let effectsObj = {};
