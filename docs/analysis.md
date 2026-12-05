@@ -22,11 +22,23 @@ npx targeted-mutation analyze . packages/example/src/ranges.ts --since HEAD^ \
 
 Automatic scope includes JavaScript and TypeScript source, including JSX and module-specific extensions. It skips conventional test, spec, declaration and runner configuration filenames. With `--since`, Git supplies tracked and changed paths in bulk. Only changed tracked files in scope need a line diff. A new, untracked file counts as changed unless Git ignores it: generated clients and build output under `.gitignore` are left out of discovery, and naming such a file on the command line still selects it.
 
+Some directory names are reserved by where they sit, not by the name alone. `node_modules`, `.git`, `.worktree`, `.worktrees` and `.stryker-tmp` are left out of trial copies at any depth. `reports` and `docs.local` are left out only directly under the project root, so `src/reports/` is ordinary source. Discovery without file arguments also skips dot directories, and `build`, `dist` and `coverage` where a package keeps its output: directly under the project root or beside a `package.json`. `src/build/` is discovered. Naming a file on the command line selects it wherever it is.
+
+A file or `--test` argument, or an `--exclude` entry, that names an existing path is taken as written, even when it contains `[`, `]`, `{` or `}` (`src/app/[id]/page.tsx`). It is read as a pattern only when no such path exists.
+
+A checkpoint is reused only for the same campaign context. The context covers the tool version, the options that decide outcomes, and every file a trial copy holds, `src/build/` and nested dot directories included. Dot directories and `coverage` at a package root are tool state and are not part of it.
+
+A baseline finding ID ends in the position of the finding among the findings with the same file, rule and code. A run over part of a file (`--since`, `--lines`, `--shard`) cannot see the other positions, so it applies a baseline entry only when every place the code occurs in the file is recorded, or when the entry was recorded on the finding's own line. Otherwise the finding is reported, with a warning that names the entry; a run without those options, or a refreshed baseline, settles it.
+
 A comparison belongs to a line scope, from `--since` or `--lines`, when any line from its left operand to its right operand is in it. Changing only a threshold that sits on the line after its operator selects that comparison.
 
 `--timeout SECONDS` sets the time limit for one run of the suite (default 60). It applies to each Vitest or Playwright start of the focused analysis and of `--witnesses`, and to the baseline and each fresh run of a session.
 
 A trial in which the runner itself breaks down, so that there is neither a passing nor a failing suite to read, gets the status `error`. Such a trial is not a kill: the report's `evaluation` becomes `incomplete` and the command exits with 1, as it does for a failed baseline. In a session, an error raised outside any test while a mutation is active (for example in `afterAll`) is also reported as `error` for that mutation, and there the evaluation stays `evaluated`, because the suite did react to the mutation.
+
+In a Playwright session, a managed web server that does not stop or start for an isolated trial is such a breakdown: the trial is `error`, the session is reported with `sessionFailure`, and the evaluation is `incomplete`. When each trial is one source rewrite (`--runner playwright --audit`, or a session that fell back), the run does not record which edits the tests reached, so `--require-exercised` counts only kills there. A survivor that `--spec` does not name is reported like any other.
+
+Source-rewrite trials run one after another without returning to the event loop, so `SIGINT` or `SIGTERM` takes effect when the whole series has ended; a session run reacts between trials.
 
 Project-internal symbolic links resolve inside each trial copy. Installed dependency directories remain available at their original positions relative to the project root, including workspace package directories. A copy exclusion can omit an entire package-local dependency directory. External links and installed dependencies are shared inputs. On POSIX, Vitest watchdog timeouts terminate the runner's process group.
 

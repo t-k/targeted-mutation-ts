@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Stop dropping source directories by name (`src/vitest.mjs`, `src/scope.mjs`): `reports` and `docs.local` are tool output only directly under the project root, and discovery skips `build`, `dist` and `coverage` only at a package root (the project root or beside a `package.json`). `src/reports/` and `src/build/` were silently left out of copies and discovery before.
+- Make the checkpoint context follow the trial copy (`src/checkpoint.mjs`): files under `build`, `dist` and nested dot directories now invalidate a checkpoint when they change, and so does another tool version. Existing checkpoints are not reused after the upgrade.
+- Apply a baseline entry in a run over part of a file (`--since`, `--lines`, `--shard`) only when it cannot belong to another occurrence of the same code (`src/baseline.mjs`); an ambiguous entry leaves the finding reported, with a warning (`suppressed.ambiguous` in JSON).
+- Take an existing path that contains `[`, `]`, `{` or `}` as written for file arguments, `--test` and `--exclude` (`src/project-config.mjs`, `src/scope.mjs`).
+- Clamp session and supervisor watchdog delays to the timer range (`src/timer-limit.mjs`): a limit above 2^31-1 ms fired after 1 ms and ended large campaigns at once.
+- Retire the PID file of a supervised runner that has ended (`src/runner-process.mjs`, `src/weakened-tests.mjs`), so cleanup after an interruption cannot signal a reused PID.
+- Keep the coverage of a `node:test` child process that a test stops with a signal (`src/node-test-preload.mjs`); its mutations were reported `unreached`.
+- Report a Playwright session with a managed-server breakdown as `incomplete` (exit 1) instead of complete (`src/playwright-session.mjs`, `src/playwright-plan.mjs`).
+- Count only kills for `--require-exercised` when Playwright trials are source rewrites (`src/exercise-gate.mjs`), report survivors that `--spec` does not name (`src/analysis.mjs`), and record `sourceDigests` only for files unchanged since the run began (`bin/tmt.mjs`).
+- Run the F* verification on pushes to `main` and before a release is published (`.github/workflows/`).
+
 ## 0.11.5
 
 - Emit initial evaluation ETA estimates on `stderr` when `--progress` is enabled (`src/cli-output.mjs`, `src/conventional.mjs`, `src/standard-session.mjs`, `src/playwright.mjs`, `src/node-test-instrumented.mjs`, `src/analysis.mjs`, `src/checkpoint.mjs`): compute wave-based estimates (`ceil(runnable / effectiveWorkers)`) from measured baseline elapsed time and actual runnable trial counts across Vitest (`plan.pendingTrials`, serial for `--isolated-trials`), Playwright (both session `plan` and `--audit` / source-rewrite paths using `baseline.elapsedMs`), and `node:test` (instrumented and source-rewrite/audit paths with side-effect-free `checkpointStore.has()`), while keeping `stderr` silent when `--progress` is omitted and preserving the public JSON `baseline` schema.
