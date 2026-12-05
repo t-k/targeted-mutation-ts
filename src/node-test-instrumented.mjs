@@ -4,6 +4,7 @@ import { baselineRunSymbol, completeAnalysis, prepareAnalysisFromTrace, sourceTr
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
+import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { extract } from './extract.mjs';
 import { inParallel } from './in-parallel.mjs';
@@ -97,6 +98,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
   });
 
   const baselineTimeoutMs = ((options['baseline-timeout'] ?? options.timeout) ?? 60) * 1000;
+  const baselineStartedAt = Date.now();
   options.onProgress?.('Running instrumented baseline tests...');
   const baseline = await withCopy(root, async (workspace, temp) => {
     for (const { file, output } of sources) {
@@ -109,6 +111,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
       ...(options.signal ? { signal: options.signal } : {}),
     });
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
+  const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
 
   if (baseline.status !== 'passed' || !hasCompleteNodeObservations(baseline.files, baseline.observations)) {
     return null;
@@ -318,7 +321,8 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
   }
 
   const totalActive = focusedTasks.length + nonCompTasks.length;
-  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests). Running ${totalActive} reached trial(s)...`);
+  const eta = formatInitialEta(baselineMs, totalActive, concurrency);
+  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${totalActive} reached trial(s)${eta}...`);
   let done = 0;
 
   await inParallel(focusedTasks, concurrency, async ({ index, trial, cov }) => {

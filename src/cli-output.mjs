@@ -663,6 +663,35 @@ export function formatSessionFailure({ runnerLabel = 'Session', events = [], run
   };
 }
 
+export function formatDurationEstimate(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return '<1s';
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `~${totalSec}s`;
+  if (totalSec < 3600) {
+    const minutes = Math.floor(totalSec / 60);
+    const seconds = totalSec % 60;
+    return seconds === 0 ? `~${minutes}m` : `~${minutes}m ${seconds}s`;
+  }
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  return minutes === 0 ? `~${hours}h` : `~${hours}h ${minutes}m`;
+}
+
+export function formatInitialEta(baselineMs, runnableCount, concurrency = 1) {
+  if (!Number.isFinite(baselineMs) || baselineMs < 0) return '';
+  if (!Number.isFinite(runnableCount) || runnableCount <= 0) return '';
+  const workers = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 1;
+  const est = formatDurationEstimate((baselineMs * runnableCount) / workers);
+  if (!est) return '';
+  return workers > 1 ? ` (est. ${est} with ${workers} workers)` : ` (est. ${est})`;
+}
+
+export function formatBaselineElapsed(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  return `, ${(ms / 1000).toFixed(1)}s`;
+}
+
 export function formatProgressSummary(report) {
   const { edits, gaps, otherSurvivors } = summarizeReport(report);
   const gapPart = otherSurvivors > 0

@@ -7,6 +7,7 @@ import { callableComparisonSites, isZeroDiffBoundaryEquivalent, synthesizeExampl
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
+import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { runAfterFailedTrialHook } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
@@ -1139,8 +1140,10 @@ function buildNodeIgnoredResult(site, ignored) {
 function analyzeNode(root, subjects, report, options) {
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   const attempt = sourceTrials(root, subjects, options);
+  const baselineStartedAt = Date.now();
   options.onProgress?.('Running baseline tests...');
   const baseline = attempt({ isBaseline: true });
+  const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: nodeBaselineError(baseline, baselineTimeoutSeconds) };
   }
@@ -1149,7 +1152,8 @@ function analyzeNode(root, subjects, report, options) {
   report.capabilities = { operandRecording: false, thresholdSynthesis: false, reachability: false };
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
   const entries = collectNodeSites(subjects, options);
-  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests). Running ${entries.length} mutant(s)...`);
+  const eta = formatInitialEta(baselineMs, entries.length, 1);
+  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${entries.length} mutant(s)${eta}...`);
   let done = 0;
   for (const { site, trial, ignored } of entries) {
     if (ignored !== undefined) {
@@ -1199,8 +1203,10 @@ export async function analyzeNodeAsync(project, files, options) {
 
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   const attempt = sourceTrialsAsync(root, subjects, options);
+  const baselineStartedAt = Date.now();
   options.onProgress?.('Running baseline tests...');
   const baseline = await attempt({ isBaseline: true });
+  const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: nodeBaselineError(baseline, baselineTimeoutSeconds) };
   }
@@ -1232,7 +1238,8 @@ export async function analyzeNodeAsync(project, files, options) {
     else sampledNodePriorByIndex.set(m.id, m.hit);
   }
   const concurrency = options.concurrency ?? Math.max(1, Math.min(4, availableParallelism() - 1));
-  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests). Running ${entries.length} mutant(s)...`);
+  const eta = formatInitialEta(baselineMs, entries.length, concurrency);
+  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${entries.length} mutant(s)${eta}...`);
   let done = 0;
   const indexedEntries = entries.map((entry, idx) => ({ ...entry, idx }));
   const outcomes = await inParallel(indexedEntries, concurrency, async ({ site, trial, ignored, idx }) => {
@@ -1408,7 +1415,8 @@ export function prepareAnalysis(project, files, options) {
       output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
     } } };
   }
-  const baselineElapsed = ((Date.now() - baselineStart) / 1000).toFixed(1);
+  const baselineMs = Math.max(0, Date.now() - baselineStart);
+  const baselineElapsed = (baselineMs / 1000).toFixed(1);
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests, ${baselineElapsed}s).`);
   report.baseline = { status: 'passed', tests: baseline.tests.length };
   if (plainBaseline) {
@@ -1482,7 +1490,7 @@ export function prepareAnalysis(project, files, options) {
     })
     : rawTrials;
   const skips = leanSkips(trials, baseline, !!options.deterministic, coverage);
-  return { root, report, options, attempt, baseline, traced, trace, trials, skips, subjects };
+  return { root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects };
 }
 
 // Prepares focused comparison trials (boundaries, integer thresholds, variable-RHS margins, displaced thresholds,
@@ -1578,7 +1586,7 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
 
 // Runs the planned trials. `settled` answers a trial that another run already decided: it returns
 // { status, tests } for the same edit, or nothing when this analysis has to run the edit itself.
-export function completeAnalysis({ root, report, options, attempt, baseline, traced, trace, trials, skips, subjects, serverStaticSites }, settled = () => undefined) {
+export function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, serverStaticSites }, settled = () => undefined) {
   report.evaluation = 'evaluated';
   let plainFallbackBaseline = null;
   const inputByFile = new Map((subjects ?? []).map(subject => [subject.file, subject.input]));
@@ -1591,7 +1599,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, tra
   let completedTrials = 0;
   const phaseLabel = options.audit ? 'Audit' : 'Source-rewrite';
   if (totalTrials > 0 && options.audit) {
-    options.onProgress?.(`${phaseLabel}: running ${totalTrials} trial(s)...`);
+    options.onProgress?.(`${phaseLabel}: running ${totalTrials} trial(s)${formatInitialEta(baselineMs, totalTrials, 1)}...`);
   }
   for (const [index, trial] of trials.entries()) {
     const predicted = skips.has(index);

@@ -5,7 +5,7 @@ import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { formatSessionFailure } from './cli-output.mjs';
+import { formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { extract } from './extract.mjs';
 import { selectScope } from './scope.mjs';
@@ -643,8 +643,10 @@ export async function analyzePlaywrightSession(project, files, options) {
     const baseRunnableCount = sessionRunnable.filter(mutant => !mutant.parametric).length;
     const priorSkippedCount = priorKilledById.size;
     const cachedAppliedCount = cachedById.size;
-    const formatStartProgress = (testCount, expectedCount) => {
+    const formatStartProgress = (testCount, expectedCount, baselineMs) => {
       const staticTotal = mutants.length;
+      const elapsed = formatBaselineElapsed(baselineMs);
+      const eta = formatInitialEta(baselineMs, expectedCount, 1);
       const skippedParts = [];
       if (priorSkippedCount > 0) skippedParts.push(`${priorSkippedCount} skipped from prior report`);
       if (cachedAppliedCount > 0) skippedParts.push(`${cachedAppliedCount} reused from checkpoint`);
@@ -655,9 +657,9 @@ export async function analyzePlaywrightSession(project, files, options) {
           `${baseRunnableCount} remaining static`,
           ...(derivedCount > 0 ? [`+${derivedCount} derived`] : []),
         ].join(', ');
-        return `Baseline passed (${testCount} tests). ${staticTotal} static switch(es) (${detail})...`;
+        return `Baseline passed (${testCount} tests${elapsed}). ${staticTotal} static switch(es) (${detail})${eta}...`;
       }
-      return `Baseline passed (${testCount} tests). Running ${expectedCount} mutant(s)...`;
+      return `Baseline passed (${testCount} tests${elapsed}). Running ${expectedCount} mutant(s)${eta}...`;
     };
     let totalExpected = baseRunnableCount;
 
@@ -740,7 +742,7 @@ export async function analyzePlaywrightSession(project, files, options) {
                   totalExpected = baseRunnableCount + list.length;
                   extrasReady = true;
                   lastReportAt = Date.now();
-                  options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected));
+                  options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected, Math.max(0, baselineDoneAt - baselineStartedAt)));
                   writeFileSync(extrasPath + '.part', JSON.stringify(list));
                   renameSync(extrasPath + '.part', extrasPath);
                 })
@@ -751,7 +753,7 @@ export async function analyzePlaywrightSession(project, files, options) {
                   }
                 });
             } else {
-              options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected));
+              options.onProgress?.(formatStartProgress(baseEvent.baseline.tests.length, totalExpected, Math.max(0, baselineDoneAt - baselineStartedAt)));
             }
           }
         } else if (options.onProgress && now - lastReportAt >= progressIntervalMs) {
@@ -782,7 +784,8 @@ export async function analyzePlaywrightSession(project, files, options) {
             trialsStartedAt = now;
             lastReportAt = now;
             lastDone = doneEvents;
-            options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)...`);
+            const activeEta = formatInitialEta(Math.max(0, baselineDoneAt - baselineStartedAt), activeTotal, 1);
+            options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)${activeEta}...`);
             if (activeTotal > 0 && (final || activeDone === activeTotal)) {
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
               options.onProgress(`Trials: ${activeDone}/${activeTotal} completed (${elapsedSec}s elapsed)`);

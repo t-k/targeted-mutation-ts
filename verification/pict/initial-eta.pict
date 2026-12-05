@@ -1,0 +1,4 @@
+# Initial ETA estimation formatting partition model
+BaselineMs: Invalid, Zero, SubSecond, Seconds, Long
+RunnableCount: Zero, One, Few, Many
+Concurrency: Default, One, Multi, Invalid

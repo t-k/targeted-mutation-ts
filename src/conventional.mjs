@@ -5,7 +5,7 @@ import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { formatSessionFailure } from './cli-output.mjs';
+import { formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
@@ -240,6 +240,7 @@ export async function analyzeConventional(project, files, options) {
     const runTimeoutMs = options.timeout ? options.timeout * 1000 : 60_000;
     const baselineTimeoutMs = options['baseline-timeout'] ? options['baseline-timeout'] * 1000 : runTimeoutMs;
     const totalRunnable = sessionRunnable.filter(mutant => !mutant.parametric).length;
+    const sessionConcurrency = options.concurrency ?? Math.max(1, availableParallelism() - 1);
     writeFileSync(manifest, JSON.stringify({
       workspace, originalRoot: root, setup, workerRunner, output, temporary: temp, awaitsExtras,
       ...(options['after-failed-trial'] ? { afterFailedTrial: options['after-failed-trial'] } : {}),
@@ -252,7 +253,7 @@ export async function analyzeConventional(project, files, options) {
         ...(targeted ? { effects: true } : {}),
       })),
       isolatedTrials: options['isolated-trials'] === true,
-      concurrency: options.concurrency ?? Math.max(1, availableParallelism() - 1),
+      concurrency: sessionConcurrency,
       verifyTrials: options['verify-trials'] ?? 0,
       runTimeout: runTimeoutMs,
       baselineTimeout: baselineTimeoutMs,
@@ -292,7 +293,7 @@ export async function analyzeConventional(project, files, options) {
     if (options.onProgress || ckpt) {
       const progressIntervalMs = options.progressIntervalMs ?? 5_000;
       const pollIntervalMs = options.onProgress
-        ? Math.min(1_000, Math.max(50, Math.floor(progressIntervalMs / 2)))
+        ? Math.min(200, Math.max(50, Math.floor(progressIntervalMs / 2)))
         : 200;
       const baselineStartedAt = Date.now();
       let baselineDoneAt = baselineStartedAt;
@@ -333,7 +334,9 @@ export async function analyzeConventional(project, files, options) {
             baselineReported = true;
             baselineDoneAt = now;
             lastReportAt = now;
-            options.onProgress(`Baseline passed (${base.tests} tests). Running ${totalRunnable} mutant(s)...`);
+            const baselineMs = Math.max(0, baselineDoneAt - baselineStartedAt);
+            const eta = formatInitialEta(baselineMs, totalRunnable, sessionConcurrency);
+            options.onProgress(`Baseline passed (${base.tests} tests${formatBaselineElapsed(baselineMs)}). Running ${totalRunnable} mutant(s)${eta}...`);
           } else if (now - lastReportAt >= progressIntervalMs) {
             lastReportAt = now;
             const elapsed = Math.max(1, Math.round((now - baselineStartedAt) / 1000));
