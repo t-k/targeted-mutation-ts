@@ -15,8 +15,10 @@ on:
 permissions:
   contents: read
 
+# A newer commit supersedes the run of a pull request. Each push to main is verified on its own: the next push
+# compares only its own commits and would not make up for a cancelled run.
 concurrency:
-  group: verify-fstar-${{ github.ref }}
+  group: verify-fstar-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:

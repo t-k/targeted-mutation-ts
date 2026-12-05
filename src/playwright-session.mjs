@@ -828,7 +828,7 @@ async function runSession() {
     });
 
     const cleanupStartedAt = Date.now();
-    await stopManagedServer();
+    const stoppedAfterTrial = await stopManagedServer();
     const cleanupMs = Date.now() - cleanupStartedAt;
 
     if (isoPass.status !== 'passed') {
@@ -853,6 +853,16 @@ async function runSession() {
       expectedTestIds,
       passedTests,
     });
+
+    // A kill stands on the failed test. Any other reading of a trial whose server then did not stop is not
+    // trusted: the server may have been in that state while the tests ran.
+    if (!stoppedAfterTrial && assessed.status !== 'killed') {
+      return noteRunnerBreakdown(mutant, {
+        status: 'error',
+        statusReason: 'Playwright webServer failed to stop cleanly after isolated trial',
+        ...(fallbackReason ? { fallback: fallbackReason } : {}),
+      });
+    }
 
     let effectsObj = {};
     if (mutant.effects && assessed.status === 'survived' && isoPass.records.length) {

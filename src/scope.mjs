@@ -48,8 +48,11 @@ export function filterExcludedFiles(root, files, excludePatterns = []) {
   if (!excludePatterns?.length) return files;
   // A pattern character can also be part of a real name (`src/app/[id]`): an entry that exists excludes itself
   // and what is under it, not what its pattern reading would match (`src/app/i`).
-  const normalized = excludePatterns.map(pattern => normalizeExcludePattern(root, pattern))
-    .map(pattern => ({ pattern, literal: EXCLUDE_GLOB_CHARS.test(pattern) && existsSync(resolve(root, pattern)) }));
+  const normalized = excludePatterns.map(pattern => normalizeExcludePattern(root, pattern)).map(pattern => {
+    const literal = EXCLUDE_GLOB_CHARS.test(pattern) && existsSync(resolve(root, pattern));
+    // A literal is compared as text, so `src/app/./[id]` is brought to the spelling the file list uses.
+    return { pattern: literal ? posix.normalize(pattern).replace(/\/$/, '') : pattern, literal };
+  });
   return files.filter(file => !normalized.some(({ pattern, literal }) => matchesExcludePattern(file, pattern, { literal })));
 }
 

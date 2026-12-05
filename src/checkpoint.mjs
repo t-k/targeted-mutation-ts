@@ -7,6 +7,11 @@ const CHECKPOINT_VERSION = 1;
 export const checkpointRestoredSymbol = Symbol.for('targeted-mutation-ts/checkpoint-restored');
 const REUSABLE_STATUSES = new Set(['killed', 'survived', 'timeout', 'unreached']);
 const CONTEXT_SOURCE_FILE_RE = /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|^(?:package\.json|tsconfig(?:\.[^.]+)?\.json|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s))$/i;
+const CONTEXT_TOOL_STATE_DIRS = new Set([
+  '.claude', '.codex', '.agents', '.cursor', '.vscode', '.idea', '.github', '.husky', '.changeset',
+  '.next', '.nuxt', '.svelte-kit', '.astro', '.angular', '.turbo', '.cache', '.vite', '.parcel-cache',
+  '.nyc_output', '.yarn', '.pnpm-store', '.vercel', '.wrangler', '.netlify', '.terraform',
+]);
 const HASH_CHUNK_BYTES = 64 * 1024;
 
 let cachedToolVersion;
@@ -116,11 +121,11 @@ function hashFileStreaming(hasher, fullPath) {
 function collectProjectContextFiles(root, dir = root, out = { source: [], fixture: [] }, exclusions = [], inclusions = [], ignoredOutputs = new Set()) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     // What a trial copy holds can change what a test observes, so the context follows the copy
-    // (`copyPathIsExcluded`), `src/build` and `src/.config` included. The exception is tool state where a
-    // package keeps it: its dot directories (`.claude/worktrees`, `.next`) and the `coverage` a run rewrites.
+    // (`copyPathIsExcluded`): `src/build`, `.fixtures` and the like are part of it. The exceptions are the
+    // directories tools keep their own state in, and the `coverage` a run rewrites at a package root.
     if (entry.name.startsWith('.tmt-')) continue;
-    if (entry.isDirectory() && (entry.name.startsWith('.') || entry.name === 'coverage') &&
-        (dir === root || existsSync(resolve(dir, 'package.json')))) continue;
+    if (entry.isDirectory() && (CONTEXT_TOOL_STATE_DIRS.has(entry.name) ||
+        (entry.name === 'coverage' && (dir === root || existsSync(resolve(dir, 'package.json')))))) continue;
     const full = resolve(dir, entry.name);
     if (ignoredOutputs.has(normalizePathKey(full))) continue;
     if (copyPathIsExcluded(root, full, exclusions, inclusions)) continue;

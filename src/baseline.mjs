@@ -990,13 +990,17 @@ function countOccurrences(text, snippet) {
 // A finding ID ends in the position of the finding among the findings that share its file, rule and code. A run
 // over part of a file (`--since`, `--lines`, `--shard`) does not see the others, so the position it computes
 // can be the one of a different, already recorded finding. Such a run may take an entry only when that cannot
-// matter: every place the code occurs in the file is recorded, or the entry sits on the finding's own line.
+// matter: every place the code occurs in the file is recorded. The recorded line is no evidence either way, since
+// a new occurrence inserted above an old one takes over its line.
 function createPartialScopeGuard(baselineEntries, readSource) {
-  const recorded = new Map();
+  // Recorded places per key: several replacements at one place share a line and count once, and entries
+  // without a line count as one place together.
+  const recordedPlaces = new Map();
   for (const entry of baselineEntries) {
     if (!baselineEntryHasMetadata(entry)) continue;
     const base = baselineEntryKeyBase(entry);
-    recorded.set(base, (recorded.get(base) ?? 0) + 1);
+    if (!recordedPlaces.has(base)) recordedPlaces.set(base, new Set());
+    recordedPlaces.get(base).add(entry.line ?? 'unknown');
   }
   const sources = new Map();
   const collapsedSource = file => {
@@ -1006,7 +1010,7 @@ function createPartialScopeGuard(baselineEntries, readSource) {
         const raw = readSource?.(file);
         if (typeof raw === 'string') text = raw.replace(/\s+/g, ' ');
       } catch {
-        // An unreadable file leaves the question open, and the line decides.
+        // An unreadable file leaves the question open, and the entry is not applied.
       }
       sources.set(file, text);
     }
@@ -1020,8 +1024,7 @@ function createPartialScopeGuard(baselineEntries, readSource) {
       .replace(/\s+/g, ' ').trim();
     const text = snippet ? collapsedSource(file) : null;
     const occurrences = text ? countOccurrences(text, snippet) : 0;
-    if (occurrences > 0 && (recorded.get(baselineEntryKeyBase(entry)) ?? 0) >= occurrences) return true;
-    return entry.line !== undefined && entry.line === diagnostic.location?.line;
+    return occurrences > 0 && (recordedPlaces.get(baselineEntryKeyBase(entry))?.size ?? 0) >= occurrences;
   };
 }
 
@@ -1072,14 +1075,7 @@ export function applyBaseline(report, baseline, { partialScope = false, readSour
     let matchedId = null;
     if (baselineIds.has(diagnostic.findingId) && !consumedIds.has(diagnostic.findingId)) {
       const entry = entriesById.get(diagnostic.findingId);
-      if (entry && baselineEntryMatchesDiagnostic(entry, diagnostic) && !unambiguous(entry, diagnostic)) {
-        ambiguous.push({
-          id: diagnostic.findingId,
-          file: normalizePosixPath(diagnostic.location?.file),
-          ...(diagnostic.location?.line !== undefined ? { line: diagnostic.location.line } : {}),
-          ...(entry.line !== undefined ? { baselineLine: entry.line } : {}),
-        });
-      } else if (!entry || baselineEntryMatchesDiagnostic(entry, diagnostic)) {
+      if (!entry || baselineEntryMatchesDiagnostic(entry, diagnostic)) {
         matchedId = diagnostic.findingId;
       } else {
         mismatched.push({
@@ -1143,6 +1139,19 @@ export function applyBaseline(report, baseline, { partialScope = false, readSour
           });
         }
       }
+    }
+    // Whichever way the entry was found (its ID, or the migration of an older ID), a run over part of the file
+    // takes it only when it cannot belong to another occurrence.
+    if (matchedId && !unambiguous(entriesById.get(matchedId), diagnostic)) {
+      const entry = entriesById.get(matchedId);
+      ambiguous.push({
+        id: matchedId,
+        file: normalizePosixPath(diagnostic.location?.file),
+        ...(diagnostic.location?.line !== undefined ? { line: diagnostic.location.line } : {}),
+        ...(entry.line !== undefined ? { baselineLine: entry.line } : {}),
+      });
+      if (migrated.at(-1)?.from === matchedId && migrated.at(-1)?.to === diagnostic.findingId) migrated.pop();
+      matchedId = null;
     }
     if (matchedId) {
       consumedIds.add(matchedId);

@@ -344,7 +344,15 @@ try {
     // that is edited while the run is under way must not be recorded with the digest of its later content.
     const digestOf = relFile => createHash('sha256').update(readFileSync(resolve(validated.root, relFile))).digest('hex');
     const digestsAtStart = new Map();
-    for (const relFile of files) {
+    let digestScope = files;
+    if (!files.length && !runValues.list) {
+      // Without file arguments the scope is discovered later; every source it can select is under the root.
+      const { listSource } = await import('../src/scope.mjs');
+      try {
+        digestScope = listSource(validated.root);
+      } catch {}
+    }
+    for (const relFile of digestScope) {
       try {
         digestsAtStart.set(relFile.replaceAll('\\', '/'), digestOf(relFile));
       } catch {}
@@ -614,7 +622,7 @@ try {
           const where = `${item.file || 'unknown file'}${item.line !== undefined ? `:${item.line}` : ''}`;
           const recorded = item.baselineLine !== undefined ? ` recorded at line ${item.baselineLine}` : '';
           process.stderr.write(
-            `Warning: Baseline entry ${item.id}${recorded} was not applied to ${where}: the same code occurs elsewhere in the file and this run covers only part of it, so the finding may be a new one. Run without --since/--lines/--shard, or refresh the baseline with --write-baseline, to settle it.\n`,
+            `Warning: Baseline entry ${item.id}${recorded} was not applied to ${where}: this run covers only part of the file, and not every place this code occurs in it is recorded, so the finding may be a new one. Run without --since/--lines/--shard, or refresh the baseline with --write-baseline, to settle it.\n`,
           );
         }
       }
@@ -670,7 +678,7 @@ try {
         if (Object.hasOwn(sourceDigests, posixFile)) continue;
         try {
           const digest = digestOf(relFile);
-          if ((digestsAtStart.get(posixFile) ?? digest) === digest) sourceDigests[posixFile] = digest;
+          if (digestsAtStart.get(posixFile) === digest) sourceDigests[posixFile] = digest;
         } catch {}
       }
       if (Object.keys(sourceDigests).length) {

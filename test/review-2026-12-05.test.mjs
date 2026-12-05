@@ -122,6 +122,8 @@ test('a checkpoint context follows files under src/build and dot directories, an
     'package.json': '{}',
     'src/build/limit.ts': 'export const LIMIT = 100;\n',
     'src/.config/flags.json': '{ "a": 1 }\n',
+    'packages/web/package.json': '{}',
+    'packages/web/.fixtures/ages.json': '[17, 20]\n',
     '.claude/worktrees/other/draft.ts': 'export const draft = 1;\n',
     'node_modules/dep/index.js': 'module.exports = 1;\n',
   });
@@ -134,9 +136,12 @@ test('a checkpoint context follows files under src/build and dot directories, an
     writeFileSync(join(root, 'src/.config/flags.json'), '{ "a": 2 }\n');
     const third = context();
     assert.notEqual(third.sourceHash, second.sourceHash);
+    writeFileSync(join(root, 'packages/web/.fixtures/ages.json'), '[17, 18, 20]\n');
+    const fourth = context();
+    assert.notEqual(fourth.context, third.context);
     writeFileSync(join(root, 'node_modules/dep/index.js'), 'module.exports = 2;\n');
     writeFileSync(join(root, '.claude/worktrees/other/draft.ts'), 'export const draft = 2;\n');
-    assert.equal(context().context, third.context);
+    assert.equal(context().context, fourth.context);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -167,11 +172,14 @@ for (const row of table('baseline-partial-scope')) {
     if (Line === 'Missing') for (const entry of baseline.entries) delete entry.line;
     const seen = gap(Line === 'Same' ? 10 : 40);
     const result = applyBaseline({ diagnostics: [seen] }, baseline, { partialScope: Scope === 'Partial', readSource: () => source });
-    const safe = Scope === 'Full' || (occurrences > 0 && recorded.length >= occurrences) || Line === 'Same';
+    // Entries without a line cannot be told apart and count as one recorded place. The recorded line itself
+    // decides nothing: a new occurrence inserted above an old one takes over its line.
+    const recordedPlaces = Line === 'Missing' ? 1 : recorded.length;
+    const safe = Scope === 'Full' || (occurrences > 0 && recordedPlaces >= occurrences);
     assert.equal(result.diagnostics.length, safe ? 0 : 1);
     assert.equal(result.suppressed.baseline, safe ? 1 : 0);
     assert.deepEqual(result.suppressed.ambiguous?.map(item => [item.file, item.line, item.baselineLine]),
-      safe ? undefined : [['src/a.ts', 40, Line === 'Missing' ? undefined : 10]]);
+      safe ? undefined : [['src/a.ts', seen.location.line, Line === 'Missing' ? undefined : 10]]);
   });
 }
 
@@ -182,9 +190,16 @@ test('a run over changed lines keeps a new finding that repeats a recorded compa
   assert.deepEqual(scoped.diagnostics.map(item => item.location.line), [2]);
   const full = applyBaseline({ diagnostics: [gap(1), gap(2)] }, baseline);
   assert.deepEqual(full.diagnostics.map(item => item.location.line), [2]);
-  // A file that cannot be read leaves the line to decide.
+  // A new occurrence inserted above the recorded one takes over its line and its position: it is still kept.
+  const inserted = applyBaseline({ diagnostics: [gap(1)] }, baseline, { partialScope: true, readSource: () => source });
+  assert.deepEqual(inserted.suppressed.ambiguous, [{ id: baseline.entries[0].id, file: 'src/a.ts', line: 1, baselineLine: 1 }]);
+  assert.equal(inserted.diagnostics.length, 1);
+  // Two recorded replacements at one place are one recorded place, not two.
+  const twice = baselineOf([gap(1), gap(1, { mutations: [{ rule: 'comparison-boundary/v1', edit: [10, 12], replacement: '<', original: '>=' }] })]);
+  assert.equal(applyBaseline({ diagnostics: [gap(2)] }, twice, { partialScope: true, readSource: () => source }).diagnostics.length, 1);
+  // A file that cannot be read leaves the question open, and the entry is not applied.
   const unreadable = applyBaseline({ diagnostics: [gap(1)] }, baseline, { partialScope: true, readSource: () => { throw new Error('gone'); } });
-  assert.equal(unreadable.diagnostics.length, 0);
+  assert.equal(unreadable.diagnostics.length, 1);
   // An entry without metadata (a list of bare IDs) has nothing to compare and is applied as before.
   const bare = { ids: baseline.ids, reasons: new Map(), entries: baseline.entries.map(({ id }) => ({ id, kind: 'GAP', file: '', code: '', reason: '' })) };
   assert.equal(applyBaseline({ diagnostics: [gap(2)] }, bare, { partialScope: true, readSource: () => source }).diagnostics.length, 0);
@@ -279,6 +294,10 @@ for (const row of table('literal-glob-paths')) {
         // The pattern reading applies only when no file or directory has the name as written.
         assert.equal(kept.includes(sibling), Spelling === 'Plain' || LiteralExists === 'Yes');
         assert.equal(matchesExcludePattern(sibling, named, { literal: true }), false);
+        if (LiteralExists === 'Yes') {
+          const dotted = named.replace('src/', 'src/./');
+          assert.ok(!posix(validateAndExpandInputs(root, ['src'], { exclude: [dotted] }).files).includes(named));
+        }
         assert.ok(kept.includes('src/keep.ts'));
         return;
       }
@@ -397,6 +416,12 @@ test('a report keeps the digest of a source only while the source is what the ru
     const edited = JSON.parse(spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', timeout: 120_000 }).stdout);
     assert.ok(edited.mutants.length > 0);
     assert.equal(edited.sourceDigests?.['src/limit.mjs'], undefined);
+    // The same holds when the scope is discovered instead of named.
+    writeFileSync(join(root, 'src/limit.mjs'), 'export const isLarge = n => n >= 100;\n');
+    const discover = args.filter(arg => arg !== 'src/limit.mjs');
+    const discovered = JSON.parse(spawnSync(process.execPath, discover, { cwd: root, encoding: 'utf8', timeout: 120_000 }).stdout);
+    assert.ok(discovered.mutants.length > 0);
+    assert.equal(discovered.sourceDigests?.['src/limit.mjs'], undefined);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -444,4 +469,78 @@ test('the session takes over a campaign option only when it is set', async () =>
     'audit-ignores': false, emptyScope: false, tsconfig: '', 'type-check': undefined,
     'baseline-timeout': undefined, 'copy-include': [], exclude: [], testSpecs: undefined,
   }), {});
+});
+
+// --- Cases the self mutation run found unasserted -----------------------------------------------------------
+
+test('output directories under a root without package.json, and exclude entries compared as paths', () => {
+  const root = project({
+    'src/keep.ts': 'export const keep = 1;\n',
+    'dist/out.ts': 'export const out = 1;\n',
+    'src/dist/inner.ts': 'export const inner = 1;\n',
+    'coverage/lcov.ts': 'export const lcov = 1;\n',
+    'src/.hidden/secret.ts': 'export const secret = 1;\n',
+    'src/app/a.ts': 'export const a = 1;\n',
+    'src/lib/b.ts': 'export const b = 1;\n',
+  });
+  try {
+    const listed = listSource(root).map(entry => entry.split(sep).join('/')).sort();
+    assert.deepEqual(listed, ['src/app/a.ts', 'src/dist/inner.ts', 'src/keep.ts', 'src/lib/b.ts']);
+    const before = computeCampaignContextDetails([], {}, root).context;
+    writeFileSync(join(root, 'coverage/lcov.ts'), 'export const lcov = 2;\n');
+    assert.equal(computeCampaignContextDetails([], {}, root).context, before);
+    writeFileSync(join(root, 'dist/out.ts'), 'export const out = 2;\n');
+    assert.notEqual(computeCampaignContextDetails([], {}, root).context, before);
+    // Every entry excludes on its own.
+    const kept = validateAndExpandInputs(root, ['src'], { exclude: ['src/app', 'src/lib'] }).files.map(entry => entry.split(sep).join('/')).sort();
+    assert.deepEqual(kept, ['src/dist/inner.ts', 'src/keep.ts']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  assert.equal(matchesExcludePattern('src/app/a.ts', 'src/app'), true);
+  assert.equal(matchesExcludePattern('lib/src/app/a.ts', 'src/app'), false);
+  assert.equal(matchesExcludePattern('src/application/a.ts', 'src/app'), false);
+  assert.equal(matchesExcludePattern('src/app/a.ts', 'src/*/a.ts'), true);
+  assert.equal(matchesExcludePattern('src/app/a.ts', 'src/*/a.ts', { literal: true }), false);
+  assert.equal(matchesExcludePattern('src/app/a.ts', 'src/lib'), false);
+});
+
+test('a session end without a stated reason still carries an error', async () => {
+  const { playwrightSessionEndEvent } = await import('../src/playwright-plan.mjs');
+  const { sessionPassThrough } = await import('../src/operator-analysis.mjs');
+  const { countExercisedMutants } = await import('../src/exercise-gate.mjs');
+  assert.equal(playwrightSessionEndEvent([{ id: 'm', outcome: { status: 'error', statusReason: '' } }]).error,
+    'Playwright runner broke down during an isolated trial');
+  // `null` is a value that was set, and is passed like one.
+  assert.deepEqual(sessionPassThrough({ 'baseline-timeout': null }), { 'baseline-timeout': null });
+  assert.equal(countExercisedMutants({ runner: 'vitest', mutants: null }), 0);
+  assert.equal(clampTimerMs(-Infinity), 1);
+  assert.equal(clampTimerMs(-1.5), 1);
+});
+
+test('a partial run reads each occurrence of the recorded code in the file', () => {
+  // No comparison: the replaced expression itself is what is counted.
+  const call = (line, extra = {}) => ({
+    kind: 'ASSERTION GAP', site: `call-${line}`, location: { file: 'src/b.ts', line }, expression: 'Math.floor(n)',
+    mutations: [{ rule: 'rounding-swap/v1', edit: [line, line + 1], replacement: 'Math.ceil(n)', original: 'Math.floor(n)' }],
+    ...extra,
+  });
+  const one = 'export const f = n => Math.floor(n);\n';
+  const recorded = baselineOf([call(1)]);
+  const apply = (diagnostics, baseline, source) => applyBaseline({ diagnostics }, baseline, { partialScope: true, readSource: () => source });
+  assert.equal(apply([call(1)], recorded, one).diagnostics.length, 0);
+  assert.equal(apply([call(1)], recorded, one + one).diagnostics.length, 1);
+  assert.equal(apply([call(1)], recorded, 'export const f = n => n;\n').diagnostics.length, 1);
+  // The source is read once per file, and a non-text answer leaves the entry unapplied.
+  let reads = 0;
+  const counted = applyBaseline({ diagnostics: [call(1), call(2)] }, baselineOf([call(1), call(2)]),
+    { partialScope: true, readSource: () => { reads++; return one + one; } });
+  assert.equal(counted.diagnostics.length, 0);
+  assert.equal(reads, 1);
+  assert.equal(applyBaseline({ diagnostics: [call(1)] }, recorded, { partialScope: true, readSource: () => null }).diagnostics.length, 1);
+  assert.equal(applyBaseline({ diagnostics: [call(1)] }, recorded, { partialScope: true }).diagnostics.length, 1);
+  // Only the original text of the mutation is known.
+  const bare = call(1, { expression: undefined });
+  assert.equal(apply([bare], baselineOf([bare]), one).diagnostics.length, 0);
+  assert.equal(apply([bare], baselineOf([bare]), one + one).diagnostics.length, 1);
 });

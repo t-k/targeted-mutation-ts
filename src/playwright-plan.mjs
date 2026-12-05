@@ -422,7 +422,7 @@ export function playwrightSessionEndEvent(outcomes) {
   const broken = outcomes.find(({ outcome }) => outcome?.status === 'error');
   if (!broken) return { complete: true };
   return {
-    error: broken.outcome.statusReason ?? 'Playwright runner broke down during an isolated trial',
+    error: broken.outcome.statusReason || 'Playwright runner broke down during an isolated trial',
     activeMutants: [{ id: broken.id }],
   };
 }
