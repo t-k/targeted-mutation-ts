@@ -241,10 +241,25 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
     ranges.set(file, [...(ranges.get(file) ?? []), [fromLine, toLine]]);
   }
 
-  if (emptyScope === true) return [];
+  if (emptyScope === true) {
+    if (lines.length) {
+      const lineTargets = [...ranges.keys()].map(file => file.replaceAll('\\', '/')).sort();
+      throw new Error(`--lines target(s) did not match any selected source files: ${lineTargets.join(', ')}`);
+    }
+    return [];
+  }
   const selection = files.length ? files : lines.length ? [...ranges.keys()] : listSource(root, exclusions, root, inclusions);
   const filteredSelection = filterExcludedFiles(root, [...new Set(selection.map(sourceFile))].sort(), exclude);
   const paths = filteredSelection.filter(file => !lines.length || ranges.has(file));
+  if (lines.length && paths.length === 0) {
+    const lineKeys = [...ranges.keys()].sort();
+    const lineTargets = lineKeys.map(file => file.replaceAll('\\', '/'));
+    const unexcludedLineTargets = filterExcludedFiles(root, lineKeys, exclude);
+    if (unexcludedLineTargets.length === 0) {
+      throw new Error(`All --lines target files were excluded by exclude patterns: ${lineTargets.join(', ')}`);
+    }
+    throw new Error(`--lines target(s) did not match any selected source files: ${lineTargets.join(', ')}`);
+  }
   let tracked;
   let patches;
   let discovered;

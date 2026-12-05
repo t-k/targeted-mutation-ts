@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { formatDurationEstimate, formatInitialEta } from '../src/cli-output.mjs';
+import { selectScope } from '../src/scope.mjs';
 
 const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
 
@@ -117,4 +118,121 @@ test('Vitest runner emits initial ETA on stderr when --progress is enabled', () 
   ], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running \d+ mutant\(s\) \(est\. (?:<1s|~\d+[smh]).*with 2 workers\)/);
+});
+
+const scopeRows = readFileSync(new URL('../verification/pict/scope-unmatched-lines.tsv', import.meta.url), 'utf8')
+  .trim().split(/\r?\n/).slice(1).map(row => row.split('\t'));
+const scopeSeeds = readFileSync(new URL('../verification/pict/scope-unmatched-lines.seed.tsv', import.meta.url), 'utf8')
+  .trim().split(/\r?\n/).slice(1);
+
+test('scope-unmatched-lines PICT table contains all seed rows', () => {
+  const rowSet = new Set(scopeRows.map(cols => cols.join('\t')));
+  for (const seed of scopeSeeds) {
+    assert.ok(rowSet.has(seed), `missing seed row in scope-unmatched-lines.tsv: ${seed}`);
+  }
+});
+
+for (const [filesArg, linesArg, excludeArg, sinceArg] of scopeRows) {
+  test(`selectScope PICT: files=${filesArg} lines=${linesArg} exclude=${excludeArg} since=${sinceArg}`, () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-scope-pict-')));
+    const git = (...args) => execFileSync('git', ['-C', root, ...args], { stdio: 'pipe' });
+    try {
+      mkdirSync(join(root, 'src'), { recursive: true });
+      writeFileSync(join(root, 'src/a.ts'), 'export const a = (x: number) => x > 1;\n');
+      writeFileSync(join(root, 'src/b.ts'), 'export const b = (x: number) => x > 2;\n');
+      if (sinceArg !== 'None') {
+        git('init', '-q');
+        git('add', '.');
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init');
+        if (sinceArg === 'Modified') {
+          writeFileSync(join(root, 'src/a.ts'), 'export const a = (x: number) => x > 10;\n');
+          writeFileSync(join(root, 'src/b.ts'), 'export const b = (x: number) => x > 20;\n');
+        }
+      }
+
+      const files = filesArg === 'MatchingFile'
+        ? ['src/a.ts']
+        : filesArg === 'DisjointFile'
+          ? ['src/b.ts']
+          : [];
+      const emptyScope = filesArg === 'EmptyDir';
+      const lines = linesArg === 'TargetA' ? ['src/a.ts:1'] : [];
+      const exclude = excludeArg === 'TargetA'
+        ? ['src/a.ts']
+        : excludeArg === 'OtherFile'
+          ? ['src/b.ts']
+          : [];
+      const options = {
+        lines,
+        exclude,
+        emptyScope,
+        ...(sinceArg !== 'None' ? { since: 'HEAD' } : {}),
+      };
+
+      const expectExcludedError = linesArg === 'TargetA' && excludeArg === 'TargetA' && filesArg !== 'EmptyDir';
+      const expectDisjointError = linesArg === 'TargetA' && !expectExcludedError && (filesArg === 'DisjointFile' || filesArg === 'EmptyDir');
+
+      if (expectExcludedError) {
+        assert.throws(() => selectScope(root, files, options), /All --lines target files were excluded by exclude patterns: src\/a\.ts/);
+        return;
+      }
+      if (expectDisjointError) {
+        assert.throws(() => selectScope(root, files, options), /--lines target\(s\) did not match any selected source files: src\/a\.ts/);
+        return;
+      }
+
+      const selected = selectScope(root, files, options).map(s => s.file.replaceAll('\\', '/'));
+      if (emptyScope || sinceArg === 'Clean') {
+        assert.deepEqual(selected, []);
+      } else if (linesArg === 'TargetA') {
+        assert.deepEqual(selected, ['src/a.ts']);
+      } else if (filesArg === 'MatchingFile') {
+        assert.deepEqual(selected, excludeArg === 'TargetA' ? [] : ['src/a.ts']);
+      } else if (filesArg === 'DisjointFile') {
+        assert.deepEqual(selected, excludeArg === 'OtherFile' ? [] : ['src/b.ts']);
+      } else {
+        const expected = ['src/a.ts', 'src/b.ts'].filter(f => !exclude.includes(f));
+        assert.deepEqual(selected, expected);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('CLI analyze exits 1 on unmatched --lines without --require-exercised, and exits 0 on clean --since', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-scope-cli-')));
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { stdio: 'pipe' });
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'test'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'scope-cli-app', type: 'module' }));
+    writeFileSync(join(root, 'src/a.mjs'), 'export const a = x => x > 1;\n');
+    writeFileSync(join(root, 'src/b.mjs'), 'export const b = x => x > 2;\n');
+    writeFileSync(join(root, 'test/a.test.mjs'), 'import test from "node:test"; test("ok", () => {});\n');
+    git('init', '-q');
+    git('add', '.');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init');
+
+    const disjoint = spawnSync(process.execPath, [
+      cli, 'analyze', root, 'src/b.mjs', '--runner', 'node', '--lines', 'src/a.mjs:1', '--format', 'json',
+    ], { encoding: 'utf8' });
+    assert.equal(disjoint.status, 1);
+    assert.match(disjoint.stderr, /--lines target\(s\) did not match any selected source files: src\/a\.mjs/);
+
+    const excluded = spawnSync(process.execPath, [
+      cli, 'analyze', root, '--runner', 'node', '--lines', 'src/a.mjs:1', '--exclude', 'src/a.mjs', '--format', 'json',
+    ], { encoding: 'utf8' });
+    assert.equal(excluded.status, 1);
+    assert.match(excluded.stderr, /All --lines target files were excluded by exclude patterns: src\/a\.mjs/);
+
+    const cleanSince = spawnSync(process.execPath, [
+      cli, 'analyze', root, 'src/a.mjs', '--runner', 'node', '--lines', 'src/a.mjs:1', '--since', 'HEAD', '--format', 'json',
+    ], { encoding: 'utf8' });
+    assert.equal(cleanSince.status, 0, cleanSince.stderr);
+    const report = JSON.parse(cleanSince.stdout);
+    assert.equal(report.evaluation, 'no_sites');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

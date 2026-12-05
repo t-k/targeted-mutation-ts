@@ -1,0 +1,5 @@
+# Scope selection with --lines, files, --exclude, and --since
+FilesArg: None, MatchingFile, DisjointFile, EmptyDir
+LinesArg: None, TargetA
+ExcludeArg: None, TargetA, OtherFile
+SinceArg: None, Clean, Modified
