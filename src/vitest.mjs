@@ -13,7 +13,14 @@ const toolDependencies = [
   { name: '@playwright/test', bin: 'cli.js', command: 'playwright' },
   { name: 'typescript' },
 ];
-const excluded = new Set(['.git', '.worktree', '.worktrees', 'docs.local', 'node_modules', 'reports', '.stryker-tmp']);
+// Names that never hold project source are left out at any depth. `reports` and `docs.local` are ordinary names
+// for source directories (`src/reports`), so only the ones directly under the project root are tool output.
+const excluded = new Set(['.git', '.worktree', '.worktrees', 'node_modules', '.stryker-tmp']);
+const excludedAtRoot = new Set(['docs.local', 'reports']);
+
+export function isReservedCopyPath(components) {
+  return excludedAtRoot.has(components[0]) || components.some(part => excluded.has(part));
+}
 const toolRequire = createRequire(import.meta.url);
 
 export function resolveOptional(require, id) {
@@ -75,7 +82,7 @@ function resolveCopyPaths(rawSource, paths = [], { onMissing, label = 'Copy excl
     if (dependency > 0 && dependency !== components.length - 1) {
       throw new Error(`${label} cannot target node_modules contents: ${path}`);
     }
-    if (rejectBuiltIns && components.some(part => excluded.has(part))) {
+    if (rejectBuiltIns && isReservedCopyPath(components)) {
       throw new Error(`${label} cannot target reserved directory: ${path}`);
     }
     let cursor = source;
@@ -120,7 +127,7 @@ export function resolveCopyInclusions(rawSource, include = [], { onMissing } = {
 }
 
 export function copyPathIsExcluded(source, path, exclusions, inclusions = []) {
-  if (relative(source, path).split(sep).some(part => excluded.has(part))) return true;
+  if (isReservedCopyPath(relative(source, path).split(sep))) return true;
   const normalizedPath = normalizeExclusionKey(path);
   if (inclusions.length) {
     const keptByInclude = inclusions.some(inclusion => {

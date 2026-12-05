@@ -6,12 +6,21 @@ import { canonicalPath, copyPathIsExcluded, resolveCopyExclusions, resolveCopyIn
 const CHECKPOINT_VERSION = 1;
 export const checkpointRestoredSymbol = Symbol.for('targeted-mutation-ts/checkpoint-restored');
 const REUSABLE_STATUSES = new Set(['killed', 'survived', 'timeout', 'unreached']);
-const CONTEXT_SKIP_DIRS = new Set([
-  '.git', '.worktree', '.worktrees', 'node_modules', 'dist', 'build', 'coverage',
-  'docs.local', '.stryker-tmp',
-]);
 const CONTEXT_SOURCE_FILE_RE = /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|^(?:package\.json|tsconfig(?:\.[^.]+)?\.json|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s))$/i;
 const HASH_CHUNK_BYTES = 64 * 1024;
+
+let cachedToolVersion;
+function toolVersion() {
+  if (cachedToolVersion === undefined) {
+    try {
+      cachedToolVersion = String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '');
+    } catch {
+      // A bare copy of bin/ and src/ has no manifest.
+      cachedToolVersion = '';
+    }
+  }
+  return cachedToolVersion;
+}
 
 const normalizePathKey = value => (process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value);
 const PROTECTED_INPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
@@ -106,8 +115,12 @@ function hashFileStreaming(hasher, fullPath) {
 
 function collectProjectContextFiles(root, dir = root, out = { source: [], fixture: [] }, exclusions = [], inclusions = [], ignoredOutputs = new Set()) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (CONTEXT_SKIP_DIRS.has(entry.name) || entry.name.startsWith('.tmt-')) continue;
-    if (entry.isDirectory() && entry.name.startsWith('.')) continue;
+    // What a trial copy holds can change what a test observes, so the context follows the copy
+    // (`copyPathIsExcluded`), `src/build` and `src/.config` included. The exception is tool state where a
+    // package keeps it: its dot directories (`.claude/worktrees`, `.next`) and the `coverage` a run rewrites.
+    if (entry.name.startsWith('.tmt-')) continue;
+    if (entry.isDirectory() && (entry.name.startsWith('.') || entry.name === 'coverage') &&
+        (dir === root || existsSync(resolve(dir, 'package.json')))) continue;
     const full = resolve(dir, entry.name);
     if (ignoredOutputs.has(normalizePathKey(full))) continue;
     if (copyPathIsExcluded(root, full, exclusions, inclusions)) continue;
@@ -210,6 +223,8 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
   const envHash = hashEnvKeys(declaredEnvKeys, env);
 
   const optionsPayload = JSON.stringify({
+    // Another release can generate or decide the same edit differently, so its outcomes are not reused.
+    toolVersion: toolVersion(),
     mutators: options.mutators ?? 'targeted',
     runner: options.runner ?? 'vitest',
     config: options.config ?? null,

@@ -415,8 +415,10 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
   }
 
   const expandedFiles = [];
+  // `src/app/[id]/page.tsx` is a file name before it is a pattern: an entry that exists is taken as written.
+  const isPattern = entry => hasGlobPattern(entry) && !existsSync(resolve(root, entry));
   for (const entry of positiveFiles) {
-    if (hasGlobPattern(entry)) {
+    if (isPattern(entry)) {
       const matched = expandProjectGlob(root, entry);
       if (!matched.length) throw new Error(`Source file pattern matched no files: ${entry}`);
       for (const m of matched) inside(root, m);
@@ -448,7 +450,7 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
   if (options.test?.length) {
     expandedTests = [];
     for (const entry of options.test) {
-      if (hasGlobPattern(entry)) {
+      if (isPattern(entry)) {
         const matched = expandProjectGlob(root, entry);
         if (!matched.length) throw new Error(`Test file pattern matched no files: ${entry}`);
         for (const m of matched) inside(root, m);

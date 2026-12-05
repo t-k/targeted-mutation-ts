@@ -1,0 +1,14 @@
+Kind	Spelling	LiteralExists
+Source	Bracket	Yes
+Test	Bracket	Yes
+Exclude	Bracket	Yes
+Source	Bracket	No
+Source	Star	No
+Source	Plain	Yes
+Source	Brace	Yes
+Test	Plain	No
+Test	Brace	No
+Exclude	Star	No
+Test	Star	No
+Exclude	Brace	No
+Exclude	Plain	Yes

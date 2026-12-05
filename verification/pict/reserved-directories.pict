@@ -1,0 +1,7 @@
+Name: reports, docs.local, build, dist, coverage, stryker-tmp, node_modules, git, plain
+Depth: Root, Nested
+PackageSibling: Yes, No
+Consumer: Copy, Discovery, Checkpoint
+
+# A project root always counts as a package directory.
+IF [Depth] = "Root" THEN [PackageSibling] = "Yes";

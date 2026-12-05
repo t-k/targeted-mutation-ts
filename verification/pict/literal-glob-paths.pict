@@ -1,0 +1,6 @@
+Kind: Source, Test, Exclude
+Spelling: Bracket, Brace, Star, Plain
+LiteralExists: Yes, No
+
+# A star cannot be a literal file name on every supported platform, and a plain name has no pattern reading.
+IF [Spelling] = "Star" THEN [LiteralExists] = "No";

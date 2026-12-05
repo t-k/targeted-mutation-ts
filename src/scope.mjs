@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
-import { closeSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { canonicalPath, copyPathIsExcluded, inside, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
@@ -38,24 +38,33 @@ export function normalizeExcludePattern(root, rawPattern) {
   return stripped;
 }
 
-export function matchesExcludePattern(relFile, normalizedPattern) {
+export function matchesExcludePattern(relFile, normalizedPattern, { literal = false } = {}) {
   const relPosix = String(relFile).replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
-  if (EXCLUDE_GLOB_CHARS.test(normalizedPattern)) {
-    return posix.matchesGlob(relPosix, normalizedPattern);
-  }
-  return relPosix === normalizedPattern || relPosix.startsWith(normalizedPattern + '/');
+  if (relPosix === normalizedPattern || relPosix.startsWith(normalizedPattern + '/')) return true;
+  return !literal && EXCLUDE_GLOB_CHARS.test(normalizedPattern) && posix.matchesGlob(relPosix, normalizedPattern);
 }
 
 export function filterExcludedFiles(root, files, excludePatterns = []) {
   if (!excludePatterns?.length) return files;
-  const normalized = excludePatterns.map(pattern => normalizeExcludePattern(root, pattern));
-  return files.filter(file => !normalized.some(pattern => matchesExcludePattern(file, pattern)));
+  // A pattern character can also be part of a real name (`src/app/[id]`): an entry that exists excludes itself
+  // and what is under it, not what its pattern reading would match (`src/app/i`).
+  const normalized = excludePatterns.map(pattern => normalizeExcludePattern(root, pattern))
+    .map(pattern => ({ pattern, literal: EXCLUDE_GLOB_CHARS.test(pattern) && existsSync(resolve(root, pattern)) }));
+  return files.filter(file => !normalized.some(({ pattern, literal }) => matchesExcludePattern(file, pattern, { literal })));
+}
+
+const outputDirectoryNames = new Set(['build', 'dist', 'coverage']);
+
+// `build`, `dist` and `coverage` are generated output where a package keeps them: beside its package.json, or
+// directly under the project root. Elsewhere (`src/build`) the same names are ordinary source directories.
+export function isPackageOutputDirectory(root, dir, name) {
+  return outputDirectoryNames.has(name) && (dir === root || existsSync(resolve(dir, 'package.json')));
 }
 
 export function listSource(root, exclusions = [], dir = root, inclusions = []) {
   const result = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || ['node_modules', 'build', 'dist', 'coverage'].includes(entry.name)) continue;
+    if (entry.name.startsWith('.') || entry.name === 'node_modules' || isPackageOutputDirectory(root, dir, entry.name)) continue;
     const path = resolve(dir, entry.name);
     if (copyPathIsExcluded(root, path, exclusions, inclusions)) continue;
     if (entry.isDirectory()) result.push(...listSource(root, exclusions, path, inclusions));
