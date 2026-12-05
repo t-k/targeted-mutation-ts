@@ -891,7 +891,10 @@ function analyzePlaywright(root, subjects, report, options, specification) {
 
   let baseline = null;
   if (needsExecution) {
+    const baselineStartedAt = Date.now();
+    options.onProgress?.('Running baseline tests...');
     baseline = attempt({ isBaseline: true });
+    const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
     report.baseline = playwrightSummary(baseline);
     if (baseline.status !== 'passed') {
       return { ...report, evaluation: 'baseline_error', baseline: {
@@ -902,6 +905,9 @@ function analyzePlaywright(root, subjects, report, options, specification) {
         output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
       } };
     }
+    const runnableCount = planned.filter(item => item.kind === 'run').length;
+    const eta = formatInitialEta(baselineMs, runnableCount, 1);
+    options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
     Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
   } else {
     const reason = planned.some(p => p.kind === 'cached') ? 'checkpoint'

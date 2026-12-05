@@ -241,14 +241,10 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
     ranges.set(file, [...(ranges.get(file) ?? []), [fromLine, toLine]]);
   }
 
-  if (emptyScope === true) {
-    if (lines.length) {
-      const lineTargets = [...ranges.keys()].map(file => file.replaceAll('\\', '/')).sort();
-      throw new Error(`--lines target(s) did not match any selected source files: ${lineTargets.join(', ')}`);
-    }
-    return [];
-  }
-  const selection = files.length ? files : lines.length ? [...ranges.keys()] : listSource(root, exclusions, root, inclusions);
+  if (emptyScope === true && !lines.length) return [];
+  const selection = emptyScope === true
+    ? []
+    : files.length ? files : lines.length ? [...ranges.keys()] : listSource(root, exclusions, root, inclusions);
   const filteredSelection = filterExcludedFiles(root, [...new Set(selection.map(sourceFile))].sort(), exclude);
   const filteredSet = new Set(filteredSelection);
   if (lines.length) {

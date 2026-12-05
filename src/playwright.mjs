@@ -646,7 +646,6 @@ export async function analyzePlaywrightSession(project, files, options) {
     const formatStartProgress = (testCount, expectedCount, baselineMs) => {
       const staticTotal = mutants.length;
       const elapsed = formatBaselineElapsed(baselineMs);
-      const eta = formatInitialEta(baselineMs, expectedCount, 1);
       const skippedParts = [];
       if (priorSkippedCount > 0) skippedParts.push(`${priorSkippedCount} skipped from prior report`);
       if (cachedAppliedCount > 0) skippedParts.push(`${cachedAppliedCount} reused from checkpoint`);
@@ -657,9 +656,9 @@ export async function analyzePlaywrightSession(project, files, options) {
           `${baseRunnableCount} remaining static`,
           ...(derivedCount > 0 ? [`+${derivedCount} derived`] : []),
         ].join(', ');
-        return `Baseline passed (${testCount} tests${elapsed}). ${staticTotal} static switch(es) (${detail})${eta}...`;
+        return `Baseline passed (${testCount} tests${elapsed}). ${staticTotal} static switch(es) (${detail})...`;
       }
-      return `Baseline passed (${testCount} tests${elapsed}). Running ${expectedCount} mutant(s)${eta}...`;
+      return `Baseline passed (${testCount} tests${elapsed}). Planning ${expectedCount} mutant(s)...`;
     };
     let totalExpected = baseRunnableCount;
 
