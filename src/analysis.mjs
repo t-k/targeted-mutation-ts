@@ -101,9 +101,15 @@ export function collectComparisons(root, files, options) {
     const positions = byteLocations(input, candidates.map(candidate => (candidate.operatorEdit ?? candidate.edit)[0]));
     // A comparison is in scope when any line from its left operand to its right operand is: a threshold on its
     // own line belongs to the comparison whose operator is on the line above.
+    // The inclusive end is the start of the operand's last code point: the lookup accepts only code-point starts.
+    const lastCodePoint = end => {
+      let at = end - 1;
+      while (at > 0 && (input[at] & 0xc0) === 0x80) at--;
+      return at;
+    };
     const reach = candidates.map(candidate => {
       const [start, end] = candidate.operatorEdit ?? candidate.edit;
-      return [Math.min(start, candidate.left?.[0] ?? start), Math.max(start, (candidate.right?.[1] ?? end) - 1)];
+      return [Math.min(start, candidate.left?.[0] ?? start), Math.max(start, lastCodePoint(candidate.right?.[1] ?? end))];
     });
     // The lookup takes offsets in ascending order, and nested comparisons overlap.
     const offsets = [...new Set(reach.flat())].sort((a, b) => a - b);

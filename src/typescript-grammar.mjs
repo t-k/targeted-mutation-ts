@@ -562,6 +562,8 @@ export function createTypeScriptGrammar(ts, bindings) {
         const privateMembers = new Map();
         for (const member of members) {
           if (!member.name || !isPrivateIdentifier(member.name)) continue;
+          // An overload signature has no body and shares its name with the implementation.
+          if (isMethodDeclaration(member) && !member.body) continue;
           const token = member.name;
           const accessor = isGetAccessorDeclaration(member) ? 1 : isSetAccessorDeclaration(member) ? 2 : 0;
           const isStatic = member.modifiers?.some(modifier => modifier.kind === SyntaxKind.StaticKeyword) ?? false;
