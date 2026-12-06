@@ -1,0 +1,5 @@
+Structure	Placement	Position	Added
+ObjectProperty	InsideExisting	Last	One
+LogicalAnd	InsideExisting	Last	One
+LogicalAnd	OwnLines	Middle	Two
+ObjectProperty	OwnLines	Middle	Two

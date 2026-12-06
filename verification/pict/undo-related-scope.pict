@@ -1,0 +1,3 @@
+DiffKind: DeletionOnly, AdditionOnly, Modified, Unchanged
+KeepDeletionOnly: Yes, No
+FileArg: Named, Discovered

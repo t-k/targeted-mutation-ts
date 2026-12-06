@@ -1,0 +1,10 @@
+DiffKind	KeepDeletionOnly	FileArg
+DeletionOnly	Yes	Discovered
+DeletionOnly	No	Discovered
+Modified	No	Discovered
+DeletionOnly	Yes	Named
+Modified	Yes	Named
+AdditionOnly	No	Named
+Unchanged	No	Named
+AdditionOnly	Yes	Discovered
+Unchanged	Yes	Discovered
