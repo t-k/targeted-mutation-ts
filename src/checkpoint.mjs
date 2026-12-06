@@ -184,6 +184,18 @@ function hashFileList(canonicalRoot, relFiles) {
   return hasher.digest('hex');
 }
 
+// `--worker-env NAME=VALUE` entries as the name-template pairs in effect: the last entry for a name wins, and the
+// order of different names does not matter.
+function effectiveWorkerEnv(entries) {
+  const byName = new Map();
+  for (const entry of entries) {
+    const text = String(entry);
+    const split = text.indexOf('=');
+    byName.set(split < 0 ? text : text.slice(0, split), split < 0 ? '' : text.slice(split + 1));
+  }
+  return [...byName].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 function hashEnvKeys(envKeys, env = process.env) {
   const hasher = createHash('sha256');
   for (const key of envKeys) {
@@ -276,7 +288,7 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
     ...(declaredEnvKeys.length ? { checkpointEnv: declaredEnvKeys } : {}),
     isolatedTrials: !!options['isolated-trials'],
     // The suite runs under these per-copy variables, so another value can reach other code. Only the hash is stored.
-    ...(options['worker-env']?.length ? { workerEnv: [...options['worker-env']].map(String).sort() } : {}),
+    ...(options['worker-env']?.length ? { workerEnv: effectiveWorkerEnv(options['worker-env']) } : {}),
     ...(options['playwright-locator-hints'] ? { locatorHints: true } : {}),
     ...(options['verify-trials'] ? { verifyTrials: options['verify-trials'] } : {}),
     ...(options['sample-prior-killed'] ? { samplePriorKilled: options['sample-prior-killed'] } : {}),

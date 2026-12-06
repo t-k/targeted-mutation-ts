@@ -262,3 +262,28 @@ test('a weakened test is found when its spec belongs to two Vitest projects and 
   assert.ok(result.weakened?.count >= 1, JSON.stringify(result.weakened));
   assert.ok(result.mutants.some(mutant => mutant.weakened));
 }));
+
+// Review round 2: the control run must not be handed a test file that no longer exists.
+test('a test file deleted since the revision is reported as weakened, and the control run does not fail on it', () => asyncRepository(async (root, git) => {
+  symlinkSync(join(repoRoot, 'node_modules'), join(root, 'node_modules'));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  writeFileSync(join(root, '.gitignore'), 'node_modules/\n');
+  mkdirSync(join(root, 'src'));
+  mkdirSync(join(root, 'test'));
+  writeFileSync(join(root, 'src', 'eligibility.ts'), 'export const isAdult = (age: number) => age >= 18;\n');
+  const header = "import { expect, test } from 'vitest';\nimport { isAdult } from '../src/eligibility.ts';\n";
+  writeFileSync(join(root, 'test', 'boundary.test.ts'), header + "test('boundary', () => { expect(isAdult(18)).toBe(true); expect(isAdult(17)).toBe(false); });\n");
+  writeFileSync(join(root, 'test', 'smoke.test.ts'), header + "test('smoke', () => { expect(isAdult(40)).toBe(true); });\n");
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD').trim();
+  rmSync(join(root, 'test', 'boundary.test.ts'));
+  writeFileSync(join(root, 'src', 'eligibility.ts'), '// touched\nexport const isAdult = (age: number) => age >= 18;\n');
+  const report = await analyzeOperators(root, ['src/eligibility.ts'], { mutators: 'targeted' });
+  assert.equal(report.evaluation, 'evaluated');
+  assert.ok(report.mutants.some(mutant => mutant.status === 'survived'));
+  for (const isolated of [true, false]) {
+    const result = await detectWeakenedTests(root, report, { since: base, 'isolated-trials': isolated });
+    assert.ok(result.weakened?.count >= 1, `isolated=${isolated} ${JSON.stringify(result.weakened)}`);
+  }
+}));

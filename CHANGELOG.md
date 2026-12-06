@@ -41,7 +41,7 @@ Fixed, `--undo-changes` and weakened tests:
 
 - On a hunk that only adds lines, sub-hunk trials cover only `&&`/`||` terms and object properties that lie entirely in the added lines, so adding an array element or a call argument no longer yields a false `UNTESTED CHANGE`.
 - `--related --undo-changes` uses files whose diff only removes lines to find related tests, and files marked `-diff` in `.gitattributes` are compared as text.
-- Weakened-test detection (`--since`) works when the project is a subdirectory of its Git repository, keeps the Vitest project selection, and reports `weakened` only when a control run with the current tests on the same selection lets the edit survive.
+- Weakened-test detection (`--since`) works when the project is a subdirectory of its Git repository, keeps the Vitest project selection (`--project`, or the projects `--related` resolved) in every run, and reports `weakened` only when a control run with the current tests on the same selection lets the edit survive. A test file deleted since the revision is left out of that control run.
 
 Fixed, baselines and configuration:
 
@@ -58,17 +58,21 @@ Fixed, signals and hooks:
 Fixed, `--runner node`:
 
 - Child processes and `Worker` threads that a test starts no longer boot their own `node:test` harness (`src/node-test.mjs`, `src/node-test-preload.mjs`). This removes test-protocol frames from a child's stdout and the selection mismatch a `Worker` caused, and keeps the instrumented baseline; their coverage is still recorded.
-- A `Worker` ended with `terminate()` keeps the coverage it reached before its messages. A `Worker` terminated before a pending write, or created with an `env` or `execArgv` that lacks the preload, makes the run report no edit `unreached` from coverage.
+- A `Worker` ended with `terminate()` keeps the coverage it reached before its messages. A `Worker` terminated before a pending write, created with an `env` or `execArgv` that lacks the preload, or started from inline code (`eval: true`), makes the run report no edit `unreached` from coverage.
+- A trial that a signal cut in an instrumented `--runner node` run is `unevaluated` instead of an error.
+
+Fixed, Vitest:
+
 - `--suggest-assertions` no longer suggests pinning values that change from run to run, or that look like UUIDs, date-times or current epoch milliseconds (`src/assertion-strength.mjs`).
+- The overall session limit gives each edit a trial and a control run of up to `--timeout` each for every test file that reaches it, so a slow suite no longer ends `incomplete` while every pass finishes in time.
 
 Fixed, Playwright:
 
 - Coverage that a page reports in `beforeAll` is recorded as reached by the test the hook runs under, and coverage reported in `afterAll` is no longer credited to a test of the next spec file.
 - A warm `survived` verdict on an edit that the `webServer` process ran is marked `"warmServer": true` and counted in the text report, because a server-side cache can hide such an edit from the control run; `--verify-trials N` re-runs those survivors on a fresh server first.
 - Isolated trials run the whole spec files of the reaching tests, so a test keeps the earlier tests of its file that it depends on.
-- `--after-failed-trial` also runs in the source-rewrite path (`--audit` and session fallbacks).
-- The overall session time limit (also for Vitest sessions) grows with measured `webServer` restarts, hooks and trials added later, so a session no longer ends `incomplete` while it is making progress.
-- The overall Vitest session limit gives each edit a trial and a control run of up to `--timeout` each, so a slow suite no longer ends `incomplete` while every pass finishes in time.
+- `--after-failed-trial` also runs in the source-rewrite path (`--audit` and session fallbacks) and after a `--spec` witness run that did not pass.
+- The overall session time limit (also for Vitest sessions) grows with `webServer` starts (reserved from the configured `webServer.timeout` before each start), hooks and trials added later, so a session no longer ends `incomplete` while it is making progress.
 - `--test` no longer reports a selection mismatch for files of dependency projects (such as a login setup project), and a real mismatch names the missing and unexpected files.
 - A managed loopback HTTPS `webServer` with a self-signed certificate is harvested, so SSR-only branches are no longer `unreached`.
 - A spec for `jsx-disabled-drop-left/v1` attaches its witness to the left-operand deletion a warm session reports.

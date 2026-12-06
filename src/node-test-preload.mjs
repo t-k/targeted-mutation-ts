@@ -68,13 +68,16 @@ if (obsDir && rawWorkspace) {
     };
   }
   // A Worker reads TMT_NODE_OBS_DIR from the environment it is given and loads this preload through its
-  // execArgv. One given an environment or execArgv without them records nothing, like a child with a clean env.
+  // execArgv. One given an environment or execArgv without them, or started from inline code (`eval: true`),
+  // records nothing, like a child with a clean env.
   const OriginalWorker = workerThreads.Worker;
   if (typeof OriginalWorker === 'function') {
     const checkWorkerOptions = opts => {
       if (!opts || typeof opts !== 'object') return;
       if (opts.env && typeof opts.env === 'object' && !opts.env.TMT_NODE_OBS_DIR) untrackedChildSpawned = true;
       if (Array.isArray(opts.execArgv) && !opts.execArgv.some(arg => String(arg).includes(preloadName))) untrackedChildSpawned = true;
+      // Node does not run `--import` preloads in a Worker started from a string of code.
+      if (opts.eval === true) untrackedChildSpawned = true;
     };
     workerThreads.Worker = class Worker extends OriginalWorker {
       constructor(filename, opts) {

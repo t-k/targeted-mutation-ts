@@ -549,6 +549,16 @@ export function checkPlaywrightTestSelection({ expectedFiles, tests, projects })
   };
 }
 
+// How long the configured `webServer` entries may take to come up: Playwright waits `timeout` (60 seconds unless
+// set) for each. The session reserves this before a start, so the overall limit cannot end a startup that the
+// project's own configuration still allows.
+export function webServerStartAllowanceMs(webServers) {
+  return (Array.isArray(webServers) ? webServers : []).reduce((sum, server) => {
+    const timeout = Number(server?.timeout);
+    return sum + (Number.isFinite(timeout) && timeout > 0 ? timeout : 60_000);
+  }, 0);
+}
+
 // An isolated trial runs every test in the files of the tests that reached the edit, so a test never runs without
 // the earlier tests of its file that it may depend on (serial suites, shared pages, stored state). The reaching
 // tests remain the ones whose passing makes a survivor. `exactFilters` turns workspace-relative files into the

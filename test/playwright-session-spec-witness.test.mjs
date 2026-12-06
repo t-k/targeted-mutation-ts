@@ -67,3 +67,30 @@ test('session spec witness: a left drop of && is not matched to the || spec entr
   assert.equal(out[0].requirement, undefined);
   assert.equal(trials.length, 0);
 });
+
+// A witness run that does not pass is reported to the caller, which runs `--after-failed-trial` before the next run.
+test('session spec witness: every witness run that did not pass is reported, in order, with the edit it belongs to', () => {
+  const { allMutants, diagnostics, prepared } = leftDropFixture();
+  const failed = [];
+  attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants, (status, mutantId) => failed.push([status, mutantId]));
+  // The witness passes on the original source and fails with the edit.
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0][0], 'failed');
+  assert.equal(typeof failed[0][1], 'string');
+  assert.ok(failed[0][1].length > 0);
+
+  const order = [];
+  const failingOnOriginal = {
+    ...prepared,
+    attempt: settings => {
+      const run = prepared.attempt(settings);
+      if (settings.isBaseline) return run;
+      order.push(settings.trial ? 'edited' : 'original');
+      return settings.trial ? run : { ...run, status: 'timeout' };
+    },
+  };
+  const both = [];
+  attachPlaywrightSpecWitnesses(failingOnOriginal, diagnostics, allMutants, status => { both.push(status); order.push('hook'); });
+  assert.deepEqual(both, ['timeout', 'failed']);
+  assert.deepEqual(order, ['original', 'hook', 'edited', 'hook']);
+});

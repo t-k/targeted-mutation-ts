@@ -353,3 +353,79 @@ for (const [boundary, priorOnly, excludedRule, otherGap] of mixedRows) {
     assert.equal(new Set(ids).size, ids.length, ids.join(' '));
   }));
 }
+
+// Second review round ---------------------------------------------------------------------------------------------
+
+test('stage three: a kill reused from one report is not replaced by another report\'s survivor of the same edit', () => temporaryProject(root => {
+  const unit = stageOne(root, {
+    mutants: [edit('boundary', 1, 10, 'survived'), threshold('threshold', 1, 10, 'survived')],
+    diagnostics: [gapAt(1, 10), gapAt(1, 10, 'comparison-threshold/v1')],
+  });
+  const prior = loadPriorSurvivorsFromReports([unit], { root });
+  // The integration report killed the boundary edit; this third run reuses that kill and reaches nothing here.
+  const current = {
+    runner: 'vitest', evaluation: 'evaluated',
+    mutants: [edit('boundary', 1, 10, 'killed', { evidence: 'prior-report', tests: [{ name: 'integration' }] })], diagnostics: [],
+  };
+  const merged = carryPriorSurvivors(current, prior);
+  assert.deepEqual(merged.mutants.map(mutant => [mutant.id, mutant.status, mutant.evidence, mutant.priorSurvived]), [
+    ['boundary', 'killed', 'prior-report', undefined],
+    ['threshold', 'survived', 'prior-report', { source: unit }],
+  ]);
+  assert.deepEqual(merged.mutants[0].tests, [{ name: 'integration' }]);
+  // The gap of the detected edit is gone; the gap of the edit nobody detects stays.
+  assert.deepEqual(merged.diagnostics.map(gap => gap.rule), ['comparison-threshold/v1']);
+}));
+
+test('the checkpoint context follows the --worker-env values in effect when a name is given twice', () => {
+  const targets = [{ file: 'src/a.ts', input: Buffer.from('export const x = 1;') }];
+  const context = workerEnv => computeCampaignContext(targets, { mutators: 'targeted', 'worker-env': workerEnv });
+  assert.notEqual(context(['FEATURE=off', 'FEATURE=on']), context(['FEATURE=on', 'FEATURE=off']));
+  assert.equal(context(['FEATURE=off', 'FEATURE=on']), context(['FEATURE=on']));
+  assert.equal(context(['A=x=y', 'B']), context(['B=', 'A=x=y']));
+  assert.notEqual(context(['A=x=y']), context(['A=x']));
+});
+
+test('cutBySignal tells a run the signal stopped from one that finished', async () => {
+  const { cutBySignal } = await import('../src/analysis.mjs');
+  const aborted = new AbortController();
+  aborted.abort('SIGTERM');
+  assert.equal(cutBySignal(aborted.signal, { status: 'error' }), true);
+  assert.equal(cutBySignal(aborted.signal, { status: 'timeout' }), true);
+  assert.equal(cutBySignal(aborted.signal, undefined), true);
+  assert.equal(cutBySignal(aborted.signal, { status: 'passed' }), false);
+  assert.equal(cutBySignal(aborted.signal, { status: 'failed' }), false);
+  assert.equal(cutBySignal(new AbortController().signal, { status: 'error' }), false);
+  assert.equal(cutBySignal(undefined, { status: 'error' }), false);
+});
+
+test('the Vitest session limit grows by two passes for every further test module that reaches an edit', async () => {
+  const { furtherModulesGrantMs } = await import('../src/session-deadline.mjs');
+  const { readFileSync } = await import('node:fs');
+  // 40 test files reach one edit under a 10 s in-worker limit: 39 further trial and control pairs.
+  assert.equal(furtherModulesGrantMs(40, 10_000), 780_000);
+  assert.equal(furtherModulesGrantMs(2, 10_000), 20_000);
+  assert.equal(furtherModulesGrantMs(1, 10_000), 0);
+  assert.equal(furtherModulesGrantMs(0, 10_000), 0);
+  assert.equal(furtherModulesGrantMs(undefined, 10_000), 0);
+  assert.equal(furtherModulesGrantMs(3, undefined), 0);
+  assert.equal(furtherModulesGrantMs(3, -1), 0);
+  assert.match(readFileSync(new URL('../src/standard-session.mjs', import.meta.url), 'utf8'),
+    /grantDeadline\(\[\.\.\.plansById\.values\(\)\]\.reduce\(\(sum, entry\) => sum \+ furtherModulesGrantMs\(Object\.keys\(entry\)\.length, limit\), 0\)\)/);
+});
+
+test('the Playwright session reserves the configured webServer startup time before starting the server', async () => {
+  const { webServerStartAllowanceMs } = await import('../src/playwright-plan.mjs');
+  const { readFileSync } = await import('node:fs');
+  assert.equal(webServerStartAllowanceMs([{ timeout: 180_000 }]), 180_000);
+  assert.equal(webServerStartAllowanceMs([{ timeout: 180_000 }, {}]), 240_000, 'an entry without a timeout waits 60 s');
+  assert.equal(webServerStartAllowanceMs([{ timeout: 0 }, { timeout: -1 }, { timeout: 'soon' }, null]), 240_000);
+  assert.equal(webServerStartAllowanceMs([]), 0);
+  assert.equal(webServerStartAllowanceMs(undefined), 0);
+  const session = readFileSync(new URL('../src/playwright-session.mjs', import.meta.url), 'utf8');
+  const reserve = session.indexOf('grantDeadline(allowance);');
+  const start = session.indexOf('return await startManagedServerOnce();');
+  assert.ok(reserve > 0 && reserve < start, 'the grant is written before the server starts');
+  assert.match(session, /const allowance = webServerStartAllowanceMs\(loadedConfig\.webServers\);/);
+  assert.match(session, /grantDeadline\(Date\.now\(\) - startedAt - allowance\);/);
+});

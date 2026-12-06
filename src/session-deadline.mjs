@@ -85,6 +85,12 @@ export function plannedEditShareMs(runTimeoutMs) {
   return 2 * Math.max(0, Number(runTimeoutMs) || 0) + 10_000;
 }
 
+// The share counts one test module per edit. Inside a worker an edit gets a trial and a control run in every test
+// module that reaches it, so each further module is two more passes of up to the in-worker limit.
+export function furtherModulesGrantMs(moduleCount, perPassLimitMs) {
+  return Math.max(0, (Number(moduleCount) || 0) - 1) * 2 * Math.max(0, Number(perPassLimitMs) || 0);
+}
+
 // The estimate gives each edit its trial and control (`plannedEditShareMs`). An edit whose in-worker attempt went unanswered,
 // stopped with its worker, or otherwise needs a fresh run, costs that fresh run on top of the attempt. A sampled
 // `--verify-trials` re-run is granted when it is sampled, and an edit that only ever runs fresh is the run the

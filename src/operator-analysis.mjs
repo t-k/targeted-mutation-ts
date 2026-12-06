@@ -11,6 +11,7 @@ import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { analyzePlaywrightSession } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { computeShardSelection } from './shard.mjs';
+import { runAfterFailedTrialHook } from './standard-plan.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 
 const order = (a, b) => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
@@ -323,7 +324,9 @@ function relationalComplementDiagnostics(prepared, profile, sessionMutants, exis
   return out;
 }
 
-export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants) {
+// `afterFailedRun(status, mutantId)` is told of every witness run that did not pass, so the caller can run the
+// `--after-failed-trial` hook before the next run.
+export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants, afterFailedRun = () => {}) {
   const pwSpecs = prepared?.specification?.playwright;
   if (!Array.isArray(pwSpecs) || !pwSpecs.length || !prepared?.attempt) return { diagnostics, plainBaseline: null };
 
@@ -444,7 +447,9 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants)
       ...(sourceEdit ? { source: sourceEdit } : {}),
     };
     const origRun = prepared.attempt({ witness });
+    if (origRun.status !== 'passed') afterFailedRun(origRun.status, mutant?.id ?? gap.site ?? '');
     const mutRun = prepared.attempt({ witness, trial });
+    if (mutRun.status !== 'passed') afterFailedRun(mutRun.status, mutant?.id ?? gap.site ?? '');
     const isWitness = t => t.file === origRun.witnessFile && (!origRun.witnessName || t.name === origRun.witnessName);
     const checkWitness = run => {
       const wit = run.tests?.filter(isWitness);
@@ -591,6 +596,14 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
     prepared,
     suppressEnclosingDiagnostics([...combinedDiagnostics, ...compDiags], mergedMutants),
     mergedMutants,
+    (status, mutantId) => {
+      if (!runOptions['after-failed-trial']) return;
+      const root = canonicalPath(project);
+      runAfterFailedTrialHook(runOptions['after-failed-trial'], {
+        cwd: root, reason: status, mutantId, workspace: root, originalRoot: root,
+        timeoutMs: (runOptions.timeout ?? 60) * 1000, signal: runOptions.signal,
+      });
+    },
   );
   if (plainBaseline?.status === 'passed') {
     Object.defineProperty(focused, baselineRunSymbol, {

@@ -20,6 +20,7 @@ import {
   resolvePlaywrightTestTimeout,
   resolveTimedOutTestBudget,
   sampleWarmVerdicts,
+  webServerStartAllowanceMs,
 } from './playwright-plan.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
 import { createDeadlineGrant } from './session-deadline.mjs';
@@ -304,10 +305,14 @@ async function runSession() {
   let serverRunning = false;
   const startManagedServer = async () => {
     const startedAt = Date.now();
+    // Reserved before the start, not measured after it: a slow start must not run into the limit it would extend.
+    const allowance = webServerStartAllowanceMs(loadedConfig.webServers);
+    grantDeadline(allowance);
     try {
       return await startManagedServerOnce();
     } finally {
-      grantDeadline(Date.now() - startedAt);
+      // What the start took beyond the servers' own allowance (a global setup, for example).
+      grantDeadline(Date.now() - startedAt - allowance);
     }
   };
   const startManagedServerOnce = async () => {

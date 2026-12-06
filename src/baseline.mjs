@@ -1066,6 +1066,8 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [] 
   };
   const mutants = [];
   const placed = new Set();
+  // Keys of the first-stage survivors that another report's kill overrides; their gaps are not carried either.
+  const detected = new Set();
   for (const mutant of result.mutants) {
     const key = editPlaceKey(mutant.location);
     const prior = key ? carried.get(key) : undefined;
@@ -1075,8 +1077,11 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [] 
     }
     const keys = new Set(priorKilledKeysForMutant(mutant));
     const match = prior.mutants.find(candidate => priorKilledKeysForMutant(candidate).some(k => keys.has(k)));
-    mutants.push(match ? { ...fromPrior(mutant, prior.source), ...(match.tests ? { tests: match.tests } : {}) } : mutant);
+    // A kill reused from another report stands: some suite detects that edit, whatever a third one let survive.
+    const reusedKill = mutant.status === 'killed';
+    mutants.push(match && !reusedKill ? { ...fromPrior(mutant, prior.source), ...(match.tests ? { tests: match.tests } : {}) } : mutant);
     if (match) placed.add(match);
+    if (match && reusedKill) for (const key of priorKilledKeysForMutant(match)) detected.add(key);
     // The first stage may have tried more edits at this place (thresholds it saw values for).
     if (mutant === byPlace.get(key).at(-1)) {
       for (const candidate of prior.mutants) {
@@ -1088,6 +1093,8 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [] 
   for (const prior of carried.values()) {
     for (const gap of prior.diagnostics) {
       if (excluded.has(ruleOf(gap))) continue;
+      const edits = (gap.mutations ?? []).map(mutation => ({ ...mutation, location: gap.location }));
+      if (edits.length && edits.every(candidate => priorKilledKeysForMutant(candidate).some(key => detected.has(key)))) continue;
       // The first report numbered its gaps among its own; here they are numbered again among both stages' gaps,
       // in source order, so two gaps on the same code never share a finding ID.
       const { findingId: _numberedInPriorReport, ...rest } = gap;

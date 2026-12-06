@@ -391,3 +391,42 @@ test('node runner: a Worker that streams many messages and is then terminated ke
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Review round 2: Node does not run the `--import` preload in a Worker started from a string of code, so what such a
+// Worker reaches is not recorded and no edit may be ruled out by coverage.
+test('node runner: an edit reached only by an inline (eval) Worker is tried, not reported unreached', () => {
+  const root = project({
+    'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
+    'test/carrier.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import { once } from 'node:events';",
+      "import test from 'node:test';",
+      "import { pathToFileURL } from 'node:url';",
+      "import { Worker } from 'node:worker_threads';",
+      "const limit = pathToFileURL(new URL('../src/limit.mjs', import.meta.url).pathname).href;",
+      'const code = `const { parentPort, workerData } = require("node:worker_threads");',
+      'import(${JSON.stringify(limit)}).then(m => parentPort.postMessage(m.isLarge(workerData)));`;',
+      'async function ask(n) {',
+      '  const worker = new Worker(code, { eval: true, workerData: n });',
+      "  const exited = once(worker, 'exit');",
+      "  const [answer] = await once(worker, 'message');",
+      '  await exited;',
+      '  return answer;',
+      '}',
+      "test('the inline worker answers at the limit', async () => {",
+      '  assert.equal(await ask(100), true);',
+      '  assert.equal(await ask(99), false);',
+      '});',
+      '',
+    ].join('\n'),
+  });
+  try {
+    const report = analyze(root, 'test/carrier.test.mjs');
+    assert.equal(report.evaluation, 'evaluated');
+    assert.ok(report.mutants.length >= 1);
+    assert.deepEqual(report.mutants.filter(mutant => mutant.status === 'unreached'), []);
+    assert.ok(report.mutants.some(mutant => mutant.status === 'killed'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

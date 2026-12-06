@@ -4,7 +4,7 @@ import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHook, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
-import { createDeadlineGrant, freshRunGrantMs, inWorkerWatchdogLimit, plannedEditShareMs } from './session-deadline.mjs';
+import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs } from './session-deadline.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
@@ -459,6 +459,8 @@ try {
             (entry[module] ??= []).push(plan);
           }
         }
+        // The estimate counted one test module per edit; the plans say how many reach each.
+        grantDeadline([...plansById.values()].reduce((sum, entry) => sum + furtherModulesGrantMs(Object.keys(entry).length, limit), 0));
         const liveEventsById = new Map();
         const tryStreamSettled = event => {
           if (verifyTrials || event.id === undefined || streamedIds.has(event.id)) return;

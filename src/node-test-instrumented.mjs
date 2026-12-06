@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { baselineRunSymbol, completeAnalysis, prepareAnalysisFromTrace, sourceTrialsAsync, verdict } from './analysis.mjs';
+import { baselineRunSymbol, completeAnalysis, cutBySignal, prepareAnalysisFromTrace, sourceTrialsAsync, verdict } from './analysis.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
@@ -328,6 +328,8 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
   await inParallel(focusedTasks, concurrency, async ({ index, trial, cov }) => {
     if (options.signal?.aborted) return;
     const runResult = await attempt({ trial });
+    // A runner the signal stopped did not finish its tests; a trial that completed keeps its verdict.
+    if (cutBySignal(options.signal, runResult)) return;
     const status = verdict(runResult, baseline);
     const reachedTests = cov ? [...cov.covered].map(id => passedTests.get(id)).filter(Boolean).map(testcase) : [];
     const entry = {
@@ -365,6 +367,15 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     }
     const trial = { site: { location: mutant.location }, edit: mutant.edit, replacement: mutant.replacement, source: mutant.source };
     const runResult = await attempt({ trial });
+    if (cutBySignal(options.signal, runResult)) {
+      nonCompResults.set(mutant.id, {
+        ...mutant,
+        status: 'unevaluated',
+        statusReason: `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`,
+        evidence: 'reexecuted',
+      });
+      return;
+    }
     const status = verdict(runResult, baseline);
     const failedList = status === 'killed' ? runResult.tests.filter(t => t.status === 'failed').map(testcase) : undefined;
     if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(status)) {

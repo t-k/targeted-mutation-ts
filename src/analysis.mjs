@@ -1023,6 +1023,8 @@ function analyzePlaywright(root, subjects, report, options, specification) {
           directory: match.witnessDirectory ?? dirname(baseline.tests.find(test => test.status === 'passed').file),
         };
         const original = attempt({ witness });
+        // A witness that fails on the original source may have left state behind, like any failed run.
+        afterFailedTrial(original.status, site);
         const changed = attempt({ witness, trial });
         afterFailedTrial(changed.status, site);
         diagnostic = {
@@ -1091,6 +1093,11 @@ function restoreNodeCheckpointMutant(site, cached) {
     },
     diagnostic: diagnostic ?? null,
   };
+}
+
+// Whether the signal stopped this run before its tests finished. A run that completed keeps its verdict.
+export function cutBySignal(signal, run) {
+  return Boolean(signal?.aborted) && !['passed', 'failed'].includes(run?.status);
 }
 
 // An edit whose trial the signal cut, or that never started: it says nothing about the tests.
@@ -1354,7 +1361,7 @@ export async function analyzeNodeAsync(project, files, options) {
     }
     const mutant = await attempt({ trial });
     // A runner the signal stopped mid-trial did not finish its tests; a trial that completed keeps its verdict.
-    if (options.signal?.aborted && !['passed', 'failed'].includes(mutant.status)) {
+    if (cutBySignal(options.signal, mutant)) {
       done++;
       return interruptedNodeResult(site, options.signal);
     }

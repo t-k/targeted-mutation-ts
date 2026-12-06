@@ -164,7 +164,12 @@ export async function detectWeakenedTests(project, report, options = {}) {
     if (verdict(run, oldBaseline) === 'killed') {
       // The same selection with the current tests is the control: when it kills the mutant too, the kill comes from
       // which tests ran, not from a test that was weakened. Without a passing control nothing is claimed.
-      const control = await runWithOldTests(mutant, activeTestFiles, { old: false });
+      // A selected test file deleted since the revision is not part of the current tests; when none is left, no
+      // current test of the selection can kill the mutant.
+      const currentTestFiles = activeTestFiles.filter(file => existsSync(resolve(root, file)));
+      const control = activeTestFiles.length && !currentTestFiles.length
+        ? { status: 'passed' }
+        : await runWithOldTests(mutant, currentTestFiles, { old: false });
       if (options.signal?.aborted || control.status !== 'passed') return;
       const killedByOldTests = (run.tests ?? [])
         .filter(t => t.status === 'failed')
