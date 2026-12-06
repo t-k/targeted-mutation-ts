@@ -14,7 +14,7 @@ import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
 import { failedTests } from './vitest-reporter.mjs';
-import { canonicalPath, inside, runVitest, runVitestAsync, withCopy } from './vitest.mjs';
+import { canonicalPath, inside, runVitest, runVitestAsync, lastCopyEnvironment, withCopy } from './vitest.mjs';
 import { createProbePreloadCheck, freshProbeBinding, instrument, installProbe, rewrite } from './probe.mjs';
 import { runPlaywright } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
@@ -845,6 +845,7 @@ function analyzePlaywright(root, subjects, report, options, specification) {
       mutantId: site.id,
       workspace: root,
       originalRoot: root,
+        env: lastCopyEnvironment(),
       timeoutMs: (options.timeout ?? 60) * 1000,
     });
   };
@@ -1377,6 +1378,7 @@ export async function analyzeNodeAsync(project, files, options) {
         mutantId: site.id,
         workspace: root,
         originalRoot: root,
+        env: lastCopyEnvironment(),
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
@@ -1667,7 +1669,9 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
 
 // Runs the planned trials. `settled` answers a trial that another run already decided: it returns
 // { status, tests } for the same edit, or nothing when this analysis has to run the edit itself.
-export function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, serverStaticSites }, settled = () => undefined) {
+// `observationsIncomplete`: part of the suite ran where nothing was recorded (a child or Worker without the preload),
+// so a comparison without recorded operands may still have run and a surviving trial stands as survived.
+export function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, serverStaticSites, observationsIncomplete = false }, settled = () => undefined) {
   report.evaluation = 'evaluated';
   let plainFallbackBaseline = null;
   const inputByFile = new Map((subjects ?? []).map(subject => [subject.file, subject.input]));
@@ -1816,7 +1820,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
 
     // Operator edits are never traced, so reach is unknown and a surviving run stands as survived.
     if (result.status === 'survived' && !site.unobserved && !serverStaticSites?.has(site.id) &&
-        (report.instrumented.stable === false || trial.observation.rows.length === 0)) {
+        (report.instrumented.stable === false || (trial.observation.rows.length === 0 && !observationsIncomplete))) {
       result.sourceVerdict = 'survived';
       result.status = report.instrumented.stable === false ? 'unstable'
         : trial.observation.loaded ? 'unreached' : 'unevaluated';

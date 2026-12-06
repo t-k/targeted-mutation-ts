@@ -15,7 +15,7 @@ import { candidateKey } from './shard.mjs';
 import { indexAgreement, indexCoverage, runAfterFailedTrialHook } from './standard-plan.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
-import { canonicalPath, inside, withCopy } from './vitest.mjs';
+import { canonicalPath, inside, lastCopyEnvironment, withCopy } from './vitest.mjs';
 
 const order = (a, b) => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
   b.location.end - a.location.end;
@@ -346,6 +346,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         mutantId: trial.site.id,
         workspace: root,
         originalRoot: root,
+        env: lastCopyEnvironment(),
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
@@ -385,6 +386,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         mutantId: mutant.id,
         workspace: root,
         originalRoot: root,
+        env: lastCopyEnvironment(),
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
@@ -420,7 +422,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     ? { ...focusedPrep, options: { ...focusedPrep.options, sampledPriorKeys } }
     : focusedPrep;
   const completedFocused = focusedPrepWithSampling.trials
-    ? completeAnalysis(focusedPrepWithSampling, trial => focusedVerdicts.get(trialIndexMap.get(trial)))
+    ? completeAnalysis({ ...focusedPrepWithSampling, observationsIncomplete: hasUntrackedChild }, trial => focusedVerdicts.get(trialIndexMap.get(trial)))
     : focusedPrepWithSampling.report;
 
   const nonCompMutantsFinal = [];
@@ -466,7 +468,8 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     runner: 'node',
     mutators: profile,
     operatorExecution: 'instrumented-baseline',
-    capabilities: { operandRecording: true, thresholdSynthesis: true, reachability: true },
+    // With a child or Worker that recorded nothing, a survivor may never have been reached: only a kill proves exercise.
+    capabilities: { operandRecording: true, thresholdSynthesis: true, reachability: !hasUntrackedChild },
     instrumented: { status: 'passed' },
     extraction,
     baseline: { status: 'passed', tests: baseline.tests.length },

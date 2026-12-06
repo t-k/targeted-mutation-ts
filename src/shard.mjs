@@ -63,8 +63,11 @@ export function candidateKey(candidate) {
 // Code-unit order, so every machine of a CI matrix assigns the same candidates to a shard whatever its locale.
 const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+// `api\\get.ts` and `api/get.ts` are one file: Windows and POSIX machines of one matrix must order it alike.
+const orderedPath = file => String(file ?? '').replaceAll('\\', '/');
+
 export function candidateOrder(a, b) {
-  return compareText(String(a.location?.file ?? ''), String(b.location?.file ?? '')) ||
+  return compareText(orderedPath(a.location?.file), orderedPath(b.location?.file)) ||
     (a.location?.start ?? 0) - (b.location?.start ?? 0) ||
     (b.location?.end ?? 0) - (a.location?.end ?? 0) ||
     compareText(String(a.rule ?? a.mutatorName ?? ''), String(b.rule ?? b.mutatorName ?? '')) ||

@@ -231,10 +231,11 @@ test('a kill that the current tests also make under the same selection is not we
 }));
 
 // Review round 1: the warm old-test baseline, each replay and the control run under the same Vitest projects.
-test('weakenedTestProjects prefers the projects --related resolved, then --project', async () => {
+test('weakenedTestProjects are the projects --related resolved', async () => {
   const { weakenedTestProjects } = await import('../src/weakened-tests.mjs');
   assert.deepEqual(weakenedTestProjects({ testProjects: ['a', 'a', ''], project: ['a', 'b'] }), ['a']);
-  assert.deepEqual(weakenedTestProjects({ testProjects: [], project: ['a', 'b'] }), ['a', 'b']);
+  // --project does not select Vitest projects in the main analysis, so it does not here either.
+  assert.deepEqual(weakenedTestProjects({ testProjects: [], project: ['a', 'b'] }), []);
   assert.deepEqual(weakenedTestProjects({}), []);
 });
 
@@ -254,7 +255,7 @@ test('a weakened test is found when its spec belongs to two Vitest projects and 
   // The boundary assertions are gone: the old test killed the edits, the current one does not.
   writeFileSync(join(root, 'test', 'boundary.test.ts'), header + "test('boundary', () => { expect(isAdult(40)).toBe(true); });\n");
   writeFileSync(join(root, 'src', 'eligibility.ts'), '// touched\nexport const isAdult = (age: number) => age >= 18;\n');
-  const selection = { mutators: 'targeted', test: ['test/boundary.test.ts'], project: ['unit'] };
+  const selection = { mutators: 'targeted', test: ['test/boundary.test.ts'], testProjects: ['unit'] };
   const report = await analyzeOperators(root, ['src/eligibility.ts'], selection);
   assert.equal(report.evaluation, 'evaluated');
   assert.ok(report.mutants.some(mutant => mutant.status === 'survived'));

@@ -1040,7 +1040,7 @@ export function loadPriorSurvivorsFromReports(paths = [], { root = null } = {}) 
 // survivors and gaps stand: no layer detects those edits. The result is the verdict per edit across both runs.
 // An edit whose kill is reused from the first stage is not a verdict of this stage, so a survivor beside it is
 // carried too. Edits and gaps of a rule in `excludeRules` (this run's `--exclude-rule`) are left out.
-export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [] } = {}) {
+export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [], killedKeys = null } = {}) {
   const excluded = new Set(excludeRules);
   // A report's edits carry `rule`; a gap names it itself or through its first edit.
   const ruleOf = entry => entry.rule ?? entry.mutations?.[0]?.rule;
@@ -1068,6 +1068,9 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [] 
   const placed = new Set();
   // Keys of the first-stage survivors that another report's kill overrides; their gaps are not carried either.
   const detected = new Set();
+  // `killedKeys` (the `--skip-killed-from` kills) also covers an edit this run never planned: one report's kill of
+  // it stands against another report's survivor.
+  const killedElsewhere = candidate => Boolean(killedKeys) && priorKilledKeysForMutant(candidate).some(key => killedKeys.has(key));
   for (const mutant of result.mutants) {
     const key = editPlaceKey(mutant.location);
     const prior = key ? carried.get(key) : undefined;
@@ -1085,7 +1088,12 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [] 
     // The first stage may have tried more edits at this place (thresholds it saw values for).
     if (mutant === byPlace.get(key).at(-1)) {
       for (const candidate of prior.mutants) {
-        if (!placed.has(candidate) && !excluded.has(ruleOf(candidate))) mutants.push(fromPrior(candidate, prior.source));
+        if (placed.has(candidate) || excluded.has(ruleOf(candidate))) continue;
+        if (killedElsewhere(candidate)) {
+          for (const key of priorKilledKeysForMutant(candidate)) detected.add(key);
+          continue;
+        }
+        mutants.push(fromPrior(candidate, prior.source));
       }
     }
   }

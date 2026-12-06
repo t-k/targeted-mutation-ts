@@ -41,7 +41,7 @@ Fixed, `--undo-changes` and weakened tests:
 
 - On a hunk that only adds lines, sub-hunk trials cover only `&&`/`||` terms and object properties that lie entirely in the added lines, so adding an array element or a call argument no longer yields a false `UNTESTED CHANGE`.
 - `--related --undo-changes` uses files whose diff only removes lines to find related tests, and files marked `-diff` in `.gitattributes` are compared as text.
-- Weakened-test detection (`--since`) works when the project is a subdirectory of its Git repository, keeps the Vitest project selection (`--project`, or the projects `--related` resolved) in every run, and reports `weakened` only when a control run with the current tests on the same selection lets the edit survive. A test file deleted since the revision is left out of that control run.
+- Weakened-test detection (`--since`) works when the project is a subdirectory of its Git repository, keeps the Vitest projects `--related` resolved in every run, and reports `weakened` only when a control run with the current tests on the same selection lets the edit survive. A test file deleted since the revision is left out of that control run.
 
 Fixed, baselines and configuration:
 
@@ -58,7 +58,7 @@ Fixed, signals and hooks:
 Fixed, `--runner node`:
 
 - Child processes and `Worker` threads that a test starts no longer boot their own `node:test` harness (`src/node-test.mjs`, `src/node-test-preload.mjs`). This removes test-protocol frames from a child's stdout and the selection mismatch a `Worker` caused, and keeps the instrumented baseline; their coverage is still recorded.
-- A `Worker` ended with `terminate()` keeps the coverage it reached before its messages. A `Worker` terminated before a pending write, created with an `env` or `execArgv` that lacks the preload, or started from inline code (`eval: true`), makes the run report no edit `unreached` from coverage.
+- A `Worker` ended with `terminate()` keeps the coverage it reached before its messages. A `Worker` terminated before a pending write, created with an `env` or `execArgv` that lacks the preload, or started from inline code (`eval: true`), makes the run report no edit `unreached`: a surviving edit stays `survived`, and `--require-exercised` then counts only kills.
 - A trial that a signal cut in an instrumented `--runner node` run is `unevaluated` instead of an error.
 
 Fixed, Vitest:
@@ -71,6 +71,10 @@ Fixed, Playwright:
 - Coverage that a page reports in `beforeAll` is recorded as reached by the test the hook runs under, and coverage reported in `afterAll` is no longer credited to a test of the next spec file.
 - A warm `survived` verdict on an edit that the `webServer` process ran is marked `"warmServer": true` and counted in the text report, because a server-side cache can hide such an edit from the control run; `--verify-trials N` re-runs those survivors on a fresh server first.
 - Isolated trials run the whole spec files of the reaching tests, so a test keeps the earlier tests of its file that it depends on.
+- `--skip-killed-from` with several reports: one report's kill of an edit stands against another report's survivor of it, also for an edit the current run did not plan.
+- `--shard` and `--list` order candidates alike on Windows and POSIX machines of one matrix.
+- A `globalSetup` in the root Vitest config of a workspace limits trials to one instance at a time, as a project's own does.
+- An `--after-failed-trial` command run after a source-rewrite trial gets the `--worker-env` values of that trial's copy instead of same-named variables from the environment tmt was started in.
 - `--after-failed-trial` also runs in the source-rewrite path (`--audit` and session fallbacks) and after a `--spec` witness run that did not pass.
 - The overall session time limit (also for Vitest sessions) grows with `webServer` starts (reserved from the configured `webServer.timeout` before each start), hooks and trials added later, so a session no longer ends `incomplete` while it is making progress.
 - `--test` no longer reports a selection mismatch for files of dependency projects (such as a login setup project), and a real mismatch names the missing and unexpected files.

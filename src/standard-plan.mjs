@@ -460,7 +460,8 @@ export function sampleSettled(ids, count) {
 
 // Run a user-configured cleanup command after a failed/timed-out/errored trial (e.g. to reset external DB state).
 // Once the run is aborted no hook starts: there is no next trial for it to prepare.
-export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000, signal } = {}) {
+// `env`: the per-copy variables of the trial when tmt itself (not a session inside the copy's process) runs the hook.
+export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000, signal, env = {} } = {}) {
   if (typeof command !== 'string' || !command.trim()) return { ran: false };
   if (signal?.aborted) return { ran: false, skipped: 'aborted' };
   const effectiveTimeout = Math.max(1_000, Math.min(Number(timeoutMs) || 60_000, 60_000));
@@ -469,6 +470,7 @@ export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutan
     encoding: 'utf8',
     env: {
       ...process.env,
+      ...env,
       TMT_FAILED_TRIAL_REASON: String(reason),
       TMT_MUTANT_ID: String(mutantId),
       TMT_WORKSPACE: String(workspace),

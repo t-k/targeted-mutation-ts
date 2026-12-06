@@ -12,7 +12,7 @@ import { analyzePlaywrightSession } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { computeShardSelection } from './shard.mjs';
 import { runAfterFailedTrialHook } from './standard-plan.mjs';
-import { canonicalPath, inside } from './vitest.mjs';
+import { canonicalPath, inside, lastCopyEnvironment } from './vitest.mjs';
 
 const order = (a, b) => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
   b.location.end - a.location.end;
@@ -600,7 +600,7 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
       if (!runOptions['after-failed-trial']) return;
       const root = canonicalPath(project);
       runAfterFailedTrialHook(runOptions['after-failed-trial'], {
-        cwd: root, reason: status, mutantId, workspace: root, originalRoot: root,
+        cwd: root, reason: status, mutantId, workspace: root, originalRoot: root, env: lastCopyEnvironment(),
         timeoutMs: (runOptions.timeout ?? 60) * 1000, signal: runOptions.signal,
       });
     },

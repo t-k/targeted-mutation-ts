@@ -341,9 +341,10 @@ try {
   const distinctBaselineLane = baselineWorkers !== undefined && baselineWorkers !== trialWorkers;
   const baselineLane = await openLane('baseline', false, distinctBaselineLane ? baselineWorkers : undefined);
   lanes.push(baselineLane);
-  const projectHasSharedStateConfig = baselineLane.context.projects.some(project =>
-    (Array.isArray(project.config?.globalSetup) ? project.config.globalSetup.length > 0 : Boolean(project.config?.globalSetup)) ||
-    project.config?.fileParallelism === false);
+  // The root config of a workspace runs its globalSetup once for all projects, whether or not they have their own.
+  const hasGlobalSetup = config => (Array.isArray(config?.globalSetup) ? config.globalSetup.length > 0 : Boolean(config?.globalSetup));
+  const projectHasSharedStateConfig = hasGlobalSetup(baselineLane.context.config) || baselineLane.context.projects.some(project =>
+    hasGlobalSetup(project.config) || project.config?.fileParallelism === false);
   const limits = laneLimits({ concurrency, isolatedTrials, sharedResources: projectHasSharedStateConfig || workerEnv });
   const freshLanePool = [];
   const { specs } = baselineLane;

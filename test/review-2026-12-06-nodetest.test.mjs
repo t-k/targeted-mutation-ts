@@ -137,7 +137,11 @@ for (const { Carrier, Ending, Env } of table('node-test-carriers')) {
       const report = analyze(root, 'test/carrier.test.mjs');
       // A fallback to the uninstrumented path would lose reachability and run another baseline.
       assert.equal(report.operatorExecution, 'instrumented-baseline', JSON.stringify(report));
-      assert.equal(report.capabilities?.reachability, true);
+      // Where a carrier may have run unrecorded (no preload in its env, or a Worker stopped before its last write),
+      // a survivor proves nothing about reach.
+      // Whether a Worker stopped by terminate() had written its last record is a matter of timing.
+      if (!(Carrier === 'worker' && Ending === 'stopped')) assert.equal(report.capabilities?.reachability, Env !== 'empty');
+      else assert.equal(typeof report.capabilities?.reachability, 'boolean');
       assert.ok(report.mutants.length > 0);
       assert.deepEqual(report.mutants.filter(mutant => mutant.status !== 'killed').map(mutant => [mutant.replacement, mutant.status]), []);
     } finally {
@@ -426,6 +430,108 @@ test('node runner: an edit reached only by an inline (eval) Worker is tried, not
     assert.ok(report.mutants.length >= 1);
     assert.deepEqual(report.mutants.filter(mutant => mutant.status === 'unreached'), []);
     assert.ok(report.mutants.some(mutant => mutant.status === 'killed'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Milestone review: where part of the suite ran unrecorded, a comparison without recorded operands may still have
+// run, so an edit that survives its trial is a survivor, not `unreached`.
+test('node runner: a survivor reached only through a Worker with a clean env stays survived', () => {
+  const root = project({
+    'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
+    'src/wk.mjs': "import { parentPort, workerData } from 'node:worker_threads';\nimport { isLarge } from './limit.mjs';\nparentPort.postMessage(isLarge(workerData));\n",
+    'test/carrier.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import { once } from 'node:events';",
+      "import test from 'node:test';",
+      "import { Worker } from 'node:worker_threads';",
+      "import { isLarge } from '../src/limit.mjs';",
+      "test('the worker answers far from the limit', async () => {",
+      "  assert.equal(typeof isLarge, 'function');",
+      "  const worker = new Worker(new URL('../src/wk.mjs', import.meta.url), { env: {}, workerData: 200 });",
+      "  const exited = once(worker, 'exit');",
+      "  const [answer] = await once(worker, 'message');",
+      '  await exited;',
+      '  assert.equal(answer, true);',
+      '});',
+      '',
+    ].join('\n'),
+  });
+  try {
+    const report = analyze(root, 'test/carrier.test.mjs');
+    assert.equal(report.evaluation, 'evaluated');
+    const boundary = report.mutants.filter(mutant => mutant.rule === 'comparison-boundary/v1');
+    assert.ok(boundary.length >= 1);
+    assert.deepEqual(boundary.map(mutant => mutant.status), boundary.map(() => 'survived'), JSON.stringify(report.mutants.map(m => [m.rule, m.status])));
+    assert.deepEqual(report.mutants.filter(mutant => mutant.status === 'unreached'), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('node runner: a run with an unrecorded Worker does not claim reachability for --require-exercised', () => {
+  const files = env => ({
+    'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
+    'src/wk.mjs': "import { parentPort, workerData } from 'node:worker_threads';\nimport { isLarge } from './limit.mjs';\nparentPort.postMessage(isLarge(workerData));\n",
+    'test/carrier.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import { once } from 'node:events';",
+      "import test from 'node:test';",
+      "import { Worker } from 'node:worker_threads';",
+      "test('the worker answers far from the limit', async () => {",
+      `  const worker = new Worker(new URL('../src/wk.mjs', import.meta.url), { ${env}workerData: 200 });`,
+      "  const exited = once(worker, 'exit');",
+      "  const [answer] = await once(worker, 'message');",
+      '  await exited;',
+      '  assert.equal(answer, true);',
+      '});',
+      '',
+    ].join('\n'),
+  });
+  for (const [env, reachability] of [['env: {}, ', false], ['', true]]) {
+    const root = project(files(env));
+    try {
+      assert.equal(analyze(root, 'test/carrier.test.mjs').capabilities.reachability, reachability, env);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+// Milestone review: the hook resets what the failed trial used, so it gets the trial's `--worker-env` values and not
+// a variable of the same name in tmt's own environment.
+test('node runner: --after-failed-trial sees the --worker-env values of the trial it follows', { skip: process.platform === 'win32' }, () => {
+  const root = project({
+    'package.json': '{ "type": "module" }',
+    'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
+    'test/limit.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "import { isLarge } from '../src/limit.mjs';",
+      "test('at the limit', () => {",
+      "  assert.equal(process.env.DATABASE_URL, 'db-0');",
+      '  assert.equal(isLarge(100), true);',
+      '  assert.equal(isLarge(99), false);',
+      '});',
+      '',
+    ].join('\n'),
+  });
+  const seen = join(root, 'hook-seen.txt');
+  try {
+    for (const extra of [[], ['--audit']]) {
+      rmSync(seen, { force: true });
+      const run = spawnSync(process.execPath, [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', 'test/limit.test.mjs',
+        '--format', 'json', '--worker-env', 'DATABASE_URL=db-{worker}', '--copy-exclude', 'hook-seen.txt', ...extra,
+        '--after-failed-trial', `echo "$DATABASE_URL $TMT_WORKER_INDEX" >> ${JSON.stringify(seen)}`],
+      { cwd: root, encoding: 'utf8', timeout: 120_000, env: { ...process.env, DATABASE_URL: 'the-developers-own-database' } });
+      assert.equal(run.status, 0, run.stderr + run.stdout);
+      const report = JSON.parse(run.stdout);
+      assert.ok(report.mutants.some(mutant => mutant.status === 'killed'), run.stdout);
+      const lines = readFileSync(seen, 'utf8').trim().split('\n');
+      assert.ok(lines.length >= 1);
+      assert.deepEqual([...new Set(lines)], ['db-0 0'], extra.join(' '));
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -72,10 +72,9 @@ function isReplayableSurvivor(mutant) {
 
 // Re-run surviving mutants against the test files as they were at `options.since`.
 // Any survivor killed by the old tests is marked with `weakened: { since, killedByOldTests }`.
-// The Vitest projects the run is limited to: those `--related` resolved the specs to, else the `--project` names.
+// The Vitest projects the run is limited to: those `--related` resolved the specs to, as in the main analysis.
 export function weakenedTestProjects(options = {}) {
-  const selected = options.testProjects?.length ? options.testProjects : options.project ?? [];
-  return [...new Set(selected.filter(Boolean))];
+  return [...new Set((options.testProjects ?? []).filter(Boolean))];
 }
 
 export async function detectWeakenedTests(project, report, options = {}) {
@@ -166,8 +165,9 @@ export async function detectWeakenedTests(project, report, options = {}) {
       // which tests ran, not from a test that was weakened. Without a passing control nothing is claimed.
       // A selected test file deleted since the revision is not part of the current tests; when none is left, no
       // current test of the selection can kill the mutant.
-      const currentTestFiles = activeTestFiles.filter(file => existsSync(resolve(root, file)));
-      const control = activeTestFiles.length && !currentTestFiles.length
+      // Without a list (the full suite, after a narrowed baseline could not run) there is nothing to leave out.
+      const currentTestFiles = activeTestFiles?.filter(file => existsSync(resolve(root, file)));
+      const control = activeTestFiles?.length && !currentTestFiles.length
         ? { status: 'passed' }
         : await runWithOldTests(mutant, currentTestFiles, { old: false });
       if (options.signal?.aborted || control.status !== 'passed') return;

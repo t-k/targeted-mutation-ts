@@ -136,6 +136,8 @@ Every run works in temporary copies of the project, and more than one copy can r
 
 Within one copy, the mutation session keeps a single Vitest instance open at a time when `--worker-env` is given or the configuration has `globalSetup` or `fileParallelism: false`, so the instance's own `VITEST_POOL_ID` tells its workers apart (without these, the session may open further Vitest instances beside the first one, each numbering its workers from 1 again and sharing the copy's variables). `--concurrency 1` runs one suite at a time end to end, including the recording run, so a suite whose servers listen on fixed ports needs no other change.
 
+An `--after-failed-trial` command gets the variables of the copy whose trial it follows (`TMT_WORKER_INDEX` and the `--worker-env` values), so it resets that copy's database and not one named in your own environment. After a source-rewrite trial (`--runner node`, `--audit`) the copy and its `{tmpdir}` directory are already removed when the command runs.
+
 Copies are made under `--temp-dir DIR` (or the `TMT_TMPDIR` environment variable), and otherwise in the system temporary directory (`TMPDIR`). `node_modules` is linked rather than copied and `.git` is left out; build output such as `.next`, `dist`, or `coverage` is copied unless excluded, so pass `--copy-exclude-gitignore` (or `--copy-exclude .next`) for large Next.js and similar projects.
 
 #### Where the survivors are

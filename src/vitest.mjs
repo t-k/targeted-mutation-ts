@@ -375,6 +375,13 @@ export function copyEnvironment(temp) {
   return { TMT_WORKER_INDEX: String(slot), TMT_WORKER_TMPDIR: scratch, ...expandWorkerEnv(workerEnvTemplates, slot, scratch) };
 }
 
+// The variables of the copy released last: a source-rewrite trial's copy is gone when its `--after-failed-trial`
+// hook runs, and the hook must reach the same per-copy resources (a database named by `--worker-env`) as the trial.
+let lastCopyEnv = {};
+export function lastCopyEnvironment() {
+  return lastCopyEnv;
+}
+
 // Where copies are made: TMT_TMPDIR (set by --temp-dir) when given, else the system temporary directory.
 export function copyParentDirectory() {
   return process.env.TMT_TMPDIR || tmpdir();
@@ -469,6 +476,7 @@ export function createCopy(project, {
     removed = true;
     busy = false;
     unregisterActiveCopy(temp);
+    lastCopyEnv = copyEnvironment(temp);
     copySlots.delete(temp);
     rmSync(temp, { recursive: true, force: true });
   };

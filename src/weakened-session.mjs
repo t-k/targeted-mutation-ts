@@ -16,7 +16,7 @@ import {
 // Warm Vitest 4/5 child process for `--since` weakened-test detection: runs with `cwd: workspace`
 // in an isolated process communicating over Node IPC so multiple survivors reuse one Vitest boot.
 const [, , rawWorkspace, configArg, projectsArg] = process.argv;
-// The Vitest projects of the run (`--project`, or those `--related` resolved): the fresh runs are given the same.
+// The Vitest projects `--related` resolved the specs to: the fresh runs are given the same.
 const testProjects = projectsArg ? JSON.parse(projectsArg) : [];
 const applyEdit = (input, [start, end], replacement) =>
   Buffer.concat([input.subarray(0, start), Buffer.from(replacement), input.subarray(end)]);

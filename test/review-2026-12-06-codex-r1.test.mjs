@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { annotateFindingIds, carryPriorSurvivors, loadPriorSurvivorsFromReports } from '../src/baseline.mjs';
+import { annotateFindingIds, carryPriorSurvivors, loadPriorSurvivorsFromReports, priorKilledKeysForMutant as priorKilledKeysForMutantOf } from '../src/baseline.mjs';
 import { computeCampaignContext } from '../src/checkpoint.mjs';
 import { nodeTestCommand } from '../src/node-test.mjs';
 import { mergeProjectConfig } from '../src/project-config.mjs';
@@ -428,4 +428,42 @@ test('the Playwright session reserves the configured webServer startup time befo
   assert.ok(reserve > 0 && reserve < start, 'the grant is written before the server starts');
   assert.match(session, /const allowance = webServerStartAllowanceMs\(loadedConfig\.webServers\);/);
   assert.match(session, /grantDeadline\(Date\.now\(\) - startedAt - allowance\);/);
+});
+
+// Milestone review ------------------------------------------------------------------------------------------------
+
+test('stage three: another report\'s kill of an edit this run never planned stands against a survivor', () => temporaryProject(root => {
+  // A gap names the edit it is about, as reports do.
+  const thresholdGap = { ...gapAt(1, 10, 'comparison-threshold/v1'),
+    mutations: [{ rule: 'comparison-threshold/v1', edit: [12, 14], original: '10', replacement: '9' }] };
+  const unit = stageOne(root, {
+    mutants: [edit('boundary', 1, 10, 'survived'), threshold('threshold', 1, 10, 'survived')],
+    diagnostics: [gapAt(1, 10), thresholdGap],
+  });
+  const prior = loadPriorSurvivorsFromReports([unit], { root });
+  // The integration report killed the threshold edit; this run plans only the boundary edit and does not reach it.
+  const killedKeys = new Map(priorKilledKeysForMutantOf(threshold('threshold', 1, 10, 'killed')).map(key => [key, { source: 'integration.json' }]));
+  const current = { runner: 'vitest', evaluation: 'evaluated', mutants: [edit('boundary', 1, 10, 'unreached')], diagnostics: [] };
+  const merged = carryPriorSurvivors(current, prior, { killedKeys });
+  assert.deepEqual(merged.mutants.map(mutant => [mutant.id, mutant.status]), [['boundary', 'survived']]);
+  assert.deepEqual(merged.diagnostics.map(gap => gap.rule), ['comparison-boundary/v1']);
+  // Without the kill both stand.
+  assert.equal(carryPriorSurvivors(current, prior, { killedKeys: new Map() }).mutants.length, 2);
+  assert.equal(carryPriorSurvivors(current, prior).diagnostics.length, 2);
+}));
+
+test('shards and --list order a path alike whichever separator the platform writes', async () => {
+  const { candidateOrder } = await import('../src/shard.mjs');
+  const candidate = file => ({ location: { file, start: 0, end: 1 }, rule: 'r', replacement: 'x' });
+  const order = files => files.map(candidate).sort(candidateOrder).map(entry => entry.location.file.replaceAll('\\', '/'));
+  // '/' sorts before letters and '\\' after capitals: without one spelling the two platforms disagree.
+  assert.deepEqual(order(['apiClient.ts', 'api/get.ts']), ['api/get.ts', 'apiClient.ts']);
+  assert.deepEqual(order(['apiClient.ts', 'api\\get.ts']), ['api/get.ts', 'apiClient.ts']);
+  assert.deepEqual(order(['api\\get.ts', 'apiClient.ts', 'Zed.ts']), ['Zed.ts', 'api/get.ts', 'apiClient.ts']);
+});
+
+test('a globalSetup in the root Vitest config counts as a shared resource for the lane limit', async () => {
+  const { readFileSync } = await import('node:fs');
+  const session = readFileSync(new URL('../src/standard-session.mjs', import.meta.url), 'utf8');
+  assert.match(session, /const projectHasSharedStateConfig = hasGlobalSetup\(baselineLane\.context\.config\) \|\| baselineLane\.context\.projects\.some\(/);
 });
