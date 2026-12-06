@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
 import { extractYuku } from './support/yuku-extraction.mjs';
 import { extractTypeScript } from '../src/typescript-extraction.mjs';
 
@@ -326,14 +327,26 @@ test('computed enum members and strict labelled function declarations discard mu
   compare('label: function f() {} const keep = a < b;', { ...options, mode: 'script' });
 });
 
-test('type argument lists after import types can cross trivia with a line break', () => {
+// TypeScript reads `<` after a line break as a comparison, also after an import type. The Yuku
+// reference opens a type argument list there, so this test deliberately deviates from Yuku and
+// compares with Yuku on the same source where the import type is a plain reference of the same
+// length, for which Yuku follows the line break rule. tsc decides which sources are valid.
+test('a line break before the angle bracket after an import type makes it a comparison', () => {
   const options = { file: 'import-types.ts' };
   for (const gap of ['\n', ' /* 🧪\n */ ', ' // comment\r\n ', '\u2028']) {
-    for (const tail of ['<T> >= limit', '<T>> limit', '<T> + a < b', '<Box<T> + limit', '<T']) {
-      compare('const keep = a < b; const value = input as keyof import("pkg").Model' + gap + tail + ';', options);
+    for (const tail of ['<T> >= limit', '<T>> limit', '<T> + a < b', '<Box<T> + limit', '<T', '< 1', '< limit >= other']) {
+      const source = 'const keep = a < b; const value = input as keyof import("pkg").Model' + gap + tail + ';';
+      const plain = source.replace('import("pkg")', 'IMPORT_PKG___');
+      const result = extractTypeScript(source, options);
+      const reference = extractYuku(plain, options);
+      const invalid = ts.createSourceFile('import-types.ts', source, ts.ScriptTarget.Latest).parseDiagnostics.length > 0;
+      assert.equal(result.path === 'diagnostic', invalid, JSON.stringify(source));
+      assert.equal(result.path, reference.path, JSON.stringify(source));
+      assert.deepEqual(result.candidates, reference.candidates, JSON.stringify(source));
     }
   }
   compare('const value = input as Other\n<T> + a < b;', options);
+  compare('const keep = a < b; const value = input as keyof import("pkg").Model /* 🧪 */ <T> >= limit;', options);
 });
 
 test('var declarations stay visible through statement edges in the same scope', () => {

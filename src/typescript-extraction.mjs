@@ -9,7 +9,7 @@ export function createTypeScriptExtractor(ts) {
   const {
     LanguageVariant, ScriptKind, ScriptTarget, SyntaxKind, createScanner, createSourceFile,
     flattenDiagnosticMessageText, forEachChild, isArrowFunction, isAsExpression, isBinaryExpression, isIdentifier,
-    isImportTypeNode, isJsxAttribute, isJsxClosingElement, isJsxElement, isJsxOpeningElement,
+    isJsxAttribute, isJsxClosingElement, isJsxElement, isJsxOpeningElement,
     isJsxSelfClosingElement, isParenthesizedExpression, isSatisfiesExpression, isTypeAssertionExpression,
   } = ts;
   const checkGrammar = createTypeScriptGrammar(ts, createTypeScriptBindings(ts));
@@ -224,37 +224,10 @@ export function createTypeScriptExtractor(ts) {
     return { tree: repaired, originalOffset: offset => originalOffset(repair.originalOffset(offset)) };
   }
 
-  function repairImportTypeArguments(tree, read) {
-    const source = tree.text;
-    if (!/\bimport\b(?=\s*[(/])/.test(source)) return tree;
-    const scanner = scannerFor(source);
-    const pending = [tree];
-    const gaps = [];
-    while (pending.length) {
-      const node = pending.pop();
-      if (isImportTypeNode(node) && !node.typeArguments) {
-        scanner.setTextPos(node.end);
-        if (scanner.scan() === kind.LessThanToken && scanner.hasPrecedingLineBreak()) {
-          gaps.push([node.end, scanner.getTokenStart()]);
-        }
-      }
-      forEachChild(node, child => { pending.push(child); });
-    }
-    if (!gaps.length) return tree;
-    const parts = [];
-    let previous = 0;
-    for (const [start, end] of gaps.sort((a, b) => a[0] - b[0])) {
-      parts.push(source.slice(previous, start), ' '.repeat(end - start));
-      previous = end;
-    }
-    parts.push(source.slice(previous));
-    return read(parts.join(''));
-  }
-
   function parse(source, file, dialect) {
     const scriptKind = dialect === 'tsx' ? ScriptKind.TSX : ScriptKind.TS;
     const read = text => createSourceFile(file, text, ScriptTarget.Latest, false, scriptKind);
-    const tree = repairImportTypeArguments(read(source), read);
+    const tree = read(source);
     let result = { tree, originalOffset: offset => offset };
     if (!tree.parseDiagnostics.length) return result;
     if (scriptKind === ScriptKind.TSX) result = repairTsx(tree.text, tree, read);

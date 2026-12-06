@@ -2595,7 +2595,7 @@ TmtPulseParser_import_type(TmtPulseMemory_tape input, TmtPulseParser_parser_stat
   }
 }
 
-TmtPulseParser_type_query_target
+TmtPulseParser_parser_state
 TmtPulseParser_type_query(TmtPulseMemory_tape input, TmtPulseParser_parser_state state)
 {
   TmtPulseParser_parser_state
@@ -2626,10 +2626,7 @@ TmtPulseParser_type_query(TmtPulseMemory_tape input, TmtPulseParser_parser_state
       ));
   bool value1 = TmtPulseParser_keyword(input, value.offset, 6U, 0x696d706f7274ULL);
   if (value1)
-  {
-    TmtPulseParser_parser_state value2 = TmtPulseParser_import_type(input, value);
-    return ((TmtPulseParser_type_query_target){ .query_end = value2, .is_import = true });
-  }
+    return TmtPulseParser_import_type(input, value);
   else
   {
     bool value2 = TmtPulseParser_keyword(input, value.offset, 4U, 0x74686973ULL);
@@ -2664,8 +2661,7 @@ TmtPulseParser_type_query(TmtPulseMemory_tape input, TmtPulseParser_parser_state
       TmtPulseParser_cursor value3 = TmtPulseParser_name(input, value.offset, false, false);
       value30 = TmtPulseParser_from_cursor(value, value3);
     }
-    TmtPulseParser_parser_state value4 = TmtPulseParser_qualified_name(input, value30, 64U);
-    return ((TmtPulseParser_type_query_target){ .query_end = value4, .is_import = false });
+    return TmtPulseParser_qualified_name(input, value30, 64U);
   }
 }
 
@@ -3370,8 +3366,7 @@ TmtPulseParser_parser_state
 TmtPulseParser_type_arguments(
   TmtPulseMemory_tape input,
   TmtPulseParser_parser_state state,
-  uint32_t fuel,
-  bool allow_newline
+  uint32_t fuel
 )
 {
   TmtPulseParser_cursor value = TmtPulseParser_trivia(input, state.offset);
@@ -3383,7 +3378,7 @@ TmtPulseParser_type_arguments(
     bool value1 = TmtPulseParser_same(input, tail.offset, 60U);
     if (value1)
     {
-      if (value.newline && !allow_newline)
+      if (value.newline)
         return state;
       else if (fuel == 0U)
         return TmtPulseParser_failed(tail, 1U);
@@ -3909,7 +3904,7 @@ TmtPulseParser_type_reference(
     else if (primitive)
       return value4;
     else
-      return TmtPulseParser_type_arguments(input, value4, fuel, false);
+      return TmtPulseParser_type_arguments(input, value4, fuel);
   }
 }
 
@@ -4598,13 +4593,13 @@ TmtPulseParser_type_term(
     }
     else if (queried)
     {
-      TmtPulseParser_type_query_target value3 = TmtPulseParser_type_query(input, st);
-      value30 = TmtPulseParser_type_arguments(input, value3.query_end, fuel, value3.is_import);
+      TmtPulseParser_parser_state value3 = TmtPulseParser_type_query(input, st);
+      value30 = TmtPulseParser_type_arguments(input, value3, fuel);
     }
     else if (imported)
     {
       TmtPulseParser_parser_state value3 = TmtPulseParser_import_type(input, st);
-      value30 = TmtPulseParser_type_arguments(input, value3, fuel, true);
+      value30 = TmtPulseParser_type_arguments(input, value3, fuel);
     }
     else if (value1.term_unique)
       value30 = TmtPulseParser_unique_symbol_type(input, st);
@@ -17539,10 +17534,7 @@ TmtPulseParser_comparison(
       if (value4 == 42U)
       {
         TmtPulseParser_cursor value5 = TmtPulseParser_trivia(input, TmtPulseParser_next(value3.at));
-        if (value5.newline)
-          value50 = TmtPulseParser_failed(value, 1U);
-        else
-          value50 = TmtPulseParser_from_cursor(value, value5);
+        value50 = TmtPulseParser_from_cursor(value, value5);
       }
       else
         value50 = TmtPulseParser_from_cursor(value, value3);

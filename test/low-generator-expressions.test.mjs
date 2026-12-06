@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { extract } from '../src/extract.mjs';
+import { extract, extractFallback } from '../src/extract.mjs';
 import { extractYuku } from './support/yuku-extraction.mjs';
 
 function verify(source, path) {
@@ -38,9 +38,24 @@ test('generator scope survives nested functions and rejects invalid yield contex
   verify('const gen = function* () { const y = [yield a, yield]; return yield* each(c >= d); };', 'fast');
 });
 
-test('delegated yield retains the reference line-boundary diagnostic', () => {
-  for (const gap of ['\n', '\r\n', '\u2028', ' /* comment\n */ ']) {
-    verify('const gen = function* () { yield*' + gap + ' x < y; }; const keep = c >= d;', 'diagnostic');
+// ECMAScript forbids a line break only between `yield` and `*` (YieldExpression:
+// yield [no LineTerminator here] * AssignmentExpression), and TypeScript accepts a break
+// after the star. The Yuku reference reports a diagnostic there, so this test deliberately
+// deviates from it: the expected candidates come from Yuku on the same source with every
+// line terminator replaced by spaces of the same UTF-8 width, which keeps all offsets.
+test('delegated yield accepts a line break between the star and its operand', () => {
+  const options = { file: 'generator.ts', requireNative: true };
+  for (const gap of ['\n', '\r\n', '\u2028', '\u2029', ' /* comment\n */ ']) {
+    const source = 'const gen = function* () { yield*' + gap + ' x < y; }; const keep = c >= d;';
+    const flat = source.replace(/[\n\r\u2028\u2029]/g, end => ' '.repeat(Buffer.byteLength(end)));
+    const result = extract(source, options);
+    const reference = extractYuku(flat, options);
+    assert.equal(result.path, 'fast', JSON.stringify(source));
+    assert.notEqual(reference.path, 'diagnostic', JSON.stringify(flat));
+    assert.deepEqual(result.candidates, reference.candidates, JSON.stringify(source));
+    assert.deepEqual(extractFallback(source, options).candidates, reference.candidates, JSON.stringify(source));
   }
   verify('const gen = function* () { yield* /* comment */ each(a < b); };', 'fast');
+  // The break before the star still ends the yield, so the star has no left operand.
+  verify('const gen = function* () { yield\n* x < y; };', 'diagnostic');
 });
