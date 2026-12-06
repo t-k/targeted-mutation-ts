@@ -12,6 +12,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # npm cannot take a published version back, so a release runs the whole CI suite on the tagged commit first.
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  # Only a commit already on main is released: a tag pushed from a side branch or a local commit is refused.
+  tag-on-main:
+    name: Tag is on main
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check that the tagged commit is an ancestor of origin/main
+        shell: bash
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on origin/main"
+            exit 1
+          fi
+
   package:
     name: Package (${{ matrix.target }})
     # Workflows start once the repository is public. Provenance also requires a public repository.
@@ -83,7 +109,7 @@ jobs:
 
   publish:
     name: Publish to npm
-    needs: [package, verify-fstar]
+    needs: [ci, tag-on-main, package, verify-fstar]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: npm

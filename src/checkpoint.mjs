@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { canonicalPath, copyPathIsExcluded, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
@@ -131,7 +131,8 @@ function collectProjectContextFiles(root, dir = root, out = { source: [], fixtur
     if (copyPathIsExcluded(root, full, exclusions, inclusions)) continue;
     if (entry.isDirectory()) {
       collectProjectContextFiles(root, full, out, exclusions, inclusions, ignoredOutputs);
-    } else if (entry.isFile()) {
+    } else if (entry.isFile() || entry.isSymbolicLink()) {
+      // A trial copy keeps a link as a link, so where it points is part of the context (see hashFileList).
       const rel = relative(root, full);
       if (CONTEXT_SOURCE_FILE_RE.test(entry.name)) {
         out.source.push(rel);
@@ -154,8 +155,25 @@ function hashFileList(canonicalRoot, relFiles) {
     hasher.update(rel.replaceAll(sep, '/'));
     hasher.update('\0');
     const full = resolve(canonicalRoot, rel);
-    const st = statSync(full, { throwIfNoEntry: false });
-    if (st?.isFile()) {
+    if (lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      // The link text, then what it reaches: a file's content, or only the kind of entry. A linked directory is not
+      // walked, which also keeps link cycles out; a link that leaves the project names its target here.
+      hasher.update('symlink\0');
+      hasher.update(readlinkSync(full));
+      hasher.update('\0');
+    }
+    let st;
+    try {
+      st = statSync(full, { throwIfNoEntry: false });
+    } catch {
+      // A link cycle (ELOOP) and the like: the link text above is all there is to hash.
+      st = null;
+    }
+    if (st === null) {
+      hasher.update('unresolved\0');
+    } else if (st?.isDirectory()) {
+      hasher.update('directory\0');
+    } else if (st?.isFile()) {
       hasher.update('file\0');
       hashFileStreaming(hasher, full);
     } else {
@@ -182,10 +200,11 @@ function hashEnvKeys(envKeys, env = process.env) {
   return hasher.digest('hex');
 }
 
-// Hash all relevant source, test, config, and copied fixture files plus declared extra files,
-// behavior-relevant environment keys (never stored in plaintext), and execution options so any
-// edit to code, fixtures, dependencies, env, or runner configs invalidates cached checkpoint
-// outcomes while ignoring outputs owned by the same invocation.
+// Hash the source, test, config, and fixture files a trial copy holds under the project root (symbolic links by
+// their target), the declared extra files, the declared environment keys (never stored in plaintext), and the
+// options that decide outcomes, ignoring outputs owned by the same invocation. Nothing outside the project root is
+// read unless declared with --checkpoint-file: installed dependencies under node_modules, sibling workspace packages,
+// and a lockfile in a parent directory can change without invalidating stored outcomes.
 export function computeCampaignContextDetails(targets, options = {}, root = null, env = process.env) {
   const ignoredOutputs = resolveOutputPathKeys(options, targets, root);
   const declaredFiles = normalizeDeclaredList(options['checkpoint-file'] ?? options.checkpointFiles);
@@ -328,7 +347,10 @@ export function openCheckpoint(path, context, metadata = {}) {
         } else if (parsed.event === 'campaign_started' && typeof parsed.context === 'string') {
           logContext = parsed.context;
           logMetadata = parsed.metadata ?? null;
-        } else if (parsed.event === 'outcome' && typeof parsed.key === 'string' && parsed.outcome && REUSABLE_STATUSES.has(parsed.outcome.status)) {
+        } else if (parsed.event === 'outcome' && typeof parsed.key === 'string' && parsed.context === context &&
+            parsed.outcome && REUSABLE_STATUSES.has(parsed.outcome.status)) {
+          // Each line names the context it was produced under. Another run sharing the file may still append
+          // after the header was rewritten for a different context, so the header alone does not vouch for a line.
           candidateOutcomes.set(parsed.key, parsed.outcome);
         }
       }
@@ -431,14 +453,14 @@ export function openCheckpoint(path, context, metadata = {}) {
         ...(outcome.evidence ? { evidence: outcome.evidence } : {}),
         ...(diagnostic ? { diagnostic } : {}),
       };
-      appendFileSync(path, JSON.stringify({ event: 'outcome', key, outcome: sanitized }) + '\n', 'utf8');
+      appendFileSync(path, JSON.stringify({ event: 'outcome', key, context, outcome: sanitized }) + '\n', 'utf8');
       stored.set(key, sanitized);
       recordedKeys.add(key);
       recorded++;
       return true;
     },
     complete() {
-      appendFileSync(path, JSON.stringify({ event: 'campaign_completed' }) + '\n', 'utf8');
+      appendFileSync(path, JSON.stringify({ event: 'campaign_completed', context }) + '\n', 'utf8');
     },
     summary() {
       return {

@@ -1,0 +1,6 @@
+Git: Yes, No
+Depth: Top, Nested, Deep
+Prefix: Plain, NeedsEncoding
+File: Plain, Backslash, NeedsEncoding
+IF [Git] = "No" THEN [Prefix] = "Plain";
+IF [Depth] = "Top" THEN [Prefix] = "Plain";

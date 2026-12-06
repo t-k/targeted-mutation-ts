@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A release calls this workflow and publishes only when every job passes.
+  workflow_call:
 
 permissions:
   contents: read
