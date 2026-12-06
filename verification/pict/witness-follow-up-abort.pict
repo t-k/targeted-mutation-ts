@@ -1,0 +1,6 @@
+Kind: Single, Paired
+First: Survived, Killed
+Abort: Never, DuringFirst, DuringSingleton1, DuringSingleton2, DuringVerifyOriginal, DuringVerifyChanged, BetweenTrials
+
+IF [Kind] = "Single" THEN [Abort] NOT IN {"DuringSingleton1", "DuringSingleton2"};
+IF [First] = "Killed" THEN [Abort] IN {"Never", "DuringFirst"};

@@ -1,0 +1,6 @@
+Kind	First	Abort
+Single	Survived	Never
+Paired	Survived	Never
+Paired	Survived	DuringSingleton1
+Single	Survived	DuringVerifyChanged
+Paired	Killed	DuringFirst

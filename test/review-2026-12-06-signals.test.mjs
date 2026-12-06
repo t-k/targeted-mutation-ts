@@ -7,7 +7,7 @@ import test from 'node:test';
 import { sourceTrialsAsync } from '../src/analysis.mjs';
 import { analyzeUndoneChangesAsync, withUndoneChanges } from '../src/change-undone.mjs';
 import { runAfterFailedTrialHook } from '../src/standard-plan.mjs';
-import { analyzeWitnesses, isExpectedFailure } from '../src/witness-analysis.mjs';
+import { analyzeWitnesses, isExpectedFailure, runAttempt } from '../src/witness-analysis.mjs';
 import { evaluateContracts, prepareContracts } from '../src/witness-contracts.mjs';
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -259,4 +259,83 @@ test('undo-changes trials stopped by the signal are unevaluated, not errors', as
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// B1 follow-up: an abort that cuts a plan's later trials leaves the plan unevaluated instead of reporting a
+// half-checked survivor. Cases from verification/pict/witness-follow-up-abort.tsv.
+const followUpRows = readFileSync(new URL('../verification/pict/witness-follow-up-abort.tsv', import.meta.url), 'utf8')
+  .trim().split(/\r?\n/).slice(1).map(line => line.split('\t'));
+for (const [kind, first, abortAt] of followUpRows) {
+  test(`witness plan follow-ups after an abort: ${kind} / ${first} / ${abortAt}`, async () => {
+    const { snapshots, selection, seed, baseline } = contractFixture();
+    const written = kind === 'Paired' ? pairPlan() : { ...pairPlan(), edits: pairPlan().edits.slice(0, 1) };
+    const plans = prepareContracts({ witnessPlans: [written] }, selection, snapshots);
+    const controller = new AbortController();
+    // The order of the trials a plan asks for.
+    const phases = ['First', ...(kind === 'Paired' ? ['Singleton1', 'Singleton2'] : []), 'VerifyOriginal', 'VerifyChanged'];
+    const outcomes = {
+      First: first === 'Survived' ? { status: 'passed', tests: [seed] } : { status: 'failed', tests: [{ ...seed, status: 'failed' }] },
+      Singleton1: { status: 'failed', tests: [{ ...seed, status: 'failed' }] },
+      Singleton2: { status: 'failed', tests: [{ ...seed, status: 'failed' }] },
+      VerifyOriginal: { status: 'passed', tests: [seed] },
+      VerifyChanged: { status: 'failed', tests: [] },
+    };
+    let calls = 0;
+    const attempt = async () => {
+      const phase = phases[calls++];
+      // A trial asked for after the abort ends at once, like runAttempt.
+      if (controller.signal.aborted) return { status: 'error', tests: [], output: 'aborted' };
+      if (abortAt === 'During' + phase) {
+        controller.abort('SIGTERM');
+        return { status: 'timeout', tests: [], output: 'Vitest did not finish in time' };
+      }
+      if (abortAt === 'BetweenTrials' && phase === 'First') controller.abort('SIGTERM');
+      return outcomes[phase];
+    };
+    const verifyAppend = async (run, _baseline, edits, append) =>
+      (await run([], append)).status === 'passed' && (await run(edits, append)).status === 'failed';
+    const report = { mutants: [], diagnostics: [] };
+    await evaluateContracts(plans, attempt, baseline, snapshots, verifyAppend, report, 1, { signal: controller.signal });
+    const [result] = report.mutants;
+    if (abortAt === 'Never') {
+      assert.equal(result.status, first === 'Survived' ? 'survived' : 'killed');
+      assert.equal(report.diagnostics.length, first === 'Survived' ? 1 : 0);
+      return;
+    }
+    if (first === 'Killed' && abortAt !== 'DuringFirst') throw new Error('unexpected case');
+    assert.equal(result.status, 'unevaluated', JSON.stringify(result));
+    assert.equal(result.statusReason, 'Interrupted by signal (SIGTERM)');
+    assert.equal(result.singletons, undefined);
+    assert.equal(result.evidence, undefined);
+    assert.deepEqual(report.diagnostics, []);
+  });
+}
+
+// B1 follow-up: a candidate that survived its first trial but whose witness trials the signal cut is unevaluated.
+test('a surviving witness candidate whose witness trials were cut by an abort is unevaluated', async () => {
+  const controller = new AbortController();
+  let cutCandidate;
+  let followUps = 0;
+  const runTrial = async (root, options, snapshots, edits = [], append, capture = false) => {
+    const isFirstTrial = !capture && !append && edits.length === 1;
+    if (cutCandidate && !isFirstTrial) followUps++;
+    const result = await runAttempt(root, options, snapshots, edits, append, capture);
+    // Abort right after the first candidate trial that survives, before its witness trials start.
+    if (isFirstTrial && !cutCandidate && result.status === 'passed') {
+      cutCandidate = edits[0];
+      controller.abort('SIGTERM');
+    }
+    return result;
+  };
+  const report = await analyzeWitnesses('fixtures/witnesses', ['src/queries.ts', 'src/contracts.ts'], {
+    test: ['test/queries.test.ts', 'test/contracts.test.ts'], spec: 'witness-spec.json', signal: controller.signal, concurrency: 1 }, runTrial);
+  assert.ok(cutCandidate, 'no candidate survived its first trial');
+  assert.ok(followUps > 0, 'the cut candidate asked for no witness trial');
+  assert.equal(report.mutants.some(mutant => mutant.status === 'survived'), false, JSON.stringify(report.mutants));
+  const cut = report.mutants.find(mutant => mutant.original === cutCandidate.original && mutant.replacement === cutCandidate.replacement &&
+    mutant.location?.file === cutCandidate.file);
+  assert.equal(cut?.status, 'unevaluated', JSON.stringify(cut));
+  assert.equal(cut.statusReason, 'Interrupted by signal (SIGTERM)');
+  assert.deepEqual(report.diagnostics, []);
+  assert.equal(report.evaluation, 'incomplete');
 });

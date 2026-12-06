@@ -129,8 +129,16 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
       return { result };
     }
     if (options.signal?.aborted) return skip(plan);
-    const raw = await attempt(edits);
-    if (options.signal?.aborted && !['passed', 'failed'].includes(raw.status)) return skip(plan);
+    // Any of the plan's trials the signal stopped leaves the whole plan unevaluated: a survivor whose follow-up
+    // trials were cut short is not evidence either way.
+    let cut = false;
+    const tracked = async (...args) => {
+      const run = await attempt(...args);
+      if (options.signal?.aborted && !['passed', 'failed'].includes(run.status)) cut = true;
+      return run;
+    };
+    const raw = await tracked(edits);
+    if (cut) return skip(plan);
     const actualStatus = verdict(raw, baseline);
     if (ignoredMatch && auditIgnores) {
       result.status = 'ignored';
@@ -147,11 +155,12 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     const singletons = [];
     if (edits.length === 2) {
       for (const edit of edits) {
-        const single = await attempt([edit]);
+        const single = await tracked([edit]);
         singletons.push({ status: verdict(single, baseline), seedFailed: !!single.tests?.some(test => test.file === seed.file &&
           test.project === seed.project && test.id === seed.id && test.name === seed.name && test.status === 'failed') });
       }
     }
+    if (cut) return skip(plan);
     if (edits.length === 2) result.singletons = singletons;
     if (!confirmsContract(result.status, true, singletons, true)) return { result };
 
@@ -166,7 +175,9 @@ __tmtIt_${suffix}(${JSON.stringify(marker)}, async () => {
   __tmtExpect_${suffix}(isExpected, ${JSON.stringify(marker)}).toBe(true);
 });
 ` };
-    if (!await verifyAppend(attempt, baseline, edits, append, marker, true, false)) return { result };
+    const verified = await verifyAppend(tracked, baseline, edits, append, marker, true, false);
+    if (cut) return skip(plan);
+    if (!verified) return { result };
     return { result, diagnostic: {
       kind: edits.length === 2 ? 'PAIRED MUTATION GAP' : 'STATE ASSERTION GAP',
       site: id, rule, location: result.location, requirement, seed: { file: testFile, test: seedTest },

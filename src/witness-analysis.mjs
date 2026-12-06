@@ -34,7 +34,7 @@ export function applyTextEdits(source, edits) {
 
 // One run of the suite in its own copy of the project. Copies are independent, so attempts can run side by side.
 // After an abort an attempt neither copies the project nor starts Vitest.
-function runAttempt(root, options, snapshots, edits = [], append, capture = false) {
+export function runAttempt(root, options, snapshots, edits = [], append, capture = false) {
   if (options.signal?.aborted) return Promise.resolve({ status: 'error', tests: [], output: 'aborted' });
   return withCopy(root, async (workspace, temp) => {
     for (const [file, expected] of snapshots) {
@@ -115,7 +115,8 @@ async function verifyAppend(attempt, baseline, edits, append, marker, original, 
   return isExpectedFailure(await attempt(edits, append), originalRun, target, original, mutant, marker);
 }
 
-export async function analyzeWitnesses(project, files, options) {
+// `runTrial` runs one copy of the suite; tests pass a wrapper around runAttempt.
+export async function analyzeWitnesses(project, files, options, runTrial = runAttempt) {
   const root = canonicalPath(project);
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};
   if (!specification || typeof specification !== 'object' || Array.isArray(specification)) throw new Error('Expected a witness specification object');
@@ -182,8 +183,8 @@ export async function analyzeWitnesses(project, files, options) {
   const discoveryPossible = sources.some(source => source.stores.length) ||
     ['encoder', 'decoder'].every(kind => sources.some(source => source.endpoints.some(endpoint => endpoint.kind === kind)));
   if ((!candidates.length && !plans.length && !discoveryPossible) || extraction.some(entry => entry.path === 'diagnostic')) return report;
-  const attempt = (edits, append) => runAttempt(root, options, snapshots, edits, append);
-  const baseline = await runAttempt(root, options, snapshots, [], undefined, true);
+  const attempt = (edits, append) => runTrial(root, options, snapshots, edits, append);
+  const baseline = await runTrial(root, options, snapshots, [], undefined, true);
   // Each candidate, and each contract after them, is tried in copies of its own, several at a time.
   // The report keeps the candidates' order whatever order they finish in.
   const concurrency = options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1));
@@ -249,8 +250,16 @@ export async function analyzeWitnesses(project, files, options) {
   const tried = await inParallel(activePrepared.slice(0, candidateLimit), concurrency, async item => {
     const { candidate, fixtures, proposals } = item;
     const { id, location, rule, edit, ignored } = candidate;
-    const run = await attempt([edit]);
-    if (options.signal?.aborted && !['passed', 'failed'].includes(run.status)) return skip(item);
+    // Any trial of the candidate the signal stopped leaves it unevaluated: a survivor whose witness trials were cut
+    // short is not evidence either way.
+    let cut = false;
+    const tracked = async (...args) => {
+      const result = await attempt(...args);
+      if (options.signal?.aborted && !['passed', 'failed'].includes(result.status)) cut = true;
+      return result;
+    };
+    const run = await tracked([edit]);
+    if (cut) return skip(item);
     const outcome = verdict(run, baseline);
     if (ignored && auditIgnores) {
       return {
@@ -265,7 +274,8 @@ export async function analyzeWitnesses(project, files, options) {
       replacement: edit.replacement, status: outcome, evidence: 'reexecuted' };
     if (outcome !== 'survived') return { mutant };
     for (const proposal of proposals.slice(0, proposalLimit)) {
-      const verified = await verifyProposal(attempt, baseline, candidate, proposal, snapshots);
+      const verified = await verifyProposal(tracked, baseline, candidate, proposal, snapshots);
+      if (cut) return skip(item);
       if (!verified) continue;
       const { fixture, original, mutant: changed } = proposal;
       return { mutant, diagnostic: {
