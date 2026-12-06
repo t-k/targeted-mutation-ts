@@ -1032,3 +1032,80 @@ test('b renders only the size', async ({ page }) => {
       `afterAll coverage was credited to b.spec.ts: ${JSON.stringify(line.map(m => [m.rule, m.status, m.reachedTests]))}`);
   });
 });
+
+// The webServer caches each rendered page by URL from the baseline on, while still evaluating the edit on every
+// request (for a header the test does not read). The warm session therefore sees the edit evaluated, the original page
+// served, and a clean control run: the boundary edit survives there. A fresh webServer renders the page with the edit
+// active and kills it, so the warm survivor is marked and `--verify-trials` re-runs it first.
+test('Playwright marks warm survivors on server-side edits and --verify-trials confirms them on a fresh webServer', () => {
+  assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-playwright-server-cache-'));
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'e2e'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'pw-server-cache-e2e', type: 'module' }));
+    writeFileSync(join(root, 'playwright.config.ts'), `
+import { defineConfig } from '@playwright/test';
+const port = Number(process.env.PORT);
+const baseURL = 'http://127.0.0.1:' + port;
+export default defineConfig({
+  testDir: './e2e',
+  fullyParallel: false,
+  workers: 1,
+  retries: 0,
+  use: { baseURL, browserName: 'chromium' },
+  projects: [{ name: 'chromium' }],
+  webServer: { command: 'node server.mjs', url: baseURL, reuseExistingServer: false },
+});
+`);
+    writeFileSync(join(root, 'src/badge.ts'), 'export const freeShipping = (yen: number) => yen >= 5000;\n');
+    writeFileSync(join(root, 'server.mjs'), `
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import ts from 'typescript';
+
+const badgeCode = ts.transpileModule(readFileSync(new URL('./src/badge.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+}).outputText;
+const { freeShipping } = await import('data:text/javascript,' + encodeURIComponent(badgeCode));
+
+const pages = new Map();
+const server = createServer((req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const free = freeShipping(Number(url.searchParams.get('yen') ?? 0));
+  if (!pages.has(req.url)) pages.set(req.url, '<!doctype html><div id="badge">' + (free ? 'FREE' : 'PAID') + '</div>');
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-free': String(free) }).end(pages.get(req.url));
+});
+
+server.listen(Number(process.env.PORT), '127.0.0.1');
+`);
+    writeFileSync(join(root, 'e2e/badge.spec.ts'), `
+import { expect, test } from '@playwright/test';
+
+test('free shipping starts at 5000 yen', async ({ page }) => {
+  await page.goto('/?yen=5000');
+  await expect(page.locator('#badge')).toHaveText('FREE');
+  await page.goto('/?yen=4999');
+  await expect(page.locator('#badge')).toHaveText('PAID');
+});
+`);
+    const analyze = (...extra) => JSON.parse(exec(process.execPath, [
+      'bin/tmt.mjs', 'analyze', root, 'src/badge.ts', '--runner', 'playwright', ...extra,
+    ]));
+    const boundaryOf = report => report.mutants.find(m => m.rule === 'comparison-boundary/v1');
+
+    const warm = analyze();
+    assert.equal(warm.operatorExecution, 'session', JSON.stringify(warm.trials ?? warm.capabilities));
+    const warmBoundary = boundaryOf(warm);
+    assert.deepEqual([warmBoundary?.status, warmBoundary?.warmServer], ['survived', true], JSON.stringify(warm.mutants));
+
+    const verified = analyze('--verify-trials', '1');
+    const freshBoundary = boundaryOf(verified);
+    assert.equal(freshBoundary?.status, 'killed', JSON.stringify(verified.mutants));
+    assert.equal(freshBoundary.warmServer, undefined);
+    assert.equal(verified.trials.verified.sampled, 1);
+    assert.deepEqual(verified.trials.verified.mismatches.map(m => [m.worker, m.fresh]), [['survived', 'killed']]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

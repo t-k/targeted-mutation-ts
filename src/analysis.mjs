@@ -1755,6 +1755,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
         if (actual === 'killed') result.tests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);
         if (known?.reachedTests?.length) result.reachedTests = known.reachedTests;
         if (known?.fallback) result.fallback = known.fallback;
+        if (known?.warmServer === true && actual === 'survived') result.warmServer = true;
         if (known?.uiDiffs?.length) result.uiDiffs = known.uiDiffs;
         if (known?.priorKilled) result.priorKilled = known.priorKilled;
         else if (sampledPriorHit) result.priorKilled = priorProvenance(sampledPriorHit);

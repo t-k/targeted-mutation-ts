@@ -1,0 +1,4 @@
+Side: Browser, ServerRequest, Both
+WarmVerdict: Survived, Killed, ControlDiffers
+VerifyBudget: Zero, One, All
+Checkpoint: Fresh, Resumed

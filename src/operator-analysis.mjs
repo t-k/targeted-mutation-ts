@@ -145,6 +145,7 @@ function sessionVerdicts(session, extras = [], { trustUnreached = false } = {}) 
       ...(mutant.reachedTests?.length ? { reachedTests: mutant.reachedTests } : {}),
       ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
       ...(mutant.fallback ? { fallback: mutant.fallback } : {}),
+      ...(mutant.warmServer === true && status === 'survived' ? { warmServer: true } : {}),
       ...(mutant.uiDiffs?.length ? { uiDiffs: mutant.uiDiffs } : {}),
       ...(mutant.priorKilled ? { priorKilled: mutant.priorKilled } : {}),
     };

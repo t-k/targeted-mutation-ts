@@ -8,6 +8,7 @@ import {
   createEmptyBucket,
   drainSpoolDirectory,
   mergeRealmSnapshots,
+  snapshotCoverageIds,
   writeAtomicJson,
 } from './playwright-bridge.mjs';
 import { runnerPackage } from './vitest.mjs';
@@ -397,7 +398,11 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
           activeTestSlot = null;
           publishState(spec, undefined);
           const harvest = await harvestOrigins(spec.origins);
-          const spoolHad = drainSpoolDirectory(spoolDir, bucket, { defaultTestId: testId });
+          const serverSnapshots = [...harvest.snapshots];
+          const spoolHad = drainSpoolDirectory(spoolDir, bucket, {
+            defaultTestId: testId,
+            onSnapshot: snapshot => serverSnapshots.push(snapshot),
+          });
           if (harvest.totalOrigins > 0) {
             serverCooperating = harvest.serverCooperating;
           } else if (spoolHad) {
@@ -412,6 +417,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
             project: testInfo.project?.name ?? '',
             serverCooperating,
             ...(serverBootStatic ? { serverBootStatic } : {}),
+            serverCoverage: snapshotCoverageIds(serverSnapshots),
             hitCount: bucket.hitCount,
             coverage: bucket.mutantCoverage,
             observed: bucket.observed,

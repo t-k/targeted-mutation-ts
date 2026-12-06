@@ -1,12 +1,14 @@
 import { join } from 'node:path';
 import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach } from './standard-plan.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, sampleSettled } from './standard-plan.mjs';
 
 export const HIT_LIMIT_RE = /Mutation hit limit reached/;
 
 // Normalize Playwright per-test worker records into the shape consumed by `standard-plan.mjs` and `playwright-bridge.mjs`.
 export function indexPlaywrightBaseline(records, passedTests, comparisonSubjects = [], timingByTest = new Map()) {
   const serverStaticIds = new Set();
+  // Edits the webServer process evaluated while a test ran: a warm survivor there may have been hidden by server state.
+  const serverSideIds = new Set();
   const loadedFiles = new Set();
   let serverCooperating = records?.length > 0;
   let anySwitchActivity = false;
@@ -18,6 +20,10 @@ export function indexPlaywrightBaseline(records, passedTests, comparisonSubjects
     if (!record.serverCooperating) serverCooperating = false;
     for (const file of record.loadedFiles ?? []) {
       if (typeof file === 'string') loadedFiles.add(file);
+    }
+    if (Array.isArray(record.serverCoverage)) {
+      // Plans look ids up as strings, so anything else in the list never marks an edit.
+      for (const id of record.serverCoverage) serverSideIds.add(id);
     }
     for (const [id, count] of Object.entries(record.serverBootStatic ?? {})) {
       if (count > 0) {
@@ -53,6 +59,7 @@ export function indexPlaywrightBaseline(records, passedTests, comparisonSubjects
   function planMutant(id) {
     const base = coverageOf(id);
     const serverStatic = serverStaticIds.has(String(id));
+    const serverSide = serverStatic || serverSideIds.has(String(id));
     const orderedTestIds = [...base.covered]
       .filter(testId => passedTests.has(testId))
       .sort((a, b) => (timingByTest.get(a) ?? 0) - (timingByTest.get(b) ?? 0));
@@ -60,6 +67,7 @@ export function indexPlaywrightBaseline(records, passedTests, comparisonSubjects
       ...base,
       hits: base.hits,
       serverStatic,
+      serverSide,
       orderedTestIds,
       hitLimit: Math.max(100, base.hits * 100),
     };
@@ -68,6 +76,7 @@ export function indexPlaywrightBaseline(records, passedTests, comparisonSubjects
   return {
     normalized,
     serverStaticIds,
+    serverSideIds,
     loadedFiles,
     recordedTestIds,
     serverCooperating: Boolean(serverCooperating),
@@ -173,7 +182,8 @@ export function classifyPlaywrightWarmTrial({ activeId, plan, trialPass, control
       executedTestIds.every(id => trialPassedIds.has(id))) {
     return {
       verdict: 'settled',
-      result: { status: 'survived' },
+      // The control run cannot see a server-side cache that answered with the original output; say so.
+      result: { status: 'survived', ...(plan.serverSide ? { warmServer: true } : {}) },
     };
   }
 
@@ -182,6 +192,16 @@ export function classifyPlaywrightWarmTrial({ activeId, plan, trialPass, control
     reason: trialPass.errors?.length ? 'error-outside-tests' : 'inconclusive',
     needsServerRestart: Boolean(trialPass.errors?.length),
   };
+}
+
+// Choose the warm verdicts `--verify-trials` re-runs in fresh trials: warm server survivors first, since only a fresh
+// webServer can show a server-side cache hid the edit, then the rest spread evenly as before.
+export function sampleWarmVerdicts(entries, count) {
+  if (!(count > 0)) return [];
+  const server = entries.filter(entry => entry.warmServer).map(entry => entry.id);
+  const chosen = server.slice(0, count);
+  const rest = entries.filter(entry => !entry.warmServer).map(entry => entry.id);
+  return [...chosen, ...sampleSettled(rest, count - chosen.length)];
 }
 
 export function effectsFromPlaywrightRecords(reach, records, executedTestIds, passedTests) {

@@ -19,10 +19,11 @@ import {
   checkPlaywrightTestSelection,
   resolvePlaywrightTestTimeout,
   resolveTimedOutTestBudget,
+  sampleWarmVerdicts,
 } from './playwright-plan.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
 import { createDeadlineGrant } from './session-deadline.mjs';
-import { runAfterFailedTrialHook, sampleSettled } from './standard-plan.mjs';
+import { runAfterFailedTrialHook } from './standard-plan.mjs';
 import { sameObservations } from './trace-buffer.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { runnerPackage } from './vitest.mjs';
@@ -1059,8 +1060,9 @@ async function runSession() {
     }
 
     const sampled = new Set(
-      sampleSettled(
-        items.map(({ mutant }) => mutant.id).filter(id => warmSettledMap.has(id)),
+      sampleWarmVerdicts(
+        items.filter(({ mutant }) => warmSettledMap.has(mutant.id))
+          .map(({ mutant }) => ({ id: mutant.id, warmServer: warmSettledMap.get(mutant.id).warmServer === true })),
         Math.max(0, verifyTrials - totals.sampled),
       ),
     );

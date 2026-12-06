@@ -240,6 +240,21 @@ export function writeAtomicJson(filePath, value) {
   renameSync(tmp, filePath);
 }
 
+// The edit ids a set of webServer snapshots hit (static or in any test), each once, in first-seen order.
+export function snapshotCoverageIds(snapshots) {
+  const ids = new Set();
+  for (const snapshot of snapshots) {
+    const coverage = snapshot?.mutantCoverage;
+    for (const counts of [coverage?.static, ...Object.values(coverage?.perTest ?? {})]) {
+      for (const [id, count] of Object.entries(counts ?? {})) {
+        if (count > 0) ids.add(id);
+      }
+    }
+  }
+  return [...ids];
+}
+
+// `options.onSnapshot` receives each spooled snapshot after it is merged, so a caller can tell webServer coverage apart.
 export function drainSpoolDirectory(spoolDir, target, options) {
   if (!spoolDir || !existsSync(spoolDir)) return false;
   let any = false;
@@ -250,6 +265,7 @@ export function drainSpoolDirectory(spoolDir, target, options) {
       const parsed = JSON.parse(readFileSync(full, 'utf8'));
       rmSync(full, { force: true });
       mergeRealmSnapshots(target, parsed, options);
+      options?.onSnapshot?.(parsed);
       any = true;
     } catch {
       rmSync(full, { force: true });
