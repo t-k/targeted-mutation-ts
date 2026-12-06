@@ -249,10 +249,16 @@ export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_00
   };
 }
 
-function readNodeObservations(obsDir) {
+export function readNodeObservations(obsDir) {
   if (!obsDir || !existsSync(obsDir)) return [];
   const records = [];
   for (const name of readdirSync(obsDir).sort()) {
+    // A Worker ended while messages it sent were not yet in its record: its coverage may be short, which is
+    // treated like a child that records nothing.
+    if (name.endsWith('.json.pending')) {
+      records.push({ isChildProcess: true, isWorker: true, untrackedChildSpawned: true });
+      continue;
+    }
     if (!name.endsWith('.json')) continue;
     try {
       records.push(JSON.parse(readFileSync(resolve(obsDir, name), 'utf8')));

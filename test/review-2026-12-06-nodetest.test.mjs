@@ -279,3 +279,115 @@ test('suggest-assertions: an end state that differs between runs, or holds an id
     assert.deepEqual(volatile.runs, ['as it is', 'edit'], value);
   }
 });
+
+// --- A10 follow-up: what writing before every message a Worker sends may cost -----------------------------------
+
+// A fake clock: each full write takes `cost` units, and the test moves time between messages.
+function flusherHarness(cost, { markFails = false } = {}) {
+  const log = [];
+  let clock = 0;
+  let deferred = null;
+  return {
+    log,
+    tick: units => { clock += units; },
+    runDeferred: () => { const fn = deferred; deferred = null; fn?.(); },
+    options: {
+      now: () => clock,
+      write: () => { clock += cost; log.push('write'); },
+      markPending: () => { log.push('mark'); return !markFails; },
+      clearPending: () => { log.push('clear'); },
+      defer: fn => { assert.equal(deferred, null, 'one deferred write at a time'); deferred = fn; log.push('defer'); },
+    },
+  };
+}
+
+test('node preload: a Worker writes before each message while that is cheap', async () => {
+  const { createObservationFlusher } = await import('../src/node-observation-flush.mjs');
+  const h = flusherHarness(1);
+  const flusher = createObservationFlusher(h.options);
+  for (let i = 0; i < 5; i++) { h.tick(100); flusher.beforeSend(); }
+  assert.deepEqual(h.log, ['write', 'write', 'write', 'write', 'write']);
+});
+
+test('node preload: a Worker that sends faster than it can write marks its record and writes once after the burst', async () => {
+  const { createObservationFlusher } = await import('../src/node-observation-flush.mjs');
+  const h = flusherHarness(10);
+  const flusher = createObservationFlusher(h.options);
+  flusher.beforeSend();
+  for (let i = 0; i < 1000; i++) { h.tick(1); flusher.beforeSend(); }
+  const writes = h.log.filter(entry => entry === 'write').length;
+  // At most one full write per ten units of the cost of a write, and the marker is written before the first
+  // message that leaves without one.
+  assert.ok(writes <= 1 + 1000 / (10 * 10) + 1, `${writes} writes`);
+  assert.equal(h.log[1], 'mark');
+  assert.ok(h.log.filter(entry => entry === 'mark').length <= writes);
+  // Once the burst is over, the pending write runs and the marker goes.
+  h.runDeferred();
+  assert.deepEqual(h.log.slice(-2), ['write', 'clear']);
+  // A forced write (exit, signal) always writes.
+  const before = h.log.length;
+  flusher.flush();
+  assert.deepEqual(h.log.slice(before), ['write']);
+});
+
+test('node preload: a Worker that cannot write the marker writes the record before the message instead', async () => {
+  const { createObservationFlusher } = await import('../src/node-observation-flush.mjs');
+  const h = flusherHarness(10, { markFails: true });
+  const flusher = createObservationFlusher(h.options);
+  flusher.beforeSend();
+  h.tick(1);
+  flusher.beforeSend();
+  assert.deepEqual(h.log, ['write', 'mark', 'write']);
+});
+
+test('node runner: a pending marker left by a terminated Worker reads as untracked coverage', async () => {
+  const { readNodeObservations } = await import('../src/node-test.mjs');
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-nodetest-obs-')));
+  try {
+    writeFileSync(join(dir, '1-main-a.json'), JSON.stringify({ file: 'test/a.test.mjs', isChildProcess: false, coverage: { static: {}, perTest: {} } }));
+    writeFileSync(join(dir, '1-w1-b.json'), JSON.stringify({ file: 'src/wk.mjs', isChildProcess: true, isWorker: true, coverage: { static: { 1: 1 }, perTest: {} } }));
+    assert.equal(readNodeObservations(dir).some(rec => rec.untrackedChildSpawned), false);
+    writeFileSync(join(dir, '1-w1-b.json.pending'), '');
+    const records = readNodeObservations(dir);
+    assert.equal(records.filter(rec => rec.untrackedChildSpawned === true && rec.isChildProcess === true).length, 1);
+    assert.equal(records.filter(rec => !rec.isChildProcess).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('node runner: a Worker that streams many messages and is then terminated keeps the instrumented baseline', () => {
+  const root = project({
+    'package.json': '{ "type": "module" }',
+    'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
+    'src/wk.mjs': "import { parentPort } from 'node:worker_threads';\nimport { isLarge } from './limit.mjs';\nparentPort.on('message', n => { for (let i = 0; i < 2000; i++) parentPort.postMessage(isLarge(n)); });\n",
+    'test/carrier.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "import { Worker } from 'node:worker_threads';",
+      "test('the worker streams its answers', async () => {",
+      "  const worker = new Worker(new URL('../src/wk.mjs', import.meta.url));",
+      '  const answers = [];',
+      "  const done = new Promise(resolve => worker.on('message', value => { answers.push(value); if (answers.length === 4000) resolve(); }));",
+      '  try {',
+      '    worker.postMessage(100);',
+      '    worker.postMessage(99);',
+      '    await done;',
+      '    assert.equal(answers[0], true);',
+      '    assert.equal(answers[3999], false);',
+      '  } finally {',
+      '    await worker.terminate();',
+      '  }',
+      '});',
+      '',
+    ].join('\n'),
+  });
+  try {
+    const report = analyze(root, 'test/carrier.test.mjs');
+    assert.equal(report.operatorExecution, 'instrumented-baseline', JSON.stringify(report));
+    assert.ok(report.mutants.length > 0);
+    assert.deepEqual(report.mutants.filter(mutant => mutant.status !== 'killed').map(mutant => [mutant.replacement, mutant.status]), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

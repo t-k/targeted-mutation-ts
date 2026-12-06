@@ -8,10 +8,15 @@
 
    Part 2, a Worker's observations: the Worker covers code (Hit), answers the test (Post), and the test may
    terminate() it at any time, which skips the `exit` event. With FlushOnPost the snapshot is written before every
-   message, as a `.part` file renamed over the previous snapshot; an interrupted write leaves the old snapshot. *)
+   message, as a `.part` file renamed over the previous snapshot; an interrupted write leaves the old snapshot.
+
+   Part 3, the cost bound: writing before every message costs a full serialization each time, so a Worker that
+   sends messages faster than its snapshot can be written (Throttle) lets some of them leave without one. With
+   MarkOnSkip a small `.pending` marker is written before such a message leaves, and the next full snapshot removes
+   it; a Worker terminated in between leaves the marker, and the runner then treats its coverage as incomplete. *)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS FlushOnPost, ConsumeMarker, Sites
+CONSTANTS FlushOnPost, ConsumeMarker, Throttle, MarkOnSkip, Sites
 
 VARIABLES
   phase,        \* "boot" | "running" (the test file's preload has run)
@@ -23,10 +28,11 @@ VARIABLES
   writing,      \* a `.part` is written and not renamed yet
   persisted,    \* sites in the renamed snapshot file (what the runner reads)
   seen,         \* sites whose effect the test has observed through a message
-  worker        \* "alive" | "terminated" | "exited"
+  worker,       \* "alive" | "terminated" | "exited"
+  pending       \* the `.pending` marker exists
 
-vars == <<phase, fileEnv, started, hooks, mem, part, writing, persisted, seen, worker>>
-snapshotVars == <<mem, part, writing, persisted, seen, worker>>
+vars == <<phase, fileEnv, started, hooks, mem, part, writing, persisted, seen, worker, pending>>
+snapshotVars == <<mem, part, writing, persisted, seen, worker, pending>>
 
 Kinds == {"child", "worker"}
 
@@ -41,6 +47,7 @@ Init ==
   /\ persisted = {}
   /\ seen = {}
   /\ worker = "alive"
+  /\ pending = FALSE
 
 \* Preload of the test file: NODE_TEST_CONTEXT and the marker are both present; register hooks, consume the marker.
 BootTestFile ==
@@ -65,19 +72,20 @@ BootCarrier(c) ==
 Hit(s) ==
   /\ worker = "alive"
   /\ mem' = mem \cup {s}
-  /\ UNCHANGED <<phase, fileEnv, started, hooks, part, writing, persisted, seen, worker>>
+  /\ UNCHANGED <<phase, fileEnv, started, hooks, part, writing, persisted, seen, worker, pending>>
 
 \* postMessage: with FlushOnPost the snapshot is written first (two steps: write `.part`, rename).
 BeginFlush ==
   /\ worker = "alive" /\ ~writing /\ FlushOnPost
   /\ part' = mem
   /\ writing' = TRUE
-  /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, persisted, seen, worker>>
+  /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, persisted, seen, worker, pending>>
 
 Rename ==
   /\ worker = "alive" /\ writing
   /\ persisted' = part
   /\ writing' = FALSE
+  /\ pending' = FALSE
   /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, part, seen, worker>>
 
 \* The message carries the effect of everything covered so far.
@@ -85,18 +93,26 @@ Post ==
   /\ worker = "alive" /\ ~writing
   /\ FlushOnPost => persisted = mem
   /\ seen' = seen \cup mem
+  /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, part, writing, persisted, worker, pending>>
+
+\* A message sent too soon after the last snapshot leaves without one; with MarkOnSkip the marker is written first.
+PostSkipped ==
+  /\ worker = "alive" /\ ~writing /\ Throttle
+  /\ seen' = seen \cup mem
+  /\ pending' = IF MarkOnSkip THEN TRUE ELSE pending
   /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, part, writing, persisted, worker>>
 
 \* terminate(): no `exit` event, nothing more is written; a pending `.part` is never renamed.
 Terminate ==
   /\ worker = "alive"
   /\ worker' = "terminated"
-  /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, part, writing, persisted, seen>>
+  /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, part, writing, persisted, seen, pending>>
 
 NaturalExit ==
   /\ worker = "alive" /\ ~writing
   /\ worker' = "exited"
   /\ persisted' = mem
+  /\ pending' = FALSE
   /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, part, writing, seen>>
 
 Next ==
@@ -104,7 +120,7 @@ Next ==
   \/ \E k \in Kinds : Start(k)
   \/ \E c \in started : BootCarrier(c)
   \/ \E s \in Sites : Hit(s)
-  \/ BeginFlush \/ Rename \/ Post \/ Terminate \/ NaturalExit
+  \/ BeginFlush \/ Rename \/ Post \/ PostSkipped \/ Terminate \/ NaturalExit
 
 Spec == Init /\ [][Next]_vars
 
@@ -114,12 +130,14 @@ TypeOK ==
   /\ mem \subseteq Sites /\ part \subseteq Sites /\ persisted \subseteq Sites /\ seen \subseteq Sites
   /\ writing \in BOOLEAN
   /\ worker \in {"alive", "terminated", "exited"}
+  /\ pending \in BOOLEAN
 
 \* Only the test file boots a node:test harness.
 HooksOnlyInTestFile == hooks \subseteq {"testfile"}
 
-\* Everything the test could have seen from the Worker is in the snapshot the runner reads, however it ended.
-SeenIsPersisted == worker # "alive" => seen \subseteq persisted
+\* Everything the test could have seen from the Worker is in the snapshot the runner reads, however it ended,
+\* or the marker tells the runner that the snapshot may be short.
+SeenIsPersisted == worker # "alive" => (seen \subseteq persisted \/ pending)
 
 \* The file the runner reads is always a complete snapshot of a past state, never a torn write.
 PersistedIsSnapshot == persisted \subseteq mem

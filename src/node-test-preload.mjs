@@ -1,9 +1,10 @@
 import cp from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join, relative, resolve, sep } from 'node:path';
 import workerThreads from 'node:worker_threads';
+import { createObservationFlusher } from './node-observation-flush.mjs';
 
 const obsDir = process.env.TMT_NODE_OBS_DIR;
 const rawWorkspace = process.env.TMT_WORKSPACE;
@@ -145,13 +146,27 @@ if (obsDir && rawWorkspace) {
   process.on('exit', flush);
 
   // `worker.terminate()` ends a Worker without an `exit` event. What the Worker covered before it answered is
-  // written before each message leaves it, so whatever the test could see survives a later terminate().
+  // written before each message leaves it, so whatever the test could see survives a later terminate(). A Worker
+  // that sends faster than that can be written leaves a `.pending` marker instead until its next write, and the
+  // runner then takes its coverage as incomplete.
   if (!isMainThread) {
+    const pendingPath = outPath + '.pending';
+    const flusher = createObservationFlusher({
+      write: flush,
+      markPending: () => {
+        try { writeFileSync(pendingPath, ''); return true; } catch { return false; }
+      },
+      clearPending: () => {
+        try { rmSync(pendingPath, { force: true }); } catch {}
+      },
+    });
+    process.removeListener('exit', flush);
+    process.on('exit', flusher.flush);
     for (const Port of [workerThreads.MessagePort, globalThis.BroadcastChannel]) {
       const original = Port?.prototype?.postMessage;
       if (typeof original !== 'function') continue;
       Port.prototype.postMessage = function postMessageAfterFlush(...args) {
-        flush();
+        flusher.beforeSend();
         return original.apply(this, args);
       };
     }
