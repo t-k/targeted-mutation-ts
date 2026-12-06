@@ -345,6 +345,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         workspace: root,
         originalRoot: root,
         timeoutMs: (options.timeout ?? 60) * 1000,
+        signal: options.signal,
       });
     }
     focusedVerdicts.set(index, entry);
@@ -374,6 +375,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         workspace: root,
         originalRoot: root,
         timeoutMs: (options.timeout ?? 60) * 1000,
+        signal: options.signal,
       });
     }
     if (isAuditIgnore) {

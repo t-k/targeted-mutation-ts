@@ -1330,6 +1330,7 @@ export async function analyzeNodeAsync(project, files, options) {
         workspace: root,
         originalRoot: root,
         timeoutMs: (options.timeout ?? 60) * 1000,
+        signal: options.signal,
       });
     }
     if (ignored !== undefined) {
