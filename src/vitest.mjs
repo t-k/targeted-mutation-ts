@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { expandWorkerEnv } from './worker-env.mjs';
 
 const reporter = fileURLToPath(new URL('./vitest-reporter.mjs', import.meta.url));
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
@@ -339,6 +340,46 @@ function unregisterActiveCopy(dir) {
   }
 }
 
+// Every copy alive at the same time holds a distinct worker index, the lowest one free, so that suites which
+// bind fixed ports or shared resources can tell concurrently running copies apart (TMT_WORKER_INDEX).
+const copySlots = new Map();
+let workerEnvTemplates = [];
+
+function acquireCopySlot(temp) {
+  const used = new Set(copySlots.values());
+  let slot = 0;
+  while (used.has(slot)) slot++;
+  copySlots.set(temp, slot);
+  return slot;
+}
+
+// The parsed `--worker-env` templates (see worker-env.mjs) applied to every copy made from now on.
+export function setWorkerEnv(templates = []) {
+  workerEnvTemplates = templates;
+}
+
+// Whether `--worker-env` (or `"workerEnv"`) gave any variable: the suite then holds per-copy resources.
+export function workerEnvGiven() {
+  return workerEnvTemplates.length > 0;
+}
+
+// Variables for processes started in the copy at `temp`: its worker index, a temporary directory of its own
+// (TMT_WORKER_TMPDIR), and the `--worker-env` values for that index. Empty for a directory that is not a live copy.
+// TMPDIR itself is left alone unless `--worker-env TMPDIR={tmpdir}` asks for it: on macOS a nested TMPDIR pushes
+// the Unix socket paths browsers create there past the 104-byte limit. Callers put these before their own
+// variables, so the ones the tool needs always win.
+export function copyEnvironment(temp) {
+  const slot = copySlots.get(temp);
+  if (slot === undefined) return {};
+  const scratch = resolve(temp, 'tmp');
+  return { TMT_WORKER_INDEX: String(slot), TMT_WORKER_TMPDIR: scratch, ...expandWorkerEnv(workerEnvTemplates, slot, scratch) };
+}
+
+// Where copies are made: TMT_TMPDIR (set by --temp-dir) when given, else the system temporary directory.
+export function copyParentDirectory() {
+  return process.env.TMT_TMPDIR || tmpdir();
+}
+
 function formatBytes(bytes) {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)}GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(0)}MB`;
@@ -411,8 +452,9 @@ export function createCopy(project, {
   const source = canonicalPath(project);
   const exclusions = resolveCopyExclusions(source, exclude);
   const inclusions = resolveCopyInclusions(source, include);
-  const temp = canonicalPath(mkdtempSync(resolve(tmpdir(), 'tmt-')));
+  const temp = canonicalPath(mkdtempSync(resolve(copyParentDirectory(), 'tmt-')));
   registerActiveCopy(temp);
+  acquireCopySlot(temp);
   let removed = false;
   let claimed = false;
   let busy = false;
@@ -421,6 +463,7 @@ export function createCopy(project, {
     removed = true;
     busy = false;
     unregisterActiveCopy(temp);
+    copySlots.delete(temp);
     rmSync(temp, { recursive: true, force: true });
   };
   const claim = () => {
@@ -438,6 +481,7 @@ export function createCopy(project, {
   };
   try {
     const root = resolve(temp, 'project');
+    mkdirSync(resolve(temp, 'tmp'));
     const moduleTrees = [];
     let copiedFiles = 0;
     let copiedBytes = 0;
@@ -721,7 +765,7 @@ function vitestCommand(root, temp, { trace, config, testFiles = [], testProjects
   ], options: {
     cwd: root,
     env: {
-      ...process.env, CI: 'true', VITE_CACHE_DIR: cache,
+      ...process.env, ...copyEnvironment(temp), CI: 'true', VITE_CACHE_DIR: cache,
       VITEST_FS_MODULE_CACHE: 'false', VITEST_FS_MODULE_CACHE_PATH: fsModuleCacheDir,
       TMT_WORKSPACE: root, TMT_REPORT: report,
       TMT_TRACE: trace ?? '', TMT_ACTIVE_SITE: active ?? '', TMT_TRACE_SYNC: synchronousTrace ? '1' : '',
@@ -825,7 +869,7 @@ export async function resolveRelatedVitestSpecs(project, targetFiles = [], { con
         ], {
           cwd: workspace,
           env: {
-            ...process.env, CI: 'true', VITEST: '1', NODE_ENV: 'test', VITE_CACHE_DIR: cache,
+            ...process.env, ...copyEnvironment(temp), CI: 'true', VITEST: '1', NODE_ENV: 'test', VITE_CACHE_DIR: cache,
             VITEST_FS_MODULE_CACHE: 'false', VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'vitest-fs-cache'),
           },
           stdio: ['ignore', 'pipe', 'pipe'],

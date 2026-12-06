@@ -1,0 +1,6 @@
+Current	Prior	Source	Extra
+Unreached	Survived	Unchanged	PriorOnlyEdit
+Killed	Survived	Unchanged	None
+Unreached	Survived	Changed	None
+Unreached	Unreached	Unchanged	None
+PriorKilledSkip	Killed	Unchanged	None

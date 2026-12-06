@@ -3,13 +3,13 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHook, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHook, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
 try { enableCompileCache?.(); } catch { /* The cache is an optimisation only. */ }
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const { workspace, originalRoot, config, files, selectedSpecs, mutants, setup, workerRunner, output, temporary, isolatedTrials, concurrency = 1, verifyTrials = 0, awaitsExtras = false, runTimeout = 60_000, baselineTimeout = runTimeout, baselineWorkers, progressIntervalMs, afterFailedTrial } = input;
+const { workspace, originalRoot, config, files, selectedSpecs, mutants, setup, workerRunner, output, temporary, isolatedTrials, concurrency = 1, workerEnv = false, verifyTrials = 0, awaitsExtras = false, runTimeout = 60_000, baselineTimeout = runTimeout, baselineWorkers, progressIntervalMs, afterFailedTrial } = input;
 const destination = resolve(temporary, 'coverage.jsonl');
 const record = event => appendFileSync(output, JSON.stringify(event) + '\n');
 const lanes = [];
@@ -340,6 +340,7 @@ try {
   const projectHasSharedStateConfig = baselineLane.context.projects.some(project =>
     (Array.isArray(project.config?.globalSetup) ? project.config.globalSetup.length > 0 : Boolean(project.config?.globalSetup)) ||
     project.config?.fileParallelism === false);
+  const limits = laneLimits({ concurrency, isolatedTrials, sharedResources: projectHasSharedStateConfig || workerEnv });
   const freshLanePool = [];
   const { specs } = baselineLane;
   const discovered = new Set(specs.map(spec => inside(workspace, spec.moduleId)));
@@ -538,7 +539,7 @@ try {
             const rate = timed.length ? timed.reduce((sum, event) => sum + event.elapsed, 0) / paid : 2;
             // Test files already run beside each other inside a lane. A further lane only helps the longest file.
             const work = Math.max(...Object.values(left).map(list => list.reduce((sum, plan) => sum + (plan.cost + 1) * rate, 0)));
-            const wanted = Math.max(1, Math.min(concurrency, Math.ceil(work / 6_000)));
+            const wanted = Math.max(1, Math.min(limits.trialLanes, Math.ceil(work / 6_000)));
             const opened = await Promise.all(Array.from({ length: Math.max(0, wanted - lanes.length) },
               (_, index) => openLane(lanes.length + index).catch(() => null)));
             lanes.push(...opened.filter(Boolean));
@@ -605,13 +606,17 @@ try {
       let freshDone = 0;
       let nextFreshIndex = 0;
       // Preserve strictly serial execution when `--isolated-trials` is requested (stateful suites)
-      // or when the project configures globalSetup / fileParallelism: false; otherwise parallelize
+      // or when the suite holds shared resources (see laneLimits); otherwise parallelize
       // isolated fallback trials across reusable serial fresh lanes up to `concurrency`.
-      const allowParallelFresh = !isolatedTrials && !projectHasSharedStateConfig && concurrency > 1;
-      const freshWorkers = allowParallelFresh ? Math.max(1, Math.min(concurrency, freshQueue.length)) : 1;
+      const freshWorkers = Math.max(1, Math.min(limits.freshLanes, freshQueue.length));
       const acquireFreshLane = async workerSlot => {
         if (freshLanePool.length) return freshLanePool.pop();
         if (workerSlot === 0 && beside === oneByOne && lanes[0]) return lanes[0];
+        // A suite with shared resources never has two instances open: the in-worker lanes, whose globalSetup
+        // still holds its ports, close before the serial fresh lane opens.
+        if (limits.oneInstanceAtATime) {
+          for (const lane of lanes.filter(lane => !lane.serial)) await disposeLane(lane);
+        }
         const opened = await openLane(`fresh-${++freshLaneSeq}`, true);
         lanes.push(opened);
         return opened;

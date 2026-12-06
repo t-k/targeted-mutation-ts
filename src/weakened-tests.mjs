@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { verdict } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { rewrite } from './probe.mjs';
-import { canonicalPath, copyPathIsExcluded, inside, resolveCopyExclusions, resolveCopyInclusions, runVitestAsync, withCopy } from './vitest.mjs';
+import { canonicalPath, copyEnvironment, copyPathIsExcluded, inside, resolveCopyExclusions, resolveCopyInclusions, runVitestAsync, withCopy } from './vitest.mjs';
 
 const TEST_FILE_RE = /\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
 const MAX_WEAKENED_TRIALS = 32;
@@ -176,6 +176,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
       cwd: workspace,
       env: {
         ...process.env,
+        ...copyEnvironment(temp),
         CI: 'true',
         VITEST_FS_MODULE_CACHE: 'false',
         VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'fs-cache'),

@@ -935,8 +935,9 @@ export function priorProvenance(prior) {
   };
 }
 
-export function loadKilledMutantsFromReports(paths = [], { root = null } = {}) {
-  const map = new Map();
+// Reads the `--skip-killed-from` reports. Yields each report with a check that tells whether a file still has
+// the content the report saw (always true without a root).
+function* readPriorReports(paths, root) {
   const currentHashes = new Map();
   const currentSha = relFile => {
     if (!root || !relFile) return null;
@@ -976,14 +977,23 @@ export function loadKilledMutantsFromReports(paths = [], { root = null } = {}) {
         reportHashes.set(normalizePosixPath(entry.file), digest);
       }
     }
+    const unchanged = relFile => {
+      if (!root) return true;
+      const priorHash = reportHashes.get(relFile);
+      const nowHash = currentSha(relFile);
+      return Boolean(priorHash && nowHash && nowHash === priorHash);
+    };
+    yield { filePath, parsed, unchanged };
+  }
+}
+
+export function loadKilledMutantsFromReports(paths = [], { root = null } = {}) {
+  const map = new Map();
+  for (const { filePath, parsed, unchanged } of readPriorReports(paths, root)) {
     for (const mutant of parsed.mutants) {
       if (mutant?.status !== 'killed') continue;
       const relFile = normalizePosixPath(mutant.location?.file ?? '');
-      const priorHash = reportHashes.get(relFile);
-      if (root) {
-        const nowHash = currentSha(relFile);
-        if (!priorHash || !nowHash || nowHash !== priorHash) continue;
-      }
+      if (!unchanged(relFile)) continue;
       const entry = {
         tests: Array.isArray(mutant.tests) ? mutant.tests : undefined,
         source: filePath,
@@ -994,6 +1004,84 @@ export function loadKilledMutantsFromReports(paths = [], { root = null } = {}) {
     }
   }
   return map;
+}
+
+// The place an edit or a gap is made at: file and source range of the expression, shared by every edit there.
+function editPlaceKey(location) {
+  const file = normalizePosixPath(location?.file ?? '');
+  if (!file || location.start === undefined || location.end === undefined) return null;
+  return `${file}:${location.start}:${location.end}`;
+}
+
+// Survivors of the `--skip-killed-from` reports, by place: the edits that survived there and the gaps reported
+// for them. The first report with survivors at a place wins.
+export function loadPriorSurvivorsFromReports(paths = [], { root = null } = {}) {
+  const map = new Map();
+  for (const { filePath, parsed, unchanged } of readPriorReports(paths, root)) {
+    const found = new Map();
+    for (const mutant of parsed.mutants) {
+      if (mutant?.status !== 'survived') continue;
+      const key = editPlaceKey(mutant.location);
+      if (!key || map.has(key) || !unchanged(normalizePosixPath(mutant.location.file))) continue;
+      if (!found.has(key)) found.set(key, { source: filePath, mutants: [], diagnostics: [] });
+      found.get(key).mutants.push(mutant);
+    }
+    for (const gap of Array.isArray(parsed.diagnostics) ? parsed.diagnostics : []) {
+      const key = editPlaceKey(gap?.location);
+      if (key && found.has(key)) found.get(key).diagnostics.push(gap);
+    }
+    for (const [key, entry] of found) map.set(key, entry);
+  }
+  return map;
+}
+
+// A second-stage run (`--skip-killed-from`) evaluates the edits the first stage did not kill. Where the second
+// stage reaches none of the edits at a place the first stage reached without detecting them, the first stage's
+// survivors and gaps stand: no layer detects those edits. The result is the verdict per edit across both runs.
+export function carryPriorSurvivors(result, priorSurvivors) {
+  if (!priorSurvivors?.size || !Array.isArray(result?.mutants)) return result;
+  const byPlace = new Map();
+  for (const mutant of result.mutants) {
+    const key = editPlaceKey(mutant.location);
+    if (!key) continue;
+    if (!byPlace.has(key)) byPlace.set(key, []);
+    byPlace.get(key).push(mutant);
+  }
+  const carried = new Map();
+  for (const [key, mutants] of byPlace) {
+    const prior = priorSurvivors.get(key);
+    if (prior && mutants.every(mutant => mutant.status === 'unreached')) carried.set(key, prior);
+  }
+  if (!carried.size) return result;
+  const fromPrior = (mutant, source) => {
+    const { sourceVerdict, reachedTests, ...rest } = mutant;
+    return { ...rest, status: 'survived', evidence: 'prior-report', priorSurvived: { source } };
+  };
+  const mutants = [];
+  const placed = new Set();
+  for (const mutant of result.mutants) {
+    const key = editPlaceKey(mutant.location);
+    const prior = key ? carried.get(key) : undefined;
+    if (!prior) {
+      mutants.push(mutant);
+      continue;
+    }
+    const keys = new Set(priorKilledKeysForMutant(mutant));
+    const match = prior.mutants.find(candidate => priorKilledKeysForMutant(candidate).some(k => keys.has(k)));
+    mutants.push(match ? { ...fromPrior(mutant, prior.source), ...(match.tests ? { tests: match.tests } : {}) } : mutant);
+    if (match) placed.add(match);
+    // The first stage may have tried more edits at this place (thresholds it saw values for).
+    if (mutant === byPlace.get(key).at(-1)) {
+      for (const candidate of prior.mutants) {
+        if (!placed.has(candidate)) mutants.push(fromPrior(candidate, prior.source));
+      }
+    }
+  }
+  const diagnostics = [...(result.diagnostics ?? [])];
+  for (const prior of carried.values()) {
+    for (const gap of prior.diagnostics) diagnostics.push({ ...gap, priorSurvived: { source: prior.source } });
+  }
+  return { ...result, mutants, diagnostics };
 }
 
 export function matchPriorKilled(priorKilledMap, mutant) {

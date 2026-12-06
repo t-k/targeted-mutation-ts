@@ -13,7 +13,7 @@ import { candidateKey } from './shard.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
-import { canonicalPath, inside, runnerPackage, withCopy } from './vitest.mjs';
+import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy } from './vitest.mjs';
 
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
 const sessionEntry = fileURLToPath(new URL('./playwright-session.mjs', import.meta.url));
@@ -288,7 +288,7 @@ export function runPlaywright(root, temp, { config, projects = [], tests = [], t
     ], {
       cwd: root, encoding: 'utf8', timeout: timeout + 5000, maxBuffer: 4 * 1024 * 1024,
       env: {
-        ...process.env, CI: 'true', PLAYWRIGHT_JSON_OUTPUT_FILE: report, TMT_RUN_ID: attempt, TMT_SERVER_PID_FILE: server,
+        ...process.env, ...copyEnvironment(temp), CI: 'true', PLAYWRIGHT_JSON_OUTPUT_FILE: report, TMT_RUN_ID: attempt, TMT_SERVER_PID_FILE: server,
         TMT_WORKSPACE: root, TMT_ORIGINAL: original ?? '',
         ...(extraEnv ?? {}),
       },
@@ -338,7 +338,7 @@ function supervisePlaywrightSession(workspace, temp, manifest, limit, signal) {
       stdio: ['ignore', 'ignore', descriptor],
       timeout: limit + 5_000,
       signal,
-      env: { ...process.env, CI: 'true' },
+      env: { ...process.env, ...copyEnvironment(temp), CI: 'true' },
     });
     const finish = result => {
       closeSync(descriptor);

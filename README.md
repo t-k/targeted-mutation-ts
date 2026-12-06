@@ -108,6 +108,40 @@ npx targeted-mutation analyze --runner playwright --skip-killed-from vitest-repo
 
 > **What `--skip-killed-from` answers:** Skipping unit-killed edits answers *"does at least one test layer catch this regression?"* while cutting browser cost dramatically. It intentionally hides whether the browser E2E suite independently asserts on those unit-killed behaviors; omit `--skip-killed-from` (or scope a focused `--lines` run) when assessing E2E coverage on its own.
 
+#### Two-stage runs: unit tests, then integration tests
+
+The same flow works for two Vitest configurations, such as fast unit tests and integration tests that start emulators or servers. `--skip-killed-from` skips only the edits the first run killed, so the second run evaluates the edits that survived or were unreached there:
+
+```sh
+npx targeted-mutation analyze --json-out unit.json . 'src/lib/**/*.ts'
+npx targeted-mutation analyze --config vitest.integration.config.ts --skip-killed-from unit.json \
+  --concurrency 1 --json-out final.json . 'src/lib/**/*.ts'
+```
+
+The second report is the verdict per edit across both runs: edits the first run killed are listed as `killed` with `"evidence": "prior-report"`, and where the second run reaches none of the edits at a place the first run reached without detecting them, the first run's survivors and test gaps are kept (`"evidence": "prior-report"`, `"priorSurvived"`), since neither suite detects them. `--fail-on-gaps` and `--write-baseline` on the second run therefore cover both suites. Survivors of the first run are run again on purpose: the integration tests often detect them, and they are usually far fewer than the unreached edits.
+
+tmt runs Vitest itself, not your package script. If `test:integration` wraps Vitest (for example in `firebase emulators:exec`), either start the emulators once before the second run and keep `--concurrency 1`, so one suite at a time uses them, or start them from a Vitest `globalSetup` that takes its ports and project ID from the per-copy variables below (`--worker-env FIRESTORE_EMULATOR_HOST='127.0.0.1:{worker*10+19900}' --worker-env GCLOUD_PROJECT='demo-{worker}'`) so copies can run side by side.
+
+Several FILE or glob arguments are analyzed together in one run: one copy of the project and one baseline for all of them.
+
+#### Suites that bind ports or share external state
+
+Every run works in temporary copies of the project, and more than one copy can run tests at the same time (the focused recording run beside the mutation session, and parallel trials). Processes started in each copy see:
+
+- `TMT_WORKER_INDEX`: a 0-based index, distinct among the copies running at the same time.
+- `TMT_WORKER_TMPDIR`: a temporary directory of that copy's own, removed with it.
+- every `--worker-env NAME=VALUE` (or `"workerEnv": { "NAME": "VALUE" }` in the project configuration), with `{worker}` replaced by the index, `{worker*STEP+BASE}` by STEP × index + BASE, and `{tmpdir}` by that directory.
+
+`TMPDIR` is left as it is unless you ask: `--worker-env TMPDIR='{tmpdir}'` gives each copy its own. (On macOS the nested path can push Unix socket paths that browsers create under `TMPDIR` past the 104-byte limit, so keep it for suites without a browser.)
+
+Within one copy, the mutation session keeps a single Vitest instance open at a time when `--worker-env` is given or the configuration has `globalSetup` or `fileParallelism: false`, so the instance's own `VITEST_POOL_ID` tells its workers apart (without these, the session may open further Vitest instances beside the first one, each numbering its workers from 1 again and sharing the copy's variables). `--concurrency 1` runs one suite at a time end to end, including the recording run, so a suite whose servers listen on fixed ports needs no other change.
+
+Copies are made under `--temp-dir DIR` (or the `TMT_TMPDIR` environment variable), and otherwise in the system temporary directory (`TMPDIR`). `node_modules` is linked rather than copied and `.git` is left out; build output such as `.next`, `dist`, or `coverage` is copied unless excluded, so pass `--copy-exclude-gitignore` (or `--copy-exclude .next`) for large Next.js and similar projects.
+
+#### Where the survivors are
+
+`--summary by-function` adds a table of survivors, test gaps, and unreached edits per file and enclosing function (in text and Markdown, and as `functionSummary` in JSON), most survivors first, to choose where a review or new tests should focus.
+
 ### Minimal CI setup
 
 Write a collapsible Markdown summary for PRs and a machine-readable JSON report in a single run, suppress existing debt safely with a baseline, and add `--require-exercised` on branches where the selected scope must always exercise at least one edit:
@@ -147,7 +181,7 @@ Each line is one source edit and what the suite did with it:
 | `survived` | Every test passed on the edit. A `Test gaps` entry shows the missing input. |
 | `unreached` | No test executed the edited expression. |
 
-A test gap gives the operand values that separate your code from the edit and, for an exported single-argument function, a ready assertion under `suggested test`.
+A test gap is a surviving edit that no test detected, reported with what is missing: an input that tells the edit apart (`INPUT GAP`) or an assertion on a value the tests already produce (`ASSERTION GAP`). A test gap gives the operand values that separate your code from the edit and, for an exported single-argument function, a ready assertion under `suggested test`.
 
 On a terminal the report is text. When the output is piped or redirected it is JSON with a `schemaVersion`, so scripts can rely on it. `--format text` or `--format json` selects one explicitly.
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { cheapestFirst, openReasons, sampleSettled, indexCoverage, assessTrial, planInThread, settleInThread, sharePlans, unanswered, withoutMutations } from '../src/standard-plan.mjs';
+import { cheapestFirst, laneLimits, openReasons, sampleSettled, indexCoverage, assessTrial, planInThread, settleInThread, sharePlans, unanswered, withoutMutations } from '../src/standard-plan.mjs';
 
 const rows = readFileSync(new URL('../verification/pict/session-plan.tsv', import.meta.url), 'utf8')
   .trim().split('\n').slice(1).map(line => line.trim().split('\t'));
@@ -201,4 +201,23 @@ test('each mutation left for a fresh run carries the reason, and a sample of set
   assert.deepEqual(sampleSettled(['a', 'b'], 5), ['a', 'b']);
   assert.deepEqual(sampleSettled(['a', 'b'], 0), []);
   assert.deepEqual(sampleSettled([], 3), []);
+});
+
+// Every Vitest instance in a session runs the project's globalSetup and numbers its workers from VITEST_POOL_ID=1,
+// and all of them share the copy's TMT_WORKER_INDEX and --worker-env values.
+for (const concurrency of [1, 2, 4]) {
+  for (const isolatedTrials of [false, true]) {
+    for (const sharedResources of [false, true]) {
+      test(`lane limits: concurrency ${concurrency}, isolated trials ${isolatedTrials}, shared resources ${sharedResources}`, () => {
+        const limits = laneLimits({ concurrency, isolatedTrials, sharedResources });
+        assert.equal(limits.trialLanes, sharedResources ? 1 : concurrency);
+        assert.equal(limits.freshLanes, !sharedResources && !isolatedTrials && concurrency > 1 ? concurrency : 1);
+        assert.equal(limits.oneInstanceAtATime, sharedResources);
+      });
+    }
+  }
+}
+
+test('lane limits: concurrency defaults to one', () => {
+  assert.deepEqual(laneLimits({}), { trialLanes: 1, freshLanes: 1, oneInstanceAtATime: false });
 });

@@ -1453,7 +1453,10 @@ export function prepareAnalysis(project, files, options) {
   }
   const baselineMs = Math.max(0, Date.now() - baselineStart);
   const baselineElapsed = (baselineMs / 1000).toFixed(1);
-  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests, ${baselineElapsed}s).`);
+  // Beside a session, the session reports the baseline; the recording run that stood in for it says what it did.
+  options.onProgress?.(plainBaseline
+    ? `Baseline passed (${baseline.tests.length} tests, ${baselineElapsed}s).`
+    : `Recorded comparisons (${baseline.tests.length} tests, ${baselineElapsed}s).`);
   report.baseline = { status: 'passed', tests: baseline.tests.length };
   if (plainBaseline) {
     Object.defineProperty(report, baselineRunSymbol, { value: { status: plainBaseline.status, tests: plainBaseline.tests, plain: true }, enumerable: false, configurable: true });

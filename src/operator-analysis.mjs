@@ -174,7 +174,7 @@ export function sessionPassThrough(options) {
   return passed;
 }
 
-// Starts the session, prepares the focused analysis while it runs, and waits for both.
+// Starts the session, prepares the focused analysis while it runs (or first, with --concurrency 1), and waits for both.
 // `ended` holds the focused report when that analysis finished in its preparation.
 async function besideSession(project, files, options, run, profile, stopsSession) {
   const stop = new AbortController();
@@ -185,6 +185,23 @@ async function besideSession(project, files, options, run, profile, stopsSession
   const extras = new Promise(resolveList => { listExtras = resolveList; });
   let resolveStaticSampled;
   const staticSampledPromise = new Promise(res => { resolveStaticSampled = res; });
+  const prepare = () => run.prepareAnalysis(project, files, { ...options, mutators: undefined, traceIsBaseline: true });
+  // With --concurrency 1 nothing runs beside anything else: the recording run (the focused baseline) ends before
+  // the session starts, so suites that bind fixed ports or shared resources never meet themselves.
+  const serial = options.concurrency === 1;
+  let prepared;
+  if (serial) {
+    try {
+      prepared = prepare();
+    } catch (error) {
+      options.signal?.removeEventListener('abort', onOuterAbort);
+      throw error;
+    }
+    if (!prepared.trials && stopsSession(prepared.report)) {
+      options.signal?.removeEventListener('abort', onOuterAbort);
+      return { prepared, ended: prepared.report, stopped: true, extras: [], derivedSampledPriorKeys: new Set() };
+    }
+  }
   const started = run.analyzeConventional(project, files, {
     mutators: profile, lines: options.lines, since: options.since, config: options.config, test: options.test,
     'copy-exclude': options['copy-exclude'], dialect: options.dialect, 'isolated-trials': options['isolated-trials'],
@@ -194,14 +211,15 @@ async function besideSession(project, files, options, run, profile, stopsSession
   }).then(report => ({ report }), error => ({ error })).finally(() => {
     options.signal?.removeEventListener('abort', onOuterAbort);
   });
-  let prepared;
-  try {
-    prepared = run.prepareAnalysis(project, files, { ...options, mutators: undefined, traceIsBaseline: true });
-  } catch (error) {
-    listExtras([]);
-    stop.abort();
-    await started;
-    throw error;
+  if (!serial) {
+    try {
+      prepared = prepare();
+    } catch (error) {
+      listExtras([]);
+      stop.abort();
+      await started;
+      throw error;
+    }
   }
   // Without planned trials the focused analysis ended in its preparation.
   const ended = prepared.trials ? null : prepared.report;

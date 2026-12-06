@@ -2,7 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { inside, canonicalPath } from './vitest.mjs';
+import { canonicalPath, copyEnvironment, inside } from './vitest.mjs';
 
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
 const runnerScript = fileURLToPath(new URL('./node-test-runner.mjs', import.meta.url));
@@ -225,6 +225,7 @@ export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_00
     : undefined;
   const env = {
     ...process.env,
+    ...copyEnvironment(temp),
     CI: 'true',
     NODE_ENV: 'test',
     ...(obsDir ? { TMT_WORKSPACE: root, TMT_NODE_OBS_DIR: obsDir, NODE_OPTIONS: mergedNodeOptions } : {}),
