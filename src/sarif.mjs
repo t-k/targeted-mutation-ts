@@ -70,14 +70,13 @@ function toArtifactUri(file) {
 // The path of the project root inside its Git repository (`packages/app/`), or '' at the top or outside Git.
 export function sarifUriPrefix(root) {
   const result = spawnSync('git', ['-C', root, 'rev-parse', '--show-prefix'], { encoding: 'utf8', timeout: 10_000 });
-  if (result.status !== 0 || typeof result.stdout !== 'string') return '';
-  return result.stdout.trim();
+  // Only the line break is dropped: a directory name may end in a space.
+  return result.status === 0 ? result.stdout.replace(/\r?\n$/, '') : '';
 }
 
+// Git writes the prefix with `/` separators and without `.` or `..` segments.
 function prefixedUri(prefix, uri) {
-  const segments = String(prefix ?? '').replaceAll('\\', '/').split('/').filter(segment => segment && segment !== '.');
-  if (segments.includes('..')) return uri;
-  return [...segments.map(segment => encodeURIComponent(segment)), uri].join('/');
+  return [...prefix.split('/').filter(Boolean).map(segment => encodeURIComponent(segment)), uri].join('/');
 }
 
 function isConfirmedWitness(diagnostic) {

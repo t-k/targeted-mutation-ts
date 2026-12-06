@@ -171,6 +171,7 @@ test('B8(b): a symbolic link\'s target is part of the campaign context', () => {
       'fixtures/one.txt': 'one\n',
       'fixtures/two.txt': 'two\n',
       'shared/data.txt': 'v1\n',
+      'fixtures/plain.txt': 'plain\n',
     });
     const link = join(root, 'fixtures', 'current');
     symlinkSync('one.txt', link);
@@ -189,6 +190,10 @@ test('B8(b): a symbolic link\'s target is part of the campaign context', () => {
     unlinkSync(join(root, 'fixtures', 'shared-dir'));
     symlinkSync('../src', join(root, 'fixtures', 'shared-dir'));
     assert.notEqual(context().fixtureHash, edited.fixtureHash);
+    // Regular files still count as before.
+    const linked = context();
+    writeFileSync(join(root, 'fixtures', 'plain.txt'), 'edited\n');
+    assert.notEqual(context().fixtureHash, linked.fixtureHash);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
