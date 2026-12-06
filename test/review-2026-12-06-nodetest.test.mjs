@@ -526,11 +526,12 @@ test('node runner: --after-failed-trial sees the --worker-env values of the tria
   });
   const seen = join(root, 'hook-seen.txt');
   try {
+    // The copy's own TMPDIR is gone when the hook runs: the hook has tmt's TMPDIR, or none where tmt has none.
     for (const extra of [[], ['--audit']]) {
       rmSync(seen, { force: true });
       const run = spawnSync(process.execPath, [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', 'test/limit.test.mjs',
         '--format', 'json', '--worker-env', 'DATABASE_URL=db-{worker}', '--worker-env', 'TMPDIR={tmpdir}', '--copy-exclude', 'hook-seen.txt', ...extra,
-        '--after-failed-trial', `test -d "$TMPDIR" && echo "$DATABASE_URL $TMT_WORKER_INDEX" >> ${JSON.stringify(seen)}`],
+        '--after-failed-trial', `test -d "\${TMPDIR:-/tmp}" && echo "$DATABASE_URL $TMT_WORKER_INDEX" >> ${JSON.stringify(seen)}`],
       { cwd: root, encoding: 'utf8', timeout: 120_000, env: { ...process.env, DATABASE_URL: 'the-developers-own-database' } });
       assert.equal(run.status, 0, run.stderr + run.stdout);
       const report = JSON.parse(run.stdout);
