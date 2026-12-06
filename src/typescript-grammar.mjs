@@ -562,6 +562,8 @@ export function createTypeScriptGrammar(ts, bindings) {
         const privateMembers = new Map();
         for (const member of members) {
           if (!member.name || !isPrivateIdentifier(member.name)) continue;
+          // An overload signature has no body and shares its name with the implementation.
+          if (isMethodDeclaration(member) && !member.body) continue;
           const token = member.name;
           const accessor = isGetAccessorDeclaration(member) ? 1 : isSetAccessorDeclaration(member) ? 2 : 0;
           const isStatic = member.modifiers?.some(modifier => modifier.kind === SyntaxKind.StaticKeyword) ?? false;
@@ -686,9 +688,6 @@ export function createTypeScriptGrammar(ts, bindings) {
       if (isYieldExpression(node) && formal) report('Yield expression is not allowed in formal parameters');
       else if (isYieldExpression(node) && !canYield && node.expression) {
         report(`Expected a semicolon or an implicit semicolon after a statement, but found '${node.expression.getText(file)}'`);
-      } else if (isYieldExpression(node) && node.asteriskToken && node.expression) {
-        const trivia = file.text.slice(node.asteriskToken.end, node.expression.getStart(file));
-        if (/[\r\n\u2028\u2029]/.test(trivia)) report("Expected expression after 'yield*'", node.asteriskToken);
       }
       if (isIdentifier(node) && parent && valueUse(node, parent)) {
         const bare = isExpressionStatement(parent);

@@ -415,13 +415,6 @@ TmtPulseParser_constructor_type_start(
   uint8_t byte
 );
 
-typedef struct TmtPulseParser_type_query_target_s
-{
-  TmtPulseParser_parser_state query_end;
-  bool is_import;
-}
-TmtPulseParser_type_query_target;
-
 bool
 TmtPulseParser_simple_escape(
   TmtPulseMemory_tape input,
@@ -464,7 +457,7 @@ TmtPulseParser_string_end(
 TmtPulseParser_parser_state
 TmtPulseParser_import_type(TmtPulseMemory_tape input, TmtPulseParser_parser_state state);
 
-TmtPulseParser_type_query_target
+TmtPulseParser_parser_state
 TmtPulseParser_type_query(TmtPulseMemory_tape input, TmtPulseParser_parser_state state);
 
 TmtPulseParser_parser_state
@@ -612,8 +605,7 @@ TmtPulseParser_parser_state
 TmtPulseParser_type_arguments(
   TmtPulseMemory_tape input,
   TmtPulseParser_parser_state state,
-  uint32_t fuel,
-  bool allow_newline
+  uint32_t fuel
 );
 
 TmtPulseParser_parser_state

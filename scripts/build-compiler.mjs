@@ -10,6 +10,13 @@ const { values } = parseArgs({ options: {
   'audit-v8': { type: 'boolean' },
 } });
 
+// The compiler addons are development tools that no package ships, and their build uses a Unix toolchain.
+// Without them the compiler takes its TypeScript routes, so pretest goes on.
+if (process.platform === 'win32') {
+  console.warn('Skipping build-compiler: the compiler addon is not built on Windows');
+  process.exit(0);
+}
+
 const root = fileURLToPath(new URL('..', import.meta.url));
 const isAudit = Boolean(values['audit-v8']);
 const output = resolve(root, isAudit ? 'build/compiler-v8-audit' : 'build');

@@ -1192,17 +1192,14 @@ let import_type (input:tape) (#frame:slprop) (state:parser_state) : Tot (stt par
     let! close = (fun () -> (let! anf_value_3 = (fun () -> (skip input #frame text)) in consume input #frame anf_value_3 41uy)) in
     qualified_name input #frame close 64ul
 
-type type_query_target = { query_end:parser_state; is_import:bool }
-
-let type_query (input:tape) (#frame:slprop) (state:parser_state) : Tot (stt type_query_target (input_ready input ** frame) (fun _ -> input_ready input ** frame)) =
+let type_query (input:tape) (#frame:slprop) (state:parser_state) : Tot (stt parser_state (input_ready input ** frame) (fun _ -> input_ready input ** frame)) =
   let! target = (fun () -> skip input #frame { state with offset = plus state.offset 6ul }) in
-  (let! anf_value_1 = (fun () -> keyword input #frame target.offset 6ul 0x696d706f7274uL) in if anf_value_1 then
-    (let! anf_value_2 = (fun () -> import_type input #frame target) in read_ret input #frame ({ query_end = anf_value_2; is_import = true }))
+  (let! anf_value_1 = (fun () -> keyword input #frame target.offset 6ul 0x696d706f7274uL) in if anf_value_1 then import_type input #frame target
   else
     let! this_ = (fun () -> keyword input #frame target.offset 4ul 0x74686973uL) in
     let! named = (fun () -> if this_ then read_ret input #frame { target with offset = plus target.offset 4ul }
       else (let! anf_value_3 = (fun () -> name input #frame target.offset false false) in read_ret input #frame (from_cursor target anf_value_3))) in
-    (let! anf_value_4 = (fun () -> qualified_name input #frame named 64ul) in read_ret input #frame ({ query_end = anf_value_4; is_import = false })))
+    qualified_name input #frame named 64ul)
 
 let spread_at (input:tape) (#frame:slprop) (at:U32.t) : Tot (stt bool (input_ready input ** frame) (fun _ -> input_ready input ** frame)) =
   let! first = (fun () -> same input #frame at 46uy) in
@@ -1393,14 +1390,15 @@ let rec type_reference (input:tape) (#frame:slprop) (state:parser_state) (fuel:U
     let! reference = (fun () -> if primitive then read_ret input #frame (named) else qualified_name input #frame named 64ul) in
     if type_operator packed then read_ret input #frame (failed reference 1ul)
     else if primitive then read_ret input #frame (reference)
-    else type_arguments input #frame reference fuel false
-and type_arguments (input:tape) (#frame:slprop) (state:parser_state) (fuel:U32.t) (allow_newline:bool)
+    else type_arguments input #frame reference fuel
+and type_arguments (input:tape) (#frame:slprop) (state:parser_state) (fuel:U32.t)
   : Tot (stt parser_state (input_ready input ** frame) (fun _ -> input_ready input ** frame)) (decreases %[U32.v fuel; 0; 0]) =
   let! after = (fun () -> trivia input #frame state.offset) in
   let tail = from_cursor state after in
   if tail.status <> 0ul then read_ret input #frame (tail)
   else (let! anf_value_1 = (fun () -> same input #frame tail.offset 60uy) in if anf_value_1 then
-    if after.newline && not allow_newline then read_ret input #frame state
+    // As in TypeScript, a `<` after a line break never opens type arguments: it is a comparison.
+    if after.newline then read_ret input #frame state
     else if fuel = 0ul then read_ret input #frame (failed tail 1ul)
     else (let! anf_value_2 = (fun () -> (consume input #frame tail 60uy)) in type_list input #frame anf_value_2 (minus fuel 1ul) 64ul 62uy false)
   else read_ret input #frame (state))
@@ -1615,8 +1613,8 @@ and type_term (input:tape) (#frame:slprop) (state:parser_state) (fuel:U32.t) (al
         else type_term input #frame { st with offset = plus st.offset 5ul } (minus fuel 1ul) false allow_constrained_infer
       else if queried then
         let! query = (fun () -> type_query input #frame st) in
-        type_arguments input #frame query.query_end fuel query.is_import
-      else if imported then (let! anf_value_1 = (fun () -> (import_type input #frame st)) in type_arguments input #frame anf_value_1 fuel true)
+        type_arguments input #frame query fuel
+      else if imported then (let! anf_value_1 = (fun () -> (import_type input #frame st)) in type_arguments input #frame anf_value_1 fuel)
       else if head.term_unique then unique_symbol_type input #frame st
       else if head.term_inferred then
         let! start = (fun () -> skip input #frame { st with offset = plus st.offset 5ul }) in
@@ -2972,8 +2970,8 @@ and comparison (input:tape) (current:parser_state) (fuel:U32.t)
       let! operand =
         (fun () -> if byte = 42uy then
           let! delegated = (fun () -> trivia input (next after.at)) in
-          // The reference parsers reject a line break between the star and its operand.
-          ret input (if delegated.newline then failed start 1ul else from_cursor start delegated)
+          // ECMAScript forbids a line break only before the star, so the operand may follow one.
+          ret input (from_cursor start delegated)
         else ret input (from_cursor start after)) in
       let! value = (fun () -> comparison input operand (minus fuel 1ul)) in
       ret input ({ value with range = { value.range with G.first = start.offset }; outer_or = false; shortcut = 0ul; target = NotAssignable })

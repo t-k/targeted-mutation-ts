@@ -8,7 +8,13 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   'dry-run': { type: 'boolean' }, tag: { type: 'string' },
 } });
 const directory = resolve(positionals[0] ?? 'build/packages');
-const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+// Node starts a .cmd file only through a shell (CVE-2024-27980), which joins the arguments unquoted.
+// Package names, versions and flags need no quoting; a tarball path may hold spaces.
+const windows = process.platform === 'win32';
+function npm(args, options) {
+  if (!windows) return spawnSync('npm', args, options);
+  return spawnSync('npm.cmd', args.map(arg => /[\s&|<>^"]/.test(arg) ? `"${arg}"` : arg), { ...options, shell: true });
+}
 
 const archives = readdirSync(directory).filter(file => file.endsWith('.tgz')).map(file => {
   const tarball = join(directory, file);
@@ -24,7 +30,7 @@ if (values.tag !== undefined && values.tag !== `v${version}`) {
 }
 
 function isPublished({ name, version }) {
-  const view = spawnSync(npm, ['view', `${name}@${version}`, 'version', '--json'], { encoding: 'utf8', timeout: 60_000 });
+  const view = npm(['view', `${name}@${version}`, 'version', '--json'], { encoding: 'utf8', timeout: 60_000 });
   if (view.status === 0) return view.stdout.trim() !== '';
   if (/E404/.test(view.stderr + view.stdout)) return false;
   throw new Error(`Cannot read the registry state of ${name}@${version}: ${view.error?.message ?? view.stderr}`);
@@ -34,7 +40,7 @@ function publish({ tarball, manifest }) {
   const args = ['publish', tarball, '--access', 'public'];
   if (process.env.GITHUB_ACTIONS === 'true') args.push('--provenance');
   if (values['dry-run']) args.push('--dry-run');
-  const sent = spawnSync(npm, args, { stdio: 'inherit', timeout: 600_000 });
+  const sent = npm(args, { stdio: 'inherit', timeout: 600_000 });
   if (sent.status !== 0) throw new Error(`npm publish failed for ${manifest.name}@${manifest.version}`);
 }
 

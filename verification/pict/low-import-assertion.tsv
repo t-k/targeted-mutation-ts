@@ -1,21 +1,22 @@
-Type	Operation	Target
-Direct	Assign	Name
-Qualified	Compare	Member
-Query	Assign	Member
-KeyOf	Compound	Name
-Direct	Assign	Optional
-Qualified	Assign	Call
-KeyOf	MissingClose	Name
-Direct	Compound	Call
-Qualified	Compound	Optional
-Query	Compound	Member
-Query	Compare	Call
-Query	MissingClose	Optional
-Qualified	MissingClose	Name
-KeyOf	MissingClose	Member
-Direct	Compare	Member
-KeyOf	Compare	Call
-KeyOf	Compare	Optional
-Direct	MissingClose	Call
-Query	Compare	Name
-KeyOf	Assign	Member
+Type	Operation	Target	Gap
+Direct	Assign	Name	Space
+Qualified	Compare	Member	Space
+Query	Assign	Member	Space
+KeyOf	Compound	Name	Space
+Direct	Assign	Optional	Space
+Qualified	Assign	Call	Space
+KeyOf	MissingClose	Name	Space
+Qualified	MissingClose	Name	LineBreak
+KeyOf	MissingClose	Member	LineBreak
+Query	MissingClose	Call	LineBreak
+Direct	Compare	Name	LineBreak
+Qualified	Assign	Member	LineBreak
+Direct	Compound	Call	LineBreak
+KeyOf	Assign	Optional	LineBreak
+KeyOf	Compare	Call	Space
+Query	Compound	Optional	Space
+Qualified	MissingClose	Optional	Space
+Qualified	Compound	Member	Space
+Direct	MissingClose	Member	Space
+Query	Compare	Name	LineBreak
+KeyOf	Compare	Optional	Space
