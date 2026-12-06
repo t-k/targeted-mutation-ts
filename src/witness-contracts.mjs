@@ -93,7 +93,9 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     };
   };
   const interrupted = () => `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
-  // Once the signal is aborted no further plan starts; those left are reported as not evaluated.
+  // Once the signal is aborted no further plan starts a trial; those left are reported as not evaluated. The check
+  // sits right before the first trial (no await before it), so ignored plans and plans without a seed keep their
+  // outcomes, which need no trial.
   const skip = plan => ({ result: { ...unevaluated(plan), statusReason: interrupted() } });
   const evaluated = await inParallel(plans, concurrency, async plan => {
     const { id, edits, seedTest, testFile, expected, alternate, requirement, observe, expectation, borrowedFrom, observation, connection } = plan;
@@ -123,6 +125,7 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
       result.statusReason = 'Expected one passing, unmodified seed test';
       return { result };
     }
+    if (options.signal?.aborted) return skip(plan);
     const raw = await attempt(edits);
     if (options.signal?.aborted && !['passed', 'failed'].includes(raw.status)) return skip(plan);
     const actualStatus = verdict(raw, baseline);
@@ -169,7 +172,7 @@ __tmtIt_${suffix}(${JSON.stringify(marker)}, async () => {
       suggestedTest: `expect(await (${observe})).toBe(${JSON.stringify(expected)})`,
       verification: { status: 'confirmed', original: 'passed', rewrite: 'failed' },
     } };
-  }, { signal: options.signal, skip });
+  });
   for (const { result, diagnostic } of evaluated) {
     report.mutants.push(result);
     if (diagnostic) report.diagnostics.push(diagnostic);

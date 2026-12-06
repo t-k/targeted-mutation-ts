@@ -155,3 +155,33 @@ test('a hook that finishes in time keeps the background processes it started', {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// B1: plans that need no trial keep their outcomes after an abort; only the trials are skipped.
+test('after an abort, ignored and seedless plans keep their outcomes and no plan starts a trial', async () => {
+  const { selection, seed, baseline } = contractFixture();
+  const snapshots = new Map([
+    ['src/a.ts', '// tmt:ignore[paired-source] covered elsewhere\nexport const a = 1;\nexport const b = 2;\nexport const c = 3;\n'],
+    ['test/a.test.ts', 'test("seed", () => {});\n'],
+  ]);
+  const plan = (name, first, second, seedTest = 'seed') => ({ ...pairPlan(), name, seedTest, edits: [
+    { file: 'src/a.ts', line: first[0], original: first[1], replacement: first[1] + '0' },
+    { file: 'src/a.ts', line: second[0], original: second[1], replacement: second[1] + '0' },
+  ] });
+  const plans = prepareContracts({ witnessPlans: [
+    plan('ignored', [2, 'a = 1'], [3, 'b = 2']),
+    plan('seedless', [3, 'b = 2'], [4, 'c = 3'], 'missing'),
+    plan('runnable', [3, 'b = 2'], [4, 'c = 3']),
+  ] }, selection, snapshots);
+  const controller = new AbortController();
+  controller.abort('SIGINT');
+  let trials = 0;
+  const report = { mutants: [], diagnostics: [] };
+  await evaluateContracts(plans, async () => { trials++; return { status: 'passed', tests: [seed] }; }, baseline, snapshots,
+    async () => false, report, 2, { signal: controller.signal });
+  assert.equal(trials, 0);
+  assert.deepEqual(report.mutants.map(mutant => [mutant.name, mutant.status, mutant.statusReason]), [
+    ['ignored', 'ignored', 'covered elsewhere'],
+    ['seedless', 'unevaluated', 'Expected one passing, unmodified seed test'],
+    ['runnable', 'unevaluated', 'Interrupted by signal (SIGINT)'],
+  ]);
+});
