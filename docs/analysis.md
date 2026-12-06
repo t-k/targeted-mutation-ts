@@ -54,6 +54,8 @@ The [recorded eligibility and shipping reports](../evidence/m2) show the standar
 
 Threshold suggestions use a batch call to the compiled Lean evaluator when available. Its theorems identify the closed interval of observationally feasible integer thresholds for all four operators (`<`, `<=`, `>`, `>=`) and prove that the reported adjacent witness separates every feasible alternative on its side. The JavaScript calculation provides the same report when the compiled evaluator is unavailable (for example on platforms without a prebuilt platform package).
 
+Before reporting a threshold or boundary edit, the analyzer drops witnesses the left side cannot produce: a remainder by a positive literal, a bitmask, a left shift, a non-negative loop counter (`for (let i = 0; ...; i++)` that the body neither assigns nor redeclares in a scope around the comparison), and a `.length`, `.size` or `.byteLength` whose receiver is a built-in value written in place (a string, template or array literal, `new Map`/`Set`/`ArrayBuffer`/typed array, `Object.keys`/`values`/`entries`, `Array.from`/`of`, `Reflect.ownKeys`, or `String(...)`). A `.length` of a variable or of any other call result can come from an object of the program's own, so it is not taken to be non-negative. A constraint is dropped when any recorded value breaks it.
+
 The comparison probe preserves the execution format of CommonJS files and supports native `createRequire` calls. An activated probe must record the requested replacement at the selected comparison before its test verdict counts as audit evidence.
 
 With `--deterministic` and complete, stable observations, the compiled replay decision can also skip reexecuting a generated integer-literal threshold alternative across `<`, `<=`, `>`, `>=`. `--audit` still runs the source rewrite and checks the result against the prediction.
@@ -144,7 +146,7 @@ The default profile uses the same session. Its comparison boundaries, `>=` with 
 | `spread-property-drop/v1` | `{ ...base, k1: v1, k2: v2 }` (single leading spread, static non-`__proto__` keys) | drop one explicit property at a time | `base[k]` is missing or differs from `v` under `Object.is` (impure same-value initializers are reported as uncertain) |
 | `prefix-to-substring/v1` | `s.startsWith(p)`, `s.endsWith(p)` | `s.includes(p)` | `s` contains `p` somewhere other than the start or end |
 | `replace-multiplicity/v1` | `s.replace(a, b)`, `s.replaceAll(a, b)` (non-RegExp-literal first arg) | the other of the two | `s` contains the searched text more than once |
-| `clamp-bound/v1` | `Math.min(Math.max(x, lo), hi)`, `Math.max(Math.min(x, hi), lo)` | drop the outer (or literal inner) clamp bound | `x` exceeds the dropped upper or lower clamp bound |
+| `clamp-bound/v1` | `Math.min(Math.max(x, lo), hi)`, `Math.max(Math.min(x, hi), lo)` | drop the outer (or literal inner) clamp bound | `x` above the dropped upper bound or below the dropped lower bound |
 | `literal-set-prune/v1` | `[v1, v2, ...].includes(x)` (2–16 primitive literals, unique under SameValueZero) | remove one literal element | `x` matches the removed element |
 | `merge-precedence/v1` | `{ ...a, ...b }` | `{ ...b, ...a }` | `a` and `b` share an own key (string or Symbol) with different values |
 | `quantifier-swap/v1` | `arr.every(fn)`, `arr.some(fn)` | the other of the two | `arr` is empty or has elements where `fn` gives both true and false |

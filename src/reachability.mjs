@@ -19,11 +19,52 @@ function intLiteral(node, ts) {
   return undefined;
 }
 
+const sizeNames = ['length', 'size', 'byteLength'];
+const typedArrays = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
+  'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
+// Which of the size properties a built-in value made by `new <name>(...)` has.
+const constructedSizes = new Map([
+  ['Map', ['size']], ['Set', ['size']], ['Array', ['length']],
+  ['ArrayBuffer', ['byteLength']], ['SharedArrayBuffer', ['byteLength']], ['DataView', ['byteLength']],
+  ...typedArrays.map(name => [name, ['length', 'byteLength']]),
+]);
+// Calls of built-in functions that always return an array (or a string, for `String`).
+const arrayFactories = { Object: ['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertySymbols'], Array: ['from', 'of'], Reflect: ['ownKeys'] };
+
+// Whether `receiver.<property>` reads the size of a built-in value written in place. The name alone proves nothing:
+// any object of the program's own may have a `length` or `size` that is negative. Globals are taken unshadowed, as
+// `Math` is below.
+function builtinSizeReceiver(receiver, property, ts) {
+  receiver = stripParens(receiver, ts);
+  if (!receiver) return false;
+  if (ts.isStringLiteral(receiver) || ts.isNoSubstitutionTemplateLiteral(receiver) || ts.isTemplateExpression(receiver) ||
+      ts.isArrayLiteralExpression(receiver)) {
+    return property === 'length';
+  }
+  if (ts.isNewExpression(receiver) && ts.isIdentifier(receiver.expression)) {
+    return constructedSizes.get(receiver.expression.text)?.includes(property) ?? false;
+  }
+  if (ts.isCallExpression(receiver) && !ts.isOptionalChain(receiver) && property === 'length') {
+    const callee = receiver.expression;
+    if (ts.isIdentifier(callee)) return callee.text === 'String';
+    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && ts.isIdentifier(callee.name)) {
+      return arrayFactories[callee.expression.text]?.includes(callee.name.text) ?? false;
+    }
+  }
+  return false;
+}
+
+// A size read by its name only, for the hints that say "likely".
+function hasSizeName(node, ts) {
+  node = stripParens(node, ts);
+  return Boolean(node) && ts.isPropertyAccessExpression(node) && sizeNames.includes(node.name.text);
+}
+
 function isNonNegativeExpr(node, ts) {
   node = stripParens(node, ts);
   if (!node) return false;
-  if (ts.isPropertyAccessExpression(node) && ['length', 'size', 'byteLength'].includes(node.name.text)) {
-    return true;
+  if (ts.isPropertyAccessExpression(node) && !ts.isOptionalChain(node) && sizeNames.includes(node.name.text)) {
+    return builtinSizeReceiver(node.expression, node.name.text, ts);
   }
   if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Math' &&
@@ -219,7 +260,7 @@ function isLikelyNonNegativeDomainNode(node, ts, depth = 0) {
   if (!node || depth > 12) return false;
   node = stripParens(node, ts);
   if (!node || ts.isNumericLiteral(node)) return false;
-  if (isNonNegativeExpr(node, ts) || isProvablyNonNegativeNode(node, ts, depth)) return true;
+  if (hasSizeName(node, ts) || isNonNegativeExpr(node, ts) || isProvablyNonNegativeNode(node, ts, depth)) return true;
   if (ts.isCallExpression(node) && !ts.isOptionalChain(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Math' &&
@@ -535,21 +576,43 @@ export function extractLoopCounterNonNegative(sourceText, siteOffset, lhsText, t
     return mutated;
   }
 
+  const bindsName = binding => {
+    const names = [];
+    bindingNamesInPattern(binding, ts, names);
+    return names.includes(name);
+  };
+  const statementDeclares = stmt => ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name?.text === name) ||
+    (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some(decl => bindsName(decl.name)));
+  // Whether `scope` itself declares `name` for the code inside it.
+  function declaresName(scope) {
+    if (ts.isBlock(scope) || ts.isCaseClause(scope) || ts.isDefaultClause(scope)) return scope.statements.some(statementDeclares);
+    if (ts.isCaseBlock(scope)) return scope.clauses.some(clause => clause.statements.some(statementDeclares));
+    if (ts.isCatchClause(scope)) return Boolean(scope.variableDeclaration) && bindsName(scope.variableDeclaration.name);
+    if (ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) {
+      const init = scope.initializer;
+      return Boolean(init) && ts.isVariableDeclarationList(init) && init.declarations.some(decl => bindsName(decl.name));
+    }
+    if (ts.isFunctionLike(scope)) {
+      return (scope.parameters ?? []).some(param => bindsName(param.name)) ||
+        ((ts.isFunctionExpression(scope) || ts.isClassExpression(scope)) && scope.name?.text === name) ||
+        (scope.body !== undefined && hasHoistedVarDecl(scope.body, name, ts));
+    }
+    if (ts.isClassExpression(scope)) return scope.name?.text === name;
+    return false;
+  }
+
   let found = false;
   (function visit(node, shadowed = false) {
     if (found) return;
     if (node.pos <= siteOffset && siteOffset <= node.end) {
       if (ts.isForStatement(node) && initNonNegative(node) && incrementorNonDecreasing(node) && !bodyMutatesName(node.statement)) {
-        // Verify no inner block/declaration shadows `name` around `siteOffset`.
+        // Verify no scope around `siteOffset` inside the loop body declares `name` again: a declaration anywhere in
+        // such a scope (before the site too, as a sibling statement) hides the counter there.
         let innerShadowed = false;
         (function checkShadow(inner) {
           if (innerShadowed || inner === node.initializer) return;
           if (inner.pos <= siteOffset && siteOffset <= inner.end) {
-            if (ts.isVariableDeclaration(inner) && ts.isIdentifier(inner.name) && inner.name.text === name && inner.end <= siteOffset) {
-              innerShadowed = true;
-              return;
-            }
-            if (ts.isParameter(inner) && ts.isIdentifier(inner.name) && inner.name.text === name) {
+            if (declaresName(inner)) {
               innerShadowed = true;
               return;
             }

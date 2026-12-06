@@ -196,7 +196,8 @@ function ${see}(i, l, r, r2, g) {
     return d && 'value' in d && typeof d.value === 'function' ? d.value : null;
   }
   var strMethods = ${table}.s || (${table}.s = { indexOf: safeProtoMethod(scope.String.prototype, 'indexOf'), lastIndexOf: safeProtoMethod(scope.String.prototype, 'lastIndexOf'), includes: safeProtoMethod(scope.String.prototype, 'includes'), replace: safeProtoMethod(scope.String.prototype, 'replace'), replaceAll: safeProtoMethod(scope.String.prototype, 'replaceAll') });
-  var arrMethods = ${table}.a || (${table}.a = { includes: safeProtoMethod(scope.Array.prototype, 'includes'), every: safeProtoMethod(scope.Array.prototype, 'every'), some: safeProtoMethod(scope.Array.prototype, 'some') });
+  var arrMethods = ${table}.a || (${table}.a = { includes: safeProtoMethod(scope.Array.prototype, 'includes'), every: safeProtoMethod(scope.Array.prototype, 'every'), some: safeProtoMethod(scope.Array.prototype, 'some'),
+    find: safeProtoMethod(scope.Array.prototype, 'find'), findLast: safeProtoMethod(scope.Array.prototype, 'findLast'), findIndex: safeProtoMethod(scope.Array.prototype, 'findIndex'), findLastIndex: safeProtoMethod(scope.Array.prototype, 'findLastIndex') });
   function isNativeFn(fn) {
     try { return typeof fn === 'function' && scope.Function.prototype.toString.call(fn).indexOf('[native code]') >= 0; } catch (e) { return false; }
   }
@@ -403,8 +404,10 @@ function ${see}(i, l, r, r2, g) {
     }
     if (kind === 'a' ? !plain(l) || !plain(r) : kind === 'm' ? typeof l !== 'number' || (site[7] === 2 && typeof r !== 'number')
       : (!sequence && typeof l !== 'string') || ((op === 'indexOf' || op === 'lastIndexOf') && typeof l === 'string' && (!plain(r) || l[f] !== strMethods[f]))) return null;
-    // The callback of a search would run again: with at most one element both ends are the same search.
-    if (op.slice(0, 4) === 'find') return sequence && l.length <= 1 ? true : null;
+    // The callback of a search would run again: with at most one element both ends of the built-in searches visit
+    // the same index with the same arguments, so they are the same search with the same effects. Only what held
+    // before the call counts, since the callback may change the array.
+    if (findPreAlt !== void 0) return findPreOk && findPreLen <= 1 && f === findPreAlt ? true : null;
     try {
       return is(value, apply(f, l, r, r2));
     } catch (error) {
@@ -434,6 +437,21 @@ function ${see}(i, l, r, r2, g) {
   ${cover}.apply(null, site[4]);
   var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
   if (!state || state.phase !== 'baseline') return original();
+  // Whether both ends of a search are the built-in searches of a plain array, and its length, before the call.
+  // No method of the program's strings is called here: they may have been replaced.
+  var findPreAlt = op === 'find' ? 'findLast' : op === 'findLast' ? 'find' : op === 'findIndex' ? 'findLastIndex' : op === 'findLastIndex' ? 'findIndex' : void 0;
+  var findPreOk = false, findPreLen = -1;
+  if (findPreAlt !== void 0 && l != null && (!isProxy || !isProxy(l)) && scope.Array.isArray(l)) {
+    try {
+      var findOrig = safeProtoMethod(scope.Array.prototype, op), findAlt = safeProtoMethod(scope.Array.prototype, findPreAlt);
+      if (scope.Object.getPrototypeOf(l) === scope.Array.prototype && findOrig && findAlt && findOrig === arrMethods[op] &&
+          findAlt === arrMethods[findPreAlt] && isNativeFn(findOrig) && isNativeFn(findAlt) &&
+          !scope.Object.getOwnPropertyDescriptor(l, op) && !scope.Object.getOwnPropertyDescriptor(l, findPreAlt)) {
+        findPreOk = true;
+        findPreLen = l.length;
+      }
+    } catch (error) { findPreOk = false; }
+  }
   // An operation that throws is observed too: an edit that evaluates the same right side throws as well, and any other differs.
   // A sort in place loses the order it started from.
   var value, threw = true, unsorted = op === 'sort' && scope.Array.isArray(l) ? copy(l) : void 0, spreadBase, spreadVals, arg1, arg2, clampVals, clampBuiltins, mergeA, mergeB, mergePure = false, litFn, regexFn, regexProto, qPreOk = false, qPreLen = -1, qPreDense0 = false, mathPreOk = false;

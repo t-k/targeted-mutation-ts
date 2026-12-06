@@ -1,0 +1,8 @@
+Receiver	Property	Form
+Identifier	length	Plain
+Identifier	length	Remainder
+ArrayLiteral	length	Remainder
+NewCollection	size	Plain
+NewBuffer	byteLength	Plain
+CustomCall	size	Plain
+NewTypedArray	length	Plain
