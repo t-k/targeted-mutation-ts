@@ -670,7 +670,16 @@ export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName 
   if (values.spec === undefined && typeof effectiveConfig.spec === 'string') assignFromConfig('spec', effectiveConfig.spec);
   if (values.baseline === undefined && typeof effectiveConfig.baseline === 'string') assignFromConfig('baseline', effectiveConfig.baseline);
   if (!values.project?.length && Array.isArray(effectiveConfig.projects)) assignFromConfig('project', effectiveConfig.projects.map(String));
-  if (values.related === undefined && !values.test?.length && effectiveConfig.related === true) assignFromConfig('related', true);
+  if (values.related === undefined && !values.test?.length && effectiveConfig.related === true) {
+    // `related` only works with Vitest; under another runner it is dropped here, so the configured tests still apply
+    // instead of giving way to a selection that never happens.
+    const runner = values.runner ?? 'vitest';
+    if (runner === 'node' || runner === 'playwright') {
+      onWarning?.(`Ignoring "related" from ${sourceName}: --related requires Vitest`);
+    } else {
+      assignFromConfig('related', true);
+    }
+  }
   if (!values.test?.length && !values.related && Array.isArray(effectiveConfig.tests)) assignFromConfig('test', effectiveConfig.tests.map(String));
   if (!values['copy-exclude']?.length && Array.isArray(effectiveConfig.copyExclude)) assignFromConfig('copy-exclude', effectiveConfig.copyExclude.map(String));
   if (!values['copy-include']?.length && Array.isArray(effectiveConfig.copyInclude)) assignFromConfig('copy-include', effectiveConfig.copyInclude.map(String));
