@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [main]
+  # A release calls this workflow and publishes only when every job passes.
+  workflow_call:
 
 permissions:
   contents: read
@@ -128,6 +130,50 @@ jobs:
             test/assertion-strength.test.mjs \
             test/assertion-side-effects.test.mjs \
             test/change-undone.test.mjs
+
+  playwright-e2e:
+    name: Playwright browser integration (ubuntu-24.04)
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.14.0
+          package-manager-cache: false
+
+      - name: Cache pinned Lean toolchain
+        uses: actions/cache@v5.1.0
+        with:
+          path: ~/.elan/toolchains
+          key: elan-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/lean-toolchain') }}
+
+      - name: Install the pinned Lean toolchain and build the decision executable
+        uses: leanprover/lean-action@v1.7.1
+        with:
+          auto-config: false
+          build: true
+          use-mathlib-cache: false
+          use-github-cache: true
+          lake-package-directory: proof/lean
+
+      - run: npm ci
+
+      - name: Build native and syntax artifacts
+        run: node scripts/build-all.mjs
+
+      - name: Install Chromium for the pinned Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the Playwright browser integration tests
+        env:
+          PORT: '4173'
+        run: npm run test:e2e
 
   windows-portable:
     name: Windows portable package (windows-latest)

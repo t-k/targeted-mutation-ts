@@ -2,7 +2,7 @@
 
 A release publishes six npm packages at the same version: `targeted-mutation` and one `@targeted-mutation/tmt-<os>-<cpu>` package for each of `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, and `win32-x64`. The main package lists the platform packages as optional dependencies, so npm installs the one that matches the machine.
 
-The `Release` workflow builds each platform package on a runner of that platform, installs and tests the packages, and publishes the platform packages before the main package. A re-run skips versions that are already on the registry. Workflows run only while the repository is public.
+The `Release` workflow first runs the whole `CI` workflow (including the Playwright browser integration tests) on the tagged commit, checks that the commit is on `main`, and verifies the F* proofs. It builds each platform package on a runner of that platform, installs and tests the packages, and publishes nothing until all of these pass. It publishes the platform packages before the main package. A re-run skips versions that are already on the registry. Workflows run only while the repository is public.
 
 ## One-time setup
 
@@ -35,7 +35,7 @@ If the release uses trusted publishing and the platform package is new to npm, d
 ## Later releases
 
 1. Set the version, update `CHANGELOG.md`, merge.
-2. Push the tag `v<version>`. The tag must equal the package version or the publish step stops.
+2. Push the tag `v<version>` on a commit that is already on `main`. The tag must equal the package version or the publish step stops; a tag on a commit that is not on `main` stops the release before anything is published.
 
 If a run fails part-way, fix the cause and re-run it. Published platform packages are skipped and the main package is published last, so an installable main package always has its binaries.
 
