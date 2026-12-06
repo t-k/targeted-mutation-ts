@@ -1381,7 +1381,9 @@ export function focusedAuditStatus(source, probe, predicted, status) {
 export function analyze(project, files, options) {
   const prepared = prepareAnalysis(project, files, options);
   const report = prepared.trials ? completeAnalysis(prepared) : prepared.report;
-  return report.capabilities ? report : { ...report, capabilities: { reachability: false } };
+  // Set on the report itself: a spread would drop the non-enumerable recorded baseline run that the undo-changes phase reuses.
+  if (!report.capabilities) report.capabilities = { reachability: false };
+  return report;
 }
 
 // Everything up to the planned trials: extraction, the baseline and the recorded comparisons.

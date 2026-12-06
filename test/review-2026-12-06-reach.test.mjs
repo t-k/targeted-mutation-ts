@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { analyze } from '../src/analysis.mjs';
+import { analyze, baselineRunSymbol } from '../src/analysis.mjs';
 import { renderBuiltinSwitches, targetedOrBoundary } from '../src/builtin-switches.mjs';
 import { targetedRules } from '../src/builtin-mutations.mjs';
 import { countExercisedMutants, reportRecordsReachability } from '../src/exercise-gate.mjs';
@@ -36,6 +36,17 @@ test('A7: a source-rewrite analysis declares that it did not record reachability
   assert.equal(report.capabilities?.reachability, false);
   assert.equal(reportRecordsReachability(report), false);
   assert.equal(countExercisedMutants(report), 0);
+}));
+
+test('A7: the declared capabilities keep the recorded baseline run for the undo-changes phase', () => unloadedFixture(root => {
+  const report = analyze(root, ['used.mjs'], { audit: true, mutators: 'targeted' });
+  assert.equal(report.capabilities?.reachability, false);
+  const baseline = report[baselineRunSymbol];
+  assert.ok(baseline, 'the source-rewrite report lost its recorded baseline run');
+  assert.equal(baseline.status, 'passed');
+  assert.equal(baseline.plain, true);
+  assert.ok(Array.isArray(baseline.tests) && baseline.tests.length > 0, JSON.stringify(baseline));
+  assert.equal(Object.keys(report).includes(String(baselineRunSymbol)), false);
 }));
 
 test('A7: --audit --require-exercised fails on a file no test loads', () => unloadedFixture(root => {
