@@ -205,6 +205,10 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
   return events;
 }
 
+// How long a closing Vitest instance is waited for. A suite with shared resources (a `globalSetup` that holds a port,
+// `--worker-env`) gets a whole run's time: its teardown must have released them before the next instance starts.
+let closeWaitMs = 5_000;
+
 async function disposeLane(lane) {
   if (!lane) return true;
   clearLaneActive(lane);
@@ -213,10 +217,12 @@ async function disposeLane(lane) {
   // Trigger cancellation without blocking on an unsettled cancel promise; enforce one shared deadline across close().
   Promise.resolve().then(() => lane.context?.cancelCurrentRun?.('timeout')).catch(() => {});
   let closed = false;
+  let waiting;
   await Promise.race([
     Promise.resolve().then(() => lane.context?.close?.()).then(() => { closed = true; }, () => { closed = false; }),
-    new Promise(resolveClose => setTimeout(resolveClose, 5_000)),
+    new Promise(resolveClose => { waiting = setTimeout(resolveClose, closeWaitMs); }),
   ]);
+  clearTimeout(waiting);
   return closed;
 }
 
@@ -346,6 +352,8 @@ try {
   const projectHasSharedStateConfig = hasGlobalSetup(baselineLane.context.config) || baselineLane.context.projects.some(project =>
     hasGlobalSetup(project.config) || project.config?.fileParallelism === false);
   const limits = laneLimits({ concurrency, isolatedTrials, sharedResources: projectHasSharedStateConfig || workerEnv });
+  if (limits.oneInstanceAtATime) closeWaitMs = Math.max(closeWaitMs, runTimeout);
+  const teardownOverran = () => new Error(`A Vitest instance did not finish closing within ${Math.round(closeWaitMs / 1000)} s, so the next one would start while its globalSetup teardown still holds the suite's resources. Shorten the teardown or raise --timeout.`);
   const freshLanePool = [];
   const { specs } = baselineLane;
   const discovered = new Set(specs.map(spec => inside(workspace, spec.moduleId)));
@@ -358,7 +366,11 @@ try {
   const baselineTiming = baselineLane.timing;
   const baselineTime = Date.now() - baselineStarted;
   if (distinctBaselineLane) {
-    await Promise.race([baselineLane.context.close(), new Promise(resolveClose => setTimeout(resolveClose, 5_000))]);
+    const closeStarted = Date.now();
+    const closed = await disposeLane(baselineLane);
+    if (!closed && limits.oneInstanceAtATime) throw teardownOverran();
+    // The time a teardown takes is not the trials'.
+    grantDeadline(Date.now() - closeStarted);
     lanes.length = 0;
     lanes.push(await openLane(0));
   }
@@ -627,7 +639,14 @@ try {
         // A suite with shared resources never has two instances open: the in-worker lanes, whose globalSetup
         // still holds its ports, close before the serial fresh lane opens.
         if (limits.oneInstanceAtATime) {
-          for (const lane of lanes.filter(lane => !lane.serial)) await disposeLane(lane);
+          for (const lane of lanes.filter(lane => !lane.serial)) {
+            const closeStarted = Date.now();
+            if (!(await disposeLane(lane))) {
+              abortSession = true;
+              throw teardownOverran();
+            }
+            grantDeadline(Date.now() - closeStarted);
+          }
         }
         const opened = await openLane(`fresh-${++freshLaneSeq}`, true);
         lanes.push(opened);

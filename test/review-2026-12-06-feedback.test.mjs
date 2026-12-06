@@ -672,3 +672,41 @@ test('--witnesses: an attempt with an edit in place that fails is followed by --
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// 0.11.8: a teardown that outlasts five seconds still finishes before the next Vitest instance opens.
+test('a slow globalSetup teardown releases its fixed port before the next Vitest instance of the copy starts', async () => {
+  const { createServer } = await import('node:net');
+  const port = await new Promise(resolvePort => {
+    const probe = createServer();
+    probe.listen(0, '127.0.0.1', () => { const { port: free } = probe.address(); probe.close(() => resolvePort(free)); });
+  });
+  temporaryProject(root => {
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'slow-teardown', type: 'module' }));
+    writeFileSync(join(root, 'subject.ts'), 'export const check = (n: number) => n > 0;\n');
+    writeFileSync(join(root, 'subject.test.ts'), "import { expect, it } from 'vitest';\nimport { check } from './subject';\n" +
+      "it('checks', () => { expect(check(1)).toBe(true); expect(check(0)).toBe(false); });\n");
+    const refused = join(root, 'refused.log');
+    writeFileSync(join(root, 'setup.ts'), `import { createServer } from 'node:net';
+import { appendFileSync } from 'node:fs';
+export default async function setup() {
+  const server = createServer();
+  await new Promise((ok, fail) => { server.once('error', error => { appendFileSync(${JSON.stringify(refused)}, error.code + '\\n'); fail(error); }); server.listen(Number(process.env.PORT), '127.0.0.1', () => ok(undefined)); });
+  return async () => {
+    await new Promise(ok => setTimeout(ok, 9000));
+    await new Promise(ok => server.close(() => ok(undefined)));
+  };
+}
+`);
+    writeFileSync(join(root, 'vitest.config.ts'), "export default { test: { globalSetup: ['./setup.ts'] } };\n");
+    // Each copy has a port of its own. In the session's copy the baseline runs in a lane of its own, which closes
+    // before the trial lane opens on the same port.
+    const run = tmt(['analyze', root, 'subject.ts', '--format', 'json', '--baseline-workers', '1', '--concurrency', '2',
+      '--worker-env', `PORT={worker+${port}}`, '--copy-exclude', 'refused.log']);
+    // Without the wait the session's second instance is refused the port and the run falls back to slower trials.
+    assert.equal(existsSync(refused) ? readFileSync(refused, 'utf8') : '', '');
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.evaluation, 'evaluated', run.stdout.slice(0, 2000));
+    assert.ok(report.mutants.length >= 1 && report.mutants.every(mutant => mutant.status === 'killed'), run.stdout.slice(0, 2000));
+  });
+});
