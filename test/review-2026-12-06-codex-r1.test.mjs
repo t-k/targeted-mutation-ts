@@ -488,11 +488,16 @@ test('a trial copy leaves out git worktrees nested in the project, and keeps sub
   put('vendor/lib/index.mjs', 'export const lib = 1;\n');
   put('notes/.git', 'not a pointer\n');
   put('notes/readme.md', 'kept\n');
+  // Only a pointer to a worktree entry itself counts: not a line that merely mentions one, nor a path below one.
+  put('mention/.git', 'see gitdir: /repo/.git/worktrees/feature\n');
+  put('mention/readme.md', 'kept\n');
+  put('below/.git', 'gitdir: /repo/.git/worktrees/feature/modules/lib\n');
+  put('below/readme.md', 'kept\n');
   const copied = (options = {}) => {
     const copy = createCopy(project, options);
     try {
       const at = copy.root ?? copy.workspace;
-      return Object.fromEntries(['src/a.mjs', '.claude/worktrees/feature/src/a.mjs', '.claude/worktrees/feature', 'wt/windows/src/a.mjs', 'vendor/lib/index.mjs', 'notes/readme.md']
+      return Object.fromEntries(['src/a.mjs', '.claude/worktrees/feature/src/a.mjs', '.claude/worktrees/feature', 'wt/windows/src/a.mjs', 'vendor/lib/index.mjs', 'notes/readme.md', 'mention/readme.md', 'below/readme.md']
         .map(file => [file, existsSync(join(at, file))]));
     } finally {
       copy.dispose();
@@ -505,11 +510,34 @@ test('a trial copy leaves out git worktrees nested in the project, and keeps sub
     'wt/windows/src/a.mjs': false,
     'vendor/lib/index.mjs': true,
     'notes/readme.md': true,
+    'mention/readme.md': true,
+    'below/readme.md': true,
   });
   // Asked for by name, a worktree is copied.
   assert.equal(copied({ include: ['wt/windows'] })['wt/windows/src/a.mjs'], true);
   assert.equal(copied({ include: ['wt/windows'] })['.claude/worktrees/feature/src/a.mjs'], false);
+  // Naming something inside it asks for the worktree too.
+  assert.equal(copied({ include: ['wt/windows/src'] })['wt/windows/src/a.mjs'], true);
+  // An inclusion elsewhere, or of a sibling whose name starts alike, does not.
+  mkdirSync(join(project, 'wt/windows-old'), { recursive: true });
+  assert.equal(copied({ include: ['wt/windows-old', 'src'] })['wt/windows/src/a.mjs'], false);
 }));
+
+test('a project that is itself a git worktree is copied as a whole', async () => {
+  const { selectScope } = await import('../src/scope.mjs');
+  temporaryProject(project => {
+    mkdirSync(join(project, 'src'), { recursive: true });
+    writeFileSync(join(project, '.git'), 'gitdir: /repo/.git/worktrees/this-project\n');
+    writeFileSync(join(project, 'src/a.mjs'), 'export const a = n => n > 1;\n');
+    assert.doesNotThrow(() => selectScope(project, ['src/a.mjs']));
+    const copy = createCopy(project);
+    try {
+      assert.equal(existsSync(join(copy.root, 'src/a.mjs')), true);
+    } finally {
+      copy.dispose();
+    }
+  });
+});
 
 test('a source file inside a nested git worktree is refused, as other paths left out of the copy are', async () => {
   const { selectScope } = await import('../src/scope.mjs');
@@ -522,5 +550,7 @@ test('a source file inside a nested git worktree is refused, as other paths left
     assert.throws(() => selectScope(project, ['wt/feature/src/a.mjs']), /Source is excluded from trial copies: wt\/feature\/src\/a\.mjs/);
     assert.doesNotThrow(() => selectScope(project, ['src/a.mjs']));
     assert.doesNotThrow(() => selectScope(project, ['wt/feature/src/a.mjs'], { 'copy-include': ['wt/feature'] }));
+    assert.doesNotThrow(() => selectScope(project, ['wt/feature/src/a.mjs'], { 'copy-include': ['wt/feature/src'] }));
+    assert.throws(() => selectScope(project, ['wt/feature/src/a.mjs'], { 'copy-include': ['src'] }), /Source is excluded from trial copies/);
   });
 });

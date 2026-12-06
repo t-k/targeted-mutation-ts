@@ -136,7 +136,7 @@ export function isLinkedWorktree(directory) {
 // Such a worktree is a second checkout of the repository, with its own dependencies and build output, and is not
 // part of the project the tests run in. `source` itself may be a worktree: that is the project.
 export function nestedWorktreeOf(source, path, inclusions = []) {
-  for (let directory = path; directory !== source && directory.startsWith(source + sep); directory = dirname(directory)) {
+  for (let directory = path; directory.startsWith(source + sep); directory = dirname(directory)) {
     if (!isLinkedWorktree(directory)) continue;
     const normalized = normalizeExclusionKey(directory);
     const asked = inclusions.some(inclusion => {
@@ -550,7 +550,7 @@ export function createCopy(project, {
             statSync(path, { throwIfNoEntry: false })?.isDirectory()) moduleTrees.push(path);
         // The filter sees a directory before its entries, so a worktree is recognized at its own root.
         const keep = !copyPathIsExcluded(source, path, exclusions, inclusions) &&
-          !(path !== source && isLinkedWorktree(path) && nestedWorktreeOf(source, path, inclusions));
+          !(isLinkedWorktree(path) && nestedWorktreeOf(source, path, inclusions));
         if (keep && path !== source) {
           const st = lstatSync(path, { throwIfNoEntry: false });
           if (st?.isFile()) {
