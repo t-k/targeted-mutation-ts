@@ -70,6 +70,8 @@ Profiles (analyze):
   --audit-ignores               Evaluate tmt:ignore-matched mutants and warn if any are killed by tests.
   --skip-killed-from FILE       Skip mutants already killed in a prior JSON report (e.g. Vitest before Playwright;
                                 with --list, keeps shard order and annotates matching rows). Repeatable.
+                                Survivors of FILE that this run does not reach stay survivors, so the
+                                report is the verdict per edit across both runs.
   --sample-prior-killed N       With --skip-killed-from: deterministically re-evaluate N unit-killed edits in the current runner.
   --playwright-locator-hints    Opt-in Playwright UI diff hints comparing [role="status"], [role="alert"],
                                 and [data-testid] text between baseline and surviving trials.
@@ -514,6 +516,9 @@ function describeGap(gap, { grouped = false } = {}) {
     const suffix = priorTests.length ? ` (${priorTests.join(', ')})` : '';
     lines.push(`${indent}prior report: killed${suffix} (disagreed with current runner)`);
   }
+  if (gap.priorSurvived) {
+    lines.push(`${indent}prior report: survived in ${printable(gap.priorSurvived.source)}; this run did not reach it`);
+  }
   if (gap.equivalenceHint) {
     lines.push(`${indent}note: ${printable(gap.equivalenceReason ?? gap.equivalenceHint)}`);
   } else if (gap.note) {
@@ -630,7 +635,9 @@ function formatTally(mutants) {
   for (const mutant of mutants) {
     const key = mutant.status === 'killed' && mutant.evidence === 'prior-report'
       ? 'skipped (prior report)'
-      : mutant.status;
+      : mutant.status === 'survived' && mutant.evidence === 'prior-report'
+        ? 'survived (prior report)'
+        : mutant.status;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return [...counts].map(([status, count]) => `${count} ${status}`).join(', ') || 'none';
