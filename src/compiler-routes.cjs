@@ -93,6 +93,15 @@ function unboundExportWithoutAddon(code, file) {
     if (ts.isIdentifier(name)) bound.add(name.text);
     else for (const element of name.elements) if (!ts.isOmittedExpression(element)) bind(element.name);
   };
+  // `var` is hoisted to the module from any block, loop or `try` that is not inside a function or class.
+  const hoist = node => ts.forEachChild(node, child => {
+    if (ts.isFunctionLike(child) || ts.isClassLike(child)) return;
+    if (ts.isVariableDeclarationList(child) && !(child.flags & ts.NodeFlags.BlockScoped)) {
+      for (const declaration of child.declarations) bind(declaration.name);
+    }
+    hoist(child);
+  });
+  hoist(tree);
   for (const statement of tree.statements) {
     if (ts.isVariableStatement(statement)) for (const declaration of statement.declarationList.declarations) bind(declaration.name);
     else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) bind(statement.name);

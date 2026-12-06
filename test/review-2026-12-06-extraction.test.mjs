@@ -109,6 +109,22 @@ test('without the compiler addon a type-only local export fails instead of emitt
   assert.match(results[2].code, /export \{ x, g, C, d, f, ns, p, r as default \}/);
 });
 
+test('without the compiler addon a var hoisted out of a block, loop or try satisfies a local export', () => {
+  const results = compileWithoutAddons([
+    'if (true) { var answer: number = 42; }\nexport { answer };\n',
+    'for (var i = 0; i < 1; i++) { var { inLoop } = { inLoop: 1 }; }\ntry { var tried = 1; } catch { var caught = 2; }\nexport { i, inLoop, tried, caught };\n',
+    // Block-scoped declarations and a var inside a function or a class member do not reach the module.
+    '{ let scoped = 1; }\nexport { scoped };\n',
+    'function f() { var inner = 1; }\nexport { inner };\n',
+    'class C { m() { var inMethod = 1; } }\nexport { inMethod };\n',
+  ]);
+  for (const result of results.slice(0, 2)) assert.deepEqual(result.diagnostics, []);
+  assert.match(results[0].code, /export \{ answer \}/);
+  for (const result of results.slice(2)) {
+    assert.deepEqual(result.diagnostics.map(diagnostic => diagnostic.code), ['UNBOUND_RUNTIME_EXPORT']);
+  }
+});
+
 // C18: bad arguments to emitTypeScript throw instead of freeing an uninitialized pointer.
 const moduleAddon = resolve(ROOT, 'build/compiler-module.node');
 test('emitTypeScript rejects bad arguments without crashing', { skip: !existsSync(moduleAddon) }, () => {

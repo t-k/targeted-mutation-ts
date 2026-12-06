@@ -1036,9 +1036,14 @@ export function loadPriorSurvivorsFromReports(paths = [], { root = null } = {}) 
 }
 
 // A second-stage run (`--skip-killed-from`) evaluates the edits the first stage did not kill. Where the second
-// stage reaches none of the edits at a place the first stage reached without detecting them, the first stage's
+// stage decides none of the edits at a place the first stage reached without detecting them, the first stage's
 // survivors and gaps stand: no layer detects those edits. The result is the verdict per edit across both runs.
-export function carryPriorSurvivors(result, priorSurvivors) {
+// An edit whose kill is reused from the first stage is not a verdict of this stage, so a survivor beside it is
+// carried too. Edits and gaps of a rule in `excludeRules` (this run's `--exclude-rule`) are left out.
+export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [] } = {}) {
+  const excluded = new Set(excludeRules);
+  const ruleOf = entry => String(entry?.rule ?? entry?.mutatorName ?? entry?.mutations?.[0]?.rule ?? '');
+  const undecidedHere = mutant => mutant.status === 'unreached' || (mutant.status === 'killed' && mutant.evidence === 'prior-report');
   if (!priorSurvivors?.size || !Array.isArray(result?.mutants)) return result;
   const byPlace = new Map();
   for (const mutant of result.mutants) {
@@ -1050,7 +1055,7 @@ export function carryPriorSurvivors(result, priorSurvivors) {
   const carried = new Map();
   for (const [key, mutants] of byPlace) {
     const prior = priorSurvivors.get(key);
-    if (prior && mutants.every(mutant => mutant.status === 'unreached')) carried.set(key, prior);
+    if (prior && mutants.every(undecidedHere)) carried.set(key, prior);
   }
   if (!carried.size) return result;
   const fromPrior = (mutant, source) => {
@@ -1073,13 +1078,24 @@ export function carryPriorSurvivors(result, priorSurvivors) {
     // The first stage may have tried more edits at this place (thresholds it saw values for).
     if (mutant === byPlace.get(key).at(-1)) {
       for (const candidate of prior.mutants) {
-        if (!placed.has(candidate)) mutants.push(fromPrior(candidate, prior.source));
+        if (!placed.has(candidate) && !excluded.has(ruleOf(candidate))) mutants.push(fromPrior(candidate, prior.source));
       }
     }
   }
   const diagnostics = [...(result.diagnostics ?? [])];
   for (const prior of carried.values()) {
-    for (const gap of prior.diagnostics) diagnostics.push({ ...gap, priorSurvived: { source: prior.source } });
+    for (const gap of prior.diagnostics) {
+      if (excluded.has(ruleOf(gap))) continue;
+      // The first report numbered its gaps among its own; here they are numbered again among both stages' gaps,
+      // in source order, so two gaps on the same code never share a finding ID.
+      const { findingId: _numberedInPriorReport, ...rest } = gap;
+      const carriedGap = { ...rest, priorSurvived: { source: prior.source } };
+      const file = normalizePosixPath(gap.location?.file ?? '');
+      const sameFile = other => normalizePosixPath(other?.location?.file ?? '') === file;
+      const later = diagnostics.findIndex(other => sameFile(other) && (other.location?.start ?? 0) > (gap.location?.start ?? 0));
+      const lastOfFile = diagnostics.findLastIndex(sameFile);
+      diagnostics.splice(later >= 0 ? later : lastOfFile >= 0 ? lastOfFile + 1 : diagnostics.length, 0, carriedGap);
+    }
   }
   return { ...result, mutants, diagnostics };
 }

@@ -452,7 +452,13 @@ export function createCopy(project, {
   const source = canonicalPath(project);
   const exclusions = resolveCopyExclusions(source, exclude);
   const inclusions = resolveCopyInclusions(source, include);
-  const temp = canonicalPath(mkdtempSync(resolve(copyParentDirectory(), 'tmt-')));
+  const parent = copyParentDirectory();
+  // A copy made below the project would have to contain itself.
+  const parentFromSource = relative(source, canonicalPath(parent));
+  if (parentFromSource === '' || (parentFromSource !== '..' && !parentFromSource.startsWith('..' + sep) && !isAbsolute(parentFromSource))) {
+    throw new Error(`The directory for project copies (${parent}) is inside the project; pass --temp-dir (or TMT_TMPDIR) a directory outside ${source}`);
+  }
+  const temp = canonicalPath(mkdtempSync(resolve(parent, 'tmt-')));
   registerActiveCopy(temp);
   acquireCopySlot(temp);
   let removed = false;
@@ -769,7 +775,7 @@ function vitestCommand(root, temp, { trace, config, testFiles = [], testProjects
       VITEST_FS_MODULE_CACHE: 'false', VITEST_FS_MODULE_CACHE_PATH: fsModuleCacheDir,
       TMT_WORKSPACE: root, TMT_REPORT: report,
       TMT_TRACE: trace ?? '', TMT_ACTIVE_SITE: active ?? '', TMT_TRACE_SYNC: synchronousTrace ? '1' : '',
-      ...(probePreload ? { NODE_OPTIONS: [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(probePreload)]
+      ...(probePreload ? { NODE_OPTIONS: [copyEnvironment(temp).NODE_OPTIONS ?? process.env.NODE_OPTIONS, '--require=' + JSON.stringify(probePreload)]
         .filter(Boolean).join(' ') } : {}),
     },
     encoding: 'utf8',

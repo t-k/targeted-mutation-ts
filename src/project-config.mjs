@@ -644,9 +644,11 @@ export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName 
     effectiveConfig[key] = val;
   }
   if (activeSection) {
+    // `related` only works with Vitest; elsewhere it is ignored below with a warning and must not drop inherited tests.
+    const relatedSupported = effectiveRunner !== 'node' && effectiveRunner !== 'playwright';
     if (Array.isArray(activeSection.tests) && activeSection.related !== true) {
       delete effectiveConfig.related;
-    } else if (activeSection.related === true && !Array.isArray(activeSection.tests)) {
+    } else if (activeSection.related === true && !Array.isArray(activeSection.tests) && relatedSupported) {
       delete effectiveConfig.tests;
     }
     for (const [key, val] of Object.entries(activeSection)) {

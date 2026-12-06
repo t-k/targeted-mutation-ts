@@ -218,7 +218,8 @@ export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_00
     timeout: Math.max(100, timeout - 1_000),
     ...(recordObservations ? { execArgv: ['--import', preloadScriptUrl] } : {}),
   }), 'utf8');
-  const baseNodeOptions = String(process.env.NODE_OPTIONS ?? '').trim();
+  // `--worker-env NODE_OPTIONS=...` is the copy's own value; the preload is added to it, not put in its place.
+  const baseNodeOptions = String(copyEnvironment(temp).NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? '').trim();
   const preloadOpt = `--import ${preloadScriptUrl}`;
   const mergedNodeOptions = recordObservations
     ? (baseNodeOptions.includes(preloadScriptUrl) ? baseNodeOptions : (baseNodeOptions ? `${baseNodeOptions} ${preloadOpt}` : preloadOpt))

@@ -275,6 +275,8 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
     ...(declaredFiles.length ? { checkpointFiles: declaredFiles } : {}),
     ...(declaredEnvKeys.length ? { checkpointEnv: declaredEnvKeys } : {}),
     isolatedTrials: !!options['isolated-trials'],
+    // The suite runs under these per-copy variables, so another value can reach other code. Only the hash is stored.
+    ...(options['worker-env']?.length ? { workerEnv: [...options['worker-env']].map(String).sort() } : {}),
     ...(options['playwright-locator-hints'] ? { locatorHints: true } : {}),
     ...(options['verify-trials'] ? { verifyTrials: options['verify-trials'] } : {}),
     ...(options['sample-prior-killed'] ? { samplePriorKilled: options['sample-prior-killed'] } : {}),

@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { annotateFindingIds, carryPriorSurvivors, loadPriorSurvivorsFromReports } from '../src/baseline.mjs';
+import { computeCampaignContext } from '../src/checkpoint.mjs';
+import { nodeTestCommand } from '../src/node-test.mjs';
+import { mergeProjectConfig } from '../src/project-config.mjs';
+import { extractReachability } from '../src/reachability.mjs';
+import { createCopy, setWorkerEnv } from '../src/vitest.mjs';
+import { parseWorkerEnv } from '../src/worker-env.mjs';
+
+// Regressions for the review of the integrated 0.11.7 branch.
+
+function temporaryProject(action) {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-review-r1-'));
+  try {
+    return action(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// A factory table lookup must not find properties every object inherits.
+test('a size read from a user factory named like an Object.prototype member gives no constraint', () => {
+  for (const receiver of ['constructor.from(input)', 'toString.of(input)', 'hasOwnProperty.keys(input)', '__proto__.from(input)']) {
+    assert.equal(extractReachability(`${receiver}.length`), null, receiver);
+  }
+  assert.deepEqual(extractReachability('Array.from(input).length'), { kind: 'nonNegative', min: 0 });
+});
+
+// `related` in a runner section must not drop inherited tests under a runner that cannot use it.
+for (const runner of ['node', 'playwright']) {
+  test(`"related": true in the ${runner} section keeps the top-level tests`, () => {
+    const warnings = [];
+    const merged = mergeProjectConfig({ runner, tests: ['test/smoke.test.js'], [runner]: { related: true } }, {}, [],
+      { onWarning: message => warnings.push(message) });
+    assert.equal(merged.values.related, undefined);
+    assert.deepEqual(merged.values.test, ['test/smoke.test.js']);
+    assert.ok(warnings.some(message => /Ignoring "related".*--related requires Vitest/.test(message)), warnings.join('\n'));
+  });
+}
+
+test('"related": true in the vitest section still replaces the top-level tests', () => {
+  const merged = mergeProjectConfig({ tests: ['test/smoke.test.js'], vitest: { related: true } }, {}, []);
+  assert.equal(merged.values.related, true);
+  assert.equal(merged.values.test, undefined);
+});
+
+// The per-copy environment is part of what a checkpointed verdict was produced under.
+test('the checkpoint context follows --worker-env, whatever order the variables are given in', () => {
+  const targets = [{ file: 'src/a.ts', input: Buffer.from('export const x = 1;') }];
+  const context = workerEnv => computeCampaignContext(targets, { mutators: 'targeted', 'worker-env': workerEnv });
+  assert.notEqual(context(['FEATURE=off']), context(['FEATURE=on']));
+  assert.notEqual(context(['FEATURE=on']), context(undefined));
+  assert.equal(context([]), context(undefined));
+  assert.equal(context(['A=1', 'B=2']), context(['B=2', 'A=1']));
+});
+
+// The observation preload is added to the copy's NODE_OPTIONS.
+test('the instrumented node:test run keeps NODE_OPTIONS given by --worker-env', () => temporaryProject(project => {
+  writeFileSync(join(project, 'a.test.mjs'), '');
+  setWorkerEnv(parseWorkerEnv(['NODE_OPTIONS=--conditions=custom']));
+  const copy = createCopy(project);
+  try {
+    const recorded = nodeTestCommand(copy.root ?? project, copy.temp, { testFiles: ['a.test.mjs'], recordObservations: true });
+    assert.match(recorded.options.env.NODE_OPTIONS, /^--conditions=custom --import \S*node-test-preload\.mjs$/);
+    const plain = nodeTestCommand(copy.root ?? project, copy.temp, { testFiles: ['a.test.mjs'] });
+    assert.equal(plain.options.env.NODE_OPTIONS, '--conditions=custom');
+  } finally {
+    setWorkerEnv([]);
+    copy.dispose();
+  }
+}));
+
+// A copy cannot be made below the directory it copies.
+test('a copy directory inside the project is refused before anything is copied', () => temporaryProject(project => {
+  writeFileSync(join(project, 'index.js'), 'export const x = 1;\n');
+  mkdirSync(join(project, '.tmp'));
+  const before = process.env.TMT_TMPDIR;
+  try {
+    for (const inner of [join(project, '.tmp'), project]) {
+      process.env.TMT_TMPDIR = inner;
+      assert.throws(() => createCopy(project), /is inside the project; pass --temp-dir \(or TMT_TMPDIR\) a directory outside/);
+    }
+    const outside = mkdtempSync(join(tmpdir(), 'tmt-review-r1-out-'));
+    try {
+      process.env.TMT_TMPDIR = outside;
+      const copy = createCopy(project);
+      assert.ok(copy.temp.includes('tmt-review-r1-out-'));
+      copy.dispose();
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  } finally {
+    if (before === undefined) delete process.env.TMT_TMPDIR;
+    else process.env.TMT_TMPDIR = before;
+  }
+}));
+
+// Two-stage runs -------------------------------------------------------------------------------------------------
+
+const at = (line, start) => ({ file: 'src/limit.ts', line, column: start + 1, start, end: start + 1 });
+const edit = (id, line, start, status, extra = {}) => ({
+  id, site: `site-${line}`, location: at(line, start), rule: 'comparison-boundary/v1', original: '<', replacement: '<=',
+  edit: [start, start + 1], status, evidence: 'reexecuted', ...extra,
+});
+const threshold = (id, line, start, status, extra = {}) => edit(id, line, start, status,
+  { rule: 'comparison-threshold/v1', original: '10', replacement: '9', edit: [start + 2, start + 4], ...extra });
+const gapAt = (line, start, rule = 'comparison-boundary/v1') => ({
+  kind: 'INPUT GAP', site: `site-${line}`, location: at(line, start), rule, code: 'n < 10',
+  mutations: [{ rule, edit: [start, start + 1], replacement: '<=', original: '<' }],
+});
+
+function stageOne(root, report) {
+  mkdirSync(join(root, 'src'), { recursive: true });
+  const source = 'export const a = (n: number) => n < 10;\nexport const b = (n: number) => n < 10;\n';
+  writeFileSync(join(root, 'src/limit.ts'), source);
+  const path = join(root, 'unit.json');
+  writeFileSync(path, JSON.stringify({
+    runner: 'vitest', evaluation: 'evaluated',
+    sourceDigests: { 'src/limit.ts': createHash('sha256').update(source).digest('hex') }, ...report,
+  }));
+  return path;
+}
+
+test('stage two: a survivor is carried beside an edit of the same place that the first stage killed', () => temporaryProject(root => {
+  const path = stageOne(root, {
+    mutants: [edit('boundary', 1, 10, 'killed'), threshold('threshold', 1, 10, 'survived')],
+    diagnostics: [gapAt(1, 10, 'comparison-threshold/v1')],
+  });
+  const prior = loadPriorSurvivorsFromReports([path], { root });
+  // The second stage never calls the function: the boundary kill is reused and no threshold is synthesized.
+  const current = {
+    runner: 'vitest', evaluation: 'evaluated',
+    mutants: [edit('boundary', 1, 10, 'killed', { evidence: 'prior-report' })], diagnostics: [],
+  };
+  const merged = carryPriorSurvivors(current, prior);
+  assert.deepEqual(merged.mutants.map(mutant => [mutant.id, mutant.status, mutant.evidence]),
+    [['boundary', 'killed', 'prior-report'], ['threshold', 'survived', 'prior-report']]);
+  assert.deepEqual(merged.diagnostics.map(gap => [gap.rule, gap.priorSurvived?.source]), [['comparison-threshold/v1', path]]);
+}));
+
+test('stage two: a place this stage decided an edit at keeps only this stage\'s verdicts', () => temporaryProject(root => {
+  const path = stageOne(root, {
+    mutants: [edit('boundary', 1, 10, 'killed'), threshold('threshold', 1, 10, 'survived')],
+    diagnostics: [gapAt(1, 10, 'comparison-threshold/v1')],
+  });
+  const prior = loadPriorSurvivorsFromReports([path], { root });
+  for (const status of ['killed', 'survived', 'timeout']) {
+    const current = {
+      runner: 'vitest', evaluation: 'evaluated',
+      mutants: [edit('boundary', 1, 10, 'killed', { evidence: 'prior-report' }), threshold('other', 1, 10, status, { replacement: '11' })],
+      diagnostics: [],
+    };
+    assert.deepEqual(carryPriorSurvivors(current, prior), current, status);
+  }
+}));
+
+test('stage two: an edit of a rule this run excludes is not carried', () => temporaryProject(root => {
+  const path = stageOne(root, {
+    mutants: [edit('boundary', 1, 10, 'survived'), threshold('threshold', 1, 10, 'survived')],
+    diagnostics: [gapAt(1, 10), gapAt(1, 10, 'comparison-threshold/v1')],
+  });
+  const prior = loadPriorSurvivorsFromReports([path], { root });
+  const current = { runner: 'vitest', evaluation: 'evaluated', mutants: [edit('boundary', 1, 10, 'unreached')], diagnostics: [] };
+  const merged = carryPriorSurvivors(current, prior, { excludeRules: ['comparison-threshold/v1'] });
+  assert.deepEqual(merged.mutants.map(mutant => [mutant.id, mutant.status]), [['boundary', 'survived']]);
+  assert.deepEqual(merged.diagnostics.map(gap => gap.rule), ['comparison-boundary/v1']);
+  const all = carryPriorSurvivors(current, prior);
+  assert.deepEqual(all.mutants.map(mutant => mutant.id), ['boundary', 'threshold']);
+  assert.equal(all.diagnostics.length, 2);
+}));
+
+test('stage two: a carried gap and a gap of this stage on the same code get distinct finding IDs', () => temporaryProject(root => {
+  // The first report numbered its only gap (line 1) as occurrence 0; this stage finds the same code on line 2.
+  const firstStageGap = annotateFindingIds([gapAt(1, 10)])[0];
+  const path = stageOne(root, { mutants: [edit('a', 1, 10, 'survived')], diagnostics: [firstStageGap] });
+  const prior = loadPriorSurvivorsFromReports([path], { root });
+  const current = {
+    runner: 'vitest', evaluation: 'evaluated',
+    mutants: [edit('a', 1, 10, 'unreached'), edit('b', 2, 50, 'survived')], diagnostics: [gapAt(2, 50)],
+  };
+  const merged = carryPriorSurvivors(current, prior);
+  // Source order, so numbering does not depend on which stage found a gap.
+  assert.deepEqual(merged.diagnostics.map(gap => gap.location.line), [1, 2]);
+  const ids = annotateFindingIds(merged.diagnostics).map(gap => gap.findingId);
+  assert.equal(new Set(ids).size, 2, ids.join(' '));
+  assert.equal(ids[0], firstStageGap.findingId);
+}));

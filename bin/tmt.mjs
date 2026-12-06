@@ -600,7 +600,7 @@ try {
     }
     if (priorSurvivors && !runValues.list && result.evaluation !== 'baseline_error') {
       // The second stage of a two-stage run reports the verdict per edit across both stages.
-      result = carryPriorSurvivors(result, priorSurvivors);
+      result = carryPriorSurvivors(result, priorSurvivors, { excludeRules: runValues['exclude-rule'] ?? [] });
     }
     if (result.evaluation === 'baseline_error') {
       const hints = [

@@ -48,7 +48,8 @@ function builtinSizeReceiver(receiver, property, ts) {
     const callee = receiver.expression;
     if (ts.isIdentifier(callee)) return callee.text === 'String';
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && ts.isIdentifier(callee.name)) {
-      return arrayFactories[callee.expression.text]?.includes(callee.name.text) ?? false;
+      // Own entries only: `constructor.from(x)` must not find `Object.prototype.constructor` in the table.
+      return Object.hasOwn(arrayFactories, callee.expression.text) && arrayFactories[callee.expression.text].includes(callee.name.text);
     }
   }
   return false;
