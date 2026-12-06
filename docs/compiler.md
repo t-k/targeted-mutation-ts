@@ -9,6 +9,8 @@ node bin/tmt-compile.mjs --target es2018 --module cjs --source-map input.tsx > o
 node bin/tmt-compile.mjs --strip input.ts > output.js
 ```
 
+On Windows, `npm run build:compiler` skips the native addons with a warning, and the compiler uses its TypeScript routes. Without the addon, a local `export { name }` that has no runtime binding after type erasure still fails with `UNBOUND_RUNTIME_EXPORT`.
+
 The CLI writes an inline map when requested. The library returns `{ backend, code, sourceMap, diagnostics }`. It reports diagnostic ranges in UTF-16 code units. An error sets both output fields to `null`. The default target is `esnext` and the default module mode is `preserve`. The `.mts` and `.mjs` extensions imply ESM, and the `.cts` and `.cjs` extensions imply CommonJS. Explicit `esm` and `cjs` settings override that default. CommonJS validation checks the generated JavaScript as a Node module wrapper. `--jsx preserve` returns JSX syntax for a later stage.
 
 ```js
