@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, posix, relative, resolve, sep } from 'node:path';
-import { canonicalPath, copyPathIsExcluded, inside, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
+import { dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
+import { canonicalPath, copyPathIsExcluded, inside, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
 const sourceName = /(?<!\.d|\.test|\.spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const runnerConfig = /^(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
@@ -211,7 +211,8 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
   const inclusions = resolveCopyInclusions(root, copyInclude);
   function sourceFile(file) {
     const path = inside(root, file);
-    if (copyPathIsExcluded(root, resolve(root, file), exclusions, inclusions) || copyPathIsExcluded(root, path, exclusions, inclusions)) {
+    if (copyPathIsExcluded(root, resolve(root, file), exclusions, inclusions) || copyPathIsExcluded(root, path, exclusions, inclusions) ||
+        nestedWorktreeOf(root, dirname(path), inclusions)) {
       throw new Error(`Source is excluded from trial copies: ${file}`);
     }
     return relative(root, path);

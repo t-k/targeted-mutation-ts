@@ -119,6 +119,35 @@ function resolveCopyPaths(rawSource, paths = [], { onMissing, label = 'Copy excl
   return resolved;
 }
 
+// A linked git worktree has a `.git` file that points into the main repository's `worktrees` directory. A submodule's
+// `.git` file points into `modules` and is project source.
+export function isLinkedWorktree(directory) {
+  const pointer = resolve(directory, '.git');
+  try {
+    // ENOTDIR when `directory` is a file.
+    if (!lstatSync(pointer, { throwIfNoEntry: false })?.isFile()) return false;
+    return /^gitdir:.*[\\/]worktrees[\\/][^\\/]+[\\/]?\s*$/.test(readFileSync(pointer, 'utf8').split('\n', 1)[0]);
+  } catch {
+    return false;
+  }
+}
+
+// The git worktree checked out below `source` that holds `path`, unless `--copy-include` names it or something in it.
+// Such a worktree is a second checkout of the repository, with its own dependencies and build output, and is not
+// part of the project the tests run in. `source` itself may be a worktree: that is the project.
+export function nestedWorktreeOf(source, path, inclusions = []) {
+  for (let directory = path; directory !== source && directory.startsWith(source + sep); directory = dirname(directory)) {
+    if (!isLinkedWorktree(directory)) continue;
+    const normalized = normalizeExclusionKey(directory);
+    const asked = inclusions.some(inclusion => {
+      const wanted = normalizeExclusionKey(inclusion);
+      return wanted === normalized || wanted.startsWith(normalized + sep);
+    });
+    if (!asked) return directory;
+  }
+  return null;
+}
+
 export function resolveCopyExclusions(rawSource, exclude = [], { onMissing } = {}) {
   return resolveCopyPaths(rawSource, exclude, { onMissing, label: 'Copy exclusion', rejectBuiltIns: false });
 }
@@ -519,7 +548,9 @@ export function createCopy(project, {
         if (path !== source && basename(path) === 'node_modules' && !exclusions.includes(path) &&
             !copyPathIsExcluded(source, dirname(path), exclusions, inclusions) &&
             statSync(path, { throwIfNoEntry: false })?.isDirectory()) moduleTrees.push(path);
-        const keep = !copyPathIsExcluded(source, path, exclusions, inclusions);
+        // The filter sees a directory before its entries, so a worktree is recognized at its own root.
+        const keep = !copyPathIsExcluded(source, path, exclusions, inclusions) &&
+          !(path !== source && isLinkedWorktree(path) && nestedWorktreeOf(source, path, inclusions));
         if (keep && path !== source) {
           const st = lstatSync(path, { throwIfNoEntry: false });
           if (st?.isFile()) {

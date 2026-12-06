@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { annotateFindingIds, carryPriorSurvivors, loadPriorSurvivorsFromReports, priorKilledKeysForMutant as priorKilledKeysForMutantOf } from '../src/baseline.mjs';
 import { computeCampaignContext } from '../src/checkpoint.mjs';
@@ -471,4 +471,56 @@ test('a globalSetup in the root Vitest config counts as a shared resource for th
   const { readFileSync } = await import('node:fs');
   const session = readFileSync(new URL('../src/standard-session.mjs', import.meta.url), 'utf8');
   assert.match(session, /const projectHasSharedStateConfig = hasGlobalSetup\(baselineLane\.context\.config\) \|\| baselineLane\.context\.projects\.some\(/);
+});
+
+// 0.11.8 ---------------------------------------------------------------------------------------------------------
+
+// A git worktree checked out inside the project (`.claude/worktrees/x`, `wt/feature`) is another copy of the whole
+// repository with its own build output: copying it into every trial copy multiplies the copy's size.
+test('a trial copy leaves out git worktrees nested in the project, and keeps submodules', () => temporaryProject(project => {
+  const put = (file, content) => { mkdirSync(dirname(join(project, file)), { recursive: true }); writeFileSync(join(project, file), content); };
+  put('src/a.mjs', 'export const a = 1;\n');
+  put('.claude/worktrees/feature/.git', 'gitdir: /repo/.git/worktrees/feature\n');
+  put('.claude/worktrees/feature/src/a.mjs', 'export const a = 2;\n');
+  put('wt/windows/.git', 'gitdir: C:\\repo\\.git\\worktrees\\windows\r\n');
+  put('wt/windows/src/a.mjs', 'export const a = 3;\n');
+  put('vendor/lib/.git', 'gitdir: ../../.git/modules/vendor/lib\n');
+  put('vendor/lib/index.mjs', 'export const lib = 1;\n');
+  put('notes/.git', 'not a pointer\n');
+  put('notes/readme.md', 'kept\n');
+  const copied = (options = {}) => {
+    const copy = createCopy(project, options);
+    try {
+      const at = copy.root ?? copy.workspace;
+      return Object.fromEntries(['src/a.mjs', '.claude/worktrees/feature/src/a.mjs', '.claude/worktrees/feature', 'wt/windows/src/a.mjs', 'vendor/lib/index.mjs', 'notes/readme.md']
+        .map(file => [file, existsSync(join(at, file))]));
+    } finally {
+      copy.dispose();
+    }
+  };
+  assert.deepEqual(copied(), {
+    'src/a.mjs': true,
+    '.claude/worktrees/feature/src/a.mjs': false,
+    '.claude/worktrees/feature': false,
+    'wt/windows/src/a.mjs': false,
+    'vendor/lib/index.mjs': true,
+    'notes/readme.md': true,
+  });
+  // Asked for by name, a worktree is copied.
+  assert.equal(copied({ include: ['wt/windows'] })['wt/windows/src/a.mjs'], true);
+  assert.equal(copied({ include: ['wt/windows'] })['.claude/worktrees/feature/src/a.mjs'], false);
+}));
+
+test('a source file inside a nested git worktree is refused, as other paths left out of the copy are', async () => {
+  const { selectScope } = await import('../src/scope.mjs');
+  temporaryProject(project => {
+    mkdirSync(join(project, 'wt/feature/src'), { recursive: true });
+    mkdirSync(join(project, 'src'), { recursive: true });
+    writeFileSync(join(project, 'wt/feature/.git'), 'gitdir: /repo/.git/worktrees/feature\n');
+    writeFileSync(join(project, 'wt/feature/src/a.mjs'), 'export const a = n => n > 1;\n');
+    writeFileSync(join(project, 'src/a.mjs'), 'export const a = n => n > 1;\n');
+    assert.throws(() => selectScope(project, ['wt/feature/src/a.mjs']), /Source is excluded from trial copies: wt\/feature\/src\/a\.mjs/);
+    assert.doesNotThrow(() => selectScope(project, ['src/a.mjs']));
+    assert.doesNotThrow(() => selectScope(project, ['wt/feature/src/a.mjs'], { 'copy-include': ['wt/feature'] }));
+  });
 });
