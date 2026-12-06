@@ -205,7 +205,7 @@ function changedRanges(root, revision, files) {
   return ranges;
 }
 
-export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], emptyScope = false } = {}) {
+export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], emptyScope = false, keepDeletionOnly = false } = {}) {
   const root = canonicalPath(rawRoot);
   const exclusions = resolveCopyExclusions(root, copyExclude);
   const inclusions = resolveCopyInclusions(root, copyInclude);
@@ -285,6 +285,7 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
   let tracked;
   let patches;
   let discovered;
+  let changedPaths;
   if (since !== undefined) {
     let revision;
     try {
@@ -293,7 +294,7 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
       throw new Error(`Cannot resolve Git revision: ${since}`);
     }
     tracked = new Set(git(root, ['ls-files', '-z']).split('\0').map(fromGitPath));
-    const changedPaths = new Set(git(root, ['diff', '--name-only', '-z', '--relative', '--no-ext-diff', '--no-renames', revision, '--']).split('\0').map(fromGitPath));
+    changedPaths = new Set(git(root, ['diff', '--name-only', '-z', '--relative', '--no-ext-diff', '--no-renames', revision, '--']).split('\0').map(fromGitPath));
     patches = changedRanges(root, revision, paths.filter(file => tracked.has(file) && changedPaths.has(file)));
     // A new file counts as changed. A file Git ignores (generated code, build output) is not new work, so
     // discovery leaves it out; naming it on the command line still selects it.
@@ -308,5 +309,6 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
       (!changed || changed.some(([a, b]) => a <= line && line <= b)) &&
       (!ranges.has(file) || ranges.get(file).some(([a, b]) => a <= line && line <= b)), changed,
     };
-  }).filter(({ changed }) => changed?.length !== 0);
+  // A file whose diff only deletes lines has no changed line to mutate, but undoing the change still needs its tests.
+  }).filter(({ file, changed }) => changed?.length !== 0 || keepDeletionOnly && changedPaths.has(file));
 }

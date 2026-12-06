@@ -1,0 +1,4 @@
+Structure: LogicalAnd, LogicalOr, ObjectProperty
+Placement: OwnLines, InsideExisting
+Position: First, Middle, Last
+Added: One, Two

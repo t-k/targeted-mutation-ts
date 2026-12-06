@@ -462,7 +462,9 @@ try {
     try {
       if (runValues.related && !runValues.list) {
         const { selectScope } = await import('../src/scope.mjs');
-        const relatedTargets = selectScope(validated.root, files, runValues).map(subject => subject.file);
+        // Undo trials put back deletion-only changes too, so their files need related tests as well.
+        const relatedTargets = selectScope(validated.root, files, { ...runValues, keepDeletionOnly: Boolean(runValues['undo-changes']) })
+          .map(subject => subject.file);
         if (relatedTargets.length) {
           const { createCopy, inside, resolveRelatedVitestSpecs, runnerPackage } = await import('../src/vitest.mjs');
           const relatedTimeoutSeconds = runValues['baseline-timeout'] ?? runValues.timeout;

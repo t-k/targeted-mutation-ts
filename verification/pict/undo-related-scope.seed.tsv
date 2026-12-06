@@ -1,0 +1,5 @@
+DiffKind	KeepDeletionOnly	FileArg
+DeletionOnly	Yes	Discovered
+DeletionOnly	No	Discovered
+Modified	No	Discovered
+DeletionOnly	Yes	Named

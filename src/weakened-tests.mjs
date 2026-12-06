@@ -46,7 +46,8 @@ export function changedTestFiles(root, revision) {
   for (const gitPath of paths) {
     if (!TEST_FILE_RE.test(gitPath)) continue;
     try {
-      const oldContent = git(root, ['show', `${rev}:${gitPath}`]);
+      // `--relative` paths start at the project, which may be a subdirectory of the repository: `./` resolves them there.
+      const oldContent = git(root, ['show', `${rev}:./${gitPath}`]);
       files.push({ file: fromGitPath(gitPath), gitPath, oldContent });
     } catch {
       // Newly added test file since `rev` has no older version to replay.
@@ -121,11 +122,13 @@ export async function detectWeakenedTests(project, report, options = {}) {
   const candidateTestFiles = options.test?.length ? options.test : oldTests.map(entry => entry.file);
   let activeTestFiles = candidateTestFiles;
 
-  const runWithOldTests = async (mutant, testFilesOverride = activeTestFiles) => {
+  const runWithOldTests = async (mutant, testFilesOverride = activeTestFiles, { old = true } = {}) => {
     if (options.signal?.aborted) return { status: 'error', tests: [], errors: ['aborted'] };
     return withCopy(root, async (workspace, temp) => {
-      for (const entry of oldTests) {
-        writeFileSync(safeWorkspaceTarget(workspace, entry.file), entry.oldContent);
+      if (old) {
+        for (const entry of oldTests) {
+          writeFileSync(safeWorkspaceTarget(workspace, entry.file), entry.oldContent);
+        }
       }
       if (mutant) {
         const targetPath = inside(workspace, mutant.location.file);
@@ -139,6 +142,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
         product: true,
         config: options.config,
         testFiles: testFilesOverride,
+        testProjects: options.testProjects,
         signal: options.signal,
         ...(options.timeout ? { timeout: options.timeout * 1000 } : {}),
       });
@@ -147,8 +151,12 @@ export async function detectWeakenedTests(project, report, options = {}) {
 
   const weakenedByKey = new Map();
   const weakenedBySite = new Map();
-  const recordIfKilled = (mutant, run, oldBaseline) => {
+  const recordIfKilled = async (mutant, run, oldBaseline) => {
     if (verdict(run, oldBaseline) === 'killed') {
+      // The same selection with the current tests is the control: when it kills the mutant too, the kill comes from
+      // which tests ran, not from a test that was weakened. Without a passing control nothing is claimed.
+      const control = await runWithOldTests(mutant, activeTestFiles, { old: false });
+      if (options.signal?.aborted || control.status !== 'passed') return;
       const killedByOldTests = (run.tests ?? [])
         .filter(t => t.status === 'failed')
         .map(t => `${t.file} > ${t.name}`);
@@ -323,7 +331,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
                 // Confirm warm kills in a fresh isolated copy so leftover filesystem/global state from
                 // oldBaseline or an earlier trial can never cause a false-positive weakened report.
                 const confirmed = await runWithOldTests(mutant);
-                if (!options.signal?.aborted) recordIfKilled(mutant, confirmed, oldBaseline);
+                if (!options.signal?.aborted) await recordIfKilled(mutant, confirmed, oldBaseline);
               }
               continue;
             } catch {
@@ -333,7 +341,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
             }
           }
           const isolated = await runWithOldTests(mutant);
-          if (!options.signal?.aborted) recordIfKilled(mutant, isolated, oldBaseline);
+          if (!options.signal?.aborted) await recordIfKilled(mutant, isolated, oldBaseline);
         }
 
         if (warmUsable) await worker.close();
@@ -365,7 +373,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
       if (options.signal?.aborted) return;
       const run = await runWithOldTests(mutant);
       if (options.signal?.aborted) return;
-      recordIfKilled(mutant, run, oldBaseline);
+      await recordIfKilled(mutant, run, oldBaseline);
     });
   }
 

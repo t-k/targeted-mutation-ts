@@ -220,6 +220,8 @@ function subhunkEdits(ts, file, current, text, tree, curBytes, oldTree, oldText,
   const hasOld = Boolean(change.oldSpan && change.oldSpan[0] !== change.oldSpan[1]);
   const { logicalExpressions: oldLogicals, objectLiterals: oldObjects } = oldStructuresInSpan(ts, oldTree, oldText, oldBytes, change.oldSpan);
   const overlaps = node => curBytes[node.getStart(tree)] < to && curBytes[node.end] > from;
+  // A pure addition only adds what lies wholly in its lines: a term or property it merely reaches into was there before.
+  const added = node => curBytes[node.getStart(tree)] >= from && curBytes[node.end] <= to;
   const results = [];
   const tryEmit = (delStartChar, delEndChar, kind, anchorNode) => {
     const startLine = tree.getLineAndCharacterOfPosition(anchorNode.getStart(tree)).line + 1;
@@ -249,7 +251,7 @@ function subhunkEdits(ts, file, current, text, tree, curBytes, oldTree, oldText,
           const scopedOld = oldLogicals.get(enclosingKey(ts, node)) ?? [];
           let addedIndices = null;
           if (!hasOld) {
-            addedIndices = terms.map((_, idx) => idx);
+            addedIndices = terms.flatMap((term, idx) => (added(term) ? [idx] : []));
           } else if (scopedOld.length === 1) {
             const oldExpr = scopedOld[0];
             if (oldExpr.opKind === null || oldExpr.opKind === opKind) {
@@ -279,6 +281,7 @@ function subhunkEdits(ts, file, current, text, tree, curBytes, oldTree, oldText,
         for (let i = 0; i < props.length; i++) {
           const prop = props[i];
           if ((!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) || !overlaps(prop)) continue;
+          if (!hasOld && !added(prop)) continue;
           const name = prop.name;
           if (!ts.isIdentifier(name) && !ts.isStringLiteral(name) && !ts.isNumericLiteral(name)) continue;
           if (oldKeys.has(name.text)) continue;
@@ -371,7 +374,7 @@ function prepareUndoPlan(project, files, options) {
       continue;
     }
     const input = readFileSync(inside(root, file));
-    const patch = git(root, ['diff', '--relative', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--unified=0', revision, '--', pathspec]).toString('latin1');
+    const patch = git(root, ['diff', '--text', '--relative', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--unified=0', revision, '--', pathspec]).toString('latin1');
     const planned = planUndo(file, old, input, patch, selected);
     if (!planned.length) continue;
     subjects.push({ file, input, digest: sha(input), sites: [] });
