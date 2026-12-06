@@ -1,0 +1,8 @@
+Current: Unreached, Killed, Survived, PriorKilledSkip
+Prior: Survived, Killed, Unreached, Absent
+Source: Unchanged, Changed
+Extra: None, PriorOnlyEdit
+
+IF [Prior] = "Killed" AND [Source] = "Unchanged" THEN [Current] = "PriorKilledSkip";
+IF [Current] = "PriorKilledSkip" THEN [Prior] = "Killed" AND [Source] = "Unchanged";
+IF [Prior] <> "Survived" THEN [Extra] = "None";

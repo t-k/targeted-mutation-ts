@@ -485,3 +485,45 @@ test('stage two output: carried survivors are labeled in the tally and in the ga
   assert.match(formatProgressSummary(report), /1 survived \(prior report\)/);
   assert.match(renderText(report), /prior report: survived in unit\.json; this run did not reach it/);
 });
+
+const priorSurvivorRows = readFileSync(new URL('../verification/pict/prior-survivors.tsv', import.meta.url), 'utf8').trim().split('\n').slice(1).map(line => line.split('\t'));
+
+test('stage two table has every required case', () => {
+  const table = new Set(priorSurvivorRows.map(row => row.join('\t')));
+  for (const seed of readFileSync(new URL('../verification/pict/prior-survivors.seed.tsv', import.meta.url), 'utf8').trim().split('\n').slice(1)) {
+    assert.ok(table.has(seed), seed);
+  }
+});
+
+for (const [currentKind, priorKind, sourceKind, extraKind] of priorSurvivorRows) {
+  test(`stage two table: ${currentKind} now, ${priorKind} before, ${sourceKind} source, ${extraKind}`, () => temporaryProject(root => {
+    mkdirSync(join(root, 'src'));
+    const source = 'export const a = (n: number) => n > 1;\n';
+    writeFileSync(join(root, 'src/mfa.ts'), source);
+    const priorStatus = { Survived: 'survived', Killed: 'killed', Unreached: 'unreached' }[priorKind];
+    const priorMutants = priorStatus ? [edit('a', 1, 10, priorStatus)] : [];
+    if (extraKind === 'PriorOnlyEdit') priorMutants.push(edit('a-threshold', 1, 10, 'survived', { replacement: '2', original: '1', edit: [12, 13] }));
+    const path = join(root, 'unit.json');
+    writeFileSync(path, JSON.stringify({
+      runner: 'vitest', evaluation: 'evaluated', sourceDigests: { 'src/mfa.ts': createHash('sha256').update(source).digest('hex') },
+      mutants: priorMutants, diagnostics: priorStatus === 'survived' ? [gapAt(1, 10)] : [],
+    }));
+    if (sourceKind === 'Changed') writeFileSync(join(root, 'src/mfa.ts'), source.replace('> 1', '> 3'));
+    const currentStatus = { Unreached: 'unreached', Killed: 'killed', Survived: 'survived', PriorKilledSkip: 'killed' }[currentKind];
+    const current = {
+      runner: 'vitest', evaluation: 'evaluated',
+      mutants: [edit('a', 1, 10, currentStatus, currentKind === 'PriorKilledSkip' ? { evidence: 'prior-report' } : {})],
+      diagnostics: currentKind === 'Survived' ? [gapAt(1, 10)] : [],
+    };
+    const merged = carryPriorSurvivors(current, loadPriorSurvivorsFromReports([path], { root }));
+    const carried = currentKind === 'Unreached' && priorKind === 'Survived' && sourceKind === 'Unchanged';
+    if (!carried) {
+      assert.deepEqual(merged, current);
+      return;
+    }
+    assert.deepEqual(merged.mutants.map(mutant => [mutant.id, mutant.status, mutant.evidence, mutant.priorSurvived?.source]),
+      [['a', 'survived', 'prior-report', path], ...(extraKind === 'PriorOnlyEdit' ? [['a-threshold', 'survived', 'prior-report', path]] : [])]);
+    assert.equal(merged.diagnostics.length, 1);
+    assert.equal(merged.diagnostics[0].priorSurvived.source, path);
+  }));
+}
