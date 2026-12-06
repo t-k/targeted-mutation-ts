@@ -115,9 +115,12 @@ The same flow works for two Vitest configurations, such as fast unit tests and i
 ```sh
 npx targeted-mutation analyze --json-out unit.json . 'src/lib/**/*.ts'
 npx targeted-mutation analyze --config vitest.integration.config.ts --skip-killed-from unit.json \
-  --concurrency 1 --worker-env PORT='{worker*10+19900}' --worker-env FIREBASE_PROJECT='demo-{worker}' \
-  --worker-env TMPDIR='{tmpdir}' . 'src/lib/**/*.ts'
+  --concurrency 1 --json-out final.json . 'src/lib/**/*.ts'
 ```
+
+The second report is the verdict per edit across both runs: edits the first run killed are listed as `killed` with `"evidence": "prior-report"`, and where the second run reaches none of the edits at a place the first run reached without detecting them, the first run's survivors and test gaps are kept (`"evidence": "prior-report"`, `"priorSurvived"`), since neither suite detects them. `--fail-on-gaps` and `--write-baseline` on the second run therefore cover both suites. Survivors of the first run are run again on purpose: the integration tests often detect them, and they are usually far fewer than the unreached edits.
+
+tmt runs Vitest itself, not your package script. If `test:integration` wraps Vitest (for example in `firebase emulators:exec`), either start the emulators once before the second run and keep `--concurrency 1`, so one suite at a time uses them, or start them from a Vitest `globalSetup` that takes its ports and project ID from the per-copy variables below (`--worker-env FIRESTORE_EMULATOR_HOST='127.0.0.1:{worker*10+19900}' --worker-env GCLOUD_PROJECT='demo-{worker}'`) so copies can run side by side.
 
 Several FILE or glob arguments are analyzed together in one run: one copy of the project and one baseline for all of them.
 

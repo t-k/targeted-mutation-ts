@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import test from 'node:test';
+import { carryPriorSurvivors, loadPriorSurvivorsFromReports } from '../src/baseline.mjs';
 import { formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { summarizeByFunction } from '../src/function-summary.mjs';
 import { mergeProjectConfig } from '../src/project-config.mjs';
@@ -366,4 +368,120 @@ test('help: documents the per-copy environment, the copy location, multiple targ
     '--summary by-function', '--concurrency 1', 'one run', 'test gap']) {
     assert.ok(usage.includes(text), text);
   }
+});
+
+// F2: a second-stage run keeps what the first stage found ------------------------------------------
+
+const at = (line, start) => ({ file: 'src/mfa.ts', line, column: start + 1, start, end: start + 1 });
+const edit = (id, line, start, status, extra = {}) => ({
+  id, site: `site-${line}`, location: at(line, start), rule: 'comparison-boundary/v1', original: '>', replacement: '>=', edit: [start, start + 1], status, evidence: 'reexecuted', ...extra,
+});
+const gapAt = (line, start) => ({ kind: 'INPUT GAP', site: `site-${line}`, location: at(line, start), mutations: [{ rule: 'comparison-boundary/v1', edit: [start, start + 1], replacement: '>=', original: '>' }] });
+
+function writeStageOne(root) {
+  mkdirSync(join(root, 'src'), { recursive: true });
+  const source = 'export const a = (n: number) => n > 1;\n';
+  writeFileSync(join(root, 'src/mfa.ts'), source);
+  const digest = createHash('sha256').update(source).digest('hex');
+  const report = {
+    runner: 'vitest', evaluation: 'evaluated', sourceDigests: { 'src/mfa.ts': digest },
+    mutants: [
+      edit('a', 1, 10, 'survived'),
+      edit('a-threshold', 1, 10, 'survived', { rule: 'comparison-threshold/v1', original: '1', replacement: '2', edit: [12, 13] }),
+      edit('b', 2, 20, 'survived'),
+      edit('c', 3, 30, 'unreached'),
+      edit('d', 4, 40, 'killed'),
+    ],
+    diagnostics: [gapAt(1, 10), gapAt(2, 20)],
+  };
+  const path = join(root, 'unit.json');
+  writeFileSync(path, JSON.stringify(report));
+  return path;
+}
+
+test('stage two: an edit the first stage reached but did not detect stays a gap when the second stage does not reach it', () => temporaryProject(root => {
+  const path = writeStageOne(root);
+  const prior = loadPriorSurvivorsFromReports([path], { root });
+  const current = {
+    runner: 'vitest', evaluation: 'evaluated',
+    mutants: [
+      edit('a', 1, 10, 'unreached', { sourceVerdict: 'survived' }),
+      edit('b', 2, 20, 'killed'),
+      edit('c', 3, 30, 'unreached'),
+      edit('d', 4, 40, 'killed', { evidence: 'prior-report' }),
+    ],
+    diagnostics: [],
+  };
+  const merged = carryPriorSurvivors(current, prior);
+  const byId = new Map(merged.mutants.map(mutant => [mutant.id, mutant]));
+  assert.equal(byId.get('a').status, 'survived');
+  assert.equal(byId.get('a').evidence, 'prior-report');
+  assert.deepEqual(byId.get('a').priorSurvived, { source: path });
+  assert.equal(byId.get('a').sourceVerdict, undefined);
+  // An edit only the first stage tried at that place is carried too.
+  assert.equal(byId.get('a-threshold').status, 'survived');
+  assert.equal(byId.get('a-threshold').evidence, 'prior-report');
+  // Reached in this stage: this stage's verdict stands.
+  assert.equal(byId.get('b').status, 'killed');
+  assert.equal(byId.get('b').evidence, 'reexecuted');
+  // Unreached in both stages, and prior kills, are unchanged.
+  assert.equal(byId.get('c').status, 'unreached');
+  assert.equal(byId.get('d').evidence, 'prior-report');
+  assert.equal(merged.mutants.length, 5);
+  assert.deepEqual(merged.diagnostics.map(gap => [gap.location.line, gap.priorSurvived?.source]), [[1, path]]);
+  // The input is left as it was.
+  assert.equal(current.mutants[0].status, 'unreached');
+  assert.equal(current.diagnostics.length, 0);
+}));
+
+test('stage two: survivors are not carried from a report whose source has changed since', () => temporaryProject(root => {
+  const path = writeStageOne(root);
+  writeFileSync(join(root, 'src/mfa.ts'), 'export const a = (n: number) => n > 2;\n');
+  const prior = loadPriorSurvivorsFromReports([path], { root });
+  assert.equal(prior.size, 0);
+  const current = { runner: 'vitest', evaluation: 'evaluated', mutants: [edit('a', 1, 10, 'unreached')], diagnostics: [] };
+  assert.deepEqual(carryPriorSurvivors(current, prior), current);
+}));
+
+test('stage two e2e: the second report is the final verdict per edit across both Vitest configurations', () => temporaryProject(root => {
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'two-stage', type: 'module' }));
+  writeFileSync(join(root, 'subject.ts'), [
+    'export const unitOnly = (n: number) => n > 10;',
+    'export const both = (n: number) => n > 20;',
+    'export const integrationOnly = (n: number) => n > 30;',
+    '',
+  ].join('\n'));
+  mkdirSync(join(root, 'unit'));
+  mkdirSync(join(root, 'integ'));
+  writeFileSync(join(root, 'unit/u.test.ts'), "import { expect, it } from 'vitest';\nimport { unitOnly, both } from '../subject';\n" +
+    "it('weak', () => { expect(typeof unitOnly(5)).toBe('boolean'); expect(typeof both(5)).toBe('boolean'); });\n");
+  writeFileSync(join(root, 'integ/i.test.ts'), "import { expect, it } from 'vitest';\nimport { both, integrationOnly } from '../subject';\n" +
+    "it('integration', () => { expect(both(21)).toBe(true); expect(both(20)).toBe(false); expect(integrationOnly(31)).toBe(true); expect(integrationOnly(30)).toBe(false); });\n");
+  writeFileSync(join(root, 'vitest.config.ts'), "export default { test: { include: ['unit/**/*.test.ts'] } };\n");
+  writeFileSync(join(root, 'vitest.integration.config.ts'), "export default { test: { include: ['integ/**/*.test.ts'] } };\n");
+  const unitPath = join(root, 'unit.json');
+  const first = tmt(['analyze', root, 'subject.ts', '--format', 'json', '--json-out', unitPath]);
+  assert.equal(first.status, 0, first.stderr);
+  const second = tmt(['analyze', root, 'subject.ts', '--config', 'vitest.integration.config.ts', '--skip-killed-from', unitPath, '--format', 'json', '--fail-on-gaps']);
+  const report = JSON.parse(second.stdout);
+  const line = n => report.mutants.filter(mutant => mutant.location.line === n);
+  // Reached by the unit tests only, detected by neither: still a gap.
+  assert.ok(line(1).length >= 1 && line(1).every(mutant => mutant.status === 'survived' && mutant.evidence === 'prior-report'), second.stdout);
+  assert.ok(report.diagnostics.some(gap => gap.location.line === 1 && gap.priorSurvived), second.stdout);
+  // Survived the unit tests, killed by the integration tests.
+  assert.ok(line(2).some(mutant => mutant.status === 'killed' && mutant.evidence !== 'prior-report'), second.stdout);
+  assert.ok(!report.diagnostics.some(gap => gap.location.line === 2), second.stdout);
+  // Unreached by the unit tests, killed by the integration tests.
+  assert.ok(line(3).every(mutant => mutant.status === 'killed'), second.stdout);
+  assert.equal(second.status, 2, second.stderr);
+}));
+
+test('stage two output: carried survivors are labeled in the tally and in the gap text', () => {
+  const report = {
+    runner: 'vitest', evaluation: 'evaluated', baseline: { status: 'passed', tests: 1 },
+    mutants: [edit('a', 1, 10, 'survived', { evidence: 'prior-report', priorSurvived: { source: 'unit.json' } }), edit('b', 2, 20, 'killed')],
+    diagnostics: [{ ...gapAt(1, 10), priorSurvived: { source: 'unit.json' } }],
+  };
+  assert.match(formatProgressSummary(report), /1 survived \(prior report\)/);
+  assert.match(renderText(report), /prior report: survived in unit\.json; this run did not reach it/);
 });

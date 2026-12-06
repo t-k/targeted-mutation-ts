@@ -349,12 +349,14 @@ try {
     const { parseShard, parseShardingStrategy, listCandidates } = await import('../src/shard.mjs');
     const shard = parseShard(runValues.shard);
     const sharding = parseShardingStrategy(runValues.sharding);
-    const { collectAuditedKilledTmtIgnores, collectReportUnusedTmtIgnores, loadBaselineWithReasons, loadKilledMutantsFromReports, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
+    const { carryPriorSurvivors, collectAuditedKilledTmtIgnores, collectReportUnusedTmtIgnores, loadBaselineWithReasons, loadKilledMutantsFromReports, loadPriorSurvivorsFromReports, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
     const baselineData = runValues.baseline ? loadBaselineWithReasons(runValues.baseline) : null;
     // Validate project paths and expand any globs before copying the project to a temporary directory.
     const validated = validateAndExpandInputs(project, merged.files, runValues);
+    let priorSurvivors = null;
     if (runValues['skip-killed-from']?.length) {
       runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
+      priorSurvivors = loadPriorSurvivorsFromReports(runValues['skip-killed-from'], { root: validated.root });
     }
     const files = validated.files;
     // What the sources were when the run began. A report vouches for its kills through these digests, so a file
@@ -579,6 +581,10 @@ try {
         interrupted: true,
         unevaluatedCount: (result.mutants ?? []).filter(m => m.status === 'unevaluated').length,
       };
+    }
+    if (priorSurvivors && !runValues.list && result.evaluation !== 'baseline_error') {
+      // The second stage of a two-stage run reports the verdict per edit across both stages.
+      result = carryPriorSurvivors(result, priorSurvivors);
     }
     if (result.evaluation === 'baseline_error') {
       const hints = [
