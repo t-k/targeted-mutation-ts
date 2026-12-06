@@ -235,3 +235,47 @@ test('suggest-assertions: a UUID, a timestamp or a current epoch time is not pin
     assert.ok(result.suggestedTest?.includes(value), `${value}: ${result.suggestedTest}`);
   }
 });
+
+// The end state a test leaves (Pass 2) goes through the same checks as a call's value.
+const storeSubject = 'export function createStore() {\n  const state = { count: 0, dirty: false };\n  return { state, bump() { state.count += 1; state.dirty = state.count >= 1; } };\n}\n';
+const storeSuite = "import { expect, it } from 'vitest';\nimport { createStore } from './store';\nit('bumps', () => {\n  const store = createStore();\n  store.bump();\n  expect(store.state.count).toBeGreaterThan(0);\n});\n";
+const storeGap = () => ({ kind: 'ASSERTION GAP', location: { file: 'store.ts', line: 3, column: 1 }, tests: [{ file: 'store.test.ts', name: 'bumps' }],
+  mutations: [{ edit: [135, 151], replacement: 'state.count > 1', source: { edit: [135, 151], replacement: 'state.count > 1' } }] });
+
+// Each recording is the end state `dirty` has; `original` lists those of successive runs as they are. A call's value
+// is never recorded, so only the end state can give a suggestion.
+async function suggestFromEndState(recordings) {
+  const { strengthenAssertions } = await import('../src/assertion-strength.mjs');
+  const root = project({ 'store.ts': storeSubject, 'store.test.ts': storeSuite });
+  try {
+    const runs = [];
+    let asItIs = 0;
+    const run = { sourceTrials: () => settings => {
+      const content = settings.witness?.rewrite?.content ?? '';
+      if (!content.includes('__tmtEndState_')) return { status: 'passed', collected: '' };
+      runs.push(settings.trial ? 'edit' : 'as it is');
+      const value = settings.trial ? recordings.edited : recordings.original[Math.min(asItIs++, recordings.original.length - 1)];
+      return { status: 'passed', collected: `${JSON.stringify({ dirty: { k: 'val', v: value } })}\n` };
+    } };
+    const report = { diagnostics: [storeGap()] };
+    await strengthenAssertions(root, report, {}, run);
+    return { suggestedTest: report.diagnostics[0].suggestedTest, kind: report.diagnostics[0].strengthens?.kind, runs };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('suggest-assertions: an end state that differs between runs, or holds an id or a time, is not pinned', async () => {
+  const stable = await suggestFromEndState({ original: ['true'], edited: 'false' });
+  assert.equal(stable.suggestedTest, 'expect(dirty).toBe(true)');
+  assert.equal(stable.kind, 'state');
+  assert.deepEqual(stable.runs, ['as it is', 'edit', 'as it is']);
+  const changing = await suggestFromEndState({ original: ['"a1"', '"a2"'], edited: '"b"' });
+  assert.equal(changing.suggestedTest, undefined);
+  assert.deepEqual(changing.runs, ['as it is', 'edit', 'as it is']);
+  for (const value of ['"3f2b9c1e-8a4d-4f6b-9c2e-1d7a5b3c9e0f"', '"2026-12-06T09:15:30.123Z"', String(Date.now())]) {
+    const volatile = await suggestFromEndState({ original: [value], edited: '"b"' });
+    assert.equal(volatile.suggestedTest, undefined, value);
+    assert.deepEqual(volatile.runs, ['as it is', 'edit'], value);
+  }
+});
