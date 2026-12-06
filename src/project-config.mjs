@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { pathToFileURL } from 'node:url';
 import { filterExcludedFiles, listSource, normalizeExcludePattern } from './scope.mjs';
 import { canonicalPath, inside, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
+import { workerEnvFromConfig } from './worker-env.mjs';
 
 const GLOB_CHARS = /[*?[\]{]/;
 const CONFIG_JSON = 'targeted-mutation.config.json';
@@ -558,7 +559,7 @@ const SHARED_CONFIG_KEYS = new Set([
   'concurrency', 'config', 'tsconfig', 'spec', 'baseline', 'related', 'copyExclude', 'copyInclude', 'copyExcludeGitignore',
   'excludeRules', 'typeCheck', 'deterministic', 'displaceThresholds', 'isolatedTrials', 'verifyTrials',
   'progress', 'failOnGaps', 'requireExercised', 'verbose', 'onlyGaps',
-  'afterFailedTrial', 'auditIgnores', 'skipKilledFrom', 'checkpointFiles', 'checkpointEnv',
+  'afterFailedTrial', 'auditIgnores', 'skipKilledFrom', 'checkpointFiles', 'checkpointEnv', 'workerEnv',
 ]);
 
 const KNOWN_CONFIG_KEYS = new Set([
@@ -696,6 +697,7 @@ export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName 
   if (!values['skip-killed-from']?.length && Array.isArray(effectiveConfig.skipKilledFrom)) assignFromConfig('skip-killed-from', effectiveConfig.skipKilledFrom.map(String));
   if (!values['checkpoint-file']?.length && Array.isArray(effectiveConfig.checkpointFiles)) assignFromConfig('checkpoint-file', effectiveConfig.checkpointFiles.map(String));
   if (!values['checkpoint-env']?.length && Array.isArray(effectiveConfig.checkpointEnv)) assignFromConfig('checkpoint-env', effectiveConfig.checkpointEnv.map(String));
+  if (!values['worker-env']?.length && effectiveConfig.workerEnv !== undefined) assignFromConfig('worker-env', workerEnvFromConfig(effectiveConfig.workerEnv, sourceName));
   const configFiles = Array.isArray(effectiveConfig.files) ? effectiveConfig.files.map(String) : [];
   const hasPositiveCliFile = cliFiles.some(entry => !(typeof entry === 'string' && entry.startsWith('!') && entry.length > 1));
   const files = hasPositiveCliFile ? cliFiles : [...configFiles, ...cliFiles];

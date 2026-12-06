@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { sourceTrialsAsync } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
-import { canonicalPath, inside, withCopy } from './vitest.mjs';
+import { canonicalPath, copyEnvironment, inside, withCopy } from './vitest.mjs';
 
 // A test can make the very call that tells an edit from the original and still pass, because its assertion does
 // not pin the result down: `expect(bucket(3)).not.toBe('none')`, `expect(total(1, 2)).toBeGreaterThan(0)`, a call
@@ -1187,6 +1187,7 @@ async function withWarmAssertionSession(root, subjectsByFile, options, action) {
       detached: process.platform !== 'win32',
       env: {
         ...process.env,
+        ...copyEnvironment(temp),
         VITE_CACHE_DIR: resolve(temp, 'vite-cache'),
         VITEST_FS_MODULE_CACHE: 'false',
         VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'vitest-fs-cache'),

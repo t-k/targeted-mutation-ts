@@ -13,7 +13,7 @@ import { candidateKey } from './shard.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
-import { canonicalPath, inside, runnerPackage, withCopy } from './vitest.mjs';
+import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy } from './vitest.mjs';
 
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
 const session = fileURLToPath(new URL('./standard-session.mjs', import.meta.url));
@@ -34,7 +34,7 @@ function superviseSession(workspace, temp, manifest, limit, signal) {
     const child = spawn(process.execPath, [supervisor, resolve(temp, 'mutation-session.pid'), String(limit), session, manifest], {
       cwd: workspace, stdio: ['ignore', 'ignore', descriptor], timeout: limit + 5_000, signal,
       env: {
-        ...process.env, CI: 'true', VITEST: '1', NODE_ENV: 'test',
+        ...process.env, ...copyEnvironment(temp), CI: 'true', VITEST: '1', NODE_ENV: 'test',
         VITE_CACHE_DIR: resolve(temp, 'vite-cache'),
         VITEST_FS_MODULE_CACHE: 'false',
         VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'vitest-fs-cache'),
