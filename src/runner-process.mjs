@@ -1,10 +1,13 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { renameSync, writeFileSync } from 'node:fs';
-import { clampTimerMs } from './timer-limit.mjs';
+import { armExtendableDeadline, DEADLINE_EXTENSION_ENV } from './session-deadline.mjs';
 
 const [pidReport, timeout, command, ...args] = process.argv.slice(2);
 const parent = process.ppid;
-const child = spawn(process.execPath, [command, ...args], { detached: process.platform !== 'win32', stdio: 'inherit' });
+// A session grants itself more time through this file. The runner it starts does not inherit the grant, so a
+// trial run started from inside a session keeps its own fixed limit.
+const { [DEADLINE_EXTENSION_ENV]: extensionFile, ...childEnv } = process.env;
+const child = spawn(process.execPath, [command, ...args], { detached: process.platform !== 'win32', stdio: 'inherit', env: childEnv });
 let closed = false;
 let status;
 let interrupted = false;
@@ -41,7 +44,7 @@ function forgetChild() {
 function finish(code) {
   if (closed) return;
   closed = true;
-  clearTimeout(deadline);
+  deadline.cancel();
   clearInterval(parentWatch);
   status = interrupted ? 124 : code;
   if (!signalChild('SIGTERM')) {
@@ -56,10 +59,14 @@ function finish(code) {
   }, 120);
 }
 
-const deadline = setTimeout(() => {
-  interrupted = true;
-  finish(124);
-}, clampTimerMs(timeout));
+const deadline = armExtendableDeadline({
+  limitMs: Number(timeout),
+  extensionFile,
+  onExpire: () => {
+    interrupted = true;
+    finish(124);
+  },
+});
 const parentWatch = process.platform === 'win32' ? null : setInterval(() => {
   if (process.ppid === parent) return;
   interrupted = true;

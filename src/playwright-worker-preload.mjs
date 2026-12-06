@@ -1,11 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { request as httpsRequest } from 'node:https';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import {
+  createBindingRouter,
   createEmptyBucket,
   drainSpoolDirectory,
   mergeRealmSnapshots,
+  snapshotCoverageIds,
   writeAtomicJson,
 } from './playwright-bridge.mjs';
 import { runnerPackage } from './vitest.mjs';
@@ -58,6 +61,59 @@ function publishState(spec, currentTestId) {
   });
 }
 
+const untrustedCertificateCodes = new Set([
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'CERT_UNTRUSTED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+]);
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+// A managed webServer on loopback HTTPS commonly uses a self-signed certificate (the browser side then sets
+// `ignoreHTTPSErrors`). Only for such an origin, and only after the certificate was the reason a verified request
+// failed, the harvest is repeated without verification. Other origins keep certificate verification.
+export function allowsUnverifiedHarvest(origin, error) {
+  let url;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' || !loopbackHosts.has(url.hostname)) return false;
+  const code = error?.cause?.code ?? error?.code;
+  return untrustedCertificateCodes.has(code);
+}
+
+function harvestUnverified(origin, authToken) {
+  return new Promise(resolveHarvest => {
+    const request = httpsRequest(`${origin}/__tmt_harvest__`, {
+      headers: { 'x-tmt-token': authToken },
+      rejectUnauthorized: false,
+      timeout: 3_000,
+    }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => {
+        if (res.statusCode !== 200 || res.headers['x-tmt-harvested'] !== '1') {
+          resolveHarvest(null);
+          return;
+        }
+        try {
+          resolveHarvest({ body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+        } catch {
+          resolveHarvest(null);
+        }
+      });
+      res.on('error', () => resolveHarvest(null));
+    });
+    request.on('timeout', () => request.destroy());
+    request.on('error', () => resolveHarvest(null));
+    request.end();
+  });
+}
+
 export async function harvestOrigins(origins, authToken = token) {
   const snapshots = [];
   const list = origins ?? [];
@@ -74,8 +130,13 @@ export async function harvestOrigins(origins, authToken = token) {
         cooperatedCount++;
         if (body?.snapshot) snapshots.push(body.snapshot);
       }
-    } catch {
+    } catch (error) {
       // Server may have redirected, exited, or be a static non-Node server.
+      if (!allowsUnverifiedHarvest(origin, error)) continue;
+      const harvested = await harvestUnverified(origin, authToken);
+      if (!harvested) continue;
+      cooperatedCount++;
+      if (harvested.body?.snapshot) snapshots.push(harvested.body.snapshot);
     }
   }
   const serverCooperating = list.length > 0 && cooperatedCount === list.length;
@@ -179,6 +240,18 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
     const openManualContexts = new Set();
     let bootChecked = false;
     let activeTestSlot = null;
+    const bindingRouter = createBindingRouter();
+
+    // The test Playwright reports as running. Playwright runs `beforeAll` hooks under the test they precede and
+    // `afterAll` hooks under the test they follow, so this names the test a hook-time page flush belongs to.
+    function runningTestId() {
+      try {
+        const id = pw.test.info()?.testId;
+        return typeof id === 'string' && id ? id : undefined;
+      } catch {
+        return undefined;
+      }
+    }
 
     async function flushPageFrames(page) {
       if (!page || (typeof page.isClosed === 'function' && page.isClosed())) return;
@@ -245,11 +318,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       // Route browser flushes dynamically to `activeTestSlot` so contexts reused across tests attribute each
       // test's evaluations to that test rather than a closed earlier test bucket.
       await ctx.exposeBinding(bindingName, (_source, payload) => {
-        if (payload && typeof payload === 'object') {
-          const targetBucket = activeTestSlot?.bucket ?? fallbackBucket;
-          const targetTestId = activeTestSlot?.testId ?? initialTestId;
-          if (targetBucket) mergeRealmSnapshots(targetBucket, payload, { defaultTestId: targetTestId });
-        }
+        bindingRouter.route(payload, { slot: activeTestSlot, fallbackBucket, initialTestId, hookTestId: runningTestId() });
       });
       await ctx.addInitScript({ content: buildBrowserInitScript(bindingName, initialSpec, initialTestId) });
       for (const existingPage of ctx.pages()) wrapPageLifecycle(existingPage);
@@ -316,6 +385,9 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
           for (const page of ctx.pages()) await syncPageFrames(page, spec, testId);
         }
 
+        // Coverage that pages opened in `beforeAll` reported before this test's slot started belongs to this test.
+        bindingRouter.drainPendingInto(bucket, testId);
+
         const slot = { spec, testId, bucket };
         activeTestSlot = slot;
         publishState(spec, testId);
@@ -326,7 +398,11 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
           activeTestSlot = null;
           publishState(spec, undefined);
           const harvest = await harvestOrigins(spec.origins);
-          const spoolHad = drainSpoolDirectory(spoolDir, bucket, { defaultTestId: testId });
+          const serverSnapshots = [...harvest.snapshots];
+          const spoolHad = drainSpoolDirectory(spoolDir, bucket, {
+            defaultTestId: testId,
+            onSnapshot: snapshot => serverSnapshots.push(snapshot),
+          });
           if (harvest.totalOrigins > 0) {
             serverCooperating = harvest.serverCooperating;
           } else if (spoolHad) {
@@ -341,6 +417,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
             project: testInfo.project?.name ?? '',
             serverCooperating,
             ...(serverBootStatic ? { serverBootStatic } : {}),
+            serverCoverage: snapshotCoverageIds(serverSnapshots),
             hitCount: bucket.hitCount,
             coverage: bucket.mutantCoverage,
             observed: bucket.observed,

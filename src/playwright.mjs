@@ -7,10 +7,12 @@ import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPri
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
+import { readProcessStartSignature } from './playwright-bridge.mjs';
 import { extract } from './extract.mjs';
 import { selectScope } from './scope.mjs';
 import { candidateKey } from './shard.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
+import { armExtendableDeadline, DEADLINE_EXTENSION_ENV } from './session-deadline.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy } from './vitest.mjs';
@@ -329,18 +331,20 @@ function readJsonlEvents(path) {
   return completeLines.filter(Boolean).map(line => JSON.parse(line));
 }
 
-function supervisePlaywrightSession(workspace, temp, manifest, limit, signal) {
+function supervisePlaywrightSession(workspace, temp, manifest, limit, signal, extensionFile) {
   const log = resolve(temp, 'playwright-session.stderr');
   const descriptor = openSync(log, 'w');
   return new Promise(settle => {
     const child = spawn(process.execPath, [supervisor, resolve(temp, 'playwright-session.pid'), String(limit), sessionEntry, manifest], {
       cwd: workspace,
       stdio: ['ignore', 'ignore', descriptor],
-      timeout: limit + 5_000,
       signal,
-      env: { ...process.env, ...copyEnvironment(temp), CI: 'true' },
+      env: { ...process.env, ...copyEnvironment(temp), CI: 'true', [DEADLINE_EXTENSION_ENV]: extensionFile },
     });
+    // Five seconds after the supervisor's own deadline, including whatever the session has granted itself.
+    const deadline = armExtendableDeadline({ limitMs: limit + 5_000, extensionFile, onExpire: () => child.kill('SIGTERM') });
     const finish = result => {
+      deadline.cancel();
       closeSync(descriptor);
       const raw = readFileSync(log, 'utf8');
       settle({ ...result, stderr: raw.length > 4 * 1024 * 1024 ? raw.slice(-4 * 1024 * 1024) : raw });
@@ -352,18 +356,10 @@ function supervisePlaywrightSession(workspace, temp, manifest, limit, signal) {
 }
 
 export function readPidStartSignature(pid) {
-  if (process.platform === 'win32' || !Number.isInteger(pid) || pid <= 1) return null;
-  try {
-    const res = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 1500 });
-    if (res.status !== 0) return null;
-    const sig = String(res.stdout ?? '').trim();
-    return sig || null;
-  } catch {
-    return null;
-  }
+  return readProcessStartSignature(pid);
 }
 
-export function terminateRecordedPids(pidsFile, { readStartSignature = readPidStartSignature } = {}) {
+export function terminateRecordedPids(pidsFile, { readStartSignature = readPidStartSignature, platform = process.platform } = {}) {
   if (!pidsFile || !existsSync(pidsFile)) return;
   let lines = [];
   try {
@@ -384,13 +380,12 @@ export function terminateRecordedPids(pidsFile, { readStartSignature = readPidSt
     } catch {}
   }
   const matchesIdentity = (pid, expectedLstart) => {
-    if (process.platform === 'win32') return true;
     if (!expectedLstart) return false;
     const current = readStartSignature(pid);
     return Boolean(current && current === expectedLstart);
   };
   const signalPid = (pid, sig) => {
-    if (process.platform !== 'win32') {
+    if (platform !== 'win32') {
       try { process.kill(-pid, sig); } catch {}
     }
     try { process.kill(pid, sig); } catch {}
@@ -641,6 +636,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     liveOutputPath = output;
     const pidsFile = resolve(temp, 'pw-pids.jsonl');
     const extrasPath = resolve(temp, 'extras.json');
+    const deadlineExtensionFile = resolve(temp, 'session-deadline.json');
     const runTimeoutMs = options.timeout ? options.timeout * 1000 : 60_000;
     const baselineTimeoutMs = options['baseline-timeout'] ? options['baseline-timeout'] * 1000 : runTimeoutMs;
     const baseRunnableCount = sessionRunnable.filter(mutant => !mutant.parametric).length;
@@ -675,6 +671,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       pidsFile,
       output,
       temporary: temp,
+      deadlineExtensionFile,
       awaitsExtras: typeof options.onBaselineRecorded === 'function',
       deterministic: Boolean(options.deterministic),
       isolatedTrials: options['isolated-trials'] === true,
@@ -696,7 +693,8 @@ export async function analyzePlaywrightSession(project, files, options) {
       })),
     }));
 
-    // The supervising spawn adds five seconds to this limit for its own timer.
+    // The supervising spawn adds five seconds to this limit for its own timer. The session extends both by the
+    // server restarts and hooks it measures and by the trials it adds later (see session-deadline.mjs).
     const limit = clampTimerMs(90_000 + baselineTimeoutMs * (options.deterministic ? 2 : 1) + runTimeoutMs * Math.max(4, sessionRunnable.length * 2), 5_000);
     const sessionAbort = new AbortController();
     const onAbort = () => sessionAbort.abort();
@@ -834,7 +832,7 @@ export async function analyzePlaywrightSession(project, files, options) {
 
     let run;
     try {
-      run = await supervisePlaywrightSession(workspace, temp, manifest, limit, sessionAbort.signal);
+      run = await supervisePlaywrightSession(workspace, temp, manifest, limit, sessionAbort.signal, deadlineExtensionFile);
       pollSession({ final: true });
     } finally {
       clearInterval(pollTimer);

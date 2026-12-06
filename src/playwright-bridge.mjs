@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -11,6 +12,24 @@ export function verifyBridgeToken(candidate, expected) {
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length) return false;
   return timingSafeEqual(a, b);
+}
+
+// A recorded PID is stopped only while its creation time still matches, because the system hands a freed number
+// to an unrelated process. POSIX `ps` reports the start time; on Windows, PowerShell reports the creation time.
+export function readProcessStartSignature(pid, { platform = process.platform, spawn = spawnSync } = {}) {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  try {
+    const res = platform === 'win32'
+      ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
+      { encoding: 'utf8', timeout: 5_000, windowsHide: true })
+      : spawn('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 1_500 });
+    if (res.status !== 0) return null;
+    const sig = String(res.stdout ?? '').trim();
+    return sig || null;
+  } catch {
+    return null;
+  }
 }
 
 export function createEmptyBucket() {
@@ -183,12 +202,59 @@ export function mergeRealmSnapshots(target, incoming, { defaultTestId } = {}) {
   return target;
 }
 
+// Routes a browser flush to the test that is running. A page opened in `beforeAll` flushes before the test's own
+// slot is active. Playwright runs `beforeAll` hooks under the test they precede and `afterAll` hooks under the test
+// they follow, so `hookTestId` (the test Playwright reports as running) names the test such a flush belongs to.
+// The payload is kept under that test id and merged into that test's record as its per-test coverage when the
+// test's slot starts. A flush during an `afterAll` names a test whose record is already written; it is discarded
+// at the next drain instead of being credited to a test of another spec file. A flush while no test is running at
+// all is dropped.
+export function createBindingRouter() {
+  const pending = new Map();
+  return {
+    route(payload, { slot, fallbackBucket, initialTestId, hookTestId } = {}) {
+      if (!payload || typeof payload !== 'object') return;
+      if (slot?.bucket) {
+        mergeRealmSnapshots(slot.bucket, payload, { defaultTestId: slot.testId });
+      } else if (fallbackBucket) {
+        mergeRealmSnapshots(fallbackBucket, payload, { defaultTestId: initialTestId });
+      } else if (typeof hookTestId === 'string' && hookTestId) {
+        let bucket = pending.get(hookTestId);
+        if (!bucket) pending.set(hookTestId, bucket = createEmptyBucket());
+        mergeRealmSnapshots(bucket, payload, { defaultTestId: hookTestId });
+      }
+    },
+    drainPendingInto(target, testId) {
+      const bucket = pending.get(testId);
+      pending.clear();
+      if (!bucket) return false;
+      mergeRealmSnapshots(target, bucket, { defaultTestId: testId });
+      return true;
+    },
+  };
+}
+
 export function writeAtomicJson(filePath, value) {
   const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value), 'utf8');
   renameSync(tmp, filePath);
 }
 
+// The edit ids a set of webServer snapshots hit (static or in any test), each once, in first-seen order.
+export function snapshotCoverageIds(snapshots) {
+  const ids = new Set();
+  for (const snapshot of snapshots) {
+    const coverage = snapshot?.mutantCoverage;
+    for (const counts of [coverage?.static, ...Object.values(coverage?.perTest ?? {})]) {
+      for (const [id, count] of Object.entries(counts ?? {})) {
+        if (count > 0) ids.add(id);
+      }
+    }
+  }
+  return [...ids];
+}
+
+// `options.onSnapshot` receives each spooled snapshot after it is merged, so a caller can tell webServer coverage apart.
 export function drainSpoolDirectory(spoolDir, target, options) {
   if (!spoolDir || !existsSync(spoolDir)) return false;
   let any = false;
@@ -199,6 +265,7 @@ export function drainSpoolDirectory(spoolDir, target, options) {
       const parsed = JSON.parse(readFileSync(full, 'utf8'));
       rmSync(full, { force: true });
       mergeRealmSnapshots(target, parsed, options);
+      options?.onSnapshot?.(parsed);
       any = true;
     } catch {
       rmSync(full, { force: true });

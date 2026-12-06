@@ -859,6 +859,10 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     const mismatchCount = verified.mismatches?.length ?? 0;
     lines.push(`Verified ${plural(verified.sampled, 'session trial')} in isolated runs (${plural(mismatchCount, 'mismatch', 'mismatches')}).`);
   }
+  const warmServerSurvivors = mutants.filter(mutant => mutant.status === 'survived' && mutant.warmServer === true).length;
+  if (warmServerSurvivors > 0) {
+    lines.push(`${plural(warmServerSurvivors, 'survivor was', 'survivors were')} decided on a warm webServer; a server-side cache can hide an edit there. Confirm with --verify-trials ${warmServerSurvivors} or --isolated-trials.`);
+  }
   const hasFallbackBreakdown = report.trials?.isolated > 0 && report.trials?.fallbackReasons && Object.keys(report.trials.fallbackReasons).length > 0;
   if (hasFallbackBreakdown) {
     const workerStopSub = report.trials.workerStopReasons && Object.keys(report.trials.workerStopReasons).length > 0

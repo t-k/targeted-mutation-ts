@@ -447,6 +447,7 @@ export function openCheckpoint(path, context, metadata = {}) {
         status: outcome.status,
         ...(outcome.statusReason ? { statusReason: outcome.statusReason } : {}),
         ...(outcome.fallback ? { fallback: outcome.fallback } : {}),
+        ...(outcome.warmServer === true ? { warmServer: true } : {}),
         ...(outcome.tests ? { tests: outcome.tests } : {}),
         ...(outcome.reachedTests?.length ? { reachedTests: outcome.reachedTests } : {}),
         ...(outcome.uiDiffs?.length ? { uiDiffs: outcome.uiDiffs } : {}),

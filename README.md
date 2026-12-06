@@ -59,7 +59,7 @@ During the baseline run, `targeted-mutation` records the runtime values flowing 
 | Assertion guidance | None | `--suggest-assertions` runs weak calls, weak `expect(...)` expressions, and end-of-test local state snapshots (Proxy stores, DOM elements, callback variables) in a warm Vitest session and prints concrete assertions (`expect(res.fee).toBe(600)`, `expect(store.dirty).toBe(true)`, `expect(container.children[0].style.transform).toBe("translateY(20px)")`) |
 | Diff-based testing | Mutate changed lines only | `--since REV --undo-changes` also reverts each changed Git hunk and independent AST sub-hunk (added `&&`/`\|\|` terms, added object properties) to find `UNTESTED CHANGE` |
 | Deterministic replay | Re-executes every mutant | `--deterministic` skips eligible comparison trials whose recorded safe-integer operands prove identical outcomes, verified by `tmt-decide` (extracted from Lean 4 proofs) |
-| Worker isolation | Shared worker or full restart per mutant | In-worker Vitest 4 and 5 runtime switches and warm Playwright E2E sessions (`webServer` + browser server kept warm across trials) with an immediate post-trial control run; automatically falls back to an isolated fresh run if server or worker state leaks |
+| Worker isolation | Shared worker or full restart per mutant | In-worker Vitest 4 and 5 runtime switches and warm Playwright E2E sessions (`webServer` + browser server kept warm across trials) with an immediate post-trial control run; falls back to an isolated fresh run when that control run shows leaked server or worker state (state the control run cannot see, such as a server-side cache, needs `--isolated-trials`; survivors on server-side edits are marked `warmServer` and re-run first by `--verify-trials N`) |
 
 ## Install
 

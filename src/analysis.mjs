@@ -835,6 +835,19 @@ function analyzePlaywright(root, subjects, report, options, specification) {
   });
   const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
   const attempt = settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks, settings, options['copy-include']);
+  // As on node:test, a run with an edit active that did not pass may leave external state (a database the
+  // webServer writes) behind, so the reset hook runs before the next run starts.
+  const afterFailedTrial = (status, site) => {
+    if (!options['after-failed-trial'] || ['survived', 'ignored', 'unreached', 'passed'].includes(status)) return;
+    runAfterFailedTrialHook(options['after-failed-trial'], {
+      cwd: root,
+      reason: status,
+      mutantId: site.id,
+      workspace: root,
+      originalRoot: root,
+      timeoutMs: (options.timeout ?? 60) * 1000,
+    });
+  };
 
   // Pre-plan sites so runs where every selected edit is already resolved (ignored / prior-report / checkpoint)
   // avoid starting a redundant browser baseline or executing any trials.
@@ -966,6 +979,7 @@ function analyzePlaywright(root, subjects, report, options, specification) {
     const trial = { site, edit: site.edit, replacement: site.replacement, source: site.source };
     const mutant = attempt({ trial });
     const actualStatus = verdict(mutant, baseline);
+    afterFailedTrial(actualStatus, site);
     if (auditIgnored) {
       report.mutants.push({
         id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
@@ -990,6 +1004,7 @@ function analyzePlaywright(root, subjects, report, options, specification) {
     if (options.audit) {
       const replay = attempt({ trial });
       const replayed = verdict(replay, baseline);
+      afterFailedTrial(replayed, site);
       const agrees = ['killed', 'survived'].includes(replayed) && replayed === result.status;
       result.audit = { status: agrees ? 'agreed' : 'mismatch', source: replayed, run: playwrightSummary(replay) };
       if (!agrees && ['killed', 'survived'].includes(result.status)) result.status = 'unstable';
@@ -1009,6 +1024,7 @@ function analyzePlaywright(root, subjects, report, options, specification) {
         };
         const original = attempt({ witness });
         const changed = attempt({ witness, trial });
+        afterFailedTrial(changed.status, site);
         diagnostic = {
           kind: 'SURVIVED', site: site.id, location: site.location, requirement: match.requirement, suggestedTestFile: match.witness,
           verification: verifyWitnessRuns(baseline, original, changed),
@@ -1757,6 +1773,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
         if (actual === 'killed') result.tests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);
         if (known?.reachedTests?.length) result.reachedTests = known.reachedTests;
         if (known?.fallback) result.fallback = known.fallback;
+        if (known?.warmServer === true && actual === 'survived') result.warmServer = true;
         if (known?.uiDiffs?.length) result.uiDiffs = known.uiDiffs;
         if (known?.priorKilled) result.priorKilled = known.priorKilled;
         else if (sampledPriorHit) result.priorKilled = priorProvenance(sampledPriorHit);

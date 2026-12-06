@@ -4,12 +4,16 @@ import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHook, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
+import { createDeadlineGrant, freshRunGrantMs, inWorkerWatchdogLimit } from './session-deadline.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
 try { enableCompileCache?.(); } catch { /* The cache is an optimisation only. */ }
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const { workspace, originalRoot, config, files, selectedSpecs, mutants, setup, workerRunner, output, temporary, isolatedTrials, concurrency = 1, workerEnv = false, verifyTrials = 0, awaitsExtras = false, runTimeout = 60_000, baselineTimeout = runTimeout, baselineWorkers, progressIntervalMs, afterFailedTrial } = input;
+const { workspace, originalRoot, config, files, selectedSpecs, mutants, setup, workerRunner, output, temporary, isolatedTrials, concurrency = 1, workerEnv = false, verifyTrials = 0, awaitsExtras = false, runTimeout = 60_000, baselineTimeout = runTimeout, baselineWorkers, progressIntervalMs, afterFailedTrial, deadlineExtensionFile } = input;
+// Grants the supervisor more time for work its estimate leaves out: hooks, derived edits, verification re-runs and
+// fresh runs after an in-worker attempt.
+const grantDeadline = createDeadlineGrant(deadlineExtensionFile);
 const destination = resolve(temporary, 'coverage.jsonl');
 const record = event => appendFileSync(output, JSON.stringify(event) + '\n');
 const lanes = [];
@@ -439,14 +443,17 @@ try {
       // A sample of the workers' verdicts is run again in fresh runs when asked for. A difference is reported and
       // the fresh run's verdict is the one kept.
       const sampled = new Set();
+      // Edits that were attempted inside a worker; a fresh run of one of them is a second run of that edit.
+      const inWorkerPlanned = new Set();
       if (plans) {
-        const limit = 15_000 + 3 * baselineTime;
+        const limit = inWorkerWatchdogLimit(baselineTime, runTimeout);
         let onTrialEvent = null;
         let onProgressTick = null;
         const mutantById = new Map(pending.map(({ mutant }) => [mutant.id, mutant]));
         const plansById = new Map();
         for (const [module, list] of Object.entries(plans)) {
           for (const plan of list) {
+            inWorkerPlanned.add(plan.id);
             let entry = plansById.get(plan.id);
             if (!entry) plansById.set(plan.id, entry = {});
             (entry[module] ??= []).push(plan);
@@ -586,6 +593,8 @@ try {
         for (const [id, list] of runs) effects.set(id, effectsOf(list));
       }
       for (const id of sampleSettled(pending.map(({ mutant }) => mutant.id).filter(id => settled.has(id)), Math.max(0, verifyTrials - totals.sampled))) sampled.add(id);
+      // A verification re-run is a fresh trial on top of the in-worker one the estimate counted.
+      if (sampled.size) grantDeadline((runTimeout + 10_000) * sampled.size);
       let persistedWarm = 0;
       const freshQueue = [];
       // Persist all completed warm verdicts before starting any isolated/fresh fallback trial so a later
@@ -653,6 +662,7 @@ try {
                 },
               });
             }
+            grantDeadline(freshRunGrantMs({ runTimeoutMs: runTimeout, inWorkerAttempted: inWorkerPlanned.has(id), sampled: sampled.has(id) }));
             let assessed;
             let changed = {};
             activeFresh.set(workerSlot, { id });
@@ -694,6 +704,7 @@ try {
               activeFresh.delete(workerSlot);
             }
             if (afterFailedTrial && assessed?.status && assessed.status !== 'survived') {
+              const hookStartedAt = Date.now();
               const hookRes = runAfterFailedTrialHook(afterFailedTrial, {
                 cwd: originalRoot || workspace,
                 reason: assessed.status,
@@ -703,6 +714,7 @@ try {
                 timeoutMs: runTimeout,
               });
               if (hookRes.ran) totals.afterFailedTrialRuns = (totals.afterFailedTrialRuns ?? 0) + 1;
+              grantDeadline(Date.now() - hookStartedAt);
             }
             if (sampled.has(id) && assessed.status !== settled.get(id).status) totals.mismatches.push({ id, worker: settled.get(id).status, fresh: assessed.status });
             report(mutant, { ...assessed, ...changed, ...(fallbackReason ? { fallback: fallbackReason } : {}) });
@@ -725,7 +737,10 @@ try {
     if (awaitsExtras && !abortSession) {
       // Threshold edits of the focused analysis: each names a comparison and how far its right side moves.
       const extras = [];
-      for (const [index, extra] of (await extrasFromParent()).entries()) {
+      const extrasWaitStartedAt = Date.now();
+      const derived = await extrasFromParent();
+      grantDeadline(Date.now() - extrasWaitStartedAt);
+      for (const [index, extra] of derived.entries()) {
         const active = shiftSwitches.get(`${extra.file}:${extra.at}`);
         const plan = active === undefined ? null : baselineCoverage(active);
         if (!plan) record({ extra: index, status: 'unsupported' });
@@ -740,6 +755,8 @@ try {
           extras.push({ mutant: { id: extraId, index, active, shift: extra.shift }, plan });
         }
       }
+      // Derived edits arrive after the estimate was made; each gets the same share as a planned edit.
+      grantDeadline((runTimeout + 10_000) * extras.length);
       await decide(extras, (mutant, result) => record({ extra: mutant.index, ...result }));
     }
     const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;
