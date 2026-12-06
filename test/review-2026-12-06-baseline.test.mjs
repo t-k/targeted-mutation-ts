@@ -1,0 +1,240 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { applyBaseline, parseBaselineWithReasons, partialRunSelection, serializeBaseline, writeBaseline } from '../src/baseline.mjs';
+import { mergeProjectConfig } from '../src/project-config.mjs';
+import { candidateOrder } from '../src/shard.mjs';
+
+const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
+
+const table = name => {
+  const [header, ...rows] = readFileSync(new URL(`../verification/pict/${name}.tsv`, import.meta.url), 'utf8').trim().split(/\r?\n/);
+  const names = header.split('\t');
+  return rows.map(row => Object.fromEntries(row.split('\t').map((value, index) => [names[index], value])));
+};
+
+function project(files) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-baseline-')));
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), content);
+  }
+  return root;
+}
+
+const runCli = (args, cwd) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', timeout: 120_000 });
+
+// --- A3: partial-run baseline IDs ----------------------------------------------------------------------------
+
+const twoComparisons = 'export function f(x) { return x > 0; }\nexport function g(x) { return x > 0; }\n';
+const gap = line => ({
+  kind: 'INPUT GAP',
+  rule: 'comparison-boundary/v1',
+  location: { file: 'src/a.mjs', line },
+  comparison: { expression: 'x > 0' },
+  mutations: [{ rule: 'comparison-boundary/v1', original: '>', replacement: '>=' }],
+});
+const selectionValues = {
+  None: {},
+  Lines: { lines: ['src/a.mjs:1'] },
+  Since: { since: 'HEAD' },
+  Shard: { shard: '0/2' },
+  Test: { test: ['test/t.test.mjs'] },
+  Related: { related: true },
+  Project: { project: ['unit'] },
+  Spec: { spec: 'spec.json' },
+  ExcludeRule: { 'exclude-rule': ['comparison-threshold/v1'] },
+  CopyExclude: { 'copy-exclude': ['fixtures'] },
+};
+
+for (const { Selection, Source, Direction, Recorded } of table('baseline-partial-selection')) {
+  test(`baseline over a ${Selection} selection from ${Source}: ${Direction} with ${Recorded} places recorded`, () => {
+    const values = selectionValues[Selection];
+    const configKeys = Source === 'Config' ? new Set(Object.keys(values)) : new Set();
+    // Every selection keeps existing entries on write; only a selection made for this run makes IDs ambiguous.
+    assert.equal(partialRunSelection(values).length > 0, Selection !== 'None');
+    const selection = partialRunSelection(values, { exclude: configKeys });
+    const partial = Selection !== 'None' && Source === 'Cli';
+    assert.equal(selection.length > 0, partial);
+    // The recorded finding is the second comparison (`g`); this run sees only the first one (`f`), which takes
+    // the same position among the findings and so the same ID.
+    const recordedDiagnostics = Recorded === 'All' ? [gap(1), gap(2)] : [gap(2)];
+    const recorded = serializeBaseline(recordedDiagnostics).findings.map(entry => ({ ...entry, reason: `accepted line ${entry.line}` }));
+    const ambiguous = partial && Recorded === 'Fewer';
+    if (Direction === 'Read') {
+      const baseline = { ids: new Set(recorded.map(entry => entry.id)), reasons: new Map(), entries: recorded };
+      const result = applyBaseline({ diagnostics: [gap(1)] }, baseline, { partialScope: selection.length > 0, readSource: () => twoComparisons });
+      assert.equal(result.diagnostics.length, ambiguous ? 1 : 0);
+      assert.equal(result.suppressed.ambiguous?.length ?? 0, ambiguous ? 1 : 0);
+    } else {
+      const dir = mkdtempSync(join(tmpdir(), 'tmt-baseline-write-'));
+      try {
+        const path = join(dir, 'baseline.json');
+        writeFileSync(path, JSON.stringify({ version: 2, findings: recorded }, null, 2));
+        const written = writeBaseline(path, [gap(1)], {
+          evaluation: 'evaluated',
+          partialInFile: partialRunSelection(values).length > 0,
+          ambiguousScope: selection.length > 0,
+          readSource: () => twoComparisons,
+        });
+        const after = parseBaselineWithReasons(readFileSync(path, 'utf8')).entries;
+        if (ambiguous) {
+          // The recorded entry keeps its place and its reason; the finding this run saw is not written over it.
+          assert.deepEqual(after.map(entry => [entry.line, entry.reason]), [[2, 'accepted line 2']]);
+          assert.deepEqual(written.unrecorded?.map(item => [item.file, item.line, item.baselineLine]), [['src/a.mjs', 1, 2]]);
+        } else {
+          assert.equal(written.unrecorded?.length ?? 0, 0);
+          assert.ok(after.some(entry => entry.line === 1));
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+}
+
+test('partialRunSelection names the flags that select part of the run', () => {
+  assert.deepEqual(partialRunSelection({ test: ['a'], since: 'HEAD', related: true }), ['--since', '--test', '--related']);
+  assert.deepEqual(partialRunSelection({ test: [], project: [] }), []);
+});
+
+function a3Project() {
+  return project({
+    'package.json': '{"name":"a3","type":"module"}\n',
+    'src/a.mjs': twoComparisons,
+    // Kills the boundary of f only.
+    'test/f.test.mjs': "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { f, g } from '../src/a.mjs';\ntest('f', () => { assert.equal(f(0), false); assert.equal(f(1), true); g(5); });\n",
+    // Kills the boundary of g only.
+    'test/g.test.mjs': "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { f, g } from '../src/a.mjs';\ntest('g', () => { assert.equal(g(0), false); assert.equal(g(1), true); f(5); });\n",
+  });
+}
+
+test('A3 CLI: a --test run does not hide a finding behind the entry recorded for another occurrence', () => {
+  const dir = a3Project();
+  try {
+    const write = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/f.test.mjs', '--write-baseline', 'b.json', '--format', 'json'], dir);
+    assert.equal(write.status, 0, write.stderr);
+    const recorded = JSON.parse(readFileSync(join(dir, 'b.json'), 'utf8')).findings;
+    assert.ok(recorded.length > 0 && recorded.every(entry => entry.line === 2));
+    const read = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/g.test.mjs', '--baseline', 'b.json', '--fail-on-gaps', '--format', 'json'], dir);
+    assert.equal(read.status, 2, read.stderr);
+    const report = JSON.parse(read.stdout);
+    assert.ok(report.diagnostics.some(item => item.location.line === 1));
+    assert.match(read.stderr, /Baseline entry tmt-[0-9a-f]+ recorded at line 2 was not applied to src\/a\.mjs:1/);
+    assert.match(read.stderr, /Run without --test/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('A3 CLI: a --test run with --write-baseline keeps the entry of another occurrence', () => {
+  const dir = a3Project();
+  try {
+    const first = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/f.test.mjs', '--write-baseline', 'b.json', '--format', 'json'], dir);
+    assert.equal(first.status, 0, first.stderr);
+    const before = readFileSync(join(dir, 'b.json'), 'utf8');
+    const second = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/g.test.mjs', '--write-baseline', 'b.json', '--format', 'json'], dir);
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(readFileSync(join(dir, 'b.json'), 'utf8'), before);
+    assert.match(second.stderr, /was not recorded/);
+    assert.match(second.stderr, /--test/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- B3: config-file paths ------------------------------------------------------------------------------------
+
+test('B3: config baseline and skipKilledFrom resolve against the project root, CLI flags against the cwd', () => {
+  const root = project({
+    'pkg/package.json': '{"name":"pkg","type":"module"}\n',
+    'pkg/src/a.mjs': 'export const a = x => x > 0;\n',
+    'pkg/test/a.test.mjs': "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { a } from '../src/a.mjs';\ntest('a', () => { assert.equal(a(5), true); });\n",
+    'pkg/targeted-mutation.config.json': JSON.stringify({ runner: 'node', baseline: 'tmt-baseline.json', skipKilledFrom: ['prior.json'] }),
+    'pkg/tmt-baseline.json': JSON.stringify({ version: 2, findings: [] }),
+    'pkg/prior.json': JSON.stringify({ mutants: [] }),
+  });
+  try {
+    // Run from the repository root: the config keys name files beside the config.
+    const fromRoot = runCli(['analyze', 'pkg', '--list', '--format', 'json'], root);
+    assert.equal(fromRoot.status, 0, fromRoot.stderr);
+    const analyzed = runCli(['analyze', 'pkg', '--format', 'json'], root);
+    assert.doesNotMatch(analyzed.stderr, /ENOENT|not found/, analyzed.stderr);
+    assert.equal(analyzed.status, 0, analyzed.stderr);
+    // A CLI flag still names a path from where the command runs.
+    const cliMissing = runCli(['analyze', 'pkg', '--baseline', 'tmt-baseline.json', '--format', 'json'], root);
+    assert.equal(cliMissing.status, 1);
+    assert.match(cliMissing.stderr, /ENOENT|no such file/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- C20: legacy comparison entries ---------------------------------------------------------------------------
+
+test('C20: checking legacy comparison entries stays linear in the size of the baseline', () => {
+  const diagnostics = Array.from({ length: 3000 }, (_, index) => ({
+    kind: 'INPUT GAP',
+    rule: 'comparison-boundary/v1',
+    location: { file: `src/f${index}.ts`, line: 1 },
+    comparison: { expression: `x > ${index}` },
+    mutations: [{ rule: 'comparison-boundary/v1', original: '>', replacement: '>=' }],
+  }));
+  const entries = serializeBaseline(diagnostics).findings;
+  const baseline = { ids: new Set(entries.map(entry => entry.id)), reasons: new Map(), entries };
+  const started = performance.now();
+  const applied = applyBaseline({ diagnostics }, baseline);
+  serializeBaseline(diagnostics, new Map(), entries);
+  const elapsed = performance.now() - started;
+  assert.equal(applied.suppressed.baseline, 3000);
+  assert.ok(elapsed < 1500, `took ${elapsed}ms`);
+});
+
+// --- C21: shard ordering --------------------------------------------------------------------------------------
+
+test('C21: shard order compares paths by code unit, not by locale', () => {
+  const at = file => ({ location: { file, start: 0, end: 1 }, rule: 'r', replacement: 'x' });
+  const sorted = ['src/a.ts', 'src/_b.ts', 'src/B.ts', 'src/Z.ts'].map(at).sort(candidateOrder).map(item => item.location.file);
+  assert.deepEqual(sorted, ['src/B.ts', 'src/Z.ts', 'src/_b.ts', 'src/a.ts']);
+  const rules = ['b', 'B', '_'].map(rule => ({ location: { file: 'f', start: 0, end: 1 }, rule, replacement: '' })).sort(candidateOrder);
+  assert.deepEqual(rules.map(item => item.rule), ['B', '_', 'b']);
+});
+
+// --- C22: related with a runner that cannot use it -------------------------------------------------------------
+
+for (const runnerFrom of ['config', 'cli']) {
+  test(`C22: config related: true with runner node from ${runnerFrom} keeps the configured tests`, () => {
+    const warnings = [];
+    const config = { related: true, tests: ['test/a.test.mjs'], ...(runnerFrom === 'config' ? { runner: 'node' } : {}) };
+    const cliValues = runnerFrom === 'cli' ? { runner: 'node' } : {};
+    const merged = mergeProjectConfig(config, cliValues, [], { onWarning: message => warnings.push(message) });
+    assert.equal(merged.values.related, undefined);
+    assert.deepEqual(merged.values.test, ['test/a.test.mjs']);
+    assert.ok(warnings.some(message => /Ignoring "related".*--related requires Vitest/.test(message)), warnings.join('\n'));
+  });
+}
+
+test('C22: config related: true under Vitest still wins over config tests', () => {
+  const merged = mergeProjectConfig({ related: true, tests: ['test/a.test.mjs'] }, {}, []);
+  assert.equal(merged.values.related, true);
+  assert.equal(merged.values.test, undefined);
+});
+
+// --- B2: witnesses with shard or checkpoint --------------------------------------------------------------------
+
+test('B2: --witnesses rejects --shard and --checkpoint before running', () => {
+  const dir = project({ 'package.json': '{"name":"b2","type":"module"}\n', 'src/a.ts': 'export const a = (x: number) => x > 0;\n' });
+  try {
+    for (const extra of [['--shard', '0/2'], ['--checkpoint', 'cp.json']]) {
+      const run = runCli(['analyze', '.', 'src/a.ts', '--witnesses', ...extra], dir);
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, /--witnesses does not support --shard or --checkpoint/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

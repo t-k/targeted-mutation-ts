@@ -537,18 +537,41 @@ function baselineEntryHasMetadata(entry) {
   return Boolean(entry.file || entry.rule || entry.comparison || entry.code || entry.replacement);
 }
 
-function isLegacyComparisonEntry(entry, maxOccurrence) {
-  if (!entry || typeof entry !== 'object' || !entry.comparison) return false;
-  const legacyBase = JSON.stringify([
+function legacyComparisonBase(entry) {
+  if (!entry || typeof entry !== 'object' || !entry.comparison) return null;
+  return JSON.stringify([
     String(entry.kind ?? 'GAP'),
     normalizePosixPath(entry.file),
     String(entry.rule ?? ''),
     String(entry.code ?? ''),
   ]);
-  for (let occ = 0; occ <= maxOccurrence; occ++) {
-    if (findingIdFromBase(legacyBase, occ) === entry.id) return true;
+}
+
+// The comparison entries whose ID has the format from before comparison expressions joined the key, in baseline
+// order. Such an ID ends in an occurrence below the number of findings that shared its key when it was written, and
+// a full write records all of them, so the search stops at the size of that group (at least 64) rather than at the
+// size of the whole baseline. That keeps the check linear in the baseline instead of quadratic.
+function legacyComparisonEntries(entries) {
+  const groups = new Map();
+  for (const entry of entries) {
+    const base = legacyComparisonBase(entry);
+    if (base === null) continue;
+    if (!groups.has(base)) groups.set(base, []);
+    groups.get(base).push(entry);
   }
-  return false;
+  const legacy = new Set();
+  for (const [base, group] of groups) {
+    const pending = new Map(group.map(entry => [entry.id, entry]));
+    const maxOccurrence = Math.max(group.length, 64);
+    for (let occ = 0; occ <= maxOccurrence && pending.size; occ++) {
+      const id = findingIdFromBase(base, occ);
+      if (pending.has(id)) {
+        legacy.add(pending.get(id));
+        pending.delete(id);
+      }
+    }
+  }
+  return entries.filter(entry => legacy.has(entry));
 }
 
 function baselineEntryMatchesDiagnostic(entry, diagnostic, options = {}) {
@@ -590,7 +613,7 @@ export function serializeBaseline(diagnostics, existingReasons = new Map(), exis
   const annotated = annotateFindingIds(diagnostics);
   const legacyNullishCounts = new Map();
   const entriesById = new Map(existingEntries.map(e => [e.id, e]));
-  const legacyComparisonEntries = existingEntries.filter(e => isLegacyComparisonEntry(e, Math.max(existingEntries.length, 64)));
+  const legacyEntries = legacyComparisonEntries(existingEntries);
   const consumedLegacyReasonIds = new Set();
   return {
     version: BASELINE_VERSION,
@@ -606,7 +629,7 @@ export function serializeBaseline(diagnostics, existingReasons = new Map(), exis
         }
       }
       if (!reason && normalizeComparisonExpression(item.comparison?.expression)) {
-        const legacyEntry = legacyComparisonEntries.find(e =>
+        const legacyEntry = legacyEntries.find(e =>
           !consumedLegacyReasonIds.has(e.id) &&
           e.id !== item.findingId &&
           baselineEntryMatchesDiagnostic(e, item),
@@ -698,12 +721,29 @@ export function loadBaselineWithReasons(path) {
   return parseBaselineWithReasons(readFileSync(path, 'utf8'), path);
 }
 
+// The options that select part of the findings of the files a run covers, as flags: a run with any of them sees
+// only some of the findings that share a finding key, so the positions it numbers them by may differ from a full
+// run's. `exclude` names keys to leave out, such as the ones a project configuration supplies: a selection the
+// project always runs with is its full run, and a baseline written with it numbers findings the same way.
+const PARTIAL_RUN_OPTIONS = ['lines', 'since', 'shard', 'exclude-rule', 'test', 'related', 'copy-exclude', 'project', 'spec'];
+
+export function partialRunSelection(values, { exclude = new Set() } = {}) {
+  return PARTIAL_RUN_OPTIONS.filter(key => {
+    if (exclude.has(key)) return false;
+    const value = values?.[key];
+    return Array.isArray(value) ? value.length > 0 : value !== undefined && value !== false && value !== null;
+  }).map(key => `--${key}`);
+}
+
 export function writeBaseline(path, diagnostics, options = {}) {
   const {
     replace = false,
     evaluation,
     scopedFiles = null,
     partialInFile = false,
+    // The run's selection can number a finding like a different, recorded one (see `createPartialScopeGuard`).
+    ambiguousScope = false,
+    readSource,
   } = options;
   let existing = null;
   if (existsSync(path)) {
@@ -732,20 +772,48 @@ export function writeBaseline(path, diagnostics, options = {}) {
   const fresh = serializeBaseline(diagnostics, existingReasons, existingEntries);
   let finalFindings = fresh.findings;
 
-  if (!replace && existingEntries.length > 0 && (scopedFiles !== null || partialInFile)) {
+  // A finding that takes the ID of a recorded entry, in a run that cannot tell the occurrences of its code apart,
+  // may be another finding than the one recorded. Writing it would drop the recorded one and leave the new one
+  // unrecorded under a later full run, so every finding of such a key is left out and the recorded entries stay.
+  const unrecorded = [];
+  const ambiguousKeys = new Set();
+  if (!replace && ambiguousScope && existingEntries.length > 0) {
+    const unambiguous = createPartialScopeGuard(existingEntries, readSource);
+    const existingById = new Map(existingEntries.map(entry => [entry.id, entry]));
+    fresh.findings.forEach((item, index) => {
+      const entry = existingById.get(item.id);
+      if (entry && !unambiguous(entry, diagnostics[index])) ambiguousKeys.add(baselineEntryKeyBase(item));
+    });
+    if (ambiguousKeys.size) {
+      finalFindings = fresh.findings.filter(item => {
+        if (!ambiguousKeys.has(baselineEntryKeyBase(item))) return true;
+        const entry = existingById.get(item.id);
+        unrecorded.push({
+          id: item.id,
+          file: item.file,
+          ...(item.line !== undefined ? { line: item.line } : {}),
+          ...(entry?.line !== undefined ? { baselineLine: entry.line } : {}),
+        });
+        return false;
+      });
+    }
+  }
+
+  if (!replace && existingEntries.length > 0 && (scopedFiles !== null || partialInFile || ambiguousKeys.size)) {
     const normalizedScope = scopedFiles
       ? new Set([...scopedFiles].map(normalizePosixPath))
       : null;
-    const freshIds = new Set(fresh.findings.map(item => item.id));
+    const freshIds = new Set(finalFindings.map(item => item.id));
     const preserved = existingEntries.filter(entry => {
       if (freshIds.has(entry.id)) return false;
+      if (ambiguousKeys.has(baselineEntryKeyBase(entry))) return true;
       if (partialInFile) return true;
       if (!normalizedScope) return false;
       const entryFile = normalizePosixPath(entry.file);
       return entryFile.length === 0 || !normalizedScope.has(entryFile);
     });
     if (preserved.length > 0) {
-      finalFindings = [...preserved, ...fresh.findings];
+      finalFindings = [...preserved, ...finalFindings];
     }
   }
 
@@ -770,6 +838,7 @@ export function writeBaseline(path, diagnostics, options = {}) {
   return {
     ...payload,
     preserved: false,
+    ...(unrecorded.length ? { unrecorded } : {}),
     stats: {
       total: finalFindings.length,
       added,
@@ -988,7 +1057,7 @@ function countOccurrences(text, snippet) {
 }
 
 // A finding ID ends in the position of the finding among the findings that share its file, rule and code. A run
-// over part of a file (`--since`, `--lines`, `--shard`) does not see the others, so the position it computes
+// over part of a file's findings (see `partialRunSelection`) does not see the others, so the position it computes
 // can be the one of a different, already recorded finding. Such a run may take an entry only when that cannot
 // matter: every place the code occurs in the file is recorded. The recorded line is no evidence either way, since
 // a new occurrence inserted above an old one takes over its line.
@@ -1040,11 +1109,7 @@ export function applyBaseline(report, baseline, { partialScope = false, readSour
     return { ...report, diagnostics: annotated };
   }
   const entriesById = new Map(baselineEntries.map(entry => [entry.id, entry]));
-  const legacyComparisonEntryIds = new Set(
-    baselineEntries
-      .filter(entry => isLegacyComparisonEntry(entry, Math.max(baselineEntries.length, 64)))
-      .map(entry => entry.id),
-  );
+  const legacyEntries = legacyComparisonEntries(baselineEntries);
   const kept = [];
   const suppressedIds = [];
   const suppressedReasons = {};
@@ -1112,9 +1177,8 @@ export function applyBaseline(report, baseline, { partialScope = false, readSour
         }
       }
       if (!matchedLegacyEntry) {
-        for (const entry of baselineEntries) {
+        for (const entry of legacyEntries) {
           if (consumedIds.has(entry.id)) continue;
-          if (!legacyComparisonEntryIds.has(entry.id)) continue;
           if (entry.id === diagnostic.findingId) continue;
           if (baselineEntryMatchesDiagnostic(entry, diagnostic)) {
             matchedLegacyEntry = entry;

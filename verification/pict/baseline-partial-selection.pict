@@ -1,0 +1,9 @@
+Selection: None, Lines, Since, Shard, Test, Related, Project, Spec, ExcludeRule, CopyExclude
+Source: Cli, Config
+Direction: Read, Write
+Recorded: All, Fewer
+
+# Line scopes, Git scopes and shards have no project configuration key.
+IF [Selection] IN {"Lines", "Since", "Shard"} THEN [Source] = "Cli";
+# Without a selection there is nothing for the source to qualify.
+IF [Selection] = "None" THEN [Source] = "Cli";

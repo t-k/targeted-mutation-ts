@@ -194,6 +194,20 @@ try {
         throw new Error(message);
       }
     };
+    // The project configuration sits at the project root, so the files it names are found from there, as
+    // `config`, `spec`, `tsconfig` and `checkpointFiles` are; the same flags on the command line name paths from
+    // the current directory.
+    if (configSourcedKeys.has('baseline')) runValues.baseline = resolve(project, runValues.baseline);
+    if (configSourcedKeys.has('skip-killed-from')) {
+      runValues['skip-killed-from'] = runValues['skip-killed-from'].map(path => resolve(project, path));
+    }
+    // A selection the configuration supplies is the project's full run; only one made for this run can number
+    // findings differently from the baseline (see `partialRunSelection`).
+    const { partialRunSelection } = await import('../src/baseline.mjs');
+    const partialSelection = partialRunSelection(runValues, { exclude: configSourcedKeys });
+    if (runValues.witnesses && (runValues.shard !== undefined || runValues.checkpoint !== undefined)) {
+      throw new Error('--witnesses does not support --shard or --checkpoint');
+    }
     if (runValues['no-copy-exclude-gitignore']) runValues['copy-exclude-gitignore'] = false;
     if (runValues['no-type-check']) {
       runValues['type-check'] = false;
@@ -577,12 +591,8 @@ try {
     const hasAnalysisError = ['baseline_error', 'incomplete'].includes(result.evaluation) ||
       result.extraction.some(file => file.path === 'diagnostic');
     if (!runValues.list && runValues['write-baseline'] && !hasAnalysisError) {
-      const partialInFile = Boolean(
-        runValues.lines?.length || runValues.since !== undefined ||
-        runValues.shard !== undefined || runValues['exclude-rule']?.length ||
-        runValues.test?.length || runValues.related || runValues['copy-exclude']?.length ||
-        runValues.project?.length,
-      );
+      // Any selection, the configured ones included, keeps the entries this run does not see.
+      const partialInFile = partialRunSelection(runValues).length > 0;
       const isScopedRun = files.length > 0 || Boolean(runValues.exclude?.length) || partialInFile;
       let scopedFiles = null;
       if (isScopedRun) {
@@ -595,7 +605,16 @@ try {
         evaluation: result.evaluation,
         scopedFiles,
         partialInFile,
+        ambiguousScope: partialSelection.length > 0,
+        readSource: relFile => readFileSync(resolve(validated.root, relFile), 'utf8'),
       });
+      for (const item of written.unrecorded ?? []) {
+        const where = `${item.file || 'unknown file'}${item.line !== undefined ? `:${item.line}` : ''}`;
+        const recorded = item.baselineLine !== undefined ? ` (recorded at line ${item.baselineLine})` : '';
+        process.stderr.write(
+          `Warning: The finding at ${where} was not recorded in ${runValues['write-baseline']}, and baseline entry ${item.id}${recorded} was kept: this run covers only part of the file's findings (${partialSelection.join(', ')}), so the finding may be a different one with the same ID. Run without ${partialSelection.join(', ')} to record it.\n`,
+        );
+      }
       if (written.preserved) {
         process.stderr.write(
           `Baseline preserved (no edit sites in selected scope): kept ${written.stats.kept} existing finding(s) in ${runValues['write-baseline']}. Pass --replace-baseline to clear it.\n`,
@@ -611,11 +630,8 @@ try {
     }
     if (!runValues.list && baselineData) {
       // A run over part of the files' findings cannot tell which of several identical findings it sees.
-      const partialBaselineScope = Boolean(
-        runValues.lines?.length || runValues.since !== undefined || runValues.shard !== undefined,
-      );
       result = applyBaseline(result, baselineData, {
-        partialScope: partialBaselineScope,
+        partialScope: partialSelection.length > 0,
         readSource: relFile => readFileSync(resolve(validated.root, relFile), 'utf8'),
       });
       if (result.suppressed?.ambiguous?.length) {
@@ -623,7 +639,7 @@ try {
           const where = `${item.file || 'unknown file'}${item.line !== undefined ? `:${item.line}` : ''}`;
           const recorded = item.baselineLine !== undefined ? ` recorded at line ${item.baselineLine}` : '';
           process.stderr.write(
-            `Warning: Baseline entry ${item.id}${recorded} was not applied to ${where}: this run covers only part of the file, and not every place this code occurs in it is recorded, so the finding may be a new one. Run without --since/--lines/--shard, or refresh the baseline with --write-baseline, to settle it.\n`,
+            `Warning: Baseline entry ${item.id}${recorded} was not applied to ${where}: this run covers only part of the file's findings (${partialSelection.join(', ')}), and not every place this code occurs in it is recorded, so the finding may be a new one. Run without ${partialSelection.join(', ')}, or refresh the baseline with --write-baseline from such a run, to settle it.\n`,
           );
         }
       }

@@ -60,12 +60,15 @@ export function candidateKey(candidate) {
   return `${file}:${start}:${end}:${rule}:${replacement}`;
 }
 
+// Code-unit order, so every machine of a CI matrix assigns the same candidates to a shard whatever its locale.
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 export function candidateOrder(a, b) {
-  return String(a.location?.file ?? '').localeCompare(String(b.location?.file ?? '')) ||
+  return compareText(String(a.location?.file ?? ''), String(b.location?.file ?? '')) ||
     (a.location?.start ?? 0) - (b.location?.start ?? 0) ||
     (b.location?.end ?? 0) - (a.location?.end ?? 0) ||
-    String(a.rule ?? a.mutatorName ?? '').localeCompare(String(b.rule ?? b.mutatorName ?? '')) ||
-    String(a.replacement ?? '').localeCompare(String(b.replacement ?? ''));
+    compareText(String(a.rule ?? a.mutatorName ?? ''), String(b.rule ?? b.mutatorName ?? '')) ||
+    compareText(String(a.replacement ?? ''), String(b.replacement ?? ''));
 }
 
 // Preview all scoped mutation candidates without executing any test runner.
