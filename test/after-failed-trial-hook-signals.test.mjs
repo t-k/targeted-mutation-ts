@@ -68,7 +68,9 @@ test('a tmt that handles the signal gets control back promptly instead of waitin
     process.kill(-started.tmt.pid, 'SIGINT');
     await started.exited;
     const { elapsed, result } = JSON.parse(readFileSync(started.doneFile, 'utf8'));
-    assert.ok(elapsed < 10_000, `the hook held tmt for ${elapsed} ms`);
+    // The outcome tells a signal that never arrived (timedOut) from a kill that reached nobody (killRefused).
+    assert.ok(elapsed < 10_000, `the hook held tmt for ${elapsed} ms: ${JSON.stringify(result)}`);
+    assert.equal(result.interrupted, 'SIGINT');
     assert.equal(result.ran, true);
     assert.notEqual(result.status, 0);
     assert.ok(result.error, 'an interrupted hook is reported as failed');

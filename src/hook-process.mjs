@@ -15,14 +15,36 @@ const parent = process.ppid;
 let outcome;
 let hook;
 
-function stopHookGroup() {
-  if (!hook?.pid) return;
+let hookExited = false;
+let stopping;
+
+// Returns the error code of a kill that reached nobody, for the outcome.
+function killOnce(target) {
   try {
-    process.kill(-hook.pid, 'SIGKILL');
+    process.kill(target, 'SIGKILL');
+    return undefined;
   } catch (error) {
     // macOS answers EPERM for a group whose only member has exited and is not reaped yet.
     if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error;
+    return error.code;
   }
+}
+
+// Kills the hook's process group, and keeps at it until the hook's shell is gone: a group kill that reached nobody
+// (EPERM, or a member that joined the group a moment later) must not leave the hook to run out its time while tmt
+// waits for it.
+function stopHookGroup() {
+  if (!hook?.pid || hookExited) return undefined;
+  const refused = killOnce(-hook.pid);
+  if (refused) killOnce(hook.pid);
+  if (!stopping) {
+    let left = 50;
+    stopping = setInterval(() => {
+      if (hookExited || --left <= 0) return clearInterval(stopping);
+      if (killOnce(-hook.pid)) killOnce(hook.pid);
+    }, 100);
+  }
+  return refused;
 }
 
 function settle(result, code) {
@@ -40,8 +62,8 @@ function settle(result, code) {
 
 function interrupt(result, code) {
   if (outcome) return;
-  stopHookGroup();
-  settle(result, code);
+  const refused = stopHookGroup();
+  settle(refused ? { ...result, killRefused: refused } : result, code);
 }
 
 const deadline = setTimeout(() => interrupt({ timedOut: true }, 124), clampTimerMs(timeout));
@@ -54,5 +76,9 @@ for (const [signal, number] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) 
   process.once(signal, () => interrupt({ interrupted: signal }, 128 + number));
 }
 hook = spawn(command, { shell: true, detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
-hook.once('exit', (status, signal) => settle({ status, signal }, status ?? 1));
+hook.once('exit', (status, signal) => {
+  hookExited = true;
+  clearInterval(stopping);
+  settle({ status, signal }, status ?? 1);
+});
 hook.once('error', error => settle({ error: error.message }, 1));

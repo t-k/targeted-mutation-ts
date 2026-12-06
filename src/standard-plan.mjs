@@ -504,5 +504,9 @@ export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutan
     status: Number.isInteger(outcome.status) ? outcome.status : null,
     error,
     stderr: res.stderr ?? '',
+    // How the hook ended, for a report of a hook that outlived its stop (see hook-process.mjs).
+    ...(outcome.interrupted ? { interrupted: outcome.interrupted } : {}),
+    ...(outcome.timedOut ? { timedOut: true } : {}),
+    ...(outcome.killRefused ? { killRefused: outcome.killRefused } : {}),
   };
 }

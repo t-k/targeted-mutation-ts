@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.8
+
+Changes you may notice after upgrading:
+
+- A git worktree checked out below the project root (for example `.claude/worktrees/feature`) is no longer copied into trial copies, and a source file inside one is refused like any other path left out of the copy. Pass `--copy-include PATH` to copy one. Submodules are copied as before.
+- A run with `--config` on the command line applies a baseline entry only when every place the code occurs in the file is recorded, as runs with `--test` or `--since` already do; otherwise the finding is reported with a warning. Another configuration runs another suite, which could give a new gap the ID of a recorded one and hide it. Set `"config"` in the project configuration when the project always runs with it.
+- `--after-failed-trial` now also runs after Vitest source-rewrite runs (`--audit`, a session that fell back, generated witness runs) and `--witnesses` attempts that did not pass.
+
+Fixed:
+
+- Vitest sessions with shared resources (`--worker-env`, `globalSetup`, `fileParallelism: false`): the next Vitest instance of a copy opens only after the previous one has finished closing, for up to `--timeout` instead of five seconds, so a slow `globalSetup` teardown no longer meets `EADDRINUSE` and a silent fall back to slower trials. A teardown that outlasts the limit ends the session with an error.
+- On POSIX, the supervisor of an `--after-failed-trial` hook repeats the kill of the hook's process group until the hook is gone, so a kill that reached nobody no longer leaves tmt waiting for the hook to run out its time. The hook result reports how the hook ended.
+
 ## 0.11.7
 
 Changes you may notice after upgrading:
