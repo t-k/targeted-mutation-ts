@@ -460,6 +460,11 @@ test('shards and --list order a path alike whichever separator the platform writ
   assert.deepEqual(order(['apiClient.ts', 'api/get.ts']), ['api/get.ts', 'apiClient.ts']);
   assert.deepEqual(order(['apiClient.ts', 'api\\get.ts']), ['api/get.ts', 'apiClient.ts']);
   assert.deepEqual(order(['api\\get.ts', 'apiClient.ts', 'Zed.ts']), ['Zed.ts', 'api/get.ts', 'apiClient.ts']);
+  // Every separator of a nested path, not only the first.
+  assert.deepEqual(order(['a/bZ.ts', 'a\\b\\c.ts']), ['a/b/c.ts', 'a/bZ.ts']);
+  // A candidate without a file sorts first; within a file the earlier start does.
+  assert.deepEqual([{ location: { file: 'a.ts', start: 0 } }, { rule: 'none' }].sort(candidateOrder).map(entry => entry.rule ?? 'a'), ['none', 'a']);
+  assert.deepEqual([{ location: { file: 'a.ts', start: 9 } }, { location: { file: 'a.ts', start: 2 } }].sort(candidateOrder).map(entry => entry.location.start), [2, 9]);
 });
 
 test('a globalSetup in the root Vitest config counts as a shared resource for the lane limit', async () => {
