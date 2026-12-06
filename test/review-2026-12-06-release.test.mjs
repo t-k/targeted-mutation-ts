@@ -112,9 +112,10 @@ test('B7: the release publishes only after the CI suite and an ancestry check of
   assert.match(release, /git merge-base --is-ancestor/);
   const needs = release.match(/\n {2}publish:\n(?: {4}.*\n)*? {4}needs: \[([^\]]*)\]/)?.[1].split(',').map(s => s.trim());
   assert.deepEqual(needs?.sort(), ['ci', 'package', 'tag-on-main', 'verify-fstar']);
-  // The browser integration test runs in CI, so the README claim about Playwright holds.
-  assert.match(ci, /npx playwright install --with-deps chromium/);
-  assert.match(ci, /npm run test:e2e/);
+  // The README claims only what CI runs: the browser integration tests are local.
+  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  assert.equal(ci.includes('test:e2e'), false);
+  assert.match(readme, /`npm run test:e2e`\) run locally, not in CI/);
 });
 
 test('B8(a): a checkpoint reuses only outcome lines stamped with the current context', () => {
