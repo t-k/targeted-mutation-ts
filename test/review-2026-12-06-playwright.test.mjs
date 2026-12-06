@@ -12,6 +12,7 @@ import { terminateRecordedPids } from '../src/playwright.mjs';
 import {
   armExtendableDeadline,
   createDeadlineGrant,
+  freshRunGrantMs,
   inWorkerWatchdogLimit,
   readDeadlineExtension,
 } from '../src/session-deadline.mjs';
@@ -264,6 +265,23 @@ test('B5: in-worker watchdog limit never exceeds the run timeout', () => {
   assert.equal(inWorkerWatchdogLimit(60_000, 60_000), 60_000, 'a slow baseline no longer stretches a trial past --timeout');
   assert.equal(inWorkerWatchdogLimit(10_000, 20_000), 20_000);
   assert.equal(inWorkerWatchdogLimit(0, 5_000), 5_000);
+});
+
+// B5: the estimate gives each edit one run. A Vitest edit whose in-worker attempt went unanswered, stopped with its
+// worker or needs a fresh run for another reason costs a fresh run on top of that attempt.
+test('B5: a fresh Vitest run after an in-worker attempt is granted one more run, a planned fresh run is not', () => {
+  assert.equal(freshRunGrantMs({ runTimeoutMs: 60_000, inWorkerAttempted: true, sampled: false }), 70_000);
+  assert.equal(freshRunGrantMs({ runTimeoutMs: 60_000, inWorkerAttempted: false, sampled: false }), 0,
+    'an edit that only ever runs fresh (--isolated-trials, unplanned) is the run the estimate counted');
+  assert.equal(freshRunGrantMs({ runTimeoutMs: 60_000, inWorkerAttempted: true, sampled: true }), 0,
+    'a --verify-trials re-run is granted when it is sampled, not again here');
+  assert.equal(freshRunGrantMs({ runTimeoutMs: 5_000, inWorkerAttempted: true, sampled: false }), 15_000);
+});
+
+test('B5: the Vitest session grants a fresh run after an in-worker attempt', () => {
+  const source = readFileSync(join(repoRoot, 'src/standard-session.mjs'), 'utf8');
+  assert.match(source, /grantDeadline\(freshRunGrantMs\(\{ runTimeoutMs: runTimeout, inWorkerAttempted: inWorkerPlanned\.has\(id\), sampled: sampled\.has\(id\) \}\)\)/);
+  assert.match(source, /inWorkerPlanned\.add\(plan\.id\)/);
 });
 
 // B6: Windows reuses PIDs; a recorded PID is only stopped when its creation time still matches.

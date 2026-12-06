@@ -4,14 +4,15 @@ import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHook, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
-import { createDeadlineGrant, inWorkerWatchdogLimit } from './session-deadline.mjs';
+import { createDeadlineGrant, freshRunGrantMs, inWorkerWatchdogLimit } from './session-deadline.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
 try { enableCompileCache?.(); } catch { /* The cache is an optimisation only. */ }
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const { workspace, originalRoot, config, files, selectedSpecs, mutants, setup, workerRunner, output, temporary, isolatedTrials, concurrency = 1, verifyTrials = 0, awaitsExtras = false, runTimeout = 60_000, baselineTimeout = runTimeout, baselineWorkers, progressIntervalMs, afterFailedTrial, deadlineExtensionFile } = input;
-// Grants the supervisor more time for work its estimate leaves out: hooks, derived edits and verification re-runs.
+// Grants the supervisor more time for work its estimate leaves out: hooks, derived edits, verification re-runs and
+// fresh runs after an in-worker attempt.
 const grantDeadline = createDeadlineGrant(deadlineExtensionFile);
 const destination = resolve(temporary, 'coverage.jsonl');
 const record = event => appendFileSync(output, JSON.stringify(event) + '\n');
@@ -441,6 +442,8 @@ try {
       // A sample of the workers' verdicts is run again in fresh runs when asked for. A difference is reported and
       // the fresh run's verdict is the one kept.
       const sampled = new Set();
+      // Edits that were attempted inside a worker; a fresh run of one of them is a second run of that edit.
+      const inWorkerPlanned = new Set();
       if (plans) {
         const limit = inWorkerWatchdogLimit(baselineTime, runTimeout);
         let onTrialEvent = null;
@@ -449,6 +452,7 @@ try {
         const plansById = new Map();
         for (const [module, list] of Object.entries(plans)) {
           for (const plan of list) {
+            inWorkerPlanned.add(plan.id);
             let entry = plansById.get(plan.id);
             if (!entry) plansById.set(plan.id, entry = {});
             (entry[module] ??= []).push(plan);
@@ -653,6 +657,7 @@ try {
                 },
               });
             }
+            grantDeadline(freshRunGrantMs({ runTimeoutMs: runTimeout, inWorkerAttempted: inWorkerPlanned.has(id), sampled: sampled.has(id) }));
             let assessed;
             let changed = {};
             activeFresh.set(workerSlot, { id });

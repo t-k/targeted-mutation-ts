@@ -371,7 +371,9 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants)
         (!cRule || (m.rule ?? m.mutatorName) === cRule),
       );
       const rule = cRule ?? mutant?.rule ?? mutant?.mutatorName;
-      const operator = gap.operator ?? mutant?.operator;
+      // A targeted `ignored-operand/v1` gap names its `||`/`&&`/`??` as `logicalOperator`, and session mutants carry no
+      // `operator`, so both are needed to recognise the source-rewrite rule `jsx-disabled-drop-left/v1`.
+      const operator = gap.operator ?? gap.logicalOperator ?? mutant?.operator;
       const match = pwSpecs.find(entry => {
         if (entry.file !== gap.location?.file) return false;
         if (entry.line !== undefined && entry.line !== gap.location?.line) return false;
@@ -380,7 +382,7 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants)
         }
         const repText = String(candidate.replacement ?? mutant?.replacement ?? '');
         const isOrLeftDrop = operator === '||' &&
-          (mutant?.targeted?.form === 'left' || (repText.startsWith('(') && repText.includes(',') && !repText.includes('||')));
+          (mutant?.targeted?.form === 'left' || Array.isArray(gap.leftSpan) || (repText.startsWith('(') && repText.includes(',') && !repText.includes('||')));
         return entry.rule === 'jsx-disabled-drop-left/v1' &&
           rule === 'ignored-operand/v1' &&
           entry.operator === '||' &&
