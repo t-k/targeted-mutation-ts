@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.11.7
+
+Changes you may notice after upgrading:
+
+- Shard assignment and `--list` order now compare paths, rules and replacements by code unit instead of the locale (`src/scope.mjs`), so every machine produces the same shards. Projects whose file paths differ in letter case or punctuation (for example `B.ts` and `a.ts`) may see candidates move between shards once.
+- Each checkpoint outcome now records the campaign context it was produced under, and only outcomes from the current context are reused (`src/checkpoint.mjs`), so two runs sharing one `--checkpoint` file no longer reuse each other's results. Symbolic links in the project count toward the context (link target and linked file content). Checkpoints written by earlier versions are not reused.
+- `.length`, `.size` and `.byteLength` are treated as non-negative for threshold and boundary reachability only when the receiver is a built-in value written in place (a literal, `new Map`/`Set`/`ArrayBuffer`/typed array, `Object.keys`, `Array.from`, ...) (`src/analysis.mjs`). A variable's length may come from a user object, so gaps that need a negative value are reported again.
+- `--witnesses` rejects `--shard` and `--checkpoint` instead of silently ignoring them (`bin/tmt.mjs`).
+- A baseline read in a run narrowed by `--test`, `--related`, `--project`, `--spec`, `--exclude-rule` or `--copy-exclude` is treated as a partial run, like `--since`, `--lines` and `--shard` (`src/baseline.mjs`): a new finding that gets the same ID as a recorded one is reported with a warning that names the options. `--write-baseline` from a partial run no longer overwrites the entry of a different finding with the same ID. The same selections set in the project config still count as the project's full run.
+- `baseline` and `skipKilledFrom` in the project config are resolved against the project root, like `config`, `spec`, `tsconfig` and `checkpointFiles` (`src/project-config.mjs`). The `--baseline` and `--skip-killed-from` flags still resolve against the current directory.
+- SARIF `artifactLocation.uri` is relative to the root of the Git repository that contains the project (for example `packages/app/src/cart.ts`), with `uriBaseId` `%SRCROOT%`, so GitHub code scanning links findings from a nested package to the right file. Outside Git, paths stay relative to the project root.
+
+Added:
+
+- `--worker-env NAME=VALUE` (repeatable; `"workerEnv"` in the config) sets an environment variable separately in each temporary copy, with the placeholders `{worker}`, `{worker*STEP+BASE}` and `{tmpdir}` (for example `PORT={worker*10+19900}` or `TMPDIR={tmpdir}`). Every copy also gets `TMT_WORKER_INDEX` (0-based, distinct among copies running at the same time) and its own `TMT_WORKER_TMPDIR`. With `--worker-env`, or a Vitest config that has `globalSetup` or `fileParallelism: false`, a session keeps one Vitest instance per copy open at a time, so suites that bind fixed ports no longer fail with `EADDRINUSE` when `--concurrency` is above 1.
+- `--temp-dir DIR` (or `TMT_TMPDIR`) chooses where project copies are made.
+- `--summary by-function` counts survivors, test gaps and unreached edits per file and enclosing function, in text, Markdown and JSON (`functionSummary`).
+- The final `--progress` line includes the status tally, the text report says so when no test reached any selected edit, and the recording run beside a session reports `Recorded comparisons` instead of a second `Baseline passed`. The focused recording run no longer runs beside the session under `--concurrency 1`.
+- A second-stage run with `--skip-killed-from` keeps the prior report's survivors and test gaps at places this run does not reach (marked `"evidence": "prior-report"` and `priorSurvived`), so the report is the final verdict across both runs and `--fail-on-gaps` and `--write-baseline` cover both suites. The README adds the two-stage recipe (unit tests, then integration tests).
+
+Fixed, extraction and compiler:
+
+- Collecting comparisons no longer aborts with a native `TypeError` when a right operand ends in a non-ASCII identifier such as `age < 上限`.
+- Overload signatures of a private method (`#accept(v: number): boolean;`) are no longer reported as duplicate private names, which dropped the whole file from analysis.
+- A line break between `yield*` and its operand is accepted, as in ECMAScript, and a `<` on the line after an import type or a `typeof import(...)` query is a comparison, as in TypeScript; forms that `tsc` rejects get a diagnostic.
+- Without the native compiler addon, a local export without a runtime binding (`export { Interface }`) reports `UNBOUND_RUNTIME_EXPORT` instead of being emitted, and the addon's `emitTypeScript` no longer frees an uninitialized pointer on bad arguments.
+- On Windows, `npm test` no longer fails in `pretest` (the dev-only compiler addons are skipped with a warning), and `scripts/publish-packages.mjs` starts `npm.cmd` through a shell.
+
+Fixed, reachability and gates:
+
+- `--require-exercised` no longer depends on the CLI's guess for plain source-rewrite runs (Vitest `--audit`, or the fallback after a session baseline error): the report states `capabilities.reachability: false` itself, so a survivor in a file no test loads is never counted as exercised. `--undo-changes` no longer runs the baseline suite a second time there.
+- A for-loop counter redeclared in a scope around the comparison (a sibling declaration, a catch binding, an inner `for`) no longer gets a non-negative constraint.
+- `sequence-end/v1` treats `find`/`findLast` over one element as the same search only for the built-in searches of a plain array; overridden methods, a callback that changes the array and a patched `Array.prototype` count as unknown.
+- The `clamp-bound/v1` hint for a dropped lower bound asks for a value below the lower bound (it said "exceeds").
+
+Fixed, `--undo-changes` and weakened tests:
+
+- On a hunk that only adds lines, sub-hunk trials cover only `&&`/`||` terms and object properties that lie entirely in the added lines, so adding an array element or a call argument no longer yields a false `UNTESTED CHANGE`.
+- `--related --undo-changes` uses files whose diff only removes lines to find related tests, and files marked `-diff` in `.gitattributes` are compared as text.
+- Weakened-test detection (`--since`) works when the project is a subdirectory of its Git repository, keeps the Vitest project selection, and reports `weakened` only when a control run with the current tests on the same selection lets the edit survive.
+
+Fixed, baselines and configuration:
+
+- Checking legacy comparison entries in a baseline no longer takes time quadratic in its size.
+- `related: true` in the project config under the `node` or `playwright` runner is ignored with a warning and no longer drops the configured `tests`.
+
+Fixed, signals and hooks:
+
+- After the first `SIGINT`/`SIGTERM`, `--witnesses` and the asynchronous plain-source trials stop the running test runner and start no new trial or project copy; items that never started, or whose follow-up trials were cut, are `unevaluated` with `Interrupted by signal (...)`, and a run whose baseline was stopped is `incomplete` instead of `baseline_error`.
+- On POSIX, `--after-failed-trial` runs under a supervisor in the tool's process group (`src/hook-process.mjs`): a timeout, Ctrl-C or the tool exiting stops the hook and everything it started, and no hook starts after an interruption.
+- A two-edit witness plan runs its single-edit trials one after the other, so `--witnesses` stays within `--concurrency`; witness verification keeps `-0` apart from `0`; on Windows, `witnessPlans` written with `/` are no longer ignored.
+
+Fixed, `--runner node`:
+
+- Child processes and `Worker` threads that a test starts no longer boot their own `node:test` harness (`src/node-test.mjs`, `src/node-test-preload.mjs`). This removes test-protocol frames from a child's stdout and the selection mismatch a `Worker` caused, and keeps the instrumented baseline; their coverage is still recorded.
+- A `Worker` ended with `terminate()` keeps the coverage it reached before its messages. A `Worker` terminated before a pending write, or created with an `env` or `execArgv` that lacks the preload, makes the run report no edit `unreached` from coverage.
+- `--suggest-assertions` no longer suggests pinning values that change from run to run, or that look like UUIDs, date-times or current epoch milliseconds (`src/assertion-strength.mjs`).
+
+Fixed, Playwright:
+
+- Coverage that a page reports in `beforeAll` is recorded as reached by the test the hook runs under, and coverage reported in `afterAll` is no longer credited to a test of the next spec file.
+- A warm `survived` verdict on an edit that the `webServer` process ran is marked `"warmServer": true` and counted in the text report, because a server-side cache can hide such an edit from the control run; `--verify-trials N` re-runs those survivors on a fresh server first.
+- Isolated trials run the whole spec files of the reaching tests, so a test keeps the earlier tests of its file that it depends on.
+- `--after-failed-trial` also runs in the source-rewrite path (`--audit` and session fallbacks).
+- The overall session time limit (also for Vitest sessions) grows with measured `webServer` restarts, hooks and trials added later, so a session no longer ends `incomplete` while it is making progress.
+- `--test` no longer reports a selection mismatch for files of dependency projects (such as a login setup project), and a real mismatch names the missing and unexpected files.
+- A managed loopback HTTPS `webServer` with a self-signed certificate is harvested, so SSR-only branches are no longer `unreached`.
+- A spec for `jsx-disabled-drop-left/v1` attaches its witness to the left-operand deletion a warm session reports.
+- On Windows, a recorded `webServer` or browser PID is stopped only when its creation time still matches.
+
+Release and CI:
+
+- Publishing waits for the full CI workflow and for a check that the tagged commit is on `main` (`.github/workflows/release.yml`).
+
 ## 0.11.6
 
 - Stop dropping source directories by name (`src/vitest.mjs`, `src/scope.mjs`): `reports` and `docs.local` are tool output only directly under the project root, and discovery skips `build`, `dist` and `coverage` only at a package root (the project root or beside a `package.json`). `src/reports/` and `src/build/` were silently left out of copies and discovery before.
