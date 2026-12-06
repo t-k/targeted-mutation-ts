@@ -1,0 +1,9 @@
+# Second stage of a two-stage run: what stands at a place when the first stage's edits there had mixed verdicts.
+# Boundary: this run's state of the boundary edit (ReusedKill = killed in the first stage and skipped now).
+# PriorOnly: a threshold edit only the first stage tried there, which survived.
+# Excluded: whether this run excludes the threshold rule.
+# OtherGap: a gap of this run on the same code elsewhere in the file (finding IDs must stay distinct).
+Boundary: Unreached, ReusedKill, DecidedKilled, DecidedSurvived
+PriorOnly: Survived, Absent
+Excluded: No, Threshold
+OtherGap: None, SameCodeElsewhere

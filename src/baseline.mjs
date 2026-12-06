@@ -1042,8 +1042,10 @@ export function loadPriorSurvivorsFromReports(paths = [], { root = null } = {}) 
 // carried too. Edits and gaps of a rule in `excludeRules` (this run's `--exclude-rule`) are left out.
 export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [] } = {}) {
   const excluded = new Set(excludeRules);
-  const ruleOf = entry => String(entry?.rule ?? entry?.mutatorName ?? entry?.mutations?.[0]?.rule ?? '');
-  const undecidedHere = mutant => mutant.status === 'unreached' || (mutant.status === 'killed' && mutant.evidence === 'prior-report');
+  // A report's edits carry `rule`; a gap names it itself or through its first edit.
+  const ruleOf = entry => entry.rule ?? entry.mutations?.[0]?.rule;
+  // Before this merge, `prior-report` evidence marks only a kill reused from the first stage.
+  const undecidedHere = mutant => mutant.status === 'unreached' || mutant.evidence === 'prior-report';
   if (!priorSurvivors?.size || !Array.isArray(result?.mutants)) return result;
   const byPlace = new Map();
   for (const mutant of result.mutants) {
@@ -1090,9 +1092,9 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [] 
       // in source order, so two gaps on the same code never share a finding ID.
       const { findingId: _numberedInPriorReport, ...rest } = gap;
       const carriedGap = { ...rest, priorSurvived: { source: prior.source } };
-      const file = normalizePosixPath(gap.location?.file ?? '');
-      const sameFile = other => normalizePosixPath(other?.location?.file ?? '') === file;
-      const later = diagnostics.findIndex(other => sameFile(other) && (other.location?.start ?? 0) > (gap.location?.start ?? 0));
+      const file = normalizePosixPath(gap.location.file);
+      const sameFile = other => normalizePosixPath(other.location?.file) === file;
+      const later = diagnostics.findIndex(other => sameFile(other) && other.location.start > gap.location.start);
       const lastOfFile = diagnostics.findLastIndex(sameFile);
       diagnostics.splice(later >= 0 ? later : lastOfFile >= 0 ? lastOfFile + 1 : diagnostics.length, 0, carriedGap);
     }

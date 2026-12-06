@@ -29,6 +29,9 @@ test('a size read from a user factory named like an Object.prototype member give
     assert.equal(extractReachability(`${receiver}.length`), null, receiver);
   }
   assert.deepEqual(extractReachability('Array.from(input).length'), { kind: 'nonNegative', min: 0 });
+  // A known receiver with a method that is not one of its array factories.
+  assert.equal(extractReachability('Array.isArray(input).length'), null);
+  assert.equal(extractReachability('Object.assign(input).length'), null);
 });
 
 // `related` in a runner section must not drop inherited tests under a runner that cannot use it.
@@ -57,6 +60,9 @@ test('the checkpoint context follows --worker-env, whatever order the variables 
   assert.notEqual(context(['FEATURE=on']), context(undefined));
   assert.equal(context([]), context(undefined));
   assert.equal(context(['A=1', 'B=2']), context(['B=2', 'A=1']));
+  const given = ['B=2', 'A=1'];
+  context(given);
+  assert.deepEqual(given, ['B=2', 'A=1'], 'the option is left in the order it was given');
 });
 
 // The observation preload is added to the copy's NODE_OPTIONS.
@@ -251,7 +257,99 @@ test('the Vitest session limit gives each edit a trial and a control run of up t
   assert.ok(plannedEditShareMs(20_000) >= 2 * perPass);
   assert.equal(plannedEditShareMs(20_000), 50_000);
   assert.equal(plannedEditShareMs(undefined), 10_000);
+  assert.equal(plannedEditShareMs(-5), 10_000);
   // The estimate and the grant for derived edits both use the share.
   assert.match(readFileSync(new URL('../src/conventional.mjs', import.meta.url), 'utf8'), /plannedEditShareMs\(runTimeoutMs\) \* sessionRunnable\.length/);
   assert.match(readFileSync(new URL('../src/standard-session.mjs', import.meta.url), 'utf8'), /grantDeadline\(plannedEditShareMs\(runTimeout\) \* extras\.length\)/);
 });
+
+test('stage two: carried gaps take their place in source order among this stage\'s gaps, file by file', () => temporaryProject(root => {
+  // The first stage's gaps name their rule only through their edit, as reports before 0.11.7 wrote them.
+  const bare = ({ rule: _rule, ...gap }) => gap;
+  const path = stageOne(root, {
+    mutants: [edit('a', 1, 10, 'survived'), edit('c', 3, 90, 'survived')],
+    diagnostics: [bare(gapAt(1, 10)), bare(gapAt(3, 90))],
+  });
+  const prior = loadPriorSurvivorsFromReports([path], { root });
+  const inOther = (file, start) => ({ ...gapAt(1, start), location: { ...at(1, start), file } });
+  const current = {
+    runner: 'vitest', evaluation: 'evaluated',
+    mutants: [edit('a', 1, 10, 'unreached'), edit('b', 2, 50, 'survived'), edit('c', 3, 90, 'unreached')],
+    diagnostics: [inOther('src/before.ts', 500), gapAt(2, 50), inOther('src/zz.ts', 0), { kind: 'NOTE' }],
+  };
+  const merged = carryPriorSurvivors(current, prior);
+  assert.deepEqual(merged.diagnostics.map(gap => [gap.location?.file, gap.location?.start, Boolean(gap.priorSurvived)]), [
+    ['src/before.ts', 500, false], ['src/limit.ts', 10, true], ['src/limit.ts', 50, false], ['src/limit.ts', 90, true],
+    ['src/zz.ts', 0, false], [undefined, undefined, false],
+  ]);
+  // No gap of this stage in the file: the carried one goes last.
+  const alone = carryPriorSurvivors({ ...current, diagnostics: [inOther('src/zz.ts', 0)] }, prior);
+  assert.deepEqual(alone.diagnostics.map(gap => [gap.location.file, gap.location.start]), [['src/zz.ts', 0], ['src/limit.ts', 10], ['src/limit.ts', 90]]);
+  // A rule named only through the gap's edit is still excluded.
+  const excluded = carryPriorSurvivors(current, prior, { excludeRules: ['comparison-boundary/v1'] });
+  assert.equal(excluded.diagnostics.filter(gap => gap.priorSurvived).length, 0);
+}));
+
+// PICT: the boundary edit's state now x a survivor only the first stage tried x an excluded rule x a gap of this run on
+// the same code (verification/pict/prior-survivors-mixed.pict).
+const { readFileSync: readTable } = await import('node:fs');
+const mixedRows = readTable(new URL('../verification/pict/prior-survivors-mixed.tsv', import.meta.url), 'utf8')
+  .trim().split('\n').slice(1).map(line => line.split('\t'));
+
+test('stage two mixed table has every required case', () => {
+  const table = new Set(mixedRows.map(row => row.join('\t')));
+  const seeds = readTable(new URL('../verification/pict/prior-survivors-mixed.seed.tsv', import.meta.url), 'utf8').trim().split('\n').slice(1);
+  for (const seed of seeds) assert.ok(table.has(seed), seed);
+});
+
+for (const [boundary, priorOnly, excludedRule, otherGap] of mixedRows) {
+  test(`stage two mixed: ${boundary} / ${priorOnly} / ${excludedRule} / ${otherGap}`, () => temporaryProject(root => {
+    const boundarySurvivedBefore = boundary !== 'ReusedKill';
+    const path = stageOne(root, {
+      mutants: [
+        edit('boundary', 1, 10, boundarySurvivedBefore ? 'survived' : 'killed'),
+        ...(priorOnly === 'Survived' ? [threshold('threshold', 1, 10, 'survived')] : []),
+      ],
+      diagnostics: annotateFindingIds([
+        ...(boundarySurvivedBefore ? [gapAt(1, 10)] : []),
+        ...(priorOnly === 'Survived' ? [gapAt(1, 10, 'comparison-threshold/v1')] : []),
+      ]),
+    });
+    const now = {
+      Unreached: edit('boundary', 1, 10, 'unreached'),
+      ReusedKill: edit('boundary', 1, 10, 'killed', { evidence: 'prior-report' }),
+      DecidedKilled: edit('boundary', 1, 10, 'killed'),
+      DecidedSurvived: edit('boundary', 1, 10, 'survived'),
+    }[boundary];
+    const current = {
+      runner: 'vitest', evaluation: 'evaluated',
+      mutants: [now, ...(otherGap === 'SameCodeElsewhere' ? [edit('elsewhere', 2, 50, 'survived')] : [])],
+      diagnostics: [
+        ...(boundary === 'DecidedSurvived' ? [gapAt(1, 10)] : []),
+        ...(otherGap === 'SameCodeElsewhere' ? [gapAt(2, 50)] : []),
+      ],
+    };
+    const excludeRules = excludedRule === 'Threshold' ? ['comparison-threshold/v1'] : [];
+    const merged = carryPriorSurvivors(current, loadPriorSurvivorsFromReports([path], { root }), { excludeRules });
+    const undecided = boundary === 'Unreached' || boundary === 'ReusedKill';
+    const carried = undecided && (boundarySurvivedBefore || priorOnly === 'Survived');
+    if (!carried) {
+      assert.deepEqual(merged, current);
+      return;
+    }
+    const thresholdCarried = priorOnly === 'Survived' && excludedRule === 'No';
+    assert.deepEqual(merged.mutants.map(mutant => [mutant.id, mutant.status, mutant.evidence]), [
+      ['boundary', boundary === 'Unreached' ? 'survived' : 'killed', 'prior-report'],
+      ...(thresholdCarried ? [['threshold', 'survived', 'prior-report']] : []),
+      ...(otherGap === 'SameCodeElsewhere' ? [['elsewhere', 'survived', 'reexecuted']] : []),
+    ]);
+    const expectedGaps = [
+      ...(boundarySurvivedBefore ? [[1, 'comparison-boundary/v1', path]] : []),
+      ...(thresholdCarried ? [[1, 'comparison-threshold/v1', path]] : []),
+      ...(otherGap === 'SameCodeElsewhere' ? [[2, 'comparison-boundary/v1', undefined]] : []),
+    ];
+    assert.deepEqual(merged.diagnostics.map(gap => [gap.location.line, gap.rule, gap.priorSurvived?.source]), expectedGaps);
+    const ids = annotateFindingIds(merged.diagnostics).map(gap => gap.findingId);
+    assert.equal(new Set(ids).size, ids.length, ids.join(' '));
+  }));
+}

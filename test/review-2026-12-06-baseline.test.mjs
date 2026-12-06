@@ -192,7 +192,8 @@ test('C20: checking legacy comparison entries stays linear in the size of the ba
   serializeBaseline(diagnostics, new Map(), entries);
   const elapsed = performance.now() - started;
   assert.equal(applied.suppressed.baseline, 3000);
-  assert.ok(elapsed < 1500, `took ${elapsed}ms`);
+  // The quadratic check took about 18 s here; the bound leaves room for a loaded machine.
+  assert.ok(elapsed < 8000, `took ${elapsed}ms`);
 });
 
 test('C20: a legacy comparison entry is still recognised at an occurrence past the size of its group', () => {

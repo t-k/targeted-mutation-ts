@@ -1,0 +1,7 @@
+Boundary	PriorOnly	Excluded	OtherGap
+Unreached	Survived	No	None
+ReusedKill	Survived	No	None
+Unreached	Survived	Threshold	None
+Unreached	Absent	No	SameCodeElsewhere
+DecidedKilled	Survived	No	None
+ReusedKill	Survived	Threshold	SameCodeElsewhere
