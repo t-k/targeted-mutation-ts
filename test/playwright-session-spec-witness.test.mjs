@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { attachPlaywrightSpecWitnesses } from '../src/operator-analysis.mjs';
+
+// The warm Playwright session reports a dropped left operand of `||` as `ignored-operand/v1`. The targeted gap
+// carries the operator as `logicalOperator` together with `leftSpan`, and the session mutant has no `operator`
+// field. A `specification.playwright` entry written for the source-rewrite rule `jsx-disabled-drop-left/v1`
+// must still attach its witness to that gap.
+function leftDropFixture() {
+  const location = { file: 'src/save.tsx', line: 2, column: 53, start: 115, end: 131 };
+  const allMutants = [
+    { id: 'left', site: 'left', rule: 'ignored-operand/v1', location, edit: [115, 131], original: 'saving || !valid',
+      replacement: '(saving, !valid)', status: 'survived', evidence: 'reexecuted' },
+    { id: 'right', site: 'right', rule: 'ignored-operand/v1', location: { ...location, column: 63 }, edit: [115, 131],
+      original: 'saving || !valid', replacement: '(saving || (!valid, false))', status: 'killed', evidence: 'reexecuted' },
+  ];
+  const diagnostics = [{
+    kind: 'INPUT GAP', site: 'left', location, rule: 'ignored-operand/v1', expression: 'saving || !valid',
+    leftSpan: [115, 121], logicalOperator: '||',
+    mutations: [{ rule: 'ignored-operand/v1', edit: [115, 131], replacement: '(saving, !valid)', evidence: 'reexecuted' }],
+    reachedBy: 1, missing: 'a test in which `saving` is truthy',
+  }];
+  const trials = [];
+  const baseTest = { id: 't1', project: 'chromium', file: 'e2e/app.spec.ts', name: 'base', status: 'passed' };
+  const witnessTest = status => ({ id: 'w1', project: 'chromium', file: 'e2e/w.spec.ts', name: 'w', status });
+  const prepared = {
+    specification: { playwright: [{
+      file: 'src/save.tsx', rule: 'jsx-disabled-drop-left/v1', operator: '||',
+      requirement: 'A valid form cannot be submitted again while its first request is pending.',
+      witness: 'variants/pending.ts',
+    }] },
+    attempt: ({ isBaseline, trial }) => {
+      if (isBaseline) return { status: 'passed', tests: [baseTest] };
+      if (!trial) return { status: 'passed', witnessFile: 'e2e/w.spec.ts', tests: [baseTest, witnessTest('passed')] };
+      trials.push(trial);
+      return { status: 'failed', witnessFile: 'e2e/w.spec.ts', tests: [baseTest, witnessTest('failed')] };
+    },
+  };
+  return { allMutants, diagnostics, prepared, trials };
+}
+
+test('session spec witness: jsx-disabled-drop-left/v1 matches an ignored-operand/v1 left drop that only names logicalOperator', () => {
+  const { allMutants, diagnostics, prepared, trials } = leftDropFixture();
+  const { diagnostics: out } = attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].requirement, 'A valid form cannot be submitted again while its first request is pending.');
+  assert.equal(out[0].suggestedTestFile, 'variants/pending.ts');
+  assert.deepEqual(out[0].verification, { baselineWithWitness: 'passed', rewriteWithWitness: 'failed' });
+  assert.equal(trials.length, 1);
+  assert.equal(trials[0].replacement, '(saving, !valid)');
+});
+
+test('session spec witness: the right-operand drop of the same || is not matched to jsx-disabled-drop-left/v1', () => {
+  const { allMutants, diagnostics, prepared, trials } = leftDropFixture();
+  const right = { ...diagnostics[0], site: 'right', leftSpan: undefined, logicalOperator: '||',
+    mutations: [{ rule: 'ignored-operand/v1', edit: [115, 131], replacement: '(saving || (!valid, false))' }] };
+  delete right.leftSpan;
+  const { diagnostics: out } = attachPlaywrightSpecWitnesses(prepared, [right], allMutants);
+  assert.equal(out[0].requirement, undefined);
+  assert.equal(trials.length, 0);
+});
+
+test('session spec witness: a left drop of && is not matched to the || spec entry', () => {
+  const { allMutants, diagnostics, prepared, trials } = leftDropFixture();
+  const andGap = { ...diagnostics[0], logicalOperator: '&&', expression: 'saving && !valid' };
+  const { diagnostics: out } = attachPlaywrightSpecWitnesses(prepared, [andGap], allMutants);
+  assert.equal(out[0].requirement, undefined);
+  assert.equal(trials.length, 0);
+});

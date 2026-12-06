@@ -18,20 +18,46 @@ import {
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
-// A8: coverage flushed while no test slot is active (pages opened in `beforeAll`) must not be dropped.
-test('A8: binding router buffers payloads with no active test and merges them once into the next test as static coverage', () => {
+// A8: coverage flushed while no test slot is active (pages opened in `beforeAll`) must not be dropped. Playwright
+// runs `beforeAll` hooks under the test they precede and `afterAll` hooks under the test they follow, so the
+// router credits such a payload to that test.
+test('A8: binding router credits payloads with no active test to the test whose hooks are running, once', () => {
   const router = createBindingRouter();
-  router.route({ hitCount: 2, mutantCoverage: { static: { 7: 2 }, perTest: {} }, loadedFiles: ['src/a.ts'] }, {});
+  router.route({ hitCount: 2, mutantCoverage: { static: { 7: 2 }, perTest: {} }, loadedFiles: ['src/a.ts'],
+    observed: { 7: { tests: { '': [1, 0, 0] } } } }, { hookTestId: 't1' });
   const first = createEmptyBucket();
-  router.drainPendingInto(first);
+  assert.equal(router.drainPendingInto(first, 't1'), true);
   assert.equal(first.hitCount, 2);
-  assert.deepEqual(first.mutantCoverage.static, { 7: 2 });
-  assert.deepEqual(first.mutantCoverage.perTest, {});
+  assert.deepEqual(first.mutantCoverage.static, {}, 'beforeAll coverage must be per-test, not static');
+  assert.deepEqual(first.mutantCoverage.perTest, { t1: { 7: 2 } });
+  assert.deepEqual(first.observed[7].tests, { t1: [1, 0, 0] });
   assert.deepEqual(first.loadedFiles, ['src/a.ts']);
   const second = createEmptyBucket();
-  router.drainPendingInto(second);
+  assert.equal(router.drainPendingInto(second, 't1'), false);
   assert.equal(second.hitCount, 0, 'pending coverage must be merged only once');
-  assert.deepEqual(second.mutantCoverage.static, {});
+});
+
+test('A8: coverage reported during an earlier test\'s afterAll is not credited to the next test in the worker', () => {
+  const router = createBindingRouter();
+  // a.spec.ts afterAll runs under its last test `a-last`, whose record is already written.
+  router.route({ hitCount: 1, mutantCoverage: { static: { 9: 1 }, perTest: {} } }, { hookTestId: 'a-last' });
+  // b.spec.ts beforeAll runs under its first test `b-first`.
+  router.route({ hitCount: 1, mutantCoverage: { static: { 4: 1 }, perTest: {} } }, { hookTestId: 'b-first' });
+  const next = createEmptyBucket();
+  router.drainPendingInto(next, 'b-first');
+  assert.deepEqual(next.mutantCoverage.perTest, { 'b-first': { 4: 1 } });
+  assert.deepEqual(next.mutantCoverage.static, {});
+  assert.equal(next.hitCount, 1);
+  const later = createEmptyBucket();
+  assert.equal(router.drainPendingInto(later, 'a-last'), false, 'stale entries are discarded at the next drain');
+});
+
+test('A8: a payload with no active test and no running test is dropped', () => {
+  const router = createBindingRouter();
+  router.route({ hitCount: 1, mutantCoverage: { static: { 5: 1 }, perTest: {} } }, {});
+  const next = createEmptyBucket();
+  assert.equal(router.drainPendingInto(next, 't1'), false);
+  assert.equal(next.hitCount, 0);
 });
 
 test('A8: binding router keeps per-test attribution for an active slot and for a context fixture bucket', () => {
@@ -43,10 +69,10 @@ test('A8: binding router keeps per-test attribution for an active slot and for a
   router.route({ hitCount: 1, mutantCoverage: { static: { 4: 1 }, perTest: {} } }, { fallbackBucket: fixtureBucket, initialTestId: 't2' });
   assert.deepEqual(fixtureBucket.mutantCoverage.perTest, { t2: { 4: 1 } });
   const next = createEmptyBucket();
-  router.drainPendingInto(next);
+  router.drainPendingInto(next, 't3');
   assert.equal(next.hitCount, 0, 'attributed payloads must not be buffered');
-  router.route(null, {});
-  router.drainPendingInto(next);
+  router.route(null, { hookTestId: 't3' });
+  router.drainPendingInto(next, 't3');
   assert.equal(next.hitCount, 0);
 });
 

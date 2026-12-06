@@ -202,27 +202,33 @@ export function mergeRealmSnapshots(target, incoming, { defaultTestId } = {}) {
   return target;
 }
 
-// Routes a browser flush to the test that is running. A page opened in `beforeAll` flushes before any test has
-// started; that coverage is kept and merged, without a test id, into the next test's record, where it counts as
-// static coverage of that spec file rather than being dropped.
+// Routes a browser flush to the test that is running. A page opened in `beforeAll` flushes before the test's own
+// slot is active. Playwright runs `beforeAll` hooks under the test they precede and `afterAll` hooks under the test
+// they follow, so `hookTestId` (the test Playwright reports as running) names the test such a flush belongs to.
+// The payload is kept under that test id and merged into that test's record as its per-test coverage when the
+// test's slot starts. A flush during an `afterAll` names a test whose record is already written; it is discarded
+// at the next drain instead of being credited to a test of another spec file. A flush while no test is running at
+// all is dropped.
 export function createBindingRouter() {
-  let pending = null;
+  const pending = new Map();
   return {
-    route(payload, { slot, fallbackBucket, initialTestId } = {}) {
+    route(payload, { slot, fallbackBucket, initialTestId, hookTestId } = {}) {
       if (!payload || typeof payload !== 'object') return;
       if (slot?.bucket) {
         mergeRealmSnapshots(slot.bucket, payload, { defaultTestId: slot.testId });
       } else if (fallbackBucket) {
         mergeRealmSnapshots(fallbackBucket, payload, { defaultTestId: initialTestId });
-      } else {
-        pending ??= createEmptyBucket();
-        mergeRealmSnapshots(pending, payload);
+      } else if (typeof hookTestId === 'string' && hookTestId) {
+        let bucket = pending.get(hookTestId);
+        if (!bucket) pending.set(hookTestId, bucket = createEmptyBucket());
+        mergeRealmSnapshots(bucket, payload, { defaultTestId: hookTestId });
       }
     },
-    drainPendingInto(target) {
-      if (!pending) return false;
-      mergeRealmSnapshots(target, pending);
-      pending = null;
+    drainPendingInto(target, testId) {
+      const bucket = pending.get(testId);
+      pending.clear();
+      if (!bucket) return false;
+      mergeRealmSnapshots(target, bucket, { defaultTestId: testId });
       return true;
     },
   };

@@ -874,7 +874,7 @@ test('checks rendered state', async ({ page }) => {
   }
 });
 
-test('Playwright attributes coverage from pages opened in beforeAll to the tests of that file', () => {
+function runBeforeAllFixture(specs, check) {
   assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
   const root = mkdtempSync(join(tmpdir(), 'tmt-playwright-before-all-'));
   try {
@@ -888,13 +888,14 @@ const baseURL = 'http://127.0.0.1:' + port;
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
+  workers: 1,
   retries: 0,
   use: { baseURL, browserName: 'chromium' },
   projects: [{ name: 'chromium' }],
   webServer: { command: 'node server.mjs', url: baseURL, reuseExistingServer: false },
 });
 `);
-    writeFileSync(join(root, 'src/label.ts'), 'export function label(n: number): string {\n  return n >= 10 ? "big" : "small";\n}\n');
+    writeFileSync(join(root, 'src/label.ts'), 'export function label(n: number): string {\n  return n >= 10 ? "big" : "small";\n}\nexport function size(n: number): string {\n  return n > 100 ? "L" : "S";\n}\n');
     writeFileSync(join(root, 'server.mjs'), `
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -914,15 +915,27 @@ const server = createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(\`<!doctype html>
     <div id="out"></div>
     <script type="module">
-      import { label } from '/label.js';
-      document.getElementById('out').textContent = label(\${n});
+      import { label, size } from '/label.js';
+      document.getElementById('out').textContent = \${url.searchParams.get('fn') === 'size' ? 'size' : 'label'}(\${n});
     </script>\`);
 });
 
 server.listen(Number(process.env.PORT), '127.0.0.1');
 `);
-    // The only page that loads the module is opened in beforeAll; the test only reads it.
-    writeFileSync(join(root, 'e2e/label.spec.ts'), `
+    for (const [name, source] of Object.entries(specs)) writeFileSync(join(root, 'e2e', name), source);
+
+    const report = JSON.parse(exec(process.execPath, [
+      'bin/tmt.mjs', 'analyze', root, 'src/label.ts', '--runner', 'playwright', '--project', 'chromium',
+    ]));
+    check(report);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('Playwright attributes coverage from pages opened in beforeAll to the tests of that file', () => {
+  // The only page that loads the module is opened in beforeAll; the test only reads it.
+  runBeforeAllFixture({ 'label.spec.ts': `
 import { expect, test, type Page } from '@playwright/test';
 
 let page: Page;
@@ -937,17 +950,85 @@ test.afterAll(async () => {
 test('reads the label rendered in beforeAll', async () => {
   await expect(page.locator('#out')).toHaveText('big');
 });
-`);
-
-    const report = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/label.ts', '--runner', 'playwright', '--project', 'chromium',
-    ]));
+` }, report => {
     assert.equal(report.operatorExecution, 'session', JSON.stringify(report.trials ?? report.capabilities));
     const boundary = report.mutants.filter(m => m.location.line === 2);
     assert.ok(boundary.length >= 1, JSON.stringify(report.mutants));
     assert.ok(boundary.every(m => m.status !== 'unreached'), `beforeAll coverage was dropped: ${JSON.stringify(boundary.map(m => [m.rule, m.status]))}`);
     assert.ok(boundary.some(m => m.status === 'killed'), `expected the >= to > boundary to be killed: ${JSON.stringify(boundary.map(m => [m.rule, m.status]))}`);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  });
+});
+
+// A beforeAll page whose result the test does not check: the surviving edit must be reported as a gap naming that
+// test, not sent to an isolated run of the whole suite that ends as `unstable`.
+test('Playwright reports a surviving edit reached only from a beforeAll page as a gap naming the test', () => {
+  // The only page that loads the module is opened in beforeAll; the test only reads it.
+  runBeforeAllFixture({ 'label.spec.ts': `
+import { expect, test, type Page } from '@playwright/test';
+
+let page: Page;
+test.beforeAll(async ({ browser }) => {
+  page = await browser.newPage();
+  await page.goto('/?n=5');
+});
+test.afterAll(async () => {
+  await page.close();
+});
+
+test('shows the label rendered in beforeAll', async () => {
+  await expect(page.locator('#out')).not.toBeEmpty();
+});
+` }, report => {
+    assert.equal(report.operatorExecution, 'session', JSON.stringify(report.trials ?? report.capabilities));
+    const line = report.mutants.filter(m => m.location.line === 2);
+    assert.ok(line.length >= 1, JSON.stringify(report.mutants));
+    assert.ok(line.every(m => m.status !== 'unreached' && m.status !== 'unstable' && m.status !== 'error'),
+      `unexpected statuses: ${JSON.stringify(line.map(m => [m.rule, m.replacement, m.status, m.statusReason]))}`);
+    assert.ok(line.some(m => m.status === 'survived'), JSON.stringify(line.map(m => [m.rule, m.replacement, m.status])));
+    const gaps = report.diagnostics.filter(d => d.location.file === 'src/label.ts' && d.location.line === 2 && /GAP/.test(d.kind));
+    assert.ok(gaps.length >= 1, JSON.stringify(report.diagnostics));
+    assert.ok(gaps.every(d => (d.reachedTests ?? d.tests ?? []).some(t => t.name.includes('shows the label rendered in beforeAll'))),
+      JSON.stringify({ gaps, mutants: line }));
+    assert.ok(line.filter(m => m.status === 'survived').every(m => m.reachedTests?.some(t => t.name.includes('shows the label rendered in beforeAll'))),
+      JSON.stringify(line));
+  });
+});
+
+// a.spec.ts reaches the module only in its afterAll, after its last test; b.spec.ts runs next in the same worker and
+// never reaches it (it renders only `size`). That coverage must not be credited to b.spec.ts's test.
+test('Playwright does not credit coverage reported in afterAll to the next spec file in the worker', () => {
+  runBeforeAllFixture({
+    'a.spec.ts': `
+import { expect, test, type Page } from '@playwright/test';
+
+let page: Page;
+test.beforeAll(async ({ browser }) => {
+  page = await browser.newPage();
+});
+test.afterAll(async () => {
+  await page.goto('/?n=10');
+  await expect(page.locator('#out')).toHaveText('big');
+  await page.goto('about:blank');
+});
+
+test('a does not render the label', async () => {
+  expect(1).toBe(1);
+});
+`,
+    'b.spec.ts': `
+import { expect, test } from '@playwright/test';
+
+test('b renders only the size', async ({ page }) => {
+  await page.goto('/?n=5&fn=size');
+  await expect(page.locator('#out')).toHaveText('S');
+});
+`,
+  }, report => {
+    assert.equal(report.operatorExecution, 'session', JSON.stringify(report.trials ?? report.capabilities));
+    const line = report.mutants.filter(m => m.location.line === 2);
+    assert.ok(line.length >= 1, JSON.stringify(report.mutants));
+    // No test reached the module, so every edit of it is unreached rather than planned against b.spec.ts.
+    assert.ok(line.every(m => m.status === 'unreached' && !(m.reachedTests ?? []).some(t => t.file === 'e2e/b.spec.ts')),
+      `afterAll coverage was credited to b.spec.ts: ${JSON.stringify(line.map(m => [m.rule, m.status, m.reachedTests]))}`);
+  });
 });

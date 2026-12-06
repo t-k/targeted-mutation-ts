@@ -241,6 +241,17 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
     let activeTestSlot = null;
     const bindingRouter = createBindingRouter();
 
+    // The test Playwright reports as running. Playwright runs `beforeAll` hooks under the test they precede and
+    // `afterAll` hooks under the test they follow, so this names the test a hook-time page flush belongs to.
+    function runningTestId() {
+      try {
+        const id = pw.test.info()?.testId;
+        return typeof id === 'string' && id ? id : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+
     async function flushPageFrames(page) {
       if (!page || (typeof page.isClosed === 'function' && page.isClosed())) return;
       for (const frame of page.frames()) {
@@ -306,7 +317,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       // Route browser flushes dynamically to `activeTestSlot` so contexts reused across tests attribute each
       // test's evaluations to that test rather than a closed earlier test bucket.
       await ctx.exposeBinding(bindingName, (_source, payload) => {
-        bindingRouter.route(payload, { slot: activeTestSlot, fallbackBucket, initialTestId });
+        bindingRouter.route(payload, { slot: activeTestSlot, fallbackBucket, initialTestId, hookTestId: runningTestId() });
       });
       await ctx.addInitScript({ content: buildBrowserInitScript(bindingName, initialSpec, initialTestId) });
       for (const existingPage of ctx.pages()) wrapPageLifecycle(existingPage);
@@ -373,8 +384,8 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
           for (const page of ctx.pages()) await syncPageFrames(page, spec, testId);
         }
 
-        // Coverage from pages opened before this test (in `beforeAll`) counts as static coverage of this spec file.
-        bindingRouter.drainPendingInto(bucket);
+        // Coverage that pages opened in `beforeAll` reported before this test's slot started belongs to this test.
+        bindingRouter.drainPendingInto(bucket, testId);
 
         const slot = { spec, testId, bucket };
         activeTestSlot = slot;
