@@ -1,18 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { verdict } from './analysis.mjs';
 import { matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
+import { sep } from 'node:path';
 import { inParallel } from './in-parallel.mjs';
 
 const isValue = value => value === null || ['string', 'boolean'].includes(typeof value) || (Number.isFinite(value) && !Object.is(value, -0));
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 
-export function prepareContracts(specification, selection, snapshots, { discovered = false } = {}) {
+// Plans name files with `/` or the native separator; the selection, the snapshots and the test results use the
+// native one.
+const nativePath = (file, separator) => separator === '/' || typeof file !== 'string' ? file : file.replaceAll('/', separator);
+
+export function prepareContracts(specification, selection, snapshots, { discovered = false, separator = sep } = {}) {
   if (specification === null || typeof specification !== 'object' || !Array.isArray(specification.witnessPlans)) {
     throw new Error('Expected a specification with a witnessPlans array');
   }
   if (specification.witnessPlans.length > 32) throw new Error('At most 32 witness plans can be verified in one run');
   const names = new Set();
-  return specification.witnessPlans.flatMap((plan, index) => {
+  return specification.witnessPlans.flatMap((written, index) => {
+    const plan = written && typeof written === 'object' ? { ...written, testFile: nativePath(written.testFile, separator),
+      edits: Array.isArray(written.edits) ? written.edits.map(edit => edit && typeof edit === 'object' ? { ...edit, file: nativePath(edit.file, separator) } : edit) : written.edits } : written;
     if (!plan || ![plan.name, plan.requirement, plan.testFile, plan.seedTest, plan.observe].every(nonempty) ||
         !isValue(plan.expected) || !isValue(plan.alternate) || Object.is(plan.expected, plan.alternate) ||
         !Array.isArray(plan.edits) || ![1, 2].includes(plan.edits.length) || names.has(plan.name)) {
@@ -54,6 +61,28 @@ export function confirmsContract(status, seedPassed, singletons, checked) {
   return status === 'survived' && seedPassed && singletons.every(result => result.status === 'killed' && result.seedFailed) && checked;
 }
 
+// A plan's report entry before any trial has settled it.
+export function unevaluatedContract({ id, edits, name }, snapshots) {
+  const scope = edits.map(edit => {
+    const source = snapshots.get(edit.file);
+    return { ...edit, start: Buffer.byteLength(source.slice(0, edit.start)), end: Buffer.byteLength(source.slice(0, edit.end)) };
+  });
+  return {
+    id,
+    rule: edits.length === 2 ? 'paired-source/v1' : 'contract-source/v1',
+    name,
+    edits: scope,
+    location: {
+      file: scope[0].file,
+      line: scope[0].line,
+      ...(scope[0].column !== undefined ? { column: scope[0].column } : {}),
+      start: scope[0].start,
+      end: scope[0].end,
+    },
+    status: 'unevaluated',
+  };
+}
+
 export async function evaluateContracts(plans, attempt, baseline, snapshots, verifyAppend, report, concurrency = 1, options = {}) {
   const testFiles = new Set(baseline.tests.map(test => test.file));
   const auditIgnores = options['audit-ignores'] === true;
@@ -65,29 +94,18 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     ignoreDirectivesByFile.set(file, parsed);
     return parsed;
   };
+  const unevaluated = plan => unevaluatedContract(plan, snapshots);
+  const interrupted = () => `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
+  // Once the signal is aborted no further plan starts a trial; those left are reported as not evaluated. The check
+  // sits right before the first trial (no await before it), so ignored plans and plans without a seed keep their
+  // outcomes, which need no trial.
+  const skip = plan => ({ result: { ...unevaluated(plan), statusReason: interrupted() } });
   const evaluated = await inParallel(plans, concurrency, async plan => {
-    const { id, edits, name, seedTest, testFile, expected, alternate, requirement, observe, expectation, borrowedFrom, observation, connection } = plan;
-    const rule = edits.length === 2 ? 'paired-source/v1' : 'contract-source/v1';
-    const scope = edits.map(edit => {
-      const source = snapshots.get(edit.file);
-      return { ...edit, start: Buffer.byteLength(source.slice(0, edit.start)), end: Buffer.byteLength(source.slice(0, edit.end)) };
-    });
+    const { id, edits, seedTest, testFile, expected, alternate, requirement, observe, expectation, borrowedFrom, observation, connection } = plan;
+    const result = unevaluated(plan);
+    const { rule } = result;
     const seeds = baseline.tests.filter(test => test.file === testFile && test.name === seedTest);
     const seed = seeds.length === 1 && seeds[0].status === 'passed' && !seeds[0].retry && !seeds[0].repeats ? seeds[0] : null;
-    const result = {
-      id,
-      rule,
-      name,
-      edits: scope,
-      location: {
-        file: scope[0].file,
-        line: scope[0].line,
-        ...(scope[0].column !== undefined ? { column: scope[0].column } : {}),
-        start: scope[0].start,
-        end: scope[0].end,
-      },
-      status: 'unevaluated',
-    };
     let ignoredMatch = null;
     for (const edit of edits) {
       const hit = matchTmtIgnoreDetail(directivesFor(edit.file), edit.line - 1, rule, {
@@ -110,7 +128,17 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
       result.statusReason = 'Expected one passing, unmodified seed test';
       return { result };
     }
-    const raw = await attempt(edits);
+    if (options.signal?.aborted) return skip(plan);
+    // Any of the plan's trials the signal stopped leaves the whole plan unevaluated: a survivor whose follow-up
+    // trials were cut short is not evidence either way.
+    let cut = false;
+    const tracked = async (...args) => {
+      const run = await attempt(...args);
+      if (options.signal?.aborted && !['passed', 'failed'].includes(run.status)) cut = true;
+      return run;
+    };
+    const raw = await tracked(edits);
+    if (cut) return skip(plan);
     const actualStatus = verdict(raw, baseline);
     if (ignoredMatch && auditIgnores) {
       result.status = 'ignored';
@@ -123,11 +151,16 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     result.status = actualStatus;
     result.evidence = 'reexecuted';
     if (result.status !== 'survived') return { result };
-    const singletons = edits.length === 2 ? await Promise.all(edits.map(async edit => {
-      const single = await attempt([edit]);
-      return { status: verdict(single, baseline), seedFailed: !!single.tests?.some(test => test.file === seed.file &&
-        test.project === seed.project && test.id === seed.id && test.name === seed.name && test.status === 'failed') };
-    })) : [];
+    // One trial at a time, so a plan never holds more than its one parallel slot.
+    const singletons = [];
+    if (edits.length === 2) {
+      for (const edit of edits) {
+        const single = await tracked([edit]);
+        singletons.push({ status: verdict(single, baseline), seedFailed: !!single.tests?.some(test => test.file === seed.file &&
+          test.project === seed.project && test.id === seed.id && test.name === seed.name && test.status === 'failed') });
+      }
+    }
+    if (cut) return skip(plan);
     if (edits.length === 2) result.singletons = singletons;
     if (!confirmsContract(result.status, true, singletons, true)) return { result };
 
@@ -142,7 +175,9 @@ __tmtIt_${suffix}(${JSON.stringify(marker)}, async () => {
   __tmtExpect_${suffix}(isExpected, ${JSON.stringify(marker)}).toBe(true);
 });
 ` };
-    if (!await verifyAppend(attempt, baseline, edits, append, marker, true, false)) return { result };
+    const verified = await verifyAppend(tracked, baseline, edits, append, marker, true, false);
+    if (cut) return skip(plan);
+    if (!verified) return { result };
     return { result, diagnostic: {
       kind: edits.length === 2 ? 'PAIRED MUTATION GAP' : 'STATE ASSERTION GAP',
       site: id, rule, location: result.location, requirement, seed: { file: testFile, test: seedTest },

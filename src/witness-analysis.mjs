@@ -11,7 +11,7 @@ import { inParallel } from './in-parallel.mjs';
 import { canonicalPath, inside, runVitestAsync, withCopy } from './vitest.mjs';
 import { parseSource, discoverWitnessRules } from './witness-rules.mjs';
 import { fixtureCalls, witnessProposals } from './witness-fixtures.mjs';
-import { prepareContracts, evaluateContracts } from './witness-contracts.mjs';
+import { prepareContracts, evaluateContracts, unevaluatedContract } from './witness-contracts.mjs';
 import { parseSortConstraints } from './witness-order.mjs';
 import { discoverySources, discoverContracts } from './witness-discovery.mjs';
 
@@ -33,7 +33,9 @@ export function applyTextEdits(source, edits) {
 }
 
 // One run of the suite in its own copy of the project. Copies are independent, so attempts can run side by side.
-function runAttempt(root, options, snapshots, edits = [], append, capture = false) {
+// After an abort an attempt neither copies the project nor starts Vitest.
+export function runAttempt(root, options, snapshots, edits = [], append, capture = false) {
+  if (options.signal?.aborted) return Promise.resolve({ status: 'error', tests: [], output: 'aborted' });
   return withCopy(root, async (workspace, temp) => {
     for (const [file, expected] of snapshots) {
       const current = readFileSync(inside(workspace, file));
@@ -47,7 +49,7 @@ function runAttempt(root, options, snapshots, edits = [], append, capture = fals
     }
     if (append) appendFileSync(inside(workspace, append.file), append.source);
     const result = await runVitestAsync(workspace, temp, { product: true, config: options.config, testFiles: options.test,
-      ...(options.timeout ? { timeout: options.timeout * 1000 } : {}) });
+      ...(options.timeout ? { timeout: options.timeout * 1000 } : {}), ...(options.signal ? { signal: options.signal } : {}) });
     if (capture && result.status === 'passed') {
       for (const file of new Set(result.tests.map(test => test.file))) {
         const bytes = readFileSync(inside(workspace, file));
@@ -58,6 +60,11 @@ function runAttempt(root, options, snapshots, edits = [], append, capture = fals
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
 }
 
+// Vitest prints assertion values with pretty-format, which writes -0 as "-0" where String(-0) is "0".
+const printed = value => Object.is(value, -0) ? '-0' : String(value);
+
+const interruptedReason = signal => `Interrupted by signal (${signal.reason || 'SIGTERM'})`;
+
 export function isExpectedFailure(run, baseline, target, original, alternate, marker) {
   if (verdict(run, baseline) !== 'killed') return false;
   const failed = run.tests.filter(test => test.status === 'failed');
@@ -66,7 +73,7 @@ export function isExpectedFailure(run, baseline, target, original, alternate, ma
   return failed[0].failures.length === 1 && failed[0].assertions?.length === 1 &&
     error.message?.startsWith(marker + ':') &&
     (Object.is(error.actual, alternate) && Object.is(error.expected, original) ||
-     error.actual === String(alternate) && error.expected === String(original));
+     error.actual === printed(alternate) && error.expected === printed(original));
 }
 
 async function verifyProposal(attempt, baseline, candidate, proposal, snapshots) {
@@ -108,7 +115,8 @@ async function verifyAppend(attempt, baseline, edits, append, marker, original, 
   return isExpectedFailure(await attempt(edits, append), originalRun, target, original, mutant, marker);
 }
 
-export async function analyzeWitnesses(project, files, options) {
+// `runTrial` runs one copy of the suite; tests pass a wrapper around runAttempt.
+export async function analyzeWitnesses(project, files, options, runTrial = runAttempt) {
   const root = canonicalPath(project);
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};
   if (!specification || typeof specification !== 'object' || Array.isArray(specification)) throw new Error('Expected a witness specification object');
@@ -175,11 +183,21 @@ export async function analyzeWitnesses(project, files, options) {
   const discoveryPossible = sources.some(source => source.stores.length) ||
     ['encoder', 'decoder'].every(kind => sources.some(source => source.endpoints.some(endpoint => endpoint.kind === kind)));
   if ((!candidates.length && !plans.length && !discoveryPossible) || extraction.some(entry => entry.path === 'diagnostic')) return report;
-  const attempt = (edits, append) => runAttempt(root, options, snapshots, edits, append);
-  const baseline = await runAttempt(root, options, snapshots, [], undefined, true);
+  const attempt = (edits, append) => runTrial(root, options, snapshots, edits, append);
+  const baseline = await runTrial(root, options, snapshots, [], undefined, true);
   // Each candidate, and each contract after them, is tried in copies of its own, several at a time.
   // The report keeps the candidates' order whatever order they finish in.
   const concurrency = options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1));
+  // A baseline the signal stopped says nothing about the project: the run is interrupted, and every candidate and
+  // explicit plan is left unevaluated.
+  if (baseline.status !== 'passed' && options.signal?.aborted) {
+    const statusReason = interruptedReason(options.signal);
+    return { ...report, evaluation: 'incomplete', mutants: [
+      ...candidates.map(({ id, location, rule, edit }) => ({ id, location, rule, edit: [location.start, location.end],
+        original: edit.original, replacement: edit.replacement, status: 'unevaluated', statusReason })),
+      ...plans.map(plan => ({ ...unevaluatedContract(plan, snapshots), statusReason })),
+    ] };
+  }
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: {
       status: baseline.status,
@@ -226,9 +244,23 @@ export async function analyzeWitnesses(project, files, options) {
     });
   }
 
-  const tried = await inParallel(activePrepared.slice(0, candidateLimit), concurrency, async ({ candidate, fixtures, proposals }) => {
+  // Once the signal is aborted no further candidate starts; those left are reported as not evaluated.
+  const skip = ({ candidate: { id, location, rule, edit } }) => ({ mutant: { id, location, rule, edit: [location.start, location.end],
+    original: edit.original, replacement: edit.replacement, status: 'unevaluated', statusReason: interruptedReason(options.signal) } });
+  const tried = await inParallel(activePrepared.slice(0, candidateLimit), concurrency, async item => {
+    const { candidate, fixtures, proposals } = item;
     const { id, location, rule, edit, ignored } = candidate;
-    const outcome = verdict(await attempt([edit]), baseline);
+    // Any trial of the candidate the signal stopped leaves it unevaluated: a survivor whose witness trials were cut
+    // short is not evidence either way.
+    let cut = false;
+    const tracked = async (...args) => {
+      const result = await attempt(...args);
+      if (options.signal?.aborted && !['passed', 'failed'].includes(result.status)) cut = true;
+      return result;
+    };
+    const run = await tracked([edit]);
+    if (cut) return skip(item);
+    const outcome = verdict(run, baseline);
     if (ignored && auditIgnores) {
       return {
         mutant: {
@@ -242,7 +274,8 @@ export async function analyzeWitnesses(project, files, options) {
       replacement: edit.replacement, status: outcome, evidence: 'reexecuted' };
     if (outcome !== 'survived') return { mutant };
     for (const proposal of proposals.slice(0, proposalLimit)) {
-      const verified = await verifyProposal(attempt, baseline, candidate, proposal, snapshots);
+      const verified = await verifyProposal(tracked, baseline, candidate, proposal, snapshots);
+      if (cut) return skip(item);
       if (!verified) continue;
       const { fixture, original, mutant: changed } = proposal;
       return { mutant, diagnostic: {
@@ -257,7 +290,7 @@ export async function analyzeWitnesses(project, files, options) {
       } };
     }
     return { mutant };
-  });
+  }, { signal: options.signal, skip });
   for (const { mutant, diagnostic } of tried) {
     report.mutants.push(mutant);
     if (diagnostic) report.diagnostics.push(diagnostic);
@@ -268,7 +301,8 @@ export async function analyzeWitnesses(project, files, options) {
       edit.file === other.file && edit.line === other.line && edit.original === other.original && edit.replacement === other.replacement))));
   const discovered = prepareContracts({ witnessPlans: automatic }, selection, snapshots, { discovered: true });
   await evaluateContracts([...plans, ...discovered], attempt, baseline, snapshots, verifyAppend, report, concurrency, options);
-  // A trial the runner could not finish is neither a kill nor a survivor.
-  if (report.mutants.some(mutant => mutant.status === 'error' || mutant.auditStatus === 'error')) report.evaluation = 'incomplete';
+  // A trial the runner could not finish is neither a kill nor a survivor, and an interrupted run left some untried.
+  if (report.mutants.some(mutant => mutant.status === 'error' || mutant.auditStatus === 'error' ||
+      (options.signal?.aborted && mutant.status === 'unevaluated'))) report.evaluation = 'incomplete';
   return report;
 }

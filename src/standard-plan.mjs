@@ -1,5 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const hookSupervisor = fileURLToPath(new URL('./hook-process.mjs', import.meta.url));
 
 export function indexCoverage(records, tests) {
   const plans = new Map();
@@ -444,13 +447,13 @@ export function sampleSettled(ids, count) {
 }
 
 // Run a user-configured cleanup command after a failed/timed-out/errored trial (e.g. to reset external DB state).
-export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000 } = {}) {
+// Once the run is aborted no hook starts: there is no next trial for it to prepare.
+export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000, signal } = {}) {
   if (typeof command !== 'string' || !command.trim()) return { ran: false };
+  if (signal?.aborted) return { ran: false, skipped: 'aborted' };
   const effectiveTimeout = Math.max(1_000, Math.min(Number(timeoutMs) || 60_000, 60_000));
-  const res = spawnSync(command, {
-    shell: true,
+  const options = {
     cwd: cwd || originalRoot || workspace || process.cwd(),
-    timeout: effectiveTimeout,
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -459,11 +462,33 @@ export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutan
       TMT_WORKSPACE: String(workspace),
       TMT_ORIGINAL: String(originalRoot),
     },
+  };
+  if (process.platform === 'win32') {
+    const res = spawnSync(command, { ...options, shell: true, timeout: effectiveTimeout });
+    return { ran: true, status: res.status, error: res.error?.message, stderr: res.stderr ?? '' };
+  }
+  // On POSIX a supervisor in tmt's process group runs the hook in a group of its own (see hook-process.mjs), so
+  // the signals that stop tmt stop the hook, and a timeout stops everything the hook started. The outer timeout
+  // only guards against a supervisor that does not answer.
+  const res = spawnSync(process.execPath, [hookSupervisor, String(effectiveTimeout), command], {
+    ...options,
+    stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+    timeout: effectiveTimeout + 10_000,
   });
+  let outcome = {};
+  try {
+    outcome = JSON.parse(res.output?.[3] || '{}');
+  } catch {
+    // Reported below as a supervisor without an outcome.
+  }
+  const error = outcome.timedOut ? `spawnSync /bin/sh ETIMEDOUT: the hook did not finish in ${effectiveTimeout} ms`
+    : outcome.interrupted ? `The hook was stopped (${outcome.interrupted})`
+    : outcome.error ?? res.error?.message ?? (outcome.signal ? `The hook was killed by ${outcome.signal}` : undefined)
+    ?? (Number.isInteger(outcome.status) || outcome.status === null ? undefined : 'The hook supervisor reported no outcome');
   return {
     ran: true,
-    status: res.status,
-    error: res.error?.message,
+    status: Number.isInteger(outcome.status) ? outcome.status : null,
+    error,
     stderr: res.stderr ?? '',
   };
 }

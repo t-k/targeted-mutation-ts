@@ -280,8 +280,10 @@ export function sourceTrialsAsync(root, subjects, options) {
       ...(options.signal ? { signal: options.signal } : {}),
     })
     : (workspace, temp, settings) => runVitestAsync(workspace, temp, {
-      ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, ...(options.timeout ? { timeout: options.timeout * 1000 } : {}) });
-  return settings => withCopy(root, async (workspace, temp) => {
+      ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, ...(options.timeout ? { timeout: options.timeout * 1000 } : {}),
+      ...(options.signal ? { signal: options.signal } : {}) });
+  // After an abort a trial neither copies the project nor starts the runner.
+  return settings => options.signal?.aborted ? Promise.resolve({ status: 'error', tests: [], output: 'aborted' }) : withCopy(root, async (workspace, temp) => {
     const { trial, witness, collect, isBaseline } = settings ?? {};
     for (const subject of subjects) {
       const file = inside(workspace, subject.file);
@@ -1334,6 +1336,7 @@ export async function analyzeNodeAsync(project, files, options) {
         workspace: root,
         originalRoot: root,
         timeoutMs: (options.timeout ?? 60) * 1000,
+        signal: options.signal,
       });
     }
     if (ignored !== undefined) {

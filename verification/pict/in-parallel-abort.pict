@@ -1,0 +1,6 @@
+Abort: Never, BeforeStart, WhileRunning, AfterAll
+Limit: 1, 2, 4
+Items: 0, 1, 5
+Skip: Provided, Omitted
+
+IF [Items] = 0 THEN [Abort] IN {"Never", "BeforeStart"};
