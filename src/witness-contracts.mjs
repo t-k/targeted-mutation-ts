@@ -1,18 +1,25 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { verdict } from './analysis.mjs';
 import { matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
+import { sep } from 'node:path';
 import { inParallel } from './in-parallel.mjs';
 
 const isValue = value => value === null || ['string', 'boolean'].includes(typeof value) || (Number.isFinite(value) && !Object.is(value, -0));
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 
-export function prepareContracts(specification, selection, snapshots, { discovered = false } = {}) {
+// Plans name files with `/` or the native separator; the selection, the snapshots and the test results use the
+// native one.
+const nativePath = (file, separator) => separator === '/' || typeof file !== 'string' ? file : file.replaceAll('/', separator);
+
+export function prepareContracts(specification, selection, snapshots, { discovered = false, separator = sep } = {}) {
   if (specification === null || typeof specification !== 'object' || !Array.isArray(specification.witnessPlans)) {
     throw new Error('Expected a specification with a witnessPlans array');
   }
   if (specification.witnessPlans.length > 32) throw new Error('At most 32 witness plans can be verified in one run');
   const names = new Set();
-  return specification.witnessPlans.flatMap((plan, index) => {
+  return specification.witnessPlans.flatMap((written, index) => {
+    const plan = written && typeof written === 'object' ? { ...written, testFile: nativePath(written.testFile, separator),
+      edits: Array.isArray(written.edits) ? written.edits.map(edit => edit && typeof edit === 'object' ? { ...edit, file: nativePath(edit.file, separator) } : edit) : written.edits } : written;
     if (!plan || ![plan.name, plan.requirement, plan.testFile, plan.seedTest, plan.observe].every(nonempty) ||
         !isValue(plan.expected) || !isValue(plan.alternate) || Object.is(plan.expected, plan.alternate) ||
         !Array.isArray(plan.edits) || ![1, 2].includes(plan.edits.length) || names.has(plan.name)) {
@@ -65,18 +72,14 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     ignoreDirectivesByFile.set(file, parsed);
     return parsed;
   };
-  const evaluated = await inParallel(plans, concurrency, async plan => {
-    const { id, edits, name, seedTest, testFile, expected, alternate, requirement, observe, expectation, borrowedFrom, observation, connection } = plan;
-    const rule = edits.length === 2 ? 'paired-source/v1' : 'contract-source/v1';
+  const unevaluated = ({ id, edits, name }) => {
     const scope = edits.map(edit => {
       const source = snapshots.get(edit.file);
       return { ...edit, start: Buffer.byteLength(source.slice(0, edit.start)), end: Buffer.byteLength(source.slice(0, edit.end)) };
     });
-    const seeds = baseline.tests.filter(test => test.file === testFile && test.name === seedTest);
-    const seed = seeds.length === 1 && seeds[0].status === 'passed' && !seeds[0].retry && !seeds[0].repeats ? seeds[0] : null;
-    const result = {
+    return {
       id,
-      rule,
+      rule: edits.length === 2 ? 'paired-source/v1' : 'contract-source/v1',
       name,
       edits: scope,
       location: {
@@ -88,6 +91,16 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
       },
       status: 'unevaluated',
     };
+  };
+  const interrupted = () => `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
+  // Once the signal is aborted no further plan starts; those left are reported as not evaluated.
+  const skip = plan => ({ result: { ...unevaluated(plan), statusReason: interrupted() } });
+  const evaluated = await inParallel(plans, concurrency, async plan => {
+    const { id, edits, seedTest, testFile, expected, alternate, requirement, observe, expectation, borrowedFrom, observation, connection } = plan;
+    const result = unevaluated(plan);
+    const { rule } = result;
+    const seeds = baseline.tests.filter(test => test.file === testFile && test.name === seedTest);
+    const seed = seeds.length === 1 && seeds[0].status === 'passed' && !seeds[0].retry && !seeds[0].repeats ? seeds[0] : null;
     let ignoredMatch = null;
     for (const edit of edits) {
       const hit = matchTmtIgnoreDetail(directivesFor(edit.file), edit.line - 1, rule, {
@@ -111,6 +124,7 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
       return { result };
     }
     const raw = await attempt(edits);
+    if (options.signal?.aborted && !['passed', 'failed'].includes(raw.status)) return skip(plan);
     const actualStatus = verdict(raw, baseline);
     if (ignoredMatch && auditIgnores) {
       result.status = 'ignored';
@@ -123,11 +137,15 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     result.status = actualStatus;
     result.evidence = 'reexecuted';
     if (result.status !== 'survived') return { result };
-    const singletons = edits.length === 2 ? await Promise.all(edits.map(async edit => {
-      const single = await attempt([edit]);
-      return { status: verdict(single, baseline), seedFailed: !!single.tests?.some(test => test.file === seed.file &&
-        test.project === seed.project && test.id === seed.id && test.name === seed.name && test.status === 'failed') };
-    })) : [];
+    // One trial at a time, so a plan never holds more than its one parallel slot.
+    const singletons = [];
+    if (edits.length === 2) {
+      for (const edit of edits) {
+        const single = await attempt([edit]);
+        singletons.push({ status: verdict(single, baseline), seedFailed: !!single.tests?.some(test => test.file === seed.file &&
+          test.project === seed.project && test.id === seed.id && test.name === seed.name && test.status === 'failed') });
+      }
+    }
     if (edits.length === 2) result.singletons = singletons;
     if (!confirmsContract(result.status, true, singletons, true)) return { result };
 
@@ -151,7 +169,7 @@ __tmtIt_${suffix}(${JSON.stringify(marker)}, async () => {
       suggestedTest: `expect(await (${observe})).toBe(${JSON.stringify(expected)})`,
       verification: { status: 'confirmed', original: 'passed', rewrite: 'failed' },
     } };
-  });
+  }, { signal: options.signal, skip });
   for (const { result, diagnostic } of evaluated) {
     report.mutants.push(result);
     if (diagnostic) report.diagnostics.push(diagnostic);

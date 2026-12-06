@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { sourceTrialsAsync } from '../src/analysis.mjs';
+import { runAfterFailedTrialHook } from '../src/standard-plan.mjs';
+import { analyzeWitnesses, isExpectedFailure } from '../src/witness-analysis.mjs';
+import { evaluateContracts, prepareContracts } from '../src/witness-contracts.mjs';
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// B1: plain-source trials take the shutdown signal.
+test('a plain-source trial asked for after an abort neither copies the project nor runs the suite', async () => {
+  const controller = new AbortController();
+  controller.abort('SIGTERM');
+  const missing = join(tmpdir(), 'tmt-signals-missing-project');
+  const attempt = sourceTrialsAsync(missing, [], { signal: controller.signal });
+  const result = await attempt({});
+  assert.equal(result.status, 'error');
+  assert.equal(result.output, 'aborted');
+});
+
+test('an abort stops a running Vitest plain-source trial', async () => {
+  const controller = new AbortController();
+  const attempt = sourceTrialsAsync('fixtures/witnesses', [], { test: ['test/queries.test.ts'], signal: controller.signal });
+  const running = attempt({});
+  setTimeout(() => controller.abort('SIGTERM'), 0);
+  const result = await running;
+  // The runner is stopped, not left to finish the suite.
+  assert.notEqual(result.status, 'passed');
+  assert.notEqual(result.status, 'failed');
+});
+
+// B1: the witness analysis starts no candidate or plan once the signal is aborted.
+test('witness candidates and plans not started before an abort are reported as unevaluated', async () => {
+  const controller = new AbortController();
+  const options = {
+    test: ['test/queries.test.ts', 'test/contracts.test.ts'],
+    spec: 'witness-spec.json',
+    signal: controller.signal,
+  };
+  // The analysis reads its concurrency right after the baseline run: abort at that moment.
+  Object.defineProperty(options, 'concurrency', { get() { controller.abort('SIGTERM'); return 2; } });
+  const report = await analyzeWitnesses('fixtures/witnesses', ['src/queries.ts', 'src/contracts.ts'], options);
+  assert.equal(report.baseline?.status, 'passed');
+  assert.ok(report.mutants.length > 2);
+  for (const mutant of report.mutants) {
+    assert.equal(mutant.status, 'unevaluated', JSON.stringify(mutant));
+    assert.match(mutant.statusReason, /^Interrupted by signal \(SIGTERM\)$/);
+  }
+  assert.ok(report.mutants.some(mutant => mutant.rule === 'paired-source/v1'));
+  assert.deepEqual(report.diagnostics, []);
+  assert.equal(report.evaluation, 'incomplete');
+});
+
+function contractFixture(file = 'src/a.ts', testFile = 'test/a.test.ts') {
+  const snapshots = new Map([[file, 'export const a = 1;\nexport const b = 2;\n'], [testFile, 'test("seed", () => {});\n']]);
+  const selection = new Map([[file, () => true]]);
+  const seed = { project: '', file: testFile, id: '1', name: 'seed', status: 'passed' };
+  return { snapshots, selection, seed, baseline: { status: 'passed', tests: [seed] } };
+}
+
+const pairPlan = (file = 'src/a.ts', testFile = 'test/a.test.ts') => ({
+  name: 'pair', requirement: 'r', testFile, seedTest: 'seed', observe: 'a', expected: 'x', alternate: 'y',
+  edits: [
+    { file, line: 1, original: 'a = 1', replacement: 'a = 2' },
+    { file, line: 2, original: 'b = 2', replacement: 'b = 3' },
+  ],
+});
+
+// C8: the two single-edit trials of a pair share the plan's parallel slot.
+for (const concurrency of [1, 2]) {
+  test(`a two-edit plan runs at most ${concurrency} trial(s) at once with concurrency ${concurrency}`, async () => {
+    const { snapshots, selection, seed, baseline } = contractFixture();
+    const plans = prepareContracts({ witnessPlans: [pairPlan()] }, selection, snapshots);
+    let running = 0;
+    let peak = 0;
+    const attempt = async edits => {
+      peak = Math.max(peak, ++running);
+      await pause(10);
+      running--;
+      return edits.length === 2 ? { status: 'passed', tests: [seed] } : { status: 'failed', tests: [{ ...seed, status: 'failed' }] };
+    };
+    const report = { mutants: [], diagnostics: [] };
+    await evaluateContracts(plans, attempt, baseline, snapshots, async () => false, report, concurrency);
+    assert.equal(peak, 1);
+    assert.deepEqual(report.mutants[0].singletons, [{ status: 'killed', seedFailed: true }, { status: 'killed', seedFailed: true }]);
+  });
+}
+
+// C11: explicit plans name files with `/`; selection, snapshots and test results use the native separator.
+test('explicit witness plans written with / match native \\ paths', () => {
+  const { snapshots, selection } = contractFixture('src\\a.ts', 'test\\a.test.ts');
+  const [plan, extra] = prepareContracts({ witnessPlans: [pairPlan()] }, selection, snapshots, { separator: '\\' });
+  assert.equal(extra, undefined);
+  assert.ok(plan, 'the plan was silently dropped');
+  assert.deepEqual(plan.edits.map(edit => edit.file), ['src\\a.ts', 'src\\a.ts']);
+  assert.equal(plan.testFile, 'test\\a.test.ts');
+});
+
+test('explicit witness plan paths are kept as written on POSIX', () => {
+  const { snapshots, selection } = contractFixture();
+  const [plan] = prepareContracts({ witnessPlans: [pairPlan()] }, selection, snapshots, { separator: '/' });
+  assert.deepEqual(plan.edits.map(edit => edit.file), ['src/a.ts', 'src/a.ts']);
+  assert.equal(plan.testFile, 'test/a.test.ts');
+});
+
+// C9: Vitest prints -0 as "-0", so a witness that tells -0 from 0 is kept and 0 is not taken for -0.
+test('the witness verdict tells -0 from 0 the way Vitest prints them', () => {
+  const target = { project: '', file: 'test.ts', id: '1', name: 'seed', status: 'passed' };
+  const baseline = { status: 'passed', tests: [target] };
+  const fail = (actual, expected) => ({ status: 'failed', tests: [{ ...target, status: 'failed',
+    assertions: [{ actual, expected, message: `marker: expected ${actual} to be ${expected}` }], failures: ['x'] }] });
+  assert.equal(isExpectedFailure(fail('0', '-0'), baseline, target, -0, 0, 'marker'), true);
+  assert.equal(isExpectedFailure(fail('-0', '0'), baseline, target, 0, -0, 'marker'), true);
+  assert.equal(isExpectedFailure(fail('0', '0'), baseline, target, 0, -0, 'marker'), false);
+  assert.equal(isExpectedFailure(fail(0, -0), baseline, target, -0, 0, 'marker'), true);
+  assert.equal(isExpectedFailure(fail('1', '0'), baseline, target, 0, 1, 'marker'), true);
+  assert.equal(isExpectedFailure(fail('true', 'false'), baseline, target, false, true, 'marker'), true);
+});
+
+// C23: a timed-out hook takes its descendants with it.
+const posix = process.platform !== 'win32';
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('a timed-out after-failed-trial hook stops the processes it started', { skip: !posix }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tmt-hook-'));
+  const pidFile = join(dir, 'child.pid');
+  try {
+    const result = runAfterFailedTrialHook(`sleep 30 & echo $! > "${pidFile}"; sleep 30`, { cwd: dir, timeoutMs: 1_000 });
+    assert.equal(result.ran, true);
+    const child = Number(readFileSync(pidFile, 'utf8'));
+    await pause(100);
+    const survived = alive(child);
+    if (survived) process.kill(child, 'SIGKILL');
+    assert.equal(survived, false, 'the hook left its child running');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a hook that finishes in time keeps the background processes it started', { skip: !posix }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tmt-hook-'));
+  const pidFile = join(dir, 'child.pid');
+  try {
+    const result = runAfterFailedTrialHook(`sleep 5 >/dev/null 2>&1 & echo $! > "${pidFile}"`, { cwd: dir, timeoutMs: 5_000 });
+    assert.equal(result.status, 0);
+    const child = Number(readFileSync(pidFile, 'utf8'));
+    await pause(100);
+    const survived = alive(child);
+    if (survived) process.kill(child, 'SIGKILL');
+    assert.equal(survived, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

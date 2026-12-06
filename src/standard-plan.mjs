@@ -447,11 +447,14 @@ export function sampleSettled(ids, count) {
 export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000 } = {}) {
   if (typeof command !== 'string' || !command.trim()) return { ran: false };
   const effectiveTimeout = Math.max(1_000, Math.min(Number(timeoutMs) || 60_000, 60_000));
+  const posix = process.platform !== 'win32';
   const res = spawnSync(command, {
     shell: true,
     cwd: cwd || originalRoot || workspace || process.cwd(),
     timeout: effectiveTimeout,
     encoding: 'utf8',
+    // Its own process group, so a timeout can stop whatever the shell started, not just the shell.
+    detached: posix,
     env: {
       ...process.env,
       TMT_FAILED_TRIAL_REASON: String(reason),
@@ -460,6 +463,14 @@ export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutan
       TMT_ORIGINAL: String(originalRoot),
     },
   });
+  // The timeout ends only the shell. Processes a hook that finished in time left behind are its own business.
+  if (posix && res.error?.code === 'ETIMEDOUT' && res.pid) {
+    try {
+      process.kill(-res.pid, 'SIGKILL');
+    } catch {
+      // The group has already ended (ESRCH, or EPERM on macOS for a group whose last member is not reaped).
+    }
+  }
   return {
     ran: true,
     status: res.status,
