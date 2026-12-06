@@ -162,8 +162,16 @@ function hashFileList(canonicalRoot, relFiles) {
       hasher.update(readlinkSync(full));
       hasher.update('\0');
     }
-    const st = statSync(full, { throwIfNoEntry: false });
-    if (st?.isDirectory()) {
+    let st;
+    try {
+      st = statSync(full, { throwIfNoEntry: false });
+    } catch {
+      // A link cycle (ELOOP) and the like: the link text above is all there is to hash.
+      st = null;
+    }
+    if (st === null) {
+      hasher.update('unresolved\0');
+    } else if (st?.isDirectory()) {
       hasher.update('directory\0');
     } else if (st?.isFile()) {
       hasher.update('file\0');

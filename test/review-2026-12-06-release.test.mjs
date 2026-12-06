@@ -163,6 +163,31 @@ test('B8(a): two runs under different contexts sharing a checkpoint never reuse 
   }
 });
 
+test('B8(b): a looping or dangling symbolic link does not stop the context hash', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-ckpt-loop-')));
+  try {
+    writeFiles(root, {
+      'package.json': '{ "type": "module" }',
+      'src/a.mjs': 'export const a = 1;\n',
+    });
+    // `stat` fails with ELOOP on these; before links were hashed such entries were skipped.
+    symlinkSync('loop', join(root, 'src', 'loop'));
+    symlinkSync('pong', join(root, 'src', 'ping'));
+    symlinkSync('ping', join(root, 'src', 'pong'));
+    symlinkSync('nowhere.txt', join(root, 'src', 'dangling'));
+    const context = () => computeCampaignContextDetails([], {}, root);
+    const before = context();
+    assert.equal(typeof before.fixtureHash, 'string');
+    assert.deepEqual(context(), before);
+    // The link text still counts, even when it cannot be resolved.
+    unlinkSync(join(root, 'src', 'loop'));
+    symlinkSync('./loop', join(root, 'src', 'loop'));
+    assert.notEqual(context().fixtureHash, before.fixtureHash);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('B8(b): a symbolic link\'s target is part of the campaign context', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-ckpt-link-')));
   try {
