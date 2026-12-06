@@ -239,3 +239,19 @@ test('a node source-rewrite run whose baseline is interrupted is incomplete, not
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Session limits ---------------------------------------------------------------------------------------------------
+
+test('the Vitest session limit gives each edit a trial and a control run of up to the per-run limit', async () => {
+  const { inWorkerWatchdogLimit, plannedEditShareMs } = await import('../src/session-deadline.mjs');
+  const { readFileSync } = await import('node:fs');
+  // An 18 s suite under --timeout 20: the trial and its control take 36 s, which the share must cover.
+  const perPass = inWorkerWatchdogLimit(18_000, 20_000);
+  assert.equal(perPass, 20_000);
+  assert.ok(plannedEditShareMs(20_000) >= 2 * perPass);
+  assert.equal(plannedEditShareMs(20_000), 50_000);
+  assert.equal(plannedEditShareMs(undefined), 10_000);
+  // The estimate and the grant for derived edits both use the share.
+  assert.match(readFileSync(new URL('../src/conventional.mjs', import.meta.url), 'utf8'), /plannedEditShareMs\(runTimeoutMs\) \* sessionRunnable\.length/);
+  assert.match(readFileSync(new URL('../src/standard-session.mjs', import.meta.url), 'utf8'), /grantDeadline\(plannedEditShareMs\(runTimeout\) \* extras\.length\)/);
+});

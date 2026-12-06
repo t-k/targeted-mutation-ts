@@ -8,6 +8,8 @@ Changes you may notice after upgrading:
 - Each checkpoint outcome now records the campaign context it was produced under, and only outcomes from the current context are reused (`src/checkpoint.mjs`), so two runs sharing one `--checkpoint` file no longer reuse each other's results. Symbolic links in the project count toward the context (link target and linked file content). Checkpoints written by earlier versions are not reused.
 - `.length`, `.size` and `.byteLength` are treated as non-negative for threshold and boundary reachability only when the receiver is a built-in value written in place (a literal, `new Map`/`Set`/`ArrayBuffer`/typed array, `Object.keys`, `Array.from`, ...) (`src/analysis.mjs`). A variable's length may come from a user object, so gaps that need a negative value are reported again.
 - `--witnesses` rejects `--shard` and `--checkpoint` instead of silently ignoring them (`bin/tmt.mjs`).
+- The checkpoint context includes `--worker-env`, so outcomes recorded under another per-copy environment are not reused.
+- `--temp-dir` (or `TMT_TMPDIR`) inside the project is refused before anything is copied.
 - A baseline read in a run narrowed by `--test`, `--related`, `--project`, `--spec`, `--exclude-rule` or `--copy-exclude` is treated as a partial run, like `--since`, `--lines` and `--shard` (`src/baseline.mjs`): a new finding that gets the same ID as a recorded one is reported with a warning that names the options. `--write-baseline` from a partial run no longer overwrites the entry of a different finding with the same ID. The same selections set in the project config still count as the project's full run.
 - `baseline` and `skipKilledFrom` in the project config are resolved against the project root, like `config`, `spec`, `tsconfig` and `checkpointFiles` (`src/project-config.mjs`). The `--baseline` and `--skip-killed-from` flags still resolve against the current directory.
 - SARIF `artifactLocation.uri` is relative to the root of the Git repository that contains the project (for example `packages/app/src/cart.ts`), with `uriBaseId` `%SRCROOT%`, so GitHub code scanning links findings from a nested package to the right file. Outside Git, paths stay relative to the project root.
@@ -49,7 +51,8 @@ Fixed, baselines and configuration:
 Fixed, signals and hooks:
 
 - After the first `SIGINT`/`SIGTERM`, `--witnesses` and the asynchronous plain-source trials stop the running test runner and start no new trial or project copy; items that never started, or whose follow-up trials were cut, are `unevaluated` with `Interrupted by signal (...)`, and a run whose baseline was stopped is `incomplete` instead of `baseline_error`.
-- On POSIX, `--after-failed-trial` runs under a supervisor in the tool's process group (`src/hook-process.mjs`): a timeout, Ctrl-C or the tool exiting stops the hook and everything it started, and no hook starts after an interruption.
+- On POSIX, an `--after-failed-trial` hook that the tool's own process starts (Playwright sessions, source-rewrite trials, fresh runs) runs under a supervisor in the tool's process group (`src/hook-process.mjs`): a timeout, Ctrl-C or the tool exiting stops the hook and everything it started. No hook starts after an interruption. A hook inside a warm Vitest worker is still started by the worker directly.
+- A `--runner node` source-rewrite run (`--audit`) whose baseline a signal stopped is `incomplete` with its edits `unevaluated`, and a trial the signal cut is `unevaluated` instead of an error.
 - A two-edit witness plan runs its single-edit trials one after the other, so `--witnesses` stays within `--concurrency`; witness verification keeps `-0` apart from `0`; on Windows, `witnessPlans` written with `/` are no longer ignored.
 
 Fixed, `--runner node`:
@@ -65,6 +68,7 @@ Fixed, Playwright:
 - Isolated trials run the whole spec files of the reaching tests, so a test keeps the earlier tests of its file that it depends on.
 - `--after-failed-trial` also runs in the source-rewrite path (`--audit` and session fallbacks).
 - The overall session time limit (also for Vitest sessions) grows with measured `webServer` restarts, hooks and trials added later, so a session no longer ends `incomplete` while it is making progress.
+- The overall Vitest session limit gives each edit a trial and a control run of up to `--timeout` each, so a slow suite no longer ends `incomplete` while every pass finishes in time.
 - `--test` no longer reports a selection mismatch for files of dependency projects (such as a login setup project), and a real mismatch names the missing and unexpected files.
 - A managed loopback HTTPS `webServer` with a self-signed certificate is harvested, so SSR-only branches are no longer `unreached`.
 - A spec for `jsx-disabled-drop-left/v1` attaches its witness to the left-operand deletion a warm session reports.

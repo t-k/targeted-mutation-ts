@@ -4,7 +4,7 @@ import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHook, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
-import { createDeadlineGrant, freshRunGrantMs, inWorkerWatchdogLimit } from './session-deadline.mjs';
+import { createDeadlineGrant, freshRunGrantMs, inWorkerWatchdogLimit, plannedEditShareMs } from './session-deadline.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
@@ -756,7 +756,7 @@ try {
         }
       }
       // Derived edits arrive after the estimate was made; each gets the same share as a planned edit.
-      grantDeadline((runTimeout + 10_000) * extras.length);
+      grantDeadline(plannedEditShareMs(runTimeout) * extras.length);
       await decide(extras, (mutant, result) => record({ extra: mutant.index, ...result }));
     }
     const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;

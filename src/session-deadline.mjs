@@ -79,7 +79,13 @@ export function inWorkerWatchdogLimit(baselineMs, runTimeoutMs) {
   return Math.min(15_000 + 3 * Math.max(0, Number(baselineMs) || 0), runTimeoutMs);
 }
 
-// The estimate gives each edit one run (`runTimeout` and 10 seconds). An edit whose in-worker attempt went unanswered,
+// The share of the overall Vitest session limit for one edit: its trial and the control run that follows it inside a
+// worker, each of which may take up to the per-run limit, and 10 seconds around them.
+export function plannedEditShareMs(runTimeoutMs) {
+  return 2 * Math.max(0, Number(runTimeoutMs) || 0) + 10_000;
+}
+
+// The estimate gives each edit its trial and control (`plannedEditShareMs`). An edit whose in-worker attempt went unanswered,
 // stopped with its worker, or otherwise needs a fresh run, costs that fresh run on top of the attempt. A sampled
 // `--verify-trials` re-run is granted when it is sampled, and an edit that only ever runs fresh is the run the
 // estimate counted.

@@ -10,7 +10,7 @@ import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { candidateKey } from './shard.mjs';
-import { armExtendableDeadline, DEADLINE_EXTENSION_ENV } from './session-deadline.mjs';
+import { armExtendableDeadline, DEADLINE_EXTENSION_ENV, plannedEditShareMs } from './session-deadline.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -273,7 +273,7 @@ export async function analyzeConventional(project, files, options) {
     }));
     // The supervising spawn adds five seconds to this limit for its own timer. The session extends both by the
     // hooks it measures and by the trials it adds later (see session-deadline.mjs).
-    const limit = clampTimerMs(75_000 + baselineTimeoutMs + (runTimeoutMs + 10_000) * sessionRunnable.length, 5_000);
+    const limit = clampTimerMs(75_000 + baselineTimeoutMs + plannedEditShareMs(runTimeoutMs) * sessionRunnable.length, 5_000);
     // The focused analysis names its threshold edits once it has recorded the comparisons.
     // Guarded by `finished` so a late resolution never writes after `withCopy` deletes `temp`,
     // while a write error during a live session aborts the child and propagates to the caller.
