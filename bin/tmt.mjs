@@ -779,9 +779,9 @@ try {
     const jsonPayload = (format === 'json' || runValues['json-out']) ? JSON.stringify(result, null, 2) : null;
     let sarifPayload = null;
     if (format === 'sarif' || runValues['sarif-out']) {
-      const { renderSarif } = await import('../src/sarif.mjs');
+      const { renderSarif, sarifUriPrefix } = await import('../src/sarif.mjs');
       const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-      sarifPayload = JSON.stringify(renderSarif(result, { version }), null, 2);
+      sarifPayload = JSON.stringify(renderSarif(result, { version, uriPrefix: sarifUriPrefix(validated.root) }), null, 2);
     }
     if (runValues['json-out']) {
       mkdirSync(dirname(runValues['json-out']), { recursive: true });

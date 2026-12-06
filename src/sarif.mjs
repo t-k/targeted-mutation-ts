@@ -1,7 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import { annotateFindingIds } from './baseline.mjs';
 
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const SARIF_VERSION = '2.1.0';
+// GitHub code scanning resolves a relative `uri` against the repository root, so results carry the path from there.
+const SRCROOT = '%SRCROOT%';
 
 const RULES = [
   {
@@ -62,6 +65,19 @@ function toArtifactUri(file) {
   }
   if (!resolved.length) return null;
   return resolved.map(segment => encodeURIComponent(segment)).join('/');
+}
+
+// The path of the project root inside its Git repository (`packages/app/`), or '' at the top or outside Git.
+export function sarifUriPrefix(root) {
+  const result = spawnSync('git', ['-C', root, 'rev-parse', '--show-prefix'], { encoding: 'utf8', timeout: 10_000 });
+  if (result.status !== 0 || typeof result.stdout !== 'string') return '';
+  return result.stdout.trim();
+}
+
+function prefixedUri(prefix, uri) {
+  const segments = String(prefix ?? '').replaceAll('\\', '/').split('/').filter(segment => segment && segment !== '.');
+  if (segments.includes('..')) return uri;
+  return [...segments.map(segment => encodeURIComponent(segment)), uri].join('/');
 }
 
 function isConfirmedWitness(diagnostic) {
@@ -143,7 +159,7 @@ function messageFor(diagnostic) {
   return parts.join(' ');
 }
 
-export function renderSarif(report, { version = '0.0.0' } = {}) {
+export function renderSarif(report, { version = '0.0.0', uriPrefix = '' } = {}) {
   const annotated = annotateFindingIds(report.diagnostics ?? []);
   const results = annotated.map(diagnostic => {
     const ruleId = ruleIdFor(diagnostic);
@@ -179,7 +195,8 @@ export function renderSarif(report, { version = '0.0.0' } = {}) {
         ...(diagnostic.weakened ? { weakened: diagnostic.weakened } : {}),
       },
     };
-    const artifactUri = location.file ? toArtifactUri(location.file) : null;
+    const projectUri = location.file ? toArtifactUri(location.file) : null;
+    const artifactUri = projectUri ? prefixedUri(uriPrefix, projectUri) : null;
     if (artifactUri) {
       const region = {
         startLine: Math.max(1, Number(location.line) || 1),
@@ -189,7 +206,7 @@ export function renderSarif(report, { version = '0.0.0' } = {}) {
       }
       result.locations = [{
         physicalLocation: {
-          artifactLocation: { uri: artifactUri },
+          artifactLocation: { uri: artifactUri, uriBaseId: SRCROOT },
           region,
         },
       }];
@@ -210,6 +227,12 @@ export function renderSarif(report, { version = '0.0.0' } = {}) {
           version,
           informationUri: 'https://github.com/t-k/targeted-mutation-ts',
           rules: RULES,
+        },
+      },
+      // No local absolute path is written: the consumer supplies the checkout it analyzes.
+      originalUriBaseIds: {
+        [SRCROOT]: {
+          description: { text: 'The root of the Git repository that contains the project, or the project root outside Git.' },
         },
       },
       invocations: [{

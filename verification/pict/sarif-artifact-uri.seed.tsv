@@ -1,0 +1,5 @@
+Git	Depth	Prefix	File
+Yes	Nested	Plain	Plain
+Yes	Top	Plain	Plain
+No	Nested	Plain	Plain
+Yes	Deep	NeedsEncoding	NeedsEncoding
