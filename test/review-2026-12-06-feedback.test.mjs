@@ -605,3 +605,70 @@ test('--summary by-function orders ties by code unit, not by the locale', () => 
   // A locale order would give a, B, Z.
   assert.deepEqual(rows.map(row => row.file), ['B.ts', 'Z.ts', 'a.ts']);
 }));
+
+// 0.11.8: the hook also follows Vitest source-rewrite runs that did not pass.
+function hookProject(root) {
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'hook-vitest', type: 'module' }));
+  writeFileSync(join(root, 'subject.ts'), 'export const large = (n: number) => n > 20;\n');
+  writeFileSync(join(root, 'subject.test.ts'), "import { expect, it } from 'vitest';\nimport { large } from './subject';\n" +
+    "it('at the limit', () => { expect(process.env.DATABASE_URL).toBe('db-0'); expect(large(21)).toBe(true); expect(large(20)).toBe(false); });\n");
+  const seen = join(root, 'hook-seen.txt');
+  const hook = `echo "$TMT_FAILED_TRIAL_REASON $DATABASE_URL" >> ${JSON.stringify(seen)}`;
+  return { seen, hook };
+}
+
+test('Vitest --audit runs --after-failed-trial after each source-rewrite run that did not pass', { skip: process.platform === 'win32' }, () => temporaryProject(root => {
+  const { seen, hook } = hookProject(root);
+  const run = tmt(['analyze', root, 'subject.ts', '--audit', '--format', 'json', '--worker-env', 'DATABASE_URL=db-{worker}',
+    '--copy-exclude', 'hook-seen.txt', '--after-failed-trial', hook], { DATABASE_URL: 'the-developers-own-database' });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  const report = JSON.parse(run.stdout);
+  const killed = report.mutants.filter(mutant => mutant.status === 'killed');
+  assert.ok(killed.length >= 1, run.stdout);
+  const lines = readFileSync(seen, 'utf8').trim().split('\n');
+  // One per source run that failed, and one per failed audit probe of the same edit.
+  assert.ok(lines.length >= killed.length, lines.join('|'));
+  assert.deepEqual([...new Set(lines)], ['killed db-0']);
+}));
+
+test('Vitest --audit runs --after-failed-trial for a surviving edit only after its witness run fails', { skip: process.platform === 'win32' }, () => temporaryProject(root => {
+  const { seen, hook } = hookProject(root);
+  writeFileSync(join(root, 'subject.test.ts'), "import { expect, it } from 'vitest';\nimport { large } from './subject';\n" +
+    "it('weak', () => { expect(typeof large(50)).toBe('boolean'); });\n");
+  const run = tmt(['analyze', root, 'subject.ts', '--audit', '--format', 'json', '--copy-exclude', 'hook-seen.txt', '--after-failed-trial', hook]);
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  const report = JSON.parse(run.stdout);
+  assert.ok(report.mutants.every(mutant => mutant.status === 'survived'), run.stdout);
+  // No trial failed. A generated witness that fails with the edit in place is a run that did not pass.
+  const failedWitnesses = report.diagnostics.filter(gap => gap.verification?.rewriteWithWitness === 'failed').length;
+  const lines = existsSync(seen) ? readFileSync(seen, 'utf8').trim().split('\n') : [];
+  assert.equal(lines.length, failedWitnesses, run.stdout);
+  assert.ok(failedWitnesses >= 1);
+}));
+
+test('--witnesses: an attempt with an edit in place that fails is followed by --after-failed-trial; a passing one is not', { skip: process.platform === 'win32' }, async () => {
+  const { runAttempt } = await import('../src/witness-analysis.mjs');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-feedback-test-')));
+  try {
+    const { seen, hook } = hookProject(root);
+    writeFileSync(join(root, 'subject.test.ts'), "import { expect, it } from 'vitest';\nimport { large } from './subject';\n" +
+      "it('at the limit', () => { expect(large(21)).toBe(true); expect(large(20)).toBe(false); });\n");
+    const source = readFileSync(join(root, 'subject.ts'), 'utf8');
+    const snapshots = new Map([['subject.ts', source]]);
+    const options = { 'after-failed-trial': hook, 'copy-exclude': ['hook-seen.txt'], timeout: 60 };
+    const at = source.indexOf('> 20');
+    // The unedited suite passes: no hook, even though the run is in a copy.
+    assert.equal((await runAttempt(root, options, snapshots)).status, 'passed');
+    assert.equal(existsSync(seen), false);
+    // An edit the suite does not notice: the run passes.
+    const far = source.indexOf('20');
+    assert.equal((await runAttempt(root, options, snapshots, [{ file: 'subject.ts', start: far, end: far + 2, original: '20', replacement: '20.5' }])).status, 'passed');
+    assert.equal(existsSync(seen), false);
+    const failed = await runAttempt(root, options, snapshots, [{ file: 'subject.ts', start: at, end: at + 1, original: '>', replacement: '>=' }]);
+    assert.equal(failed.status, 'failed', JSON.stringify(failed).slice(0, 1500));
+    assert.equal('copyEnv' in failed, false);
+    assert.deepEqual(readFileSync(seen, 'utf8').trim().split('\n').map(line => line.split(' ')[0]), ['killed']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

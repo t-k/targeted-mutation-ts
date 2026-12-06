@@ -8,7 +8,8 @@ import { selectScope } from './scope.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { availableParallelism } from 'node:os';
 import { inParallel } from './in-parallel.mjs';
-import { canonicalPath, inside, runVitestAsync, withCopy } from './vitest.mjs';
+import { runAfterFailedTrialHook } from './standard-plan.mjs';
+import { canonicalPath, hookEnvironment, inside, runVitestAsync, withCopy } from './vitest.mjs';
 import { parseSource, discoverWitnessRules } from './witness-rules.mjs';
 import { fixtureCalls, witnessProposals } from './witness-fixtures.mjs';
 import { prepareContracts, evaluateContracts, unevaluatedContract } from './witness-contracts.mjs';
@@ -36,6 +37,19 @@ export function applyTextEdits(source, edits) {
 // After an abort an attempt neither copies the project nor starts Vitest.
 export function runAttempt(root, options, snapshots, edits = [], append, capture = false) {
   if (options.signal?.aborted) return Promise.resolve({ status: 'error', tests: [], output: 'aborted' });
+  return attemptInCopy(root, options, snapshots, edits, append, capture).then(({ copyEnv, ...result }) => {
+    // A run with an edit or a candidate test in place that did not pass may have left external state behind.
+    if (options['after-failed-trial'] && (edits.length || append) && result.status !== 'passed') {
+      runAfterFailedTrialHook(options['after-failed-trial'], {
+        cwd: root, reason: result.status === 'failed' ? 'killed' : result.status, workspace: root, originalRoot: root,
+        env: copyEnv, timeoutMs: (options.timeout ?? 60) * 1000, signal: options.signal,
+      });
+    }
+    return result;
+  });
+}
+
+function attemptInCopy(root, options, snapshots, edits, append, capture) {
   return withCopy(root, async (workspace, temp) => {
     for (const [file, expected] of snapshots) {
       const current = readFileSync(inside(workspace, file));
@@ -56,7 +70,8 @@ export function runAttempt(root, options, snapshots, edits = [], append, capture
         if (isUtf8(bytes) && !snapshots.has(file)) snapshots.set(file, bytes.toString());
       }
     }
-    return result;
+    // Attempts run side by side, so each names the variables of its own copy for the hook.
+    return { ...result, copyEnv: hookEnvironment(temp) };
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
 }
 

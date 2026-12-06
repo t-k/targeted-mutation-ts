@@ -1201,9 +1201,33 @@ function buildNodeIgnoredResult(site, ignored) {
   };
 }
 
+// A source-rewrite run that had an edit or a witness in place and did not pass may leave external state behind (a
+// database row, a file outside the copy), so the `--after-failed-trial` command runs before the next run starts.
+// The runs are sequential: the copy released last is the one this run used.
+export function hookAfterFailedRuns(attempt, root, options) {
+  if (!options['after-failed-trial']) return attempt;
+  return settings => {
+    const run = attempt(settings);
+    const edited = settings?.trial || settings?.witness || settings?.activate;
+    if (edited && run.status !== 'passed') {
+      runAfterFailedTrialHook(options['after-failed-trial'], {
+        cwd: root,
+        reason: run.status === 'failed' ? 'killed' : run.status,
+        mutantId: settings.trial?.site?.id ?? settings.activate ?? '',
+        workspace: root,
+        originalRoot: root,
+        env: lastCopyEnvironment(),
+        timeoutMs: (options.timeout ?? 60) * 1000,
+        signal: options.signal,
+      });
+    }
+    return run;
+  };
+}
+
 function analyzeNode(root, subjects, report, options) {
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
-  const attempt = sourceTrials(root, subjects, options);
+  const attempt = hookAfterFailedRuns(sourceTrials(root, subjects, options), root, options);
   const baselineStartedAt = Date.now();
   options.onProgress?.('Running baseline tests...');
   const baseline = attempt({ isBaseline: true });
@@ -1478,7 +1502,7 @@ export function prepareAnalysis(project, files, options) {
     ...(settings?.isBaseline && baselineWorkers > 1 ? { workers: baselineWorkers } : {}),
   });
   const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
-  const attempt = settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks, settings, options['copy-include']);
+  const attempt = hookAfterFailedRuns(settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks, settings, options['copy-include']), root, options);
   // Beside a session, which runs the suite on its own, the recording run stands for the baseline when it passes.
   // Otherwise the plain baseline runs first, so a failing suite is reported as before.
   const baselineStart = Date.now();
