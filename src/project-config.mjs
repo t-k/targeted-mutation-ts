@@ -3,7 +3,7 @@ import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { filterExcludedFiles, listSource, normalizeExcludePattern } from './scope.mjs';
-import { canonicalPath, inside, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
+import { canonicalPath, inside, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 import { workerEnvFromConfig } from './worker-env.mjs';
 
 const GLOB_CHARS = /[*?[\]{]/;
@@ -415,12 +415,20 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
     normalizeExcludePattern(root, pattern);
   }
 
+  // A pattern does not reach into a git worktree nested in the project, which is not in the trial copy (a path
+  // written out is refused later, with a message that says why).
+  const outsideNestedWorktrees = matched => {
+    if (!matched.length) return matched;
+    const { inclusions } = getDirFilters();
+    return matched.filter(file => !nestedWorktreeOf(root, dirname(resolve(root, file)), inclusions));
+  };
+
   const expandedFiles = [];
   // `src/app/[id]/page.tsx` is a file name before it is a pattern: an entry that exists is taken as written.
   const isPattern = entry => hasGlobPattern(entry) && !existsSync(resolve(root, entry));
   for (const entry of positiveFiles) {
     if (isPattern(entry)) {
-      const matched = expandProjectGlob(root, entry);
+      const matched = outsideNestedWorktrees(expandProjectGlob(root, entry));
       if (!matched.length) throw new Error(`Source file pattern matched no files: ${entry}`);
       for (const m of matched) inside(root, m);
       expandedFiles.push(...matched);
@@ -452,7 +460,7 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
     expandedTests = [];
     for (const entry of options.test) {
       if (isPattern(entry)) {
-        const matched = expandProjectGlob(root, entry);
+        const matched = outsideNestedWorktrees(expandProjectGlob(root, entry));
         if (!matched.length) throw new Error(`Test file pattern matched no files: ${entry}`);
         for (const m of matched) inside(root, m);
         expandedTests.push(...matched);

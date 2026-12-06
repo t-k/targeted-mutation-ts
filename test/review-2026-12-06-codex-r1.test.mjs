@@ -619,3 +619,33 @@ test('the hook wrappers run the command only after a run with an edit in place t
     rmSync(project, { recursive: true, force: true });
   }
 });
+
+test('file and test patterns do not reach into a nested git worktree, and work there does not change the checkpoint context', async () => {
+  const { validateAndExpandInputs } = await import('../src/project-config.mjs');
+  temporaryProject(project => {
+    const put = (file, content) => { mkdirSync(dirname(join(project, file)), { recursive: true }); writeFileSync(join(project, file), content); };
+    put('src/a.mjs', 'export const a = n => n > 1;\n');
+    put('src/a.test.mjs', '');
+    put('checkouts/feature/.git', 'gitdir: /repo/.git/worktrees/feature\n');
+    put('checkouts/feature/src/a.mjs', 'export const a = n => n > 2;\n');
+    put('checkouts/feature/src/a.test.mjs', '');
+    const expanded = options => validateAndExpandInputs(project, ['**/src/a.mjs'], { test: ['**/*.test.mjs'], ...options });
+    const plain = expanded({});
+    assert.deepEqual(plain.files.map(file => file.replaceAll('\\', '/')), ['src/a.mjs']);
+    assert.deepEqual((plain.options?.test ?? plain.test ?? plain.tests).map(file => file.replaceAll('\\', '/')), ['src/a.test.mjs']);
+    const asked = expanded({ 'copy-include': ['checkouts/feature'] });
+    assert.deepEqual(asked.files.map(file => file.replaceAll('\\', '/')).sort(), ['checkouts/feature/src/a.mjs', 'src/a.mjs']);
+    // A pattern that matches only inside the worktree matches nothing.
+    assert.throws(() => validateAndExpandInputs(project, ['checkouts/**/a.mjs'], {}), /Source file pattern matched no files/);
+
+    const targets = [{ file: 'src/a.mjs', input: Buffer.from('export const a = n => n > 1;\n') }];
+    const context = options => computeCampaignContext(targets, { mutators: 'targeted', ...options }, project);
+    const before = context({});
+    const beforeIncluded = context({ 'copy-include': ['checkouts/feature'] });
+    put('checkouts/feature/src/a.mjs', 'export const a = n => n > 3;\n');
+    assert.equal(context({}), before);
+    assert.notEqual(context({ 'copy-include': ['checkouts/feature'] }), beforeIncluded);
+    put('src/a.mjs', 'export const a = n => n > 5;\n');
+    assert.notEqual(context({}), before);
+  });
+});

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { canonicalPath, copyPathIsExcluded, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
+import { canonicalPath, copyPathIsExcluded, isLinkedWorktree, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
 const CHECKPOINT_VERSION = 1;
 export const checkpointRestoredSymbol = Symbol.for('targeted-mutation-ts/checkpoint-restored');
@@ -129,6 +129,8 @@ function collectProjectContextFiles(root, dir = root, out = { source: [], fixtur
     const full = resolve(dir, entry.name);
     if (ignoredOutputs.has(normalizePathKey(full))) continue;
     if (copyPathIsExcluded(root, full, exclusions, inclusions)) continue;
+    // Not in the copy either (see `nestedWorktreeOf`): work in another checkout does not change this campaign.
+    if (entry.isDirectory() && isLinkedWorktree(full) && nestedWorktreeOf(root, full, inclusions)) continue;
     if (entry.isDirectory()) {
       collectProjectContextFiles(root, full, out, exclusions, inclusions, ignoredOutputs);
     } else if (entry.isFile() || entry.isSymbolicLink()) {

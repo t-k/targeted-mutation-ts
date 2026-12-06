@@ -4,13 +4,13 @@
 
 Changes you may notice after upgrading:
 
-- A git worktree checked out below the project root (for example `.claude/worktrees/feature`) is no longer copied into trial copies or discovered as source, and a source file inside one that is named on the command line is refused like any other path left out of the copy. Pass `--copy-include PATH` to copy one. Submodules are copied as before.
+- A git worktree checked out below the project root (for example `.claude/worktrees/feature`) is no longer copied into trial copies, discovered as source, matched by a file or test pattern, or counted in the checkpoint context, and a source file inside one that is named on the command line is refused like any other path left out of the copy. Pass `--copy-include PATH` to copy one. Submodules are copied as before.
 - A run with `--config` on the command line applies a baseline entry only when every place the code occurs in the file is recorded, as runs with `--test` or `--since` already do; otherwise the finding is reported with a warning. Another configuration runs another suite, which could give a new gap the ID of a recorded one and hide it. Set `"config"` in the project configuration when the project always runs with it.
-- `--after-failed-trial` now also runs after Vitest source-rewrite runs (`--audit`, a session that fell back, generated witness runs), `--witnesses` attempts and `--undo-changes` trials that did not pass.
+- `--after-failed-trial` now also runs after Vitest source-rewrite runs (`--audit`, a session that fell back, generated witness runs), `--witnesses` attempts, `--undo-changes` trials and `--suggest-assertions` replays that did not pass.
 
 Fixed:
 
-- Vitest sessions with shared resources (`--worker-env`, `globalSetup`, `fileParallelism: false`): the next Vitest instance of a copy opens only after the previous one has finished closing, for up to `--timeout` instead of five seconds, so a slow `globalSetup` teardown no longer meets `EADDRINUSE` and a silent fall back to slower trials. This also holds when a stuck worker makes the session replace its instance. A teardown that outlasts the limit ends the run `incomplete` with an error that names the limit.
+- Vitest sessions with shared resources (`--worker-env`, `globalSetup`, `fileParallelism: false`): the next Vitest instance of a copy opens only after the previous one has finished closing, for up to `--timeout` (at least five seconds) instead of five seconds, so a slow `globalSetup` teardown no longer meets `EADDRINUSE` and a silent fall back to slower trials. This also holds when a stuck worker makes the session replace its instance. A teardown that outlasts the limit ends the run `incomplete` with an error that names the limit.
 - On POSIX, the supervisor of an `--after-failed-trial` hook repeats the kill of the hook's process group until the hook is gone, so a kill that reached nobody no longer leaves tmt waiting for the hook to run out its time. The hook result reports how the hook ended.
 
 ## 0.11.7

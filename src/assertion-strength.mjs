@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sourceTrialsAsync } from './analysis.mjs';
+import { hookAfterFailedRunsAsync, sourceTrialsAsync } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { canonicalPath, copyEnvironment, inside, withCopy } from './vitest.mjs';
@@ -1328,7 +1328,8 @@ export async function strengthenAssertions(root, report, options, run = defaultR
     for (const testFile of [...new Set(gap.tests.map(test => test.file))].slice(0, 2)) {
       const text = readFileSync(inside(root, testFile), 'utf8');
       const names = gap.tests.filter(test => test.file === testFile).map(test => test.name);
-      const attempt = runnerFactory(root, [subject], { ...options, test: [testFile] });
+      // A replay that fails may leave external state behind, like any failed trial.
+      const attempt = hookAfterFailedRunsAsync(runnerFactory(root, [subject], { ...options, test: [testFile] }), root, options);
       for (const call of weakCalls(text, testFile, gap.location.file, names, ts, resolveContext)) {
         if (calls.length >= 4) break;
         const id = `${testFile}:${call.start}`;
