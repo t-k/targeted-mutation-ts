@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -11,6 +12,24 @@ export function verifyBridgeToken(candidate, expected) {
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length) return false;
   return timingSafeEqual(a, b);
+}
+
+// A recorded PID is stopped only while its creation time still matches, because the system hands a freed number
+// to an unrelated process. POSIX `ps` reports the start time; on Windows, PowerShell reports the creation time.
+export function readProcessStartSignature(pid, { platform = process.platform, spawn = spawnSync } = {}) {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  try {
+    const res = platform === 'win32'
+      ? spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
+      { encoding: 'utf8', timeout: 5_000, windowsHide: true })
+      : spawn('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 1_500 });
+    if (res.status !== 0) return null;
+    const sig = String(res.stdout ?? '').trim();
+    return sig || null;
+  } catch {
+    return null;
+  }
 }
 
 export function createEmptyBucket() {
@@ -181,6 +200,32 @@ export function mergeRealmSnapshots(target, incoming, { defaultTestId } = {}) {
     }
   }
   return target;
+}
+
+// Routes a browser flush to the test that is running. A page opened in `beforeAll` flushes before any test has
+// started; that coverage is kept and merged, without a test id, into the next test's record, where it counts as
+// static coverage of that spec file rather than being dropped.
+export function createBindingRouter() {
+  let pending = null;
+  return {
+    route(payload, { slot, fallbackBucket, initialTestId } = {}) {
+      if (!payload || typeof payload !== 'object') return;
+      if (slot?.bucket) {
+        mergeRealmSnapshots(slot.bucket, payload, { defaultTestId: slot.testId });
+      } else if (fallbackBucket) {
+        mergeRealmSnapshots(fallbackBucket, payload, { defaultTestId: initialTestId });
+      } else {
+        pending ??= createEmptyBucket();
+        mergeRealmSnapshots(pending, payload);
+      }
+    },
+    drainPendingInto(target) {
+      if (!pending) return false;
+      mergeRealmSnapshots(target, pending);
+      pending = null;
+      return true;
+    },
+  };
 }
 
 export function writeAtomicJson(filePath, value) {

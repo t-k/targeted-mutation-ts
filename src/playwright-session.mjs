@@ -15,10 +15,13 @@ import {
   extractPlaywrightTimeoutMs,
   formatPlaywrightTimeoutReason,
   indexPlaywrightBaseline,
+  isolatedTrialSelection,
+  checkPlaywrightTestSelection,
   resolvePlaywrightTestTimeout,
   resolveTimedOutTestBudget,
 } from './playwright-plan.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
+import { createDeadlineGrant } from './session-deadline.mjs';
 import { runAfterFailedTrialHook, sampleSettled } from './standard-plan.mjs';
 import { sameObservations } from './trace-buffer.mjs';
 import { failedTests } from './vitest-reporter.mjs';
@@ -46,7 +49,12 @@ const {
   afterFailedTrial,
   locatorHints = false,
   mutants = [],
+  deadlineExtensionFile,
 } = input;
+
+// Grants the supervisor more time for work its estimate leaves out: managed server restarts and hooks as measured,
+// and trials added after the estimate (derived edits, fresh runs after a warm attempt).
+const grantDeadline = createDeadlineGrant(deadlineExtensionFile);
 
 const record = event => appendFileSync(output, JSON.stringify(event) + '\n');
 const shiftSwitches = new Map(
@@ -294,6 +302,14 @@ async function runSession() {
 
   let serverRunning = false;
   const startManagedServer = async () => {
+    const startedAt = Date.now();
+    try {
+      return await startManagedServerOnce();
+    } finally {
+      grantDeadline(Date.now() - startedAt);
+    }
+  };
+  const startManagedServerOnce = async () => {
     const collector = collectSetupReporter();
     const origSpawn = childProcess.spawn;
     childProcess.spawn = function trackedSpawn(...args) {
@@ -313,6 +329,7 @@ async function runSession() {
 
   const stopManagedServer = async () => {
     if (!serverRunning) return true;
+    const stoppingAt = Date.now();
     try {
       const res = await runner.runGlobalTeardown();
       if (res?.status && res.status !== 'passed') return false;
@@ -320,6 +337,8 @@ async function runSession() {
       return true;
     } catch {
       return false;
+    } finally {
+      grantDeadline(Date.now() - stoppingAt);
     }
   };
 
@@ -552,10 +571,16 @@ async function runSession() {
   }
 
   if (tests.length) {
-    const expectedFiles = new Set(tests.map(f => relative(workspace, resolve(workspace, f))));
-    const actualFiles = new Set(baselinePass.files);
-    if ([...expectedFiles].some(f => !actualFiles.has(f)) || actualFiles.size !== expectedFiles.size) {
-      const msg = 'Playwright test selection mismatch';
+    const selection = checkPlaywrightTestSelection({
+      expectedFiles: [...new Set(tests.map(f => relative(workspace, resolve(workspace, f))))],
+      tests: baselinePass.tests,
+      projects: configuredProjects.map(proj => {
+        const pObj = proj.project ?? proj;
+        return { name: pObj.name ?? '', dependencies: pObj.dependencies ?? [], teardown: pObj.teardown };
+      }),
+    });
+    if (!selection.ok) {
+      const msg = selection.message;
       record({ baseline: { status: 'error', files: baselinePass.files, errors: [msg], output: msg } });
       exitStatus = 0;
       return;
@@ -744,6 +769,7 @@ async function runSession() {
 
   const invokeAfterFailedTrial = (reason, mutantId) => {
     if (!afterFailedTrial) return { ran: false, ok: true };
+    const hookStartedAt = Date.now();
     const res = runAfterFailedTrialHook(afterFailedTrial, {
       cwd: originalRoot || workspace,
       reason,
@@ -752,6 +778,7 @@ async function runSession() {
       originalRoot,
       timeoutMs: runTimeout,
     });
+    grantDeadline(Date.now() - hookStartedAt);
     if (res.ran) {
       totals.afterFailedTrialRuns++;
       const ok = res.status === 0 && !res.error;
@@ -811,17 +838,15 @@ async function runSession() {
       }));
     }
 
-    const expectedTestIds = plan.serverStatic ? [...passedTests.keys()] : plan.orderedTestIds;
-    const targetLocations = plan.serverStatic
-      ? initialLocations
-      : [...new Set(expectedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean).map(escapeLocationPattern))];
+    const { expectedTestIds, locations: targetLocations, testIds: isolatedTestIds } =
+      isolatedTrialSelection(plan, passedTests, initialLocations);
 
     const isoPass = await executePass({
       phase: 'trial',
       activeMutant: activeId,
       shift: mutant.shift ?? 0,
       hitLimit: plan.hitLimit,
-      testIds: plan.serverStatic ? undefined : expectedTestIds,
+      testIds: isolatedTestIds,
       locations: targetLocations,
       maxFailures: 1,
       timeoutMs: runTimeout,
@@ -900,6 +925,7 @@ async function runSession() {
 
   const decideList = async (items, emitResult) => {
     const warmSettledMap = new Map();
+    const warmAttempted = new Set();
     const alreadyEmitted = new Set();
     const fallbackQueue = [];
 
@@ -923,6 +949,7 @@ async function runSession() {
           plan.orderedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean).map(escapeLocationPattern),
         )];
 
+        warmAttempted.add(mutant.id);
         const trialPass = await executePass({
           phase: 'trial',
           activeMutant: activeId,
@@ -1048,6 +1075,8 @@ async function runSession() {
         continue;
       }
       const fb = fallbackById.get(mutant.id);
+      // The estimate counts a trial and a control run per edit; a fresh run after a warm attempt is a third.
+      if (warmAttempted.has(mutant.id)) grantDeadline(runTimeout);
       const freshOutcome = await runIsolatedTrial(mutant, plan, fb?.reason);
       if (sampled.has(mutant.id) && freshOutcome.status !== warmSettledMap.get(mutant.id).status) {
         totals.mismatches.push({
@@ -1064,7 +1093,9 @@ async function runSession() {
   await decideList(pending, (mutant, result) => record({ id: mutant.id, ...result }));
 
   if (awaitsExtras) {
+    const extrasWaitStartedAt = Date.now();
     const rawExtras = await waitExtrasFromParent();
+    grantDeadline(Date.now() - extrasWaitStartedAt);
     const extraItems = [];
     for (const [index, extra] of rawExtras.entries()) {
       const active = shiftSwitches.get(`${extra.file}:${extra.at}`);
@@ -1074,6 +1105,8 @@ async function runSession() {
       else extraItems.push({ mutant: { id: `extra:${index}`, index, active, shift: extra.shift }, plan });
     }
     if (extraItems.length) {
+      // Derived edits arrive after the estimate was made; each gets the same share as a planned edit.
+      grantDeadline(2 * runTimeout * extraItems.length);
       await decideList(extraItems, (mutant, result) => record({ extra: mutant.index, ...result }));
     }
   }

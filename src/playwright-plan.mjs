@@ -483,3 +483,63 @@ export function assessIsolatedPlaywrightPass({ isoPass, plan, expectedTestIds, p
   };
 }
 
+// Projects that some project depends on, transitively. Playwright runs their tests (such as a login setup) in
+// addition to the files a `--test` filter selects.
+function dependencyProjectNames(projects) {
+  const byName = new Map((projects ?? []).map(project => [project.name ?? '', project]));
+  const names = new Set();
+  const visit = name => {
+    if (names.has(name)) return;
+    names.add(name);
+    for (const next of byName.get(name)?.dependencies ?? []) visit(next);
+    if (byName.get(name)?.teardown) visit(byName.get(name).teardown);
+  };
+  for (const project of projects ?? []) {
+    for (const name of project.dependencies ?? []) visit(name);
+    if (project.teardown) visit(project.teardown);
+  }
+  return names;
+}
+
+// Checks that a `--test` selection ran exactly the selected files, apart from files whose tests all belong to
+// dependency projects.
+export function checkPlaywrightTestSelection({ expectedFiles, tests, projects }) {
+  const expected = new Set(expectedFiles);
+  const dependencies = dependencyProjectNames(projects);
+  const projectsByFile = new Map();
+  for (const { file, project } of tests ?? []) {
+    if (!file) continue;
+    if (!projectsByFile.has(file)) projectsByFile.set(file, new Set());
+    projectsByFile.get(file).add(project ?? '');
+  }
+  const missing = [...expected].filter(file => !projectsByFile.has(file)).sort();
+  const unexpected = [...projectsByFile]
+    .filter(([file, names]) => !expected.has(file) && [...names].some(name => !dependencies.has(name)))
+    .map(([file]) => file)
+    .sort();
+  if (!missing.length && !unexpected.length) return { ok: true, missing, unexpected };
+  const hint = unexpected.length
+    ? ' Only files of projects named in another project\'s dependencies may run beside the selection; add the other files with --test.'
+    : '';
+  return {
+    ok: false,
+    missing,
+    unexpected,
+    message: `Playwright test selection mismatch (missing: ${missing.join(', ') || 'none'}; unexpected: ${unexpected.join(', ') || 'none'}).${hint}`,
+  };
+}
+
+const escapeLocation = file => String(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// An isolated trial runs every test in the files of the tests that reached the edit, so a test never runs without
+// the earlier tests of its file that it may depend on (serial suites, shared pages, stored state). The reaching
+// tests remain the ones whose passing makes a survivor.
+export function isolatedTrialSelection(plan, passedTests, allLocations) {
+  if (plan.serverStatic) {
+    return { expectedTestIds: [...passedTests.keys()], locations: allLocations, testIds: undefined };
+  }
+  const expectedTestIds = plan.orderedTestIds;
+  const locations = [...new Set(expectedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean).map(escapeLocation))];
+  return { expectedTestIds, locations, testIds: undefined };
+}
+

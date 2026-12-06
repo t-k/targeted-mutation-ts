@@ -10,6 +10,7 @@ import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { candidateKey } from './shard.mjs';
+import { armExtendableDeadline, DEADLINE_EXTENSION_ENV } from './session-deadline.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -27,20 +28,24 @@ function readEvents(path) {
 }
 
 // The session runs beside its caller, which may block while it waits for other runs.
-function superviseSession(workspace, temp, manifest, limit, signal) {
+function superviseSession(workspace, temp, manifest, limit, signal, extensionFile) {
   const log = resolve(temp, 'mutation-session.stderr');
   const descriptor = openSync(log, 'w');
   return new Promise(settle => {
     const child = spawn(process.execPath, [supervisor, resolve(temp, 'mutation-session.pid'), String(limit), session, manifest], {
-      cwd: workspace, stdio: ['ignore', 'ignore', descriptor], timeout: limit + 5_000, signal,
+      cwd: workspace, stdio: ['ignore', 'ignore', descriptor], signal,
       env: {
         ...process.env, CI: 'true', VITEST: '1', NODE_ENV: 'test',
         VITE_CACHE_DIR: resolve(temp, 'vite-cache'),
         VITEST_FS_MODULE_CACHE: 'false',
         VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'vitest-fs-cache'),
+        [DEADLINE_EXTENSION_ENV]: extensionFile,
       },
     });
+    // Five seconds after the supervisor's own deadline, including whatever the session has granted itself.
+    const deadline = armExtendableDeadline({ limitMs: limit + 5_000, extensionFile, onExpire: () => child.kill('SIGTERM') });
     const finish = result => {
+      deadline.cancel();
       closeSync(descriptor);
       const raw = readFileSync(log, 'utf8');
       settle({ ...result, stderr: raw.length > 4 * 1024 * 1024 ? raw.slice(-4 * 1024 * 1024) : raw });
@@ -236,6 +241,7 @@ export async function analyzeConventional(project, files, options) {
     copyFileSync(setupSource, setup);
     copyFileSync(runnerSource, workerRunner);
     const manifest = resolve(temp, 'mutation-session.json');
+    const deadlineExtensionFile = resolve(temp, 'session-deadline.json');
     const output = resolve(temp, 'mutation-session.jsonl');
     liveOutputPath = output;
     const runTimeoutMs = options.timeout ? options.timeout * 1000 : 60_000;
@@ -243,7 +249,7 @@ export async function analyzeConventional(project, files, options) {
     const totalRunnable = sessionRunnable.filter(mutant => !mutant.parametric).length;
     const sessionConcurrency = options.concurrency ?? Math.max(1, availableParallelism() - 1);
     writeFileSync(manifest, JSON.stringify({
-      workspace, originalRoot: root, setup, workerRunner, output, temporary: temp, awaitsExtras,
+      workspace, originalRoot: root, setup, workerRunner, output, temporary: temp, awaitsExtras, deadlineExtensionFile,
       ...(options['after-failed-trial'] ? { afterFailedTrial: options['after-failed-trial'] } : {}),
       mutants: sessionRunnable.map(({ id, location, parametric, targeted }) => ({
         id,
@@ -264,7 +270,8 @@ export async function analyzeConventional(project, files, options) {
       files: [...new Set((options.test ?? []).map(file => inside(workspace, file)))],
       ...(options.testSpecs?.length ? { selectedSpecs: options.testSpecs.map(({ project, file }) => ({ project, file: inside(workspace, file) })) } : {}),
     }));
-    // The supervising spawn adds five seconds to this limit for its own timer.
+    // The supervising spawn adds five seconds to this limit for its own timer. The session extends both by the
+    // hooks it measures and by the trials it adds later (see session-deadline.mjs).
     const limit = clampTimerMs(75_000 + baselineTimeoutMs + (runTimeoutMs + 10_000) * sessionRunnable.length, 5_000);
     // The focused analysis names its threshold edits once it has recorded the comparisons.
     // Guarded by `finished` so a late resolution never writes after `withCopy` deletes `temp`,
@@ -390,7 +397,7 @@ export async function analyzeConventional(project, files, options) {
     }
     let run;
     try {
-      run = await superviseSession(workspace, temp, manifest, limit, sessionAbort.signal);
+      run = await superviseSession(workspace, temp, manifest, limit, sessionAbort.signal, deadlineExtensionFile);
       pollProgress?.({ final: true });
     } finally {
       if (progressTimer) clearInterval(progressTimer);

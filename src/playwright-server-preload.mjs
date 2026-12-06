@@ -1,27 +1,15 @@
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { join } from 'node:path';
-import { isLoopbackRemoteAddress, snapshotAndResetNamespace, verifyBridgeToken } from './playwright-bridge.mjs';
+import { isLoopbackRemoteAddress, readProcessStartSignature, snapshotAndResetNamespace, verifyBridgeToken } from './playwright-bridge.mjs';
 
 const stateFile = process.env.TMT_PW_STATE_FILE;
 const token = process.env.TMT_PW_TOKEN;
 const spoolDir = process.env.TMT_PW_SPOOL_DIR;
 const pidsFile = process.env.TMT_PW_PIDS_FILE;
 const sessionKey = Symbol.for('targeted-mutation-ts/session');
-
-function readProcessSignature(pid) {
-  if (process.platform === 'win32') return undefined;
-  try {
-    const res = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 1_000 });
-    const sig = (res.stdout ?? '').trim();
-    return res.status === 0 && sig ? sig : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function ensureNamespace() {
   let ns = globalThis.__stryker__;
@@ -67,9 +55,9 @@ function recordServerPid() {
   if (!pidsFile || recordedSelf) return;
   recordedSelf = true;
   try {
-    const lstart = readProcessSignature(process.pid);
-    if (process.platform !== 'win32' && !lstart) return;
-    appendFileSync(pidsFile, JSON.stringify({ kind: 'webServer', pid: process.pid, ...(lstart ? { lstart } : {}) }) + '\n', 'utf8');
+    const lstart = readProcessStartSignature(process.pid);
+    if (!lstart) return;
+    appendFileSync(pidsFile, JSON.stringify({ kind: 'webServer', pid: process.pid, lstart }) + '\n', 'utf8');
   } catch {}
 }
 
