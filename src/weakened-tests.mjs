@@ -72,6 +72,12 @@ function isReplayableSurvivor(mutant) {
 
 // Re-run surviving mutants against the test files as they were at `options.since`.
 // Any survivor killed by the old tests is marked with `weakened: { since, killedByOldTests }`.
+// The Vitest projects the run is limited to: those `--related` resolved the specs to, else the `--project` names.
+export function weakenedTestProjects(options = {}) {
+  const selected = options.testProjects?.length ? options.testProjects : options.project ?? [];
+  return [...new Set(selected.filter(Boolean))];
+}
+
 export async function detectWeakenedTests(project, report, options = {}) {
   if (!options.since || report?.evaluation !== 'evaluated' || report?.runner !== 'vitest') {
     return report;
@@ -121,6 +127,9 @@ export async function detectWeakenedTests(project, report, options = {}) {
   // rejects any changed file as uncollected, e.g. a Playwright spec outside Vitest's include globs).
   const candidateTestFiles = options.test?.length ? options.test : oldTests.map(entry => entry.file);
   let activeTestFiles = candidateTestFiles;
+  // One project selection for the old-test baseline, each replay and the current-test control, warm or fresh: a
+  // spec that two Vitest projects include would otherwise run under both in one of them and not in the other.
+  const testProjects = weakenedTestProjects(options);
 
   const runWithOldTests = async (mutant, testFilesOverride = activeTestFiles, { old = true } = {}) => {
     if (options.signal?.aborted) return { status: 'error', tests: [], errors: ['aborted'] };
@@ -142,7 +151,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
         product: true,
         config: options.config,
         testFiles: testFilesOverride,
-        testProjects: options.testProjects,
+        testProjects,
         signal: options.signal,
         ...(options.timeout ? { timeout: options.timeout * 1000 } : {}),
       });
@@ -172,7 +181,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
     }
     const timeoutMs = (options.timeout ?? 60) * 1000;
     const pidPath = resolve(temp, 'weakened.pid');
-    const child = spawn(process.execPath, [weakenedSessionScript, workspace, options.config ?? ''], {
+    const child = spawn(process.execPath, [weakenedSessionScript, workspace, options.config ?? '', JSON.stringify(testProjects)], {
       cwd: workspace,
       env: {
         ...process.env,

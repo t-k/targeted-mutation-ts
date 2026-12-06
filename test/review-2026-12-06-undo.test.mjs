@@ -229,3 +229,36 @@ test('a kill that the current tests also make under the same selection is not we
   assert.equal(result.weakened, undefined, JSON.stringify(result.weakened));
   assert.ok(!result.mutants.some(mutant => mutant.weakened));
 }));
+
+// Review round 1: the warm old-test baseline, each replay and the control run under the same Vitest projects.
+test('weakenedTestProjects prefers the projects --related resolved, then --project', async () => {
+  const { weakenedTestProjects } = await import('../src/weakened-tests.mjs');
+  assert.deepEqual(weakenedTestProjects({ testProjects: ['a', 'a', ''], project: ['a', 'b'] }), ['a']);
+  assert.deepEqual(weakenedTestProjects({ testProjects: [], project: ['a', 'b'] }), ['a', 'b']);
+  assert.deepEqual(weakenedTestProjects({}), []);
+});
+
+test('a weakened test is found when its spec belongs to two Vitest projects and one is selected', () => asyncRepository(async (root, git) => {
+  symlinkSync(join(repoRoot, 'node_modules'), join(root, 'node_modules'));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  writeFileSync(join(root, '.gitignore'), 'node_modules/\n');
+  writeFileSync(join(root, 'vitest.config.ts'), "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { projects: [\n  { test: { name: 'unit', include: ['test/**/*.test.ts'] } },\n  { test: { name: 'slow', include: ['test/**/*.test.ts'] } },\n] } });\n");
+  mkdirSync(join(root, 'src'));
+  mkdirSync(join(root, 'test'));
+  writeFileSync(join(root, 'src', 'eligibility.ts'), 'export const isAdult = (age: number) => age >= 18;\n');
+  const header = "import { expect, test } from 'vitest';\nimport { isAdult } from '../src/eligibility.ts';\n";
+  writeFileSync(join(root, 'test', 'boundary.test.ts'), header + "test('boundary', () => { expect(isAdult(18)).toBe(true); expect(isAdult(17)).toBe(false); });\n");
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD').trim();
+  // The boundary assertions are gone: the old test killed the edits, the current one does not.
+  writeFileSync(join(root, 'test', 'boundary.test.ts'), header + "test('boundary', () => { expect(isAdult(40)).toBe(true); });\n");
+  writeFileSync(join(root, 'src', 'eligibility.ts'), '// touched\nexport const isAdult = (age: number) => age >= 18;\n');
+  const selection = { mutators: 'targeted', test: ['test/boundary.test.ts'], project: ['unit'] };
+  const report = await analyzeOperators(root, ['src/eligibility.ts'], selection);
+  assert.equal(report.evaluation, 'evaluated');
+  assert.ok(report.mutants.some(mutant => mutant.status === 'survived'));
+  const result = await detectWeakenedTests(root, report, { ...selection, since: base });
+  assert.ok(result.weakened?.count >= 1, JSON.stringify(result.weakened));
+  assert.ok(result.mutants.some(mutant => mutant.weakened));
+}));

@@ -15,7 +15,9 @@ import {
 
 // Warm Vitest 4/5 child process for `--since` weakened-test detection: runs with `cwd: workspace`
 // in an isolated process communicating over Node IPC so multiple survivors reuse one Vitest boot.
-const [, , rawWorkspace, configArg] = process.argv;
+const [, , rawWorkspace, configArg, projectsArg] = process.argv;
+// The Vitest projects of the run (`--project`, or those `--related` resolved): the fresh runs are given the same.
+const testProjects = projectsArg ? JSON.parse(projectsArg) : [];
 const applyEdit = (input, [start, end], replacement) =>
   Buffer.concat([input.subarray(0, start), Buffer.from(replacement), input.subarray(end)]);
 
@@ -91,6 +93,7 @@ try {
   };
   vitest = await createVitest('test', {
     root: workspace, config, watch: false, api: false, ui: false,
+    ...(testProjects.length ? { project: testProjects } : {}),
     ...vitestServerCacheOptions(version, fsModuleCacheDir),
     pool: 'threads', isolate: true, maxConcurrency: 1, maxWorkers: 1, fileParallelism: false,
     coverage: { enabled: false }, onConsoleLog: () => false,
