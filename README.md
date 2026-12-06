@@ -108,6 +108,35 @@ npx targeted-mutation analyze --runner playwright --skip-killed-from vitest-repo
 
 > **What `--skip-killed-from` answers:** Skipping unit-killed edits answers *"does at least one test layer catch this regression?"* while cutting browser cost dramatically. It intentionally hides whether the browser E2E suite independently asserts on those unit-killed behaviors; omit `--skip-killed-from` (or scope a focused `--lines` run) when assessing E2E coverage on its own.
 
+#### Two-stage runs: unit tests, then integration tests
+
+The same flow works for two Vitest configurations, such as fast unit tests and integration tests that start emulators or servers. `--skip-killed-from` skips only the edits the first run killed, so the second run evaluates the edits that survived or were unreached there:
+
+```sh
+npx targeted-mutation analyze --json-out unit.json . 'src/lib/**/*.ts'
+npx targeted-mutation analyze --config vitest.integration.config.ts --skip-killed-from unit.json \
+  --concurrency 1 --worker-env PORT='{worker*10+19900}' --worker-env FIREBASE_PROJECT='demo-{worker}' \
+  . 'src/lib/**/*.ts'
+```
+
+Several FILE or glob arguments are analyzed together in one run: one copy of the project and one baseline for all of them.
+
+#### Suites that bind ports or share external state
+
+Every run works in temporary copies of the project, and more than one copy can run tests at the same time (the focused recording run beside the mutation session, and parallel trials). Processes started in each copy see:
+
+- `TMT_WORKER_INDEX`: a 0-based index, distinct among the copies running at the same time.
+- `TMPDIR` (and `TMP`, `TEMP`): a temporary directory of that copy's own, removed with it.
+- every `--worker-env NAME=VALUE` (or `"workerEnv": { "NAME": "VALUE" }` in the project configuration), with `{worker}` replaced by the index and `{worker*STEP+BASE}` by STEP × index + BASE.
+
+Within one copy, Vitest's own `VITEST_POOL_ID` tells its workers apart. `--concurrency 1` runs one suite at a time end to end, including the recording run, so a suite whose servers listen on fixed ports needs no other change.
+
+Copies are made under `--temp-dir DIR` (or the `TMT_TMPDIR` environment variable), and otherwise in the system temporary directory (`TMPDIR`). `node_modules` is linked rather than copied and `.git` is left out; build output such as `.next`, `dist`, or `coverage` is copied unless excluded, so pass `--copy-exclude-gitignore` (or `--copy-exclude .next`) for large Next.js and similar projects.
+
+#### Where the survivors are
+
+`--summary by-function` adds a table of survivors, test gaps, and unreached edits per file and enclosing function (in text and Markdown, and as `functionSummary` in JSON), most survivors first, to choose where a review or new tests should focus.
+
 ### Minimal CI setup
 
 Write a collapsible Markdown summary for PRs and a machine-readable JSON report in a single run, suppress existing debt safely with a baseline, and add `--require-exercised` on branches where the selected scope must always exercise at least one edit:
@@ -147,7 +176,7 @@ Each line is one source edit and what the suite did with it:
 | `survived` | Every test passed on the edit. A `Test gaps` entry shows the missing input. |
 | `unreached` | No test executed the edited expression. |
 
-A test gap gives the operand values that separate your code from the edit and, for an exported single-argument function, a ready assertion under `suggested test`.
+A test gap is a surviving edit that no test detected, reported with what is missing: an input that tells the edit apart (`INPUT GAP`) or an assertion on a value the tests already produce (`ASSERTION GAP`). A test gap gives the operand values that separate your code from the edit and, for an exported single-argument function, a ready assertion under `suggested test`.
 
 On a terminal the report is text. When the output is piped or redirected it is JSON with a `schemaVersion`, so scripts can rely on it. `--format text` or `--format json` selects one explicitly.
 

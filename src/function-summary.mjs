@@ -1,0 +1,108 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { loadTypeScript } from './typescript-compiler.mjs';
+import { inside } from './vitest.mjs';
+
+const SCRIPT = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+
+// The name a function-like node goes by, or null for an anonymous one (whose enclosing function is used).
+function functionName(ts, node, tree) {
+  const nameOf = name => (ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)
+    ? name.text
+    : name.getText(tree));
+  const withClass = (member, name) => {
+    const owner = member.parent;
+    return (ts.isClassDeclaration(owner) || ts.isClassExpression(owner)) && owner.name ? `${owner.name.text}.${name}` : name;
+  };
+  if (ts.isConstructorDeclaration(node)) return withClass(node, 'constructor');
+  if (ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) {
+    return withClass(node, nameOf(node.name));
+  }
+  if (ts.isFunctionDeclaration(node)) return node.name ? node.name.text : 'default';
+  if (!ts.isFunctionExpression(node) && !ts.isArrowFunction(node)) return undefined;
+  if (ts.isFunctionExpression(node) && node.name) return node.name.text;
+  let parent = node.parent;
+  while (parent && (ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression?.(parent))) parent = parent.parent;
+  if (!parent) return null;
+  if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name.text;
+  if (ts.isPropertyAssignment(parent)) return nameOf(parent.name);
+  if (ts.isPropertyDeclaration(parent)) return withClass(parent, nameOf(parent.name));
+  if (ts.isExportAssignment(parent)) return 'default';
+  return null;
+}
+
+// The innermost named function around `position`, with the line it starts on; null at the top level.
+function enclosingFunction(ts, tree, position) {
+  let found = null;
+  const visit = node => {
+    if (position < node.getStart(tree) || position >= node.end) return;
+    const name = functionName(ts, node, tree);
+    if (name) {
+      const anchor = ts.isArrowFunction(node) || ts.isFunctionExpression(node) ? node.parent : node;
+      found = { name, line: tree.getLineAndCharacterOfPosition(anchor.getStart(tree)).line + 1 };
+    }
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(tree, visit);
+  return found;
+}
+
+function positionOf(tree, text, { line, column }) {
+  const starts = tree.getLineStarts();
+  const lineStart = starts[Math.min(Math.max(1, line), starts.length) - 1];
+  const lineEnd = line < starts.length ? starts[line] - 1 : text.length;
+  if (Number.isInteger(column) && column >= 1) return Math.min(lineStart + column - 1, lineEnd);
+  const indent = /^[ \t]*/.exec(text.slice(lineStart, lineEnd))[0].length;
+  return lineStart + indent;
+}
+
+// Survivors, gaps, and unreached edits counted per file and enclosing function, most survivors and gaps first.
+// The function is found in the project's own source (`root`); a file that cannot be read is "(unknown)".
+export function summarizeByFunction(report, root, ts = loadTypeScript()) {
+  const trees = new Map();
+  const treeFor = file => {
+    if (!trees.has(file)) {
+      let entry = null;
+      if (SCRIPT.test(file)) {
+        try {
+          const text = readFileSync(inside(root, resolve(root, file)), 'utf8');
+          entry = { text, tree: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true) };
+        } catch {
+          entry = null;
+        }
+      }
+      trees.set(file, entry);
+    }
+    return trees.get(file);
+  };
+  const rows = new Map();
+  const rowFor = location => {
+    const file = String(location?.file ?? '(unknown)');
+    const line = Number.isInteger(location?.line) ? location.line : 0;
+    const parsed = location?.file ? treeFor(file) : null;
+    const where = parsed && line > 0
+      ? enclosingFunction(ts, parsed.tree, positionOf(parsed.tree, parsed.text, location)) ?? { name: '(top level)' }
+      : { name: '(unknown)' };
+    const key = JSON.stringify([file, where.name, where.line ?? null]);
+    let row = rows.get(key);
+    if (!row) {
+      row = { file, function: where.name, line: where.line ?? line, edits: 0, killed: 0, survived: 0, gaps: 0, unreached: 0 };
+      rows.set(key, row);
+    } else if (where.line === undefined && line < row.line) {
+      row.line = line;
+    }
+    return row;
+  };
+  for (const mutant of report?.mutants ?? []) {
+    const row = rowFor(mutant.location);
+    row.edits++;
+    if (mutant.status === 'killed') row.killed++;
+    else if (mutant.status === 'survived') row.survived++;
+    else if (mutant.status === 'unreached') row.unreached++;
+  }
+  for (const gap of report?.diagnostics ?? []) rowFor(gap.location).gaps++;
+  return [...rows.values()]
+    .filter(row => row.survived + row.gaps + row.unreached > 0)
+    .sort((a, b) => (b.survived + b.gaps) - (a.survived + a.gaps) || b.unreached - a.unreached ||
+      a.file.localeCompare(b.file) || a.line - b.line || a.function.localeCompare(b.function));
+}

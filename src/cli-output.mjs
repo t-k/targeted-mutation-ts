@@ -19,6 +19,7 @@ Commands:
                                 FILE may be a file, directory, quoted glob (e.g. 'src/**/*.ts'), or negated
                                 pattern (e.g. '!src/**/sample.ts'). If the first argument is a file, glob,
                                 or non-project subdirectory inside ".", PROJECT defaults to ".".
+                                Several FILE arguments are analyzed together in one run (one copy, one baseline).
   extract FILE                  Print the comparison candidates found in one source file as JSON.
   explain ID [--from FILE]      Inspect one mutant or finding from a JSON report (or stdin) with ignore selector.
   prototype PROJECT FILE        Run the original threshold experiment on one file.
@@ -77,6 +78,7 @@ Profiles (analyze):
                                 (with --runner node: forces uninstrumented source rewrites).
   --displace-thresholds         Also try displaced thresholds (Vitest and Playwright).
   --concurrency N               Vitest workers that share the mutations (default: CPU count minus one).
+                                --concurrency 1 runs one suite at a time (also the focused recording run).
                                 With --runner node: concurrent mutant processes (default: up to 4).
                                 With --witnesses: suite runs side by side (default: up to 8).
   --verify-trials N             Run N of the mutations decided inside sessions again in fresh runs and
@@ -95,6 +97,13 @@ Runner (analyze):
   --baseline-workers N          Vitest workers for the baseline run (default: 1 for focused trace; --concurrency for session).
   --after-failed-trial CMD      Shell command run after a failed/timed-out/errored trial (before control) to reset external state.
   --project NAME                Playwright project. Repeatable.
+  --worker-env NAME=VALUE       Set NAME for the tests in every temporary copy. {worker} is the copy's worker
+                                index and {worker*STEP+BASE} a value from it (e.g. PORT={worker*10+19900}).
+                                Repeatable. Also "workerEnv": { "NAME": "VALUE" } in targeted-mutation.config.json.
+                                Tests in each copy also get TMT_WORKER_INDEX (0-based, distinct among copies
+                                running at the same time) and a TMPDIR of their own.
+  --temp-dir DIR                Make the temporary project copies under DIR (default: TMT_TMPDIR, else TMPDIR
+                                or the system temporary directory).
 
 Output & Baselines:
   --format text|json|jsonl|sarif|markdown
@@ -102,6 +111,9 @@ Output & Baselines:
   --markdown-summary            With --format markdown: collapse per-gap details inside a <details> block for compact PR summaries.
   --verbose                     Include killed edits in text output (hidden by default).
   --only-gaps                   Show only test gaps and summary in text output.
+                                A test gap is an edit that no test detected, with the missing input or assertion.
+  --summary by-function         Count survivors, gaps, and unreached edits per file and enclosing function
+                                (text and markdown table; "functionSummary" in JSON).
   --fail-on-gaps                Exit with code 2 when one or more test gaps are reported.
   --ignore-likely-equivalent    With --fail-on-gaps: do not fail the gate on likely-equivalent gaps alone (still reported in tally).
   --require-exercised           Exit with code 1 when the selected scope has no edit sites or no edit is exercised by tests.
@@ -699,7 +711,8 @@ export function formatProgressSummary(report) {
   const gapPart = otherSurvivors > 0
     ? `${plural(gaps, 'targeted gap')}, ${plural(otherSurvivors, 'other survivor')}`
     : plural(gaps, 'gap');
-  return `Completed (${report.evaluation}, ${plural(edits, 'edit')}, ${gapPart}).`;
+  const tally = edits > 0 ? ` (${formatTally(report.mutants)})` : '';
+  return `Completed (${report.evaluation}, ${plural(edits, 'edit')}${tally}, ${gapPart}).`;
 }
 
 function formatReachedHint(reachedTests) {
@@ -787,6 +800,15 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
       if (r.unreached > 0) parts.push(`${r.unreached} unreached`);
       if (r.other > 0) parts.push(`${r.other} other`);
       lines.push(`  ${r.file.padEnd(maxFileLen)}  ${r.edits} edits (${parts.join(', ')})`);
+    }
+  }
+  const functionRows = !isListed && Array.isArray(report.functionSummary) ? report.functionSummary : [];
+  if (functionRows.length) {
+    if (lines.length) lines.push('');
+    lines.push('Functions (survivors, gaps, unreached):');
+    for (const row of functionRows) {
+      lines.push(`  ${printable(row.file)}:${row.line} ${printable(row.function)}  ` +
+        `${row.survived} survived, ${plural(row.gaps, 'gap')}, ${row.unreached} unreached (${plural(row.edits, 'edit')})`);
     }
   }
   if (lines.length) lines.push('');
@@ -893,6 +915,9 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     lines.push("Warning: no runtime switch observations were recorded and source-rewrite edits may not have reached the app. If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.");
   } else if (report.runner === 'playwright' && !isListed && mutants.length > 0 && mutants.every(m => m.status === 'unreached')) {
     lines.push("Note: no test reached any selected edit. If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.");
+  } else if (!isListed && mutants.length > 0 && mutants.every(m => m.status === 'unreached')) {
+    lines.push(`Note: no test reached any of the ${plural(mutants.length, 'selected edit')}; the selected tests never run this code. ` +
+      'Select tests that do (--config, --test), or evaluate them in a second run with --skip-killed-from.');
   }
   if (report.instrumented?.hint) {
     lines.push(`Note: ${firstLine(report.instrumented.hint)}`);
@@ -997,6 +1022,14 @@ export function renderMarkdown(report, { summaryOnly = false } = {}) {
       } else {
         lines.push(`| \`${r.file}\` | ${r.edits} | ${killedCell} | ${r.gaps} | ${r.unreached} |`);
       }
+    }
+  }
+  const functionRows = report.evaluation !== 'listed' && Array.isArray(report.functionSummary) ? report.functionSummary : [];
+  if (functionRows.length > 0) {
+    const cell = value => printable(value).replaceAll('|', '\\|').replaceAll('`', "'");
+    lines.push('', '| Function | Survived | Gaps | Unreached | Edits |', '|---|---:|---:|---:|---:|');
+    for (const row of functionRows) {
+      lines.push(`| \`${cell(row.file)}:${row.line}\` \`${cell(row.function)}\` | ${row.survived} | ${row.gaps} | ${row.unreached} | ${row.edits} |`);
     }
   }
   if (renderedGaps.length > 0) {

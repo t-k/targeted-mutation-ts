@@ -1,0 +1,286 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import test from 'node:test';
+import { formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
+import { summarizeByFunction } from '../src/function-summary.mjs';
+import { mergeProjectConfig } from '../src/project-config.mjs';
+import { copyEnvironment, createCopy, setWorkerEnv } from '../src/vitest.mjs';
+import { expandWorkerEnv, parseWorkerEnv } from '../src/worker-env.mjs';
+
+const cli = resolve('bin/tmt.mjs');
+
+function temporaryProject(action) {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-feedback-test-'));
+  try {
+    return action(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function tmt(args, env = {}) {
+  return spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 120_000, env: { ...process.env, ...env } });
+}
+
+// A suite that binds a fixed TCP port for a while, as integration tests with emulators do. It logs the
+// variables it sees, one line per test-file run.
+function portProject(root, port) {
+  writeFileSync(join(root, 'subject.ts'), 'export const check = (n: number) => n > 0;\n');
+  writeFileSync(join(root, 'subject.test.ts'), `import { createServer } from 'node:net';
+import { appendFileSync } from 'node:fs';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { check } from './subject';
+const server = createServer();
+beforeAll(async () => {
+  appendFileSync(${JSON.stringify(join(root, 'seen.log'))}, JSON.stringify({ index: process.env.TMT_WORKER_INDEX, tmp: process.env.TMPDIR, port: process.env.PORT, project: process.env.FIREBASE_PROJECT }) + '\\n');
+  await new Promise((ok, fail) => { server.once('error', fail); server.listen(Number(process.env.PORT ?? ${port}), '127.0.0.1', () => ok(undefined)); });
+  await new Promise(ok => setTimeout(ok, 1200));
+});
+afterAll(() => new Promise(ok => server.close(() => ok(undefined))));
+it('checks', () => expect(check(2)).toBe(true));
+`);
+}
+
+const seen = root => readFileSync(join(root, 'seen.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+
+// F1 ----------------------------------------------------------------------------------------------
+
+const names = { Plain: 'PORT', Lowercase: 'firebase_project', Reserved: 'TMT_WORKER_INDEX', Invalid: '1-BAD', Missing: null };
+const values = {
+  Literal: ['localhost', () => 'localhost'],
+  Worker: ['{worker}', index => String(index)],
+  Scaled: ['{worker*10+19900}', index => String(index * 10 + 19900)],
+  Offset: ['{worker+5}', index => String(index + 5)],
+  Multiple: ['demo-{worker}-{worker*2}', index => `demo-${index}-${index * 2}`],
+  Malformed: ['{worker*}', null],
+  Empty: ['', () => ''],
+};
+const workerEnvRows = readFileSync(new URL('../verification/pict/worker-env.tsv', import.meta.url), 'utf8').trim().split('\n').slice(1).map(line => line.split('\t'));
+
+test('worker-env table has every required case', () => {
+  const table = new Set(workerEnvRows.map(row => row.join('\t')));
+  for (const seed of readFileSync(new URL('../verification/pict/worker-env.seed.tsv', import.meta.url), 'utf8').trim().split('\n').slice(1)) {
+    assert.ok(table.has(seed), seed);
+  }
+});
+
+for (const [nameKind, valueKind, indexText] of workerEnvRows) {
+  test(`worker-env table: ${nameKind} name, ${valueKind} value, worker ${indexText}`, () => {
+    const name = names[nameKind];
+    const [template, expected] = values[valueKind];
+    const entry = name === null ? 'PORT' : `${name}=${template}`;
+    const rejected = name === null || nameKind === 'Reserved' || nameKind === 'Invalid' || expected === null;
+    if (rejected) {
+      assert.throws(() => parseWorkerEnv([entry]), /--worker-env/);
+      return;
+    }
+    const parsed = parseWorkerEnv([entry]);
+    assert.deepEqual(expandWorkerEnv(parsed, Number(indexText)), { [name]: expected(Number(indexText)) });
+  });
+}
+
+test('worker-env: a later entry for the same name wins and a value may contain "="', () => {
+  assert.deepEqual(expandWorkerEnv(parseWorkerEnv(['A=1', 'B=x=y', 'A={worker}']), 3), { A: '3', B: 'x=y' });
+});
+
+test('copy slots: concurrent copies get distinct worker indexes, a disposed slot is reused', () => temporaryProject(root => {
+  writeFileSync(join(root, 'a.ts'), 'export const a = 1;\n');
+  setWorkerEnv(parseWorkerEnv(['PORT={worker*10+19900}']));
+  const first = createCopy(root);
+  const second = createCopy(root);
+  try {
+    const one = copyEnvironment(first.temp);
+    const two = copyEnvironment(second.temp);
+    assert.equal(one.TMT_WORKER_INDEX, '0');
+    assert.equal(two.TMT_WORKER_INDEX, '1');
+    assert.equal(one.PORT, '19900');
+    assert.equal(two.PORT, '19910');
+    assert.ok(one.TMPDIR.startsWith(first.temp + sep), one.TMPDIR);
+    assert.ok(statSync(one.TMPDIR).isDirectory());
+    assert.equal(one.TMP, one.TMPDIR);
+    assert.equal(one.TEMP, one.TMPDIR);
+    assert.notEqual(one.TMPDIR, two.TMPDIR);
+    first.dispose();
+    assert.deepEqual(copyEnvironment(first.temp), {});
+    const third = createCopy(root);
+    try {
+      assert.equal(copyEnvironment(third.temp).TMT_WORKER_INDEX, '0');
+    } finally {
+      third.dispose();
+    }
+  } finally {
+    setWorkerEnv([]);
+    first.dispose();
+    second.dispose();
+  }
+}));
+
+test('temp dir: TMT_TMPDIR chooses where copies are made', () => temporaryProject(root => {
+  const project = join(root, 'project');
+  const parent = join(root, 'copies');
+  mkdirSync(project);
+  mkdirSync(parent);
+  writeFileSync(join(project, 'a.ts'), 'export const a = 1;\n');
+  const previous = process.env.TMT_TMPDIR;
+  process.env.TMT_TMPDIR = parent;
+  try {
+    const copy = createCopy(project);
+    try {
+      assert.ok(copy.temp.startsWith(realpathSync(parent) + sep), copy.temp);
+    } finally {
+      copy.dispose();
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TMT_TMPDIR;
+    else process.env.TMT_TMPDIR = previous;
+  }
+}));
+
+test('temp dir: --temp-dir must name an existing directory', () => temporaryProject(root => {
+  writeFileSync(join(root, 'subject.ts'), 'export const check = (n: number) => n > 0;\n');
+  const run = tmt(['analyze', root, 'subject.ts', '--temp-dir', join(root, 'missing'), '--format', 'json']);
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /--temp-dir/);
+  assert.equal(existsSync(join(root, 'missing')), false);
+}));
+
+test('worker-env: invalid --worker-env is a usage error', () => temporaryProject(root => {
+  writeFileSync(join(root, 'subject.ts'), 'export const check = (n: number) => n > 0;\n');
+  const run = tmt(['analyze', root, 'subject.ts', '--worker-env', 'TMT_X=1', '--format', 'json']);
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /reserved/);
+}));
+
+test('config workerEnv: used without --worker-env, replaced by it', () => {
+  const fromConfig = mergeProjectConfig({ workerEnv: { PORT: '{worker*10+19900}', PROJECT: 'demo-{worker}' } }, {}, []);
+  assert.deepEqual(fromConfig.values['worker-env'], ['PORT={worker*10+19900}', 'PROJECT=demo-{worker}']);
+  assert.ok(fromConfig.configSourcedKeys.has('worker-env'));
+  const fromCli = mergeProjectConfig({ workerEnv: { PORT: '1' } }, { 'worker-env': ['PORT=2'] }, []);
+  assert.deepEqual(fromCli.values['worker-env'], ['PORT=2']);
+  assert.throws(() => mergeProjectConfig({ workerEnv: ['PORT=1'] }, {}, []), /workerEnv/);
+});
+
+test('serial concurrency e2e: --concurrency 1 never runs two suites at once (fixed port)', () => temporaryProject(root => {
+  portProject(root, 47331);
+  const run = tmt(['analyze', root, 'subject.ts', '--concurrency', '1', '--format', 'json', '--progress']);
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.evaluation, 'evaluated', run.stderr);
+  assert.ok(report.mutants.length > 0);
+  assert.ok(report.mutants.every(mutant => ['killed', 'survived'].includes(mutant.status)), run.stdout);
+  assert.equal(run.stderr.match(/Baseline passed/g)?.length, 1, run.stderr);
+  assert.match(run.stderr, /\[tmt\] Recorded comparisons \(1 tests, /);
+  assert.match(run.stderr, /\[tmt\] Completed \(evaluated, \d+ edits \(\d+ survived\), \d+ gaps?\)\./);
+}));
+
+test('worker env e2e: every copy sees its own index, TMPDIR and templated variables', () => temporaryProject(root => {
+  portProject(root, 47341);
+  const run = tmt(['analyze', root, 'subject.ts', '--concurrency', '2', '--format', 'json',
+    '--worker-env', 'PORT={worker+47350}', '--worker-env', 'FIREBASE_PROJECT=demo-{worker}']);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).evaluation, 'evaluated', run.stderr);
+  const lines = seen(root);
+  assert.ok(lines.length >= 2, JSON.stringify(lines));
+  for (const line of lines) {
+    assert.match(line.index, /^\d+$/);
+    assert.equal(line.port, String(47350 + Number(line.index)));
+    assert.equal(line.project, `demo-${line.index}`);
+    assert.match(line.tmp, /tmt-[^/\\]+[/\\]tmp$/);
+  }
+}));
+
+// F4 ----------------------------------------------------------------------------------------------
+
+const unreachedReport = {
+  runner: 'vitest', evaluation: 'evaluated', baseline: { status: 'passed', tests: 3 }, diagnostics: [],
+  mutants: [1, 2].map(line => ({ id: `m${line}`, status: 'unreached', location: { file: 'src/outbox.ts', line, column: 1 }, rule: 'r', original: 'a', replacement: 'b' })),
+};
+
+test('output: the progress summary carries the status tally', () => {
+  assert.equal(formatProgressSummary(unreachedReport), 'Completed (evaluated, 2 edits (2 unreached), 0 gaps).');
+  assert.equal(formatProgressSummary({ evaluation: 'no_sites', mutants: [], diagnostics: [] }), 'Completed (no_sites, 0 edits, 0 gaps).');
+});
+
+test('output: a run where no test reached any edit says so', () => {
+  const text = renderText(unreachedReport);
+  assert.match(text, /^Note: no test reached any of the 2 selected edits/m);
+  assert.doesNotMatch(renderText({ ...unreachedReport, mutants: [{ ...unreachedReport.mutants[0], status: 'killed' }, unreachedReport.mutants[1]] }), /no test reached/);
+});
+
+// F5 ----------------------------------------------------------------------------------------------
+
+const summarySource = `export function outer(n: number) {
+  const inner = (x: number) => x > 1;
+  return [n].map(v => v > 2 && inner(v));
+}
+export class Lease {
+  renew(at: number) { return at > 3; }
+  expire = (at: number) => at > 4;
+}
+export const top = 5 > 6;
+export default function (n: number) { return n > 7; }
+`;
+
+function summaryReport() {
+  const at = (line, column) => ({ file: 'src/lease.ts', line, column });
+  return {
+    runner: 'vitest', evaluation: 'evaluated', baseline: { status: 'passed', tests: 1 },
+    mutants: [
+      { id: 'a', status: 'survived', location: at(2, 32) },
+      { id: 'b', status: 'survived', location: at(3, 23) },
+      { id: 'c', status: 'killed', location: at(3, 23) },
+      { id: 'd', status: 'survived', location: at(6, 30) },
+      { id: 'e', status: 'unreached', location: at(7, 28) },
+      { id: 'f', status: 'survived', location: at(9, 20) },
+      { id: 'g', status: 'killed', location: at(10, 46) },
+      { id: 'h', status: 'survived', location: { file: 'src/missing.ts', line: 1, column: 1 } },
+    ],
+    diagnostics: [{ site: 'd', kind: 'input', location: at(6, 30) }, { site: 'b', kind: 'input', location: at(3, 23) }],
+  };
+}
+
+test('function summary: groups survivors, gaps and unreached edits by file and enclosing function', () => temporaryProject(root => {
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'src/lease.ts'), summarySource);
+  const rows = summarizeByFunction(summaryReport(), root);
+  assert.deepEqual(rows, [
+    { file: 'src/lease.ts', function: 'outer', line: 1, edits: 2, killed: 1, survived: 1, gaps: 1, unreached: 0 },
+    { file: 'src/lease.ts', function: 'Lease.renew', line: 6, edits: 1, killed: 0, survived: 1, gaps: 1, unreached: 0 },
+    { file: 'src/lease.ts', function: 'inner', line: 2, edits: 1, killed: 0, survived: 1, gaps: 0, unreached: 0 },
+    { file: 'src/lease.ts', function: '(top level)', line: 9, edits: 1, killed: 0, survived: 1, gaps: 0, unreached: 0 },
+    { file: 'src/missing.ts', function: '(unknown)', line: 1, edits: 1, killed: 0, survived: 1, gaps: 0, unreached: 0 },
+    { file: 'src/lease.ts', function: 'Lease.expire', line: 7, edits: 1, killed: 0, survived: 0, gaps: 0, unreached: 1 },
+  ]);
+}));
+
+test('function summary: rendered in text and markdown when present', () => {
+  const report = { ...summaryReport(), functionSummary: [
+    { file: 'src/lease.ts', function: 'outer', line: 1, edits: 2, killed: 1, survived: 1, gaps: 1, unreached: 0 },
+  ] };
+  assert.match(renderText(report), /^Functions \(survivors, gaps, unreached\):\n {2}src\/lease\.ts:1 outer {2}1 survived, 1 gap, 0 unreached \(2 edits\)$/m);
+  assert.match(renderMarkdown(report), /\| Function \| Survived \| Gaps \| Unreached \| Edits \|\n\|---\|---:\|---:\|---:\|---:\|\n\| `src\/lease\.ts:1` `outer` \| 1 \| 1 \| 0 \| 2 \|/);
+  assert.doesNotMatch(renderText(summaryReport()), /Functions \(/);
+});
+
+test('function summary e2e: --summary by-function adds functionSummary to JSON', () => temporaryProject(root => {
+  writeFileSync(join(root, 'subject.ts'), 'export function positive(n: number) {\n  return n > 0;\n}\n');
+  writeFileSync(join(root, 'subject.test.ts'), "import { expect, it } from 'vitest'; import { positive } from './subject'; it('p', () => expect(positive(5)).toBe(true));");
+  const run = tmt(['analyze', root, 'subject.ts', '--summary', 'by-function', '--format', 'json']);
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.ok(report.functionSummary.length >= 1, run.stdout);
+  assert.equal(report.functionSummary[0].function, 'positive');
+  assert.equal(tmt(['analyze', root, 'subject.ts', '--summary', 'by-file']).status, 1);
+}));
+
+// Help --------------------------------------------------------------------------------------------
+
+test('help: documents the per-copy environment, the copy location, multiple targets and gaps', () => {
+  for (const text of ['--worker-env NAME=VALUE', '{worker}', 'TMT_WORKER_INDEX', '--temp-dir DIR', 'TMT_TMPDIR', 'TMPDIR',
+    '--summary by-function', '--concurrency 1', 'one run', 'test gap']) {
+    assert.ok(usage.includes(text), text);
+  }
+});

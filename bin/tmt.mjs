@@ -71,6 +71,9 @@ const CLI_OPTIONS = {
   'skip-killed-from': { type: 'string', multiple: true },
   'sample-prior-killed': { type: 'string' },
   'playwright-locator-hints': { type: 'boolean' },
+  'worker-env': { type: 'string', multiple: true },
+  'temp-dir': { type: 'string' },
+  summary: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
 };
@@ -252,6 +255,20 @@ try {
     if (runValues.concurrency !== undefined) {
       if (!/^[1-9]\d{0,3}$/.test(runValues.concurrency)) throw new Error('Expected --concurrency to be a positive integer');
       runValues.concurrency = Number(runValues.concurrency);
+    }
+    if (runValues.summary !== undefined && runValues.summary !== 'by-function') throw new Error('Expected --summary by-function');
+    if (runValues['temp-dir'] !== undefined) {
+      const tempDir = resolve(runValues['temp-dir']);
+      if (runValues['temp-dir'].includes('\0') || !statSync(tempDir, { throwIfNoEntry: false })?.isDirectory()) {
+        throw new Error('Expected --temp-dir to be an existing directory');
+      }
+      // Read by every copy this run makes (see copyParentDirectory in src/vitest.mjs).
+      process.env.TMT_TMPDIR = tempDir;
+    }
+    {
+      const { parseWorkerEnv } = await import('../src/worker-env.mjs');
+      const { setWorkerEnv } = await import('../src/vitest.mjs');
+      setWorkerEnv(parseWorkerEnv(runValues['worker-env'] ?? []));
     }
     if (runValues['replace-baseline'] && !runValues['write-baseline']) {
       throw new Error('--replace-baseline requires --write-baseline');
@@ -669,6 +686,10 @@ try {
           }
         }
       }
+    }
+    if (runValues.summary === 'by-function' && !runValues.list && Array.isArray(result?.mutants)) {
+      const { summarizeByFunction } = await import('../src/function-summary.mjs');
+      result = { ...result, functionSummary: summarizeByFunction(result, validated.root) };
     }
     if (!runValues.list && result.mutants?.length) {
       const sourceDigests = {};
