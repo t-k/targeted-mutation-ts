@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -194,6 +195,39 @@ test('C20: checking legacy comparison entries stays linear in the size of the ba
   assert.ok(elapsed < 1500, `took ${elapsed}ms`);
 });
 
+test('C20: a legacy comparison entry is still recognised at an occurrence past the size of its group', () => {
+  const diagnostic = gap(1);
+  const legacyBase = JSON.stringify(['INPUT GAP', 'src/a.mjs', 'comparison-boundary/v1', '>']);
+  const id = `tmt-${createHash('sha256').update(JSON.stringify([legacyBase, 5])).digest('hex').slice(0, 16)}`;
+  const entry = { id, kind: 'INPUT GAP', file: 'src/a.mjs', rule: 'comparison-boundary/v1', code: '>', comparison: 'x > 0', reason: 'old' };
+  const result = applyBaseline({ diagnostics: [diagnostic] }, { ids: new Set([id]), reasons: new Map([[id, 'old']]), entries: [entry] });
+  assert.equal(result.suppressed.baseline, 1);
+  assert.equal(result.suppressed.migrated?.[0]?.from, id);
+  assert.equal(serializeBaseline([diagnostic], new Map([[id, 'old']]), [entry]).findings[0].reason, 'old');
+});
+
+test('A3: a partial write over entries without lines leaves them and reports the finding without lines', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tmt-baseline-write-'));
+  try {
+    const path = join(dir, 'baseline.json');
+    const { location: _ignored, ...lineless } = gap(1);
+    const unlined = { ...lineless, location: { file: 'src/a.mjs' } };
+    const recorded = serializeBaseline([unlined]).findings;
+    writeFileSync(path, JSON.stringify({ version: 2, findings: recorded }));
+    const written = writeBaseline(path, [unlined], { evaluation: 'evaluated', partialInFile: true, ambiguousScope: true, readSource: () => twoComparisons });
+    assert.deepEqual(written.unrecorded, [{ id: recorded[0].id, file: 'src/a.mjs' }]);
+    // Without a selection made for this run the same write records the finding as usual.
+    const plain = writeBaseline(path, [unlined], { evaluation: 'evaluated', partialInFile: true, readSource: () => twoComparisons });
+    assert.equal(plain.unrecorded, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('partialRunSelection ignores options that are off', () => {
+  assert.deepEqual(partialRunSelection({ related: false, since: null, shard: undefined }), []);
+});
+
 // --- C21: shard ordering --------------------------------------------------------------------------------------
 
 test('C21: shard order compares paths by code unit, not by locale', () => {
@@ -202,15 +236,19 @@ test('C21: shard order compares paths by code unit, not by locale', () => {
   assert.deepEqual(sorted, ['src/B.ts', 'src/Z.ts', 'src/_b.ts', 'src/a.ts']);
   const rules = ['b', 'B', '_'].map(rule => ({ location: { file: 'f', start: 0, end: 1 }, rule, replacement: '' })).sort(candidateOrder);
   assert.deepEqual(rules.map(item => item.rule), ['B', '_', 'b']);
+  // Full-profile mutants name their rule as `mutatorName`; a missing replacement sorts as empty.
+  const named = [{ mutatorName: 'b' }, { mutatorName: 'B', replacement: 'y' }, { mutatorName: 'B' }]
+    .map(item => ({ location: { file: 'f', start: 0, end: 1 }, ...item })).sort(candidateOrder);
+  assert.deepEqual(named.map(item => [item.mutatorName, item.replacement]), [['B', undefined], ['B', 'y'], ['b', undefined]]);
 });
 
 // --- C22: related with a runner that cannot use it -------------------------------------------------------------
 
-for (const runnerFrom of ['config', 'cli']) {
-  test(`C22: config related: true with runner node from ${runnerFrom} keeps the configured tests`, () => {
+for (const [runner, runnerFrom] of [['node', 'config'], ['node', 'cli'], ['playwright', 'config']]) {
+  test(`C22: config related: true with runner ${runner} from ${runnerFrom} keeps the configured tests`, () => {
     const warnings = [];
-    const config = { related: true, tests: ['test/a.test.mjs'], ...(runnerFrom === 'config' ? { runner: 'node' } : {}) };
-    const cliValues = runnerFrom === 'cli' ? { runner: 'node' } : {};
+    const config = { related: true, tests: ['test/a.test.mjs'], ...(runnerFrom === 'config' ? { runner } : {}) };
+    const cliValues = runnerFrom === 'cli' ? { runner } : {};
     const merged = mergeProjectConfig(config, cliValues, [], { onWarning: message => warnings.push(message) });
     assert.equal(merged.values.related, undefined);
     assert.deepEqual(merged.values.test, ['test/a.test.mjs']);
