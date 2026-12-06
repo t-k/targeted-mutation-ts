@@ -407,7 +407,7 @@ function ${see}(i, l, r, r2, g) {
     // The callback of a search would run again: with at most one element both ends of the built-in searches visit
     // the same index with the same arguments, so they are the same search with the same effects. Only what held
     // before the call counts, since the callback may change the array.
-    if (op.slice(0, 4) === 'find') return findPreOk && findPreLen <= 1 && f === findPreAlt ? true : null;
+    if (findPreAlt !== void 0) return findPreOk && findPreLen <= 1 && f === findPreAlt ? true : null;
     try {
       return is(value, apply(f, l, r, r2));
     } catch (error) {
@@ -438,10 +438,11 @@ function ${see}(i, l, r, r2, g) {
   var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
   if (!state || state.phase !== 'baseline') return original();
   // Whether both ends of a search are the built-in searches of a plain array, and its length, before the call.
-  var findPreOk = false, findPreLen = -1, findPreAlt;
-  if (op.slice(0, 4) === 'find' && l != null && (!isProxy || !isProxy(l)) && scope.Array.isArray(l)) {
+  // No method of the program's strings is called here: they may have been replaced.
+  var findPreAlt = op === 'find' ? 'findLast' : op === 'findLast' ? 'find' : op === 'findIndex' ? 'findLastIndex' : op === 'findLastIndex' ? 'findIndex' : void 0;
+  var findPreOk = false, findPreLen = -1;
+  if (findPreAlt !== void 0 && l != null && (!isProxy || !isProxy(l)) && scope.Array.isArray(l)) {
     try {
-      findPreAlt = op.indexOf('Last') >= 0 ? op.replace('Last', '') : 'findLast' + op.slice(4);
       var findOrig = safeProtoMethod(scope.Array.prototype, op), findAlt = safeProtoMethod(scope.Array.prototype, findPreAlt);
       if (scope.Object.getPrototypeOf(l) === scope.Array.prototype && findOrig && findAlt && findOrig === arrMethods[op] &&
           findAlt === arrMethods[findPreAlt] && isNativeFn(findOrig) && isNativeFn(findAlt) &&
