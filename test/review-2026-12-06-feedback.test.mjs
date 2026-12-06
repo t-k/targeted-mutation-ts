@@ -267,6 +267,87 @@ test('function summary: rendered in text and markdown when present', () => {
   assert.doesNotMatch(renderText(summaryReport()), /Functions \(/);
 });
 
+// Every naming rule, each probed at a marker comparison `M<n> > 0` inside the function it names.
+const namesSource = `export class Lease {
+  constructor(n: number) { this.n = M1 > 0; }
+  #hidden(n: number) { return M2 > 0; }
+  get size() { return M3 > 0; }
+  set size(v: number) { M4 > 0; }
+  'quoted-key'(n: number) { return M5 > 0; }
+  [Symbol.iterator]() { return M6 > 0; }
+}
+const Anon = class { run(n: number) { return M7 > 0; } };
+const Bound = class Named { go(n: number) { return M8 > 0; } };
+const table = { 1: (n: number) => M9 > 0, 'b': function (n: number) { return M10 > 0; } };
+const alias = function named(n: number) { return M11 > 0; };
+const wrapped = ((n: number) => M12 > 0) as (n: number) => boolean;
+const sat = ((n: number) => M13 > 0) satisfies (n: number) => boolean;
+const [first] = [(n: number) => M14 > 0];
+export default (n: number) => M15 > 0;
+function edge(n: number) { return M16 > 0; }
+`;
+
+function marker(text, name) {
+  const lines = text.split('\n');
+  const line = lines.findIndex(row => new RegExp(`\\b${name} >`).test(row));
+  return { file: 'src/names.ts', line: line + 1, column: lines[line].search(new RegExp(`\\b${name} >`)) + 1 };
+}
+
+test('function summary: names constructors, private, accessor, literal-key, class-expression, and wrapped functions', () => temporaryProject(root => {
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'src/names.ts'), namesSource);
+  const expected = {
+    M1: 'Lease.constructor', M2: 'Lease.#hidden', M3: 'Lease.size', M4: 'Lease.size', M5: 'Lease.quoted-key',
+    M6: 'Lease.[Symbol.iterator]', M7: 'run', M8: 'Named.go', M9: '1', M10: 'b', M11: 'named', M12: 'wrapped',
+    M13: 'sat', M14: '(top level)', M15: 'default', M16: 'edge',
+  };
+  for (const [name, fn] of Object.entries(expected)) {
+    const [row] = summarizeByFunction({ mutants: [{ id: name, status: 'survived', location: marker(namesSource, name) }] }, root);
+    assert.equal(row.function, fn, name);
+  }
+}));
+
+test('function summary: positions at the edges of a function and lines without a column', () => temporaryProject(root => {
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'src/names.ts'), namesSource);
+  const lines = namesSource.split('\n');
+  const edgeLine = lines.findIndex(row => row.startsWith('function edge')) + 1;
+  const row = lines[edgeLine - 1];
+  const name = location => summarizeByFunction({ mutants: [{ id: 'x', status: 'survived', location }] }, root)[0].function;
+  assert.equal(name({ file: 'src/names.ts', line: edgeLine, column: 1 }), 'edge');
+  assert.equal(name({ file: 'src/names.ts', line: edgeLine, column: row.length }), 'edge');
+  assert.equal(name({ file: 'src/names.ts', line: edgeLine, column: row.length + 1 }), '(top level)');
+  // The line before `function edge` ends inside an arrow; one past the column is the next line's start.
+  assert.equal(name({ file: 'src/names.ts', line: edgeLine - 1, column: lines[edgeLine - 2].length + 2 }), '(top level)');
+  // Without a column, the first non-blank character of the line counts.
+  assert.equal(name({ file: 'src/names.ts', line: 3 }), 'Lease.#hidden');
+  assert.equal(name({ file: 'src/names.ts', line: 3, column: 0 }), 'Lease.#hidden');
+  // A line past the end is clamped to the last line.
+  assert.equal(name({ file: 'src/names.ts', line: 999, column: 1 }), '(top level)');
+  // Without a line there is no position to look up.
+  assert.equal(name({ file: 'src/names.ts' }), '(unknown)');
+  assert.equal(name({ file: 'src/names.ts', line: 0, column: 1 }), '(unknown)');
+}));
+
+test('function summary: top-level rows take their earliest line, entries without a location are unknown', () => temporaryProject(root => {
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'src/names.ts'), namesSource);
+  const rows = summarizeByFunction({
+    mutants: [
+      { id: 'a', status: 'survived', location: marker(namesSource, 'M14') },
+      { id: 'b', status: 'survived', location: { file: 'src/names.ts', line: 9, column: 1 } },
+      { id: 'c', status: 'survived', location: { file: 'src/names.ts', line: 1, column: 1 } },
+      { id: 'd', status: 'killed' },
+    ],
+    diagnostics: [{ site: 'z', kind: 'input' }],
+  }, root);
+  assert.deepEqual(rows, [
+    { file: 'src/names.ts', function: '(top level)', line: 1, edits: 3, killed: 0, survived: 3, gaps: 0, unreached: 0 },
+    { file: '(unknown)', function: '(unknown)', line: 0, edits: 1, killed: 1, survived: 0, gaps: 1, unreached: 0 },
+  ]);
+  assert.deepEqual(summarizeByFunction({}, root), []);
+}));
+
 test('function summary e2e: --summary by-function adds functionSummary to JSON', () => temporaryProject(root => {
   writeFileSync(join(root, 'subject.ts'), 'export function positive(n: number) {\n  return n > 0;\n}\n');
   writeFileSync(join(root, 'subject.test.ts'), "import { expect, it } from 'vitest'; import { positive } from './subject'; it('p', () => expect(positive(5)).toBe(true));");
