@@ -11,3 +11,7 @@ Project	Cli	Read	Fewer
 Related	Cli	Read	Fewer
 Spec	Cli	Write	Fewer
 Test	Cli	Read	All
+SuiteConfig	Cli	Read	Fewer
+SuiteConfig	Cli	Write	Fewer
+SuiteConfig	Config	Read	Fewer
+SuiteConfig	Cli	Read	All

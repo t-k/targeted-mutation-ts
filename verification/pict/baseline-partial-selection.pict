@@ -1,4 +1,4 @@
-Selection: None, Lines, Since, Shard, Test, Related, Project, Spec, ExcludeRule, CopyExclude
+Selection: None, Lines, Since, Shard, Test, Related, Project, Spec, ExcludeRule, CopyExclude, SuiteConfig
 Source: Cli, Config
 Direction: Read, Write
 Recorded: All, Fewer

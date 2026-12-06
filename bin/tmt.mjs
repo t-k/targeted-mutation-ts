@@ -207,7 +207,7 @@ try {
     // A selection the configuration supplies is the project's full run; only one made for this run can number
     // findings differently from the baseline (see `partialRunSelection`).
     const { partialRunSelection } = await import('../src/baseline.mjs');
-    const partialSelection = partialRunSelection(runValues, { exclude: configSourcedKeys });
+    const partialSelection = partialRunSelection(runValues, { exclude: configSourcedKeys, suite: true });
     if (runValues.witnesses && (runValues.shard !== undefined || runValues.checkpoint !== undefined)) {
       throw new Error('--witnesses does not support --shard or --checkpoint');
     }

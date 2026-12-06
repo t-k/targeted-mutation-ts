@@ -50,6 +50,8 @@ const selectionValues = {
   Spec: { spec: 'spec.json' },
   ExcludeRule: { 'exclude-rule': ['comparison-threshold/v1'] },
   CopyExclude: { 'copy-exclude': ['fixtures'] },
+  // Another suite of the project: it may find a gap at only some of the places the usual suite does.
+  SuiteConfig: { config: 'vitest.integration.config.ts' },
 };
 
 for (const { Selection, Source, Direction, Recorded } of table('baseline-partial-selection')) {
@@ -57,8 +59,9 @@ for (const { Selection, Source, Direction, Recorded } of table('baseline-partial
     const values = selectionValues[Selection];
     const configKeys = Source === 'Config' ? new Set(Object.keys(values)) : new Set();
     // Every selection keeps existing entries on write; only a selection made for this run makes IDs ambiguous.
-    assert.equal(partialRunSelection(values).length > 0, Selection !== 'None');
-    const selection = partialRunSelection(values, { exclude: configKeys });
+    // --config does not keep the entries a run does not see: a project that always passes it still prunes.
+    assert.equal(partialRunSelection(values).length > 0, Selection !== 'None' && Selection !== 'SuiteConfig');
+    const selection = partialRunSelection(values, { exclude: configKeys, suite: true });
     const partial = Selection !== 'None' && Source === 'Cli';
     assert.equal(selection.length > 0, partial);
     // The recorded finding is the second comparison (`g`); this run sees only the first one (`f`), which takes
@@ -101,6 +104,9 @@ for (const { Selection, Source, Direction, Recorded } of table('baseline-partial
 test('partialRunSelection names the flags that select part of the run', () => {
   assert.deepEqual(partialRunSelection({ test: ['a'], since: 'HEAD', related: true }), ['--since', '--test', '--related']);
   assert.deepEqual(partialRunSelection({ test: [], project: [] }), []);
+  assert.deepEqual(partialRunSelection({ config: 'vitest.unit.config.ts' }), []);
+  assert.deepEqual(partialRunSelection({ config: 'vitest.unit.config.ts', test: ['a'] }, { suite: true }), ['--test', '--config']);
+  assert.deepEqual(partialRunSelection({ config: 'vitest.unit.config.ts' }, { suite: true, exclude: new Set(['config']) }), []);
 });
 
 function a3Project() {

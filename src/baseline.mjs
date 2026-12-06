@@ -727,8 +727,12 @@ export function loadBaselineWithReasons(path) {
 // project always runs with is its full run, and a baseline written with it numbers findings the same way.
 const PARTIAL_RUN_OPTIONS = ['lines', 'since', 'shard', 'exclude-rule', 'test', 'related', 'copy-exclude', 'project', 'spec'];
 
-export function partialRunSelection(values, { exclude = new Set() } = {}) {
-  return PARTIAL_RUN_OPTIONS.filter(key => {
+// `suite`: also count `--config`. Another Vitest or Playwright configuration runs another suite, which may find a gap
+// at only some of the places a full run of the usual suite numbers, so its positions can differ in the same way.
+// It is left out where the question is which recorded entries to keep: a project that always passes `--config`
+// still drops the entries of gaps it has closed.
+export function partialRunSelection(values, { exclude = new Set(), suite = false } = {}) {
+  return [...PARTIAL_RUN_OPTIONS, ...(suite ? ['config'] : [])].filter(key => {
     if (exclude.has(key)) return false;
     const value = values?.[key];
     return Array.isArray(value) ? value.length > 0 : value !== undefined && value !== false && value !== null;
