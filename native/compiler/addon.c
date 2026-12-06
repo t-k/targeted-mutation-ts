@@ -559,12 +559,13 @@ static napi_value emit_typescript(napi_env env, napi_callback_info info) {
   uint32_t flags;
   void *bytes;
   char *output = NULL;
+  /* Initialized before the first jump to error, which frees its items. */
+  tmt_run_log runs = { 0 };
   NAPI(napi_get_cb_info(env, info, &argc, args, NULL, NULL));
   if (argc != 2) goto error;
   NAPI(napi_get_buffer_info(env, args[0], &bytes, &size));
   NAPI(napi_get_value_uint32(env, args[1], &flags));
   uint8_t *source = bytes;
-  tmt_run_log runs = { 0 };
   const bool jsx = flags & emit_tsx, esm = flags & emit_esm, classic = flags & emit_classic;
   if (!size || size > source_limit || !unshared_buffer(env, args[0]) || !valid_utf8(source, size)) goto decline;
   const uint32_t width = (uint32_t)size;

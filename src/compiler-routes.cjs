@@ -82,10 +82,38 @@ function strip(source, file) {
   }
 }
 
+// Without the addon, TypeScript reads the emitted module: a local `export { name }` needs a top-level binding.
+function unboundExportWithoutAddon(code, file) {
+  const ts = require('typescript');
+  const tree = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, false,
+    /x$/i.test(file) ? ts.ScriptKind.JSX : ts.ScriptKind.JS);
+  const bound = new Set();
+  const bind = name => {
+    if (!name) return;
+    if (ts.isIdentifier(name)) bound.add(name.text);
+    else for (const element of name.elements) if (!ts.isOmittedExpression(element)) bind(element.name);
+  };
+  for (const statement of tree.statements) {
+    if (ts.isVariableStatement(statement)) for (const declaration of statement.declarationList.declarations) bind(declaration.name);
+    else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) bind(statement.name);
+    else if (ts.isImportDeclaration(statement) && statement.importClause) {
+      const { name, namedBindings } = statement.importClause;
+      bind(name);
+      if (namedBindings && ts.isNamespaceImport(namedBindings)) bind(namedBindings.name);
+      else if (namedBindings) for (const element of namedBindings.elements) bind(element.name);
+    }
+  }
+  return tree.statements.some(statement => ts.isExportDeclaration(statement) && !statement.moduleSpecifier &&
+    statement.exportClause && ts.isNamedExports(statement.exportClause) &&
+    statement.exportClause.elements.some(element => !bound.has((element.propertyName ?? element.name).text)));
+}
+
 function verifyRuntimeExports(result, file, addon, bytes) {
   if (!/\bexport(?:\s|\/\*[^]*?\*\/|\/\/[^\r\n\u2028\u2029]*)*\{/.test(result.code)) return result;
   const checker = addon ?? loadModuleAddon();
-  if (!checker?.unboundExport?.(bytes ?? Buffer.from(result.code))) return result;
+  const unbound = checker?.unboundExport ? checker.unboundExport(bytes ?? Buffer.from(result.code)) :
+    unboundExportWithoutAddon(result.code, file);
+  if (!unbound) return result;
   return fail(result.backend, [...result.diagnostics, {
     file, code: 'UNBOUND_RUNTIME_EXPORT', severity: 'error',
     message: 'A local export has no runtime binding after type erasure', start: 0, end: 0,
