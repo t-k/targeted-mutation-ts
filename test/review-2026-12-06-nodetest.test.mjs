@@ -465,6 +465,13 @@ test('node runner: a survivor reached only through a Worker with a clean env sta
     assert.ok(boundary.length >= 1);
     assert.deepEqual(boundary.map(mutant => mutant.status), boundary.map(() => 'survived'), JSON.stringify(report.mutants.map(m => [m.rule, m.status])));
     assert.deepEqual(report.mutants.filter(mutant => mutant.status === 'unreached'), []);
+    // The survivor is a gap for --fail-on-gaps even though no operand was recorded for it.
+    for (const mutant of boundary) {
+      assert.ok(report.diagnostics.some(gap => gap.location.file === mutant.location.file && gap.location.line === mutant.location.line), JSON.stringify(report.diagnostics));
+    }
+    const gated = spawnSync(process.execPath, [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', 'test/carrier.test.mjs', '--fail-on-gaps'],
+      { cwd: root, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(gated.status, 2, gated.stderr + gated.stdout);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -522,8 +529,8 @@ test('node runner: --after-failed-trial sees the --worker-env values of the tria
     for (const extra of [[], ['--audit']]) {
       rmSync(seen, { force: true });
       const run = spawnSync(process.execPath, [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', 'test/limit.test.mjs',
-        '--format', 'json', '--worker-env', 'DATABASE_URL=db-{worker}', '--copy-exclude', 'hook-seen.txt', ...extra,
-        '--after-failed-trial', `echo "$DATABASE_URL $TMT_WORKER_INDEX" >> ${JSON.stringify(seen)}`],
+        '--format', 'json', '--worker-env', 'DATABASE_URL=db-{worker}', '--worker-env', 'TMPDIR={tmpdir}', '--copy-exclude', 'hook-seen.txt', ...extra,
+        '--after-failed-trial', `test -d "$TMPDIR" && echo "$DATABASE_URL $TMT_WORKER_INDEX" >> ${JSON.stringify(seen)}`],
       { cwd: root, encoding: 'utf8', timeout: 120_000, env: { ...process.env, DATABASE_URL: 'the-developers-own-database' } });
       assert.equal(run.status, 0, run.stderr + run.stdout);
       const report = JSON.parse(run.stdout);
@@ -531,6 +538,7 @@ test('node runner: --after-failed-trial sees the --worker-env values of the tria
       const lines = readFileSync(seen, 'utf8').trim().split('\n');
       assert.ok(lines.length >= 1);
       assert.deepEqual([...new Set(lines)], ['db-0 0'], extra.join(' '));
+      assert.ok(!run.stdout.includes('copyEnv'));
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

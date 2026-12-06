@@ -377,9 +377,17 @@ export function copyEnvironment(temp) {
 
 // The variables of the copy released last: a source-rewrite trial's copy is gone when its `--after-failed-trial`
 // hook runs, and the hook must reach the same per-copy resources (a database named by `--worker-env`) as the trial.
+// Trials that run beside each other (`--runner node`) take theirs from the trial result instead (`hookEnvironment`).
 let lastCopyEnv = {};
 export function lastCopyEnvironment() {
   return lastCopyEnv;
+}
+
+// The variables of the copy at `temp` for a hook that runs once the copy is removed: those that name a path in the
+// copy's own temporary directory (TMT_WORKER_TMPDIR, `TMPDIR={tmpdir}`) are left out, so the hook keeps tmt's own.
+export function hookEnvironment(temp) {
+  const scratch = resolve(temp, 'tmp');
+  return Object.fromEntries(Object.entries(copyEnvironment(temp)).filter(([, value]) => !String(value).includes(scratch)));
 }
 
 // Where copies are made: TMT_TMPDIR (set by --temp-dir) when given, else the system temporary directory.
@@ -476,7 +484,7 @@ export function createCopy(project, {
     removed = true;
     busy = false;
     unregisterActiveCopy(temp);
-    lastCopyEnv = copyEnvironment(temp);
+    lastCopyEnv = hookEnvironment(temp);
     copySlots.delete(temp);
     rmSync(temp, { recursive: true, force: true });
   };

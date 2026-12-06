@@ -346,7 +346,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         mutantId: trial.site.id,
         workspace: root,
         originalRoot: root,
-        env: lastCopyEnvironment(),
+        env: runResult.copyEnv ?? lastCopyEnvironment(),
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
@@ -386,7 +386,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         mutantId: mutant.id,
         workspace: root,
         originalRoot: root,
-        env: lastCopyEnvironment(),
+        env: runResult.copyEnv ?? lastCopyEnvironment(),
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
@@ -450,9 +450,27 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     }
   }
 
+  // A comparison edit that survived where nothing was recorded for it (its code ran in a child or Worker without
+  // the preload) has no operands to explain it with: it is still a gap.
+  const focusedDiagnostics = [...(completedFocused.diagnostics ?? [])];
+  if (hasUntrackedChild) {
+    const explained = new Set(focusedDiagnostics.flatMap(gap => [gap.site, ...(gap.mutations ?? []).map(edit => `${gap.location?.file}:${edit.edit?.join('-')}:${edit.replacement}`)]));
+    for (const mutant of completedFocused.mutants ?? []) {
+      if (mutant.status !== 'survived' || explained.has(mutant.id) || explained.has(`${mutant.location?.file}:${mutant.edit?.join('-')}:${mutant.replacement}`)) continue;
+      focusedDiagnostics.push({
+        kind: 'SURVIVED',
+        site: mutant.id,
+        location: mutant.location,
+        rule: mutant.rule,
+        ...(mutant.original !== undefined ? { expression: mutant.original } : {}),
+        mutations: [{ rule: mutant.rule, edit: mutant.edit, replacement: mutant.replacement, evidence: mutant.evidence }],
+      });
+    }
+  }
+
   const mergedMutants = [...(completedFocused.mutants ?? []), ...nonCompMutantsFinal].sort(order);
   const mergedDiagnostics = suppressEnclosingDiagnostics(
-    [...(completedFocused.diagnostics ?? []), ...nonCompDiagnostics],
+    [...focusedDiagnostics, ...nonCompDiagnostics],
     mergedMutants,
   );
 

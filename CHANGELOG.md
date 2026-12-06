@@ -17,7 +17,7 @@ Changes you may notice after upgrading:
 
 Added:
 
-- `--worker-env NAME=VALUE` (repeatable; `"workerEnv"` in the config) sets an environment variable separately in each temporary copy, with the placeholders `{worker}`, `{worker*STEP+BASE}` and `{tmpdir}` (for example `PORT={worker*10+19900}` or `TMPDIR={tmpdir}`). Every copy also gets `TMT_WORKER_INDEX` (0-based, distinct among copies running at the same time) and its own `TMT_WORKER_TMPDIR`. With `--worker-env`, or a Vitest config that has `globalSetup` or `fileParallelism: false`, a session keeps one Vitest instance per copy open at a time, so suites that bind fixed ports no longer fail with `EADDRINUSE` when `--concurrency` is above 1.
+- `--worker-env NAME=VALUE` (repeatable; `"workerEnv"` in the config) sets an environment variable separately in each temporary copy, with the placeholders `{worker}`, `{worker*STEP+BASE}` and `{tmpdir}` (for example `PORT={worker*10+19900}` or `TMPDIR={tmpdir}`). Every copy also gets `TMT_WORKER_INDEX` (0-based, distinct among copies running at the same time) and its own `TMT_WORKER_TMPDIR`. With `--worker-env`, or a Vitest config that has `globalSetup` or `fileParallelism: false`, a session keeps one Vitest instance per copy open at a time, so a suite whose ports `--worker-env` separates per copy no longer fails with `EADDRINUSE` when `--concurrency` is above 1 (a suite that keeps one fixed port still needs `--concurrency 1`).
 - `--temp-dir DIR` (or `TMT_TMPDIR`) chooses where project copies are made.
 - `--summary by-function` counts survivors, test gaps and unreached edits per file and enclosing function, in text, Markdown and JSON (`functionSummary`).
 - The final `--progress` line includes the status tally, the text report says so when no test reached any selected edit, and the recording run beside a session reports `Recorded comparisons` instead of a second `Baseline passed`. The focused recording run no longer runs beside the session under `--concurrency 1`.
@@ -37,6 +37,9 @@ Fixed, reachability and gates:
 - A for-loop counter redeclared in a scope around the comparison (a sibling declaration, a catch binding, an inner `for`) no longer gets a non-negative constraint.
 - `sequence-end/v1` treats `find`/`findLast` over one element as the same search only for the built-in searches of a plain array; overridden methods, a callback that changes the array and a patched `Array.prototype` count as unknown.
 - The `clamp-bound/v1` hint for a dropped lower bound asks for a value below the lower bound (it said "exceeds").
+- `--skip-killed-from` with several reports: one report's kill of an edit stands against another report's survivor of it, also for an edit the current run did not plan.
+- The second stage of a two-stage run carries the first stage's survivors and gaps also for a file its own tests never load (those edits were `unevaluated` and their gaps dropped).
+- `--shard` and `--list` order candidates alike on Windows and POSIX machines of one matrix.
 
 Fixed, `--undo-changes` and weakened tests:
 
@@ -55,15 +58,18 @@ Fixed, signals and hooks:
 - On POSIX, an `--after-failed-trial` hook that the tool's own process starts (Playwright sessions, source-rewrite trials, fresh runs) runs under a supervisor in the tool's process group (`src/hook-process.mjs`): a timeout, Ctrl-C or the tool exiting stops the hook and everything it started. No hook starts after an interruption. A hook inside a warm Vitest worker is still started by the worker directly.
 - A `--runner node` source-rewrite run (`--audit`) whose baseline a signal stopped is `incomplete` with its edits `unevaluated`, and a trial the signal cut is `unevaluated` instead of an error.
 - A two-edit witness plan runs its single-edit trials one after the other, so `--witnesses` stays within `--concurrency`; witness verification keeps `-0` apart from `0`; on Windows, `witnessPlans` written with `/` are no longer ignored.
+- An `--after-failed-trial` command run after a source-rewrite trial gets the `--worker-env` values of that trial's copy instead of same-named variables from the environment tmt was started in. With trials running beside each other, each command gets the values of its own trial.
 
 Fixed, `--runner node`:
 
+- A comparison edit that survives where a child or `Worker` ran unrecorded is reported as a gap, so `--fail-on-gaps` sees it.
 - Child processes and `Worker` threads that a test starts no longer boot their own `node:test` harness (`src/node-test.mjs`, `src/node-test-preload.mjs`). This removes test-protocol frames from a child's stdout and the selection mismatch a `Worker` caused, and keeps the instrumented baseline; their coverage is still recorded.
 - A `Worker` ended with `terminate()` keeps the coverage it reached before its messages. A `Worker` terminated before a pending write, created with an `env` or `execArgv` that lacks the preload, or started from inline code (`eval: true`), makes the run report no edit `unreached`: a surviving edit stays `survived`, and `--require-exercised` then counts only kills.
 - A trial that a signal cut in an instrumented `--runner node` run is `unevaluated` instead of an error.
 
 Fixed, Vitest:
 
+- A `globalSetup` in the root Vitest config of a workspace limits trials to one instance at a time, as a project's own does.
 - `--suggest-assertions` no longer suggests pinning values that change from run to run, or that look like UUIDs, date-times or current epoch milliseconds (`src/assertion-strength.mjs`).
 - The overall session limit gives each edit a trial and a control run of up to `--timeout` each for every test file that reaches it, so a slow suite no longer ends `incomplete` while every pass finishes in time.
 
@@ -72,11 +78,7 @@ Fixed, Playwright:
 - Coverage that a page reports in `beforeAll` is recorded as reached by the test the hook runs under, and coverage reported in `afterAll` is no longer credited to a test of the next spec file.
 - A warm `survived` verdict on an edit that the `webServer` process ran is marked `"warmServer": true` and counted in the text report, because a server-side cache can hide such an edit from the control run; `--verify-trials N` re-runs those survivors on a fresh server first.
 - Isolated trials run the whole spec files of the reaching tests, so a test keeps the earlier tests of its file that it depends on.
-- `--skip-killed-from` with several reports: one report's kill of an edit stands against another report's survivor of it, also for an edit the current run did not plan.
-- `--shard` and `--list` order candidates alike on Windows and POSIX machines of one matrix.
-- A `globalSetup` in the root Vitest config of a workspace limits trials to one instance at a time, as a project's own does.
-- An `--after-failed-trial` command run after a source-rewrite trial gets the `--worker-env` values of that trial's copy instead of same-named variables from the environment tmt was started in.
-- `--after-failed-trial` also runs in the source-rewrite path (`--audit` and session fallbacks) and after a `--spec` witness run that did not pass.
+- `--after-failed-trial` also runs in the Playwright source-rewrite path (`--audit` and session fallbacks) and after a `--spec` witness run that did not pass.
 - The overall session time limit (also for Vitest sessions) grows with `webServer` starts (reserved from the configured `webServer.timeout` before each start), hooks and trials added later, so a session no longer ends `incomplete` while it is making progress.
 - `--test` no longer reports a selection mismatch for files of dependency projects (such as a login setup project), and a real mismatch names the missing and unexpected files.
 - A managed loopback HTTPS `webServer` with a self-signed certificate is harvested, so SSR-only branches are no longer `unreached`.

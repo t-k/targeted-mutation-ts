@@ -14,7 +14,7 @@ import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
 import { failedTests } from './vitest-reporter.mjs';
-import { canonicalPath, inside, runVitest, runVitestAsync, lastCopyEnvironment, withCopy } from './vitest.mjs';
+import { canonicalPath, inside, runVitest, runVitestAsync, hookEnvironment, lastCopyEnvironment, withCopy } from './vitest.mjs';
 import { createProbePreloadCheck, freshProbeBinding, instrument, installProbe, rewrite } from './probe.mjs';
 import { runPlaywright } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
@@ -291,7 +291,8 @@ export function sourceTrialsAsync(root, subjects, options) {
       if (trial?.site.location.file === subject.file) writeFileSync(file, rewrite(subject.input, trial.source?.edit ?? trial.edit, trial.source?.replacement ?? trial.replacement));
     }
     if (witness?.rewrite) writeFileSync(inside(workspace, witness.rewrite.file), witness.rewrite.content);
-    const result = await runner(workspace, temp, { product: true, isBaseline });
+    // Trials may run beside each other, so the result names the variables of its own copy for the hook.
+    const result = { ...await runner(workspace, temp, { product: true, isBaseline }), copyEnv: hookEnvironment(temp) };
     if (collect) {
       const path = resolve(workspace, collect);
       return { ...result, collected: existsSync(path) ? readFileSync(path, 'utf8') : '' };
@@ -847,6 +848,7 @@ function analyzePlaywright(root, subjects, report, options, specification) {
       originalRoot: root,
         env: lastCopyEnvironment(),
       timeoutMs: (options.timeout ?? 60) * 1000,
+      signal: options.signal,
     });
   };
 
@@ -1378,7 +1380,7 @@ export async function analyzeNodeAsync(project, files, options) {
         mutantId: site.id,
         workspace: root,
         originalRoot: root,
-        env: lastCopyEnvironment(),
+        env: mutant.copyEnv ?? lastCopyEnvironment(),
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });

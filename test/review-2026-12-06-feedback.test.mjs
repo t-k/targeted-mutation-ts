@@ -568,3 +568,40 @@ for (const [currentKind, priorKind, sourceKind, extraKind] of priorSurvivorRows)
     assert.equal(merged.diagnostics[0].priorSurvived.source, path);
   }));
 }
+
+// Milestone review: integration tests do not import every module the unit tests cover.
+test('stage two e2e: survivors in a file the second stage never loads are carried', () => temporaryProject(root => {
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'two-stage-files', type: 'module' }));
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'src/unit-only.ts'), 'export const fee = (n: number) => n >= 10 ? 0 : 500;\n');
+  writeFileSync(join(root, 'src/shared.ts'), 'export const large = (n: number) => n > 20;\n');
+  mkdirSync(join(root, 'unit'));
+  mkdirSync(join(root, 'integ'));
+  writeFileSync(join(root, 'unit/u.test.ts'), "import { expect, it } from 'vitest';\nimport { fee } from '../src/unit-only';\nimport { large } from '../src/shared';\n" +
+    "it('weak', () => { expect(typeof fee(50)).toBe('number'); expect(typeof large(5)).toBe('boolean'); });\n");
+  writeFileSync(join(root, 'integ/i.test.ts'), "import { expect, it } from 'vitest';\nimport { large } from '../src/shared';\n" +
+    "it('integration', () => { expect(large(21)).toBe(true); expect(large(20)).toBe(false); });\n");
+  writeFileSync(join(root, 'vitest.config.ts'), "export default { test: { include: ['unit/**/*.test.ts'] } };\n");
+  writeFileSync(join(root, 'vitest.integration.config.ts'), "export default { test: { include: ['integ/**/*.test.ts'] } };\n");
+  const unitPath = join(root, 'unit.json');
+  const first = tmt(['analyze', root, 'src', '--format', 'json', '--json-out', unitPath]);
+  assert.equal(first.status, 0, first.stderr);
+  const unit = JSON.parse(first.stdout);
+  assert.ok(unit.mutants.some(mutant => mutant.location.file === 'src/unit-only.ts' && mutant.status === 'survived'), first.stdout);
+  const second = tmt(['analyze', root, 'src', '--config', 'vitest.integration.config.ts', '--skip-killed-from', unitPath, '--format', 'json', '--fail-on-gaps']);
+  const report = JSON.parse(second.stdout);
+  const unitOnly = report.mutants.filter(mutant => mutant.location.file === 'src/unit-only.ts');
+  assert.ok(unitOnly.length >= 1, second.stdout);
+  assert.deepEqual(unitOnly.map(mutant => [mutant.status, mutant.evidence, mutant.statusReason]), unitOnly.map(() => ['survived', 'prior-report', undefined]), second.stdout);
+  assert.ok(report.diagnostics.some(gap => gap.location.file === 'src/unit-only.ts' && gap.priorSurvived), second.stdout);
+  assert.ok(report.mutants.filter(mutant => mutant.location.file === 'src/shared.ts').every(mutant => mutant.status === 'killed'), second.stdout);
+  assert.equal(second.status, 2, second.stderr);
+}));
+
+test('--summary by-function orders ties by code unit, not by the locale', () => temporaryProject(root => {
+  for (const file of ['B.ts', 'a.ts', 'Z.ts']) writeFileSync(join(root, file), 'export const f = (n: number) => n > 0;\n');
+  const survivor = file => ({ id: file, status: 'survived', location: { file, line: 1, column: 35 } });
+  const rows = summarizeByFunction({ mutants: ['a.ts', 'Z.ts', 'B.ts'].map(survivor), diagnostics: [] }, root);
+  // A locale order would give a, B, Z.
+  assert.deepEqual(rows.map(row => row.file), ['B.ts', 'Z.ts', 'a.ts']);
+}));

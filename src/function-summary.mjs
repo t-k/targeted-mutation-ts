@@ -58,6 +58,9 @@ function positionOf(tree, text, { line, column }) {
 
 // Survivors, gaps, and unreached edits counted per file and enclosing function, most survivors and gaps first.
 // The function is found in the project's own source (`root`); a file that cannot be read is "(unknown)".
+// Code-unit order, as for shards: the same table on every machine whatever its locale.
+const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 export function summarizeByFunction(report, root, ts = loadTypeScript()) {
   const trees = new Map();
   const treeFor = file => {
@@ -104,5 +107,5 @@ export function summarizeByFunction(report, root, ts = loadTypeScript()) {
   return [...rows.values()]
     .filter(row => row.survived + row.gaps + row.unreached > 0)
     .sort((a, b) => (b.survived + b.gaps) - (a.survived + a.gaps) || b.unreached - a.unreached ||
-      a.file.localeCompare(b.file) || a.line - b.line || a.function.localeCompare(b.function));
+      compareText(a.file, b.file) || a.line - b.line || compareText(a.function, b.function));
 }

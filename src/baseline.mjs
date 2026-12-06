@@ -1044,8 +1044,9 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [],
   const excluded = new Set(excludeRules);
   // A report's edits carry `rule`; a gap names it itself or through its first edit.
   const ruleOf = entry => entry.rule ?? entry.mutations?.[0]?.rule;
-  // Before this merge, `prior-report` evidence marks only a kill reused from the first stage.
-  const undecidedHere = mutant => mutant.status === 'unreached' || mutant.evidence === 'prior-report';
+  // Before this merge, `prior-report` evidence marks only a kill reused from the first stage. An edit in a file this
+  // stage's tests never load is `unevaluated`: no verdict of this stage either.
+  const undecidedHere = mutant => mutant.status === 'unreached' || mutant.status === 'unevaluated' || mutant.evidence === 'prior-report';
   if (!priorSurvivors?.size || !Array.isArray(result?.mutants)) return result;
   const byPlace = new Map();
   for (const mutant of result.mutants) {
@@ -1061,7 +1062,7 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [],
   }
   if (!carried.size) return result;
   const fromPrior = (mutant, source) => {
-    const { sourceVerdict, reachedTests, ...rest } = mutant;
+    const { sourceVerdict, reachedTests, statusReason, ...rest } = mutant;
     return { ...rest, status: 'survived', evidence: 'prior-report', priorSurvived: { source } };
   };
   const mutants = [];
