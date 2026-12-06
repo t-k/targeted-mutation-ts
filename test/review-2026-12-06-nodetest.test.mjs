@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
+
+const table = name => {
+  const [header, ...rows] = readFileSync(new URL(`../verification/pict/${name}.tsv`, import.meta.url), 'utf8').trim().split(/\r?\n/);
+  const names = header.split('\t');
+  return rows.map(row => Object.fromEntries(row.split('\t').map((value, index) => [names[index], value])));
+};
+
+function project(files) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-nodetest-')));
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), content);
+  }
+  return root;
+}
+
+function analyze(root, testFile) {
+  const run = spawnSync(process.execPath, [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', testFile, '--format', 'json'],
+    { cwd: root, encoding: 'utf8', timeout: 120_000 });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  return JSON.parse(run.stdout);
+}
+
+const envOption = { inherited: '', copied: 'env: { ...process.env }, ', empty: 'env: {}, ' };
+
+// A test that answers through a node child process: a CLI that prints JSON and ends (`natural`), or a server the
+// test stops with SIGTERM (`stopped`).
+function childFixture(ending, env) {
+  const files = { 'src/limit.mjs': 'export const isLarge = n => n >= 100;\n' };
+  if (ending === 'natural') {
+    files['src/cli.mjs'] = "import { isLarge } from './limit.mjs';\nconsole.log(JSON.stringify({ large: isLarge(Number(process.argv[2])) }));\n";
+    files['test/carrier.test.mjs'] = [
+      "import assert from 'node:assert/strict';",
+      "import { execFileSync } from 'node:child_process';",
+      "import test from 'node:test';",
+      `const ask = n => JSON.parse(execFileSync(process.execPath, ['src/cli.mjs', String(n)], { ${envOption[env]}encoding: 'utf8' })).large;`,
+      "test('the CLI answers at the limit', () => {",
+      '  assert.equal(ask(100), true);',
+      '  assert.equal(ask(99), false);',
+      '});',
+      '',
+    ].join('\n');
+  } else {
+    files['src/server.mjs'] = [
+      "import { createServer } from 'node:http';",
+      "import { isLarge } from './limit.mjs';",
+      "const server = createServer((request, response) => response.end(String(isLarge(Number(request.url.slice(1))))));",
+      "server.listen(0, '127.0.0.1', () => console.log(server.address().port));",
+      '',
+    ].join('\n');
+    files['test/carrier.test.mjs'] = [
+      "import assert from 'node:assert/strict';",
+      "import { spawn } from 'node:child_process';",
+      "import { once } from 'node:events';",
+      "import test from 'node:test';",
+      "test('the server answers at the limit', async () => {",
+      `  const child = spawn(process.execPath, ['src/server.mjs'], { ${envOption[env]}stdio: ['ignore', 'pipe', 'inherit'] });`,
+      '  try {',
+      "    const [chunk] = await once(child.stdout, 'data');",
+      '    const port = Number(String(chunk).trim());',
+      "    assert.equal(await (await fetch(`http://127.0.0.1:${port}/100`)).text(), 'true');",
+      "    assert.equal(await (await fetch(`http://127.0.0.1:${port}/99`)).text(), 'false');",
+      '  } finally {',
+      "    child.kill('SIGTERM');",
+      "    await once(child, 'exit');",
+      '  }',
+      '});',
+      '',
+    ].join('\n');
+  }
+  return files;
+}
+
+// A test that answers through a Worker: one that posts its answer and ends (`natural`), or one that the test
+// `terminate()`s after reading its answers (`stopped`).
+function workerFixture(ending, env) {
+  const files = { 'src/limit.mjs': 'export const isLarge = n => n >= 100;\n' };
+  if (ending === 'natural') {
+    files['src/wk.mjs'] = "import { parentPort, workerData } from 'node:worker_threads';\nimport { isLarge } from './limit.mjs';\nparentPort.postMessage(isLarge(workerData));\n";
+    files['test/carrier.test.mjs'] = [
+      "import assert from 'node:assert/strict';",
+      "import { once } from 'node:events';",
+      "import test from 'node:test';",
+      "import { Worker } from 'node:worker_threads';",
+      'async function ask(n) {',
+      `  const worker = new Worker(new URL('../src/wk.mjs', import.meta.url), { ${envOption[env]}workerData: n });`,
+      "  const [answer] = await once(worker, 'message');",
+      "  await once(worker, 'exit');",
+      '  return answer;',
+      '}',
+      "test('the worker answers at the limit', async () => {",
+      '  assert.equal(await ask(100), true);',
+      '  assert.equal(await ask(99), false);',
+      '});',
+      '',
+    ].join('\n');
+  } else {
+    files['src/wk.mjs'] = "import { parentPort } from 'node:worker_threads';\nimport { isLarge } from './limit.mjs';\nparentPort.on('message', n => parentPort.postMessage(isLarge(n)));\n";
+    files['test/carrier.test.mjs'] = [
+      "import assert from 'node:assert/strict';",
+      "import { once } from 'node:events';",
+      "import test from 'node:test';",
+      "import { Worker } from 'node:worker_threads';",
+      "test('the worker answers at the limit', async () => {",
+      `  const worker = new Worker(new URL('../src/wk.mjs', import.meta.url), { ${envOption[env]} });`,
+      '  try {',
+      "    worker.postMessage(100); assert.equal((await once(worker, 'message'))[0], true);",
+      "    worker.postMessage(99); assert.equal((await once(worker, 'message'))[0], false);",
+      '  } finally {',
+      '    await worker.terminate();',
+      '  }',
+      '});',
+      '',
+    ].join('\n');
+  }
+  return files;
+}
+
+// --- A2 / A10: processes and threads that a node:test file starts -------------------------------------------
+
+for (const { Carrier, Ending, Env } of table('node-test-carriers')) {
+  const posixOnly = Carrier === 'child' && Ending === 'stopped' && process.platform === 'win32';
+  test(`node runner: a ${Carrier} (${Ending}, ${Env} env) keeps the instrumented baseline and its coverage`, { skip: posixOnly }, () => {
+    const fixture = Carrier === 'child' ? childFixture(Ending, Env) : workerFixture(Ending, Env);
+    const root = project({ 'package.json': '{ "type": "module" }', ...fixture });
+    try {
+      const report = analyze(root, 'test/carrier.test.mjs');
+      // A fallback to the uninstrumented path would lose reachability and run another baseline.
+      assert.equal(report.operatorExecution, 'instrumented-baseline', JSON.stringify(report));
+      assert.equal(report.capabilities?.reachability, true);
+      assert.ok(report.mutants.length > 0);
+      assert.deepEqual(report.mutants.filter(mutant => mutant.status !== 'killed').map(mutant => [mutant.replacement, mutant.status]), []);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('node runner: the test-file marker is consumed before the test runs and never reaches its children', () => {
+  const root = project({
+    'package.json': '{ "type": "module" }',
+    'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
+    'test/marker.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import { execFileSync } from 'node:child_process';",
+      "import test from 'node:test';",
+      "import { isLarge } from '../src/limit.mjs';",
+      "test('marker', () => {",
+      '  assert.equal(process.env.TMT_NODE_TEST_FILE, undefined);',
+      "  assert.equal(execFileSync(process.execPath, ['-p', 'process.env.TMT_NODE_TEST_FILE'], { encoding: 'utf8' }).trim(), 'undefined');",
+      '  assert.equal(isLarge(100), true);',
+      '  assert.equal(isLarge(99), false);',
+      '});',
+      '',
+    ].join('\n'),
+  });
+  try {
+    const report = analyze(root, 'test/marker.test.mjs');
+    assert.equal(report.operatorExecution, 'instrumented-baseline');
+    assert.equal(report.baseline.status, 'passed');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

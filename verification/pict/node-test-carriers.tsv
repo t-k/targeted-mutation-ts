@@ -1,0 +1,9 @@
+Carrier	Ending	Env
+child	natural	inherited
+child	stopped	inherited
+worker	natural	inherited
+worker	stopped	inherited
+worker	natural	empty
+worker	natural	copied
+child	stopped	empty
+child	stopped	copied
