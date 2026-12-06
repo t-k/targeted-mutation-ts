@@ -1,0 +1,3 @@
+Receiver: Identifier, MemberChain, CustomCall, ArrayLiteral, StringLiteral, Template, NewCollection, NewBuffer, NewTypedArray, ObjectKeys, ArrayFrom
+Property: length, size, byteLength
+Form: Plain, Remainder

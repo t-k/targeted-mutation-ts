@@ -34,7 +34,9 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
     return `a test in which ${side} contains the ${operator === 'startsWith' ? 'prefix somewhere other than the start' : 'suffix somewhere other than the end'}`;
   }
   if (rule === rules.replaceMultiplicity) return `a test in which ${side} contains the searched text more than once`;
-  if (rule === rules.clampBound) return `a test in which the value exceeds the ${boundKind === 'upper' ? 'upper' : 'lower'} clamp bound of \`${clip(expression)}\``;
+  if (rule === rules.clampBound) {
+    return `a test in which the value ${boundKind === 'upper' ? 'exceeds the upper' : 'falls below the lower'} clamp bound of \`${clip(expression)}\``;
+  }
   if (rule === rules.literalSetPrune) return `a test in which \`${clip(argName)}\` is ${pruned}`;
   if (rule === rules.mergePrecedence) return `a test in which ${side} and \`${clip(rightExpr)}\` share a key with different values`;
   if (rule === rules.quantifierSwap) return `a test in which ${side} is empty or has elements where the predicate gives both true and false`;

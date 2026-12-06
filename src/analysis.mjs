@@ -1375,9 +1375,13 @@ export function focusedAuditStatus(source, probe, predicted, status) {
 }
 
 // The whole focused analysis in one call.
+// Only the plain source-rewrite path calls this (the session runs prepareAnalysis and completeAnalysis itself).
+// One rewrite per edit says whether the suite still passes, not whether it ran the edit: an edit of a file no test
+// loads survives all the same, so the report says that it did not record reachability.
 export function analyze(project, files, options) {
   const prepared = prepareAnalysis(project, files, options);
-  return prepared.trials ? completeAnalysis(prepared) : prepared.report;
+  const report = prepared.trials ? completeAnalysis(prepared) : prepared.report;
+  return report.capabilities ? report : { ...report, capabilities: { reachability: false } };
 }
 
 // Everything up to the planned trials: extraction, the baseline and the recorded comparisons.

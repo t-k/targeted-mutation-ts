@@ -14,11 +14,14 @@ import { thresholdGap } from '../src/threshold.mjs';
 describe('impossible-value filtering (reachability)', () => {
   it('extracts constraints for %, &, <<, and .length', () => {
     assert.deepEqual(extractReachability('n % 10'), { kind: 'remainder', divisor: 10, min: -9, max: 9 });
-    assert.deepEqual(extractReachability('arr.length % 10'), { kind: 'remainder', divisor: 10, min: 0, max: 9 });
+    assert.deepEqual(extractReachability('Object.keys(o).length % 10'), { kind: 'remainder', divisor: 10, min: 0, max: 9 });
+    // A length by its name alone may belong to an object of the program's own.
+    assert.deepEqual(extractReachability('arr.length % 10'), { kind: 'remainder', divisor: 10, min: -9, max: 9 });
     assert.deepEqual(extractReachability('flags & 0xF0'), { kind: 'bitmask', mask: 0xf0 });
     assert.deepEqual(extractReachability('blocks << 3'), { kind: 'step', step: 8 });
     assert.equal(extractReachability('blocks * 8'), null);
-    assert.deepEqual(extractReachability('arr.length'), { kind: 'nonNegative', min: 0 });
+    assert.deepEqual(extractReachability('[...arr].length'), { kind: 'nonNegative', min: 0 });
+    assert.equal(extractReachability('arr.length'), null);
     assert.equal(extractReachability('age'), null);
   });
 
@@ -41,8 +44,8 @@ describe('impossible-value filtering (reachability)', () => {
     assert.ok(maskGap !== null);
     assert.equal(filterReachableThresholdGap(maskGap, mask, 0x20, '>=', [0x10, 0x20]), null);
 
-    // arr.length >= 0 with observations 0 and 5: negative lengths are impossible
-    const len = extractReachability('arr.length');
+    // [...arr].length >= 0 with observations 0 and 5: negative lengths are impossible
+    const len = extractReachability('[...arr].length');
     const lenGap = thresholdGap(0, [0, 5], Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, '>=');
     assert.ok(lenGap !== null);
     assert.equal(filterReachableThresholdGap(lenGap, len, 0, '>=', [0, 5]), null);
