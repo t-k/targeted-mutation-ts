@@ -98,10 +98,11 @@ Runner (analyze):
   --after-failed-trial CMD      Shell command run after a failed/timed-out/errored trial (before control) to reset external state.
   --project NAME                Playwright project. Repeatable.
   --worker-env NAME=VALUE       Set NAME for the tests in every temporary copy. {worker} is the copy's worker
-                                index and {worker*STEP+BASE} a value from it (e.g. PORT={worker*10+19900}).
+                                index, {worker*STEP+BASE} a value from it (e.g. PORT={worker*10+19900}), and
+                                {tmpdir} the copy's own temporary directory (e.g. TMPDIR={tmpdir}).
                                 Repeatable. Also "workerEnv": { "NAME": "VALUE" } in targeted-mutation.config.json.
                                 Tests in each copy also get TMT_WORKER_INDEX (0-based, distinct among copies
-                                running at the same time) and a TMPDIR of their own.
+                                running at the same time) and TMT_WORKER_TMPDIR.
   --temp-dir DIR                Make the temporary project copies under DIR (default: TMT_TMPDIR, else TMPDIR
                                 or the system temporary directory).
 

@@ -116,7 +116,7 @@ The same flow works for two Vitest configurations, such as fast unit tests and i
 npx targeted-mutation analyze --json-out unit.json . 'src/lib/**/*.ts'
 npx targeted-mutation analyze --config vitest.integration.config.ts --skip-killed-from unit.json \
   --concurrency 1 --worker-env PORT='{worker*10+19900}' --worker-env FIREBASE_PROJECT='demo-{worker}' \
-  . 'src/lib/**/*.ts'
+  --worker-env TMPDIR='{tmpdir}' . 'src/lib/**/*.ts'
 ```
 
 Several FILE or glob arguments are analyzed together in one run: one copy of the project and one baseline for all of them.
@@ -126,8 +126,10 @@ Several FILE or glob arguments are analyzed together in one run: one copy of the
 Every run works in temporary copies of the project, and more than one copy can run tests at the same time (the focused recording run beside the mutation session, and parallel trials). Processes started in each copy see:
 
 - `TMT_WORKER_INDEX`: a 0-based index, distinct among the copies running at the same time.
-- `TMPDIR` (and `TMP`, `TEMP`): a temporary directory of that copy's own, removed with it.
-- every `--worker-env NAME=VALUE` (or `"workerEnv": { "NAME": "VALUE" }` in the project configuration), with `{worker}` replaced by the index and `{worker*STEP+BASE}` by STEP × index + BASE.
+- `TMT_WORKER_TMPDIR`: a temporary directory of that copy's own, removed with it.
+- every `--worker-env NAME=VALUE` (or `"workerEnv": { "NAME": "VALUE" }` in the project configuration), with `{worker}` replaced by the index, `{worker*STEP+BASE}` by STEP × index + BASE, and `{tmpdir}` by that directory.
+
+`TMPDIR` is left as it is unless you ask: `--worker-env TMPDIR='{tmpdir}'` gives each copy its own. (On macOS the nested path can push Unix socket paths that browsers create under `TMPDIR` past the 104-byte limit, so keep it for suites without a browser.)
 
 Within one copy, Vitest's own `VITEST_POOL_ID` tells its workers apart. `--concurrency 1` runs one suite at a time end to end, including the recording run, so a suite whose servers listen on fixed ports needs no other change.
 

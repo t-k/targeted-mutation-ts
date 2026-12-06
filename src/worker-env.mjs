@@ -1,11 +1,12 @@
 // Environment variables given per temporary copy (`--worker-env NAME=VALUE`, `"workerEnv"` in the config).
 // `{worker}` in VALUE stands for the copy's worker index, `{worker*STEP+BASE}` for STEP * index + BASE
-// (`*STEP` and `+BASE` are each optional), so that suites which bind fixed ports or shared resources can
-// give each concurrently running copy its own.
+// (`*STEP` and `+BASE` are each optional), and `{tmpdir}` for the copy's own temporary directory, so that suites
+// which bind fixed ports or shared resources can give each concurrently running copy its own.
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PLACEHOLDER = /\{worker(?:\*(\d{1,6}))?(?:\+(\d{1,9}))?\}/g;
 const PLACEHOLDER_START = /\{worker/g;
+const TMPDIR_PLACEHOLDER = /\{tmpdir\}/g;
 
 // Parses `NAME=VALUE` entries into [name, template] pairs. A later entry for the same name wins.
 export function parseWorkerEnv(entries = []) {
@@ -32,12 +33,13 @@ export function parseWorkerEnv(entries = []) {
   return [...parsed];
 }
 
-// The variables for the copy with worker index `index`.
-export function expandWorkerEnv(templates, index) {
+// The variables for the copy with worker index `index` and temporary directory `tmp`.
+export function expandWorkerEnv(templates, index, tmp = '') {
   const env = {};
   for (const [name, template] of templates) {
     env[name] = template.replace(PLACEHOLDER, (_, step, base) =>
-      String(index * (step === undefined ? 1 : Number(step)) + (base === undefined ? 0 : Number(base))));
+      String(index * (step === undefined ? 1 : Number(step)) + (base === undefined ? 0 : Number(base))))
+      .replace(TMPDIR_PLACEHOLDER, () => tmp);
   }
   return env;
 }

@@ -35,7 +35,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { check } from './subject';
 const server = createServer();
 beforeAll(async () => {
-  appendFileSync(${JSON.stringify(join(root, 'seen.log'))}, JSON.stringify({ index: process.env.TMT_WORKER_INDEX, tmp: process.env.TMPDIR, port: process.env.PORT, project: process.env.FIREBASE_PROJECT }) + '\\n');
+  appendFileSync(${JSON.stringify(join(root, 'seen.log'))}, JSON.stringify({ index: process.env.TMT_WORKER_INDEX, tmp: process.env.TMT_WORKER_TMPDIR, tmpdir: process.env.TMPDIR, port: process.env.PORT, project: process.env.FIREBASE_PROJECT }) + '\\n');
   await new Promise((ok, fail) => { server.once('error', fail); server.listen(Number(process.env.PORT ?? ${port}), '127.0.0.1', () => ok(undefined)); });
   await new Promise(ok => setTimeout(ok, 1200));
 });
@@ -57,6 +57,7 @@ const values = {
   Multiple: ['demo-{worker}-{worker*2}', index => `demo-${index}-${index * 2}`],
   Malformed: ['{worker*}', null],
   Empty: ['', () => ''],
+  Tmpdir: ['{tmpdir}/emulator-{worker}', index => `/scratch/emulator-${index}`],
 };
 const workerEnvRows = readFileSync(new URL('../verification/pict/worker-env.tsv', import.meta.url), 'utf8').trim().split('\n').slice(1).map(line => line.split('\t'));
 
@@ -78,7 +79,7 @@ for (const [nameKind, valueKind, indexText] of workerEnvRows) {
       return;
     }
     const parsed = parseWorkerEnv([entry]);
-    assert.deepEqual(expandWorkerEnv(parsed, Number(indexText)), { [name]: expected(Number(indexText)) });
+    assert.deepEqual(expandWorkerEnv(parsed, Number(indexText), '/scratch'), { [name]: expected(Number(indexText)) });
   });
 }
 
@@ -88,7 +89,7 @@ test('worker-env: a later entry for the same name wins and a value may contain "
 
 test('copy slots: concurrent copies get distinct worker indexes, a disposed slot is reused', () => temporaryProject(root => {
   writeFileSync(join(root, 'a.ts'), 'export const a = 1;\n');
-  setWorkerEnv(parseWorkerEnv(['PORT={worker*10+19900}']));
+  setWorkerEnv(parseWorkerEnv(['PORT={worker*10+19900}', 'TMPDIR={tmpdir}']));
   const first = createCopy(root);
   const second = createCopy(root);
   try {
@@ -98,11 +99,11 @@ test('copy slots: concurrent copies get distinct worker indexes, a disposed slot
     assert.equal(two.TMT_WORKER_INDEX, '1');
     assert.equal(one.PORT, '19900');
     assert.equal(two.PORT, '19910');
-    assert.ok(one.TMPDIR.startsWith(first.temp + sep), one.TMPDIR);
-    assert.ok(statSync(one.TMPDIR).isDirectory());
-    assert.equal(one.TMP, one.TMPDIR);
-    assert.equal(one.TEMP, one.TMPDIR);
-    assert.notEqual(one.TMPDIR, two.TMPDIR);
+    assert.ok(one.TMT_WORKER_TMPDIR.startsWith(first.temp + sep), one.TMT_WORKER_TMPDIR);
+    assert.ok(statSync(one.TMT_WORKER_TMPDIR).isDirectory());
+    assert.equal(one.TMPDIR, one.TMT_WORKER_TMPDIR);
+    assert.notEqual(one.TMT_WORKER_TMPDIR, two.TMT_WORKER_TMPDIR);
+    assert.equal(one.TMP, undefined);
     first.dispose();
     assert.deepEqual(copyEnvironment(first.temp), {});
     const third = createCopy(root);
@@ -179,7 +180,7 @@ test('serial concurrency e2e: --concurrency 1 never runs two suites at once (fix
 test('worker env e2e: every copy sees its own index, TMPDIR and templated variables', () => temporaryProject(root => {
   portProject(root, 47341);
   const run = tmt(['analyze', root, 'subject.ts', '--concurrency', '2', '--format', 'json',
-    '--worker-env', 'PORT={worker+47350}', '--worker-env', 'FIREBASE_PROJECT=demo-{worker}']);
+    '--worker-env', 'PORT={worker+47350}', '--worker-env', 'FIREBASE_PROJECT=demo-{worker}', '--worker-env', 'TMPDIR={tmpdir}']);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(JSON.parse(run.stdout).evaluation, 'evaluated', run.stderr);
   const lines = seen(root);
@@ -189,6 +190,7 @@ test('worker env e2e: every copy sees its own index, TMPDIR and templated variab
     assert.equal(line.port, String(47350 + Number(line.index)));
     assert.equal(line.project, `demo-${line.index}`);
     assert.match(line.tmp, /tmt-[^/\\]+[/\\]tmp$/);
+    assert.equal(line.tmpdir, line.tmp);
   }
 }));
 
@@ -279,7 +281,7 @@ test('function summary e2e: --summary by-function adds functionSummary to JSON',
 // Help --------------------------------------------------------------------------------------------
 
 test('help: documents the per-copy environment, the copy location, multiple targets and gaps', () => {
-  for (const text of ['--worker-env NAME=VALUE', '{worker}', 'TMT_WORKER_INDEX', '--temp-dir DIR', 'TMT_TMPDIR', 'TMPDIR',
+  for (const text of ['--worker-env NAME=VALUE', '{worker}', '{tmpdir}', 'TMT_WORKER_INDEX', 'TMT_WORKER_TMPDIR', '--temp-dir DIR', 'TMT_TMPDIR', 'TMPDIR',
     '--summary by-function', '--concurrency 1', 'one run', 'test gap']) {
     assert.ok(usage.includes(text), text);
   }

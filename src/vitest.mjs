@@ -358,17 +358,16 @@ export function setWorkerEnv(templates = []) {
   workerEnvTemplates = templates;
 }
 
-// Variables for processes started in the copy at `temp`: its worker index, a temporary directory of its own,
-// and the `--worker-env` values for that index. Empty for a directory that is not a live copy. Callers put
-// these before their own variables, so the ones the tool needs always win.
+// Variables for processes started in the copy at `temp`: its worker index, a temporary directory of its own
+// (TMT_WORKER_TMPDIR), and the `--worker-env` values for that index. Empty for a directory that is not a live copy.
+// TMPDIR itself is left alone unless `--worker-env TMPDIR={tmpdir}` asks for it: on macOS a nested TMPDIR pushes
+// the Unix socket paths browsers create there past the 104-byte limit. Callers put these before their own
+// variables, so the ones the tool needs always win.
 export function copyEnvironment(temp) {
   const slot = copySlots.get(temp);
   if (slot === undefined) return {};
   const scratch = resolve(temp, 'tmp');
-  return {
-    TMT_WORKER_INDEX: String(slot), TMPDIR: scratch, TMP: scratch, TEMP: scratch,
-    ...expandWorkerEnv(workerEnvTemplates, slot),
-  };
+  return { TMT_WORKER_INDEX: String(slot), TMT_WORKER_TMPDIR: scratch, ...expandWorkerEnv(workerEnvTemplates, slot, scratch) };
 }
 
 // Where copies are made: TMT_TMPDIR (set by --temp-dir) when given, else the system temporary directory.
