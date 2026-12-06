@@ -499,6 +499,15 @@ export async function analyzeUndoneChangesAsync(project, files, options, run = d
   const attempt = runnerFactory(root, subjects, options);
   const baseline = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
     ? options.existingBaseline : await attempt();
+  // A baseline or trial the signal stopped is an interruption: its changes are left unevaluated.
+  const interrupted = result => options.signal?.aborted && !['passed', 'failed'].includes(result?.status);
+  const statusReason = () => `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
+  // With `parses: false` the classification returns the change's entry without reading a result.
+  const unevaluated = trial => ({ ...classifyUndoOutcome({ ...trial, parses: false }, null, baseline, options, revision).mutant,
+    status: 'unevaluated', statusReason: statusReason() });
+  if (baseline.status !== 'passed' && interrupted(baseline)) {
+    return { ...report, evaluation: 'incomplete', mutants: trials.map(unevaluated) };
+  }
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: {
       status: baseline.status,
@@ -518,6 +527,11 @@ export async function analyzeUndoneChangesAsync(project, files, options, run = d
   });
   const needsTogether = new Set();
   for (let i = 0; i < active.length; i++) {
+    if (active[i].parses && interrupted(results[i])) {
+      report.mutants.push(unevaluated(active[i]));
+      report.evaluation = 'incomplete';
+      continue;
+    }
     const { mutant, unloadable, diagnostic, incomplete } = classifyUndoOutcome(active[i], results[i], baseline, options, revision);
     if (unloadable && !active[i].together) needsTogether.add(active[i].site.location.file);
     report.mutants.push(mutant);
@@ -530,6 +544,11 @@ export async function analyzeUndoneChangesAsync(project, files, options, run = d
     togetherResults[index] = trial.parses ? await attempt({ trial }) : null;
   });
   for (let i = 0; i < togetherTrials.length; i++) {
+    if (togetherTrials[i].parses && interrupted(togetherResults[i])) {
+      report.mutants.push(unevaluated(togetherTrials[i]));
+      report.evaluation = 'incomplete';
+      continue;
+    }
     const { mutant, diagnostic, incomplete } = classifyUndoOutcome(togetherTrials[i], togetherResults[i], baseline, options, revision);
     report.mutants.push(mutant);
     if (incomplete) report.evaluation = 'incomplete';

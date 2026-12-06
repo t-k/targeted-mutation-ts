@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { sourceTrialsAsync } from '../src/analysis.mjs';
+import { analyzeUndoneChangesAsync, withUndoneChanges } from '../src/change-undone.mjs';
 import { runAfterFailedTrialHook } from '../src/standard-plan.mjs';
 import { analyzeWitnesses, isExpectedFailure } from '../src/witness-analysis.mjs';
 import { evaluateContracts, prepareContracts } from '../src/witness-contracts.mjs';
@@ -184,4 +186,77 @@ test('after an abort, ignored and seedless plans keep their outcomes and no plan
     ['seedless', 'unevaluated', 'Expected one passing, unmodified seed test'],
     ['runnable', 'unevaluated', 'Interrupted by signal (SIGINT)'],
   ]);
+});
+
+// B1 follow-up: a baseline stopped by the signal is an interruption, not a broken baseline.
+test('a witness run whose baseline is interrupted is incomplete, not a baseline error', async () => {
+  const controller = new AbortController();
+  controller.abort('SIGINT');
+  const report = await analyzeWitnesses('fixtures/witnesses', ['src/queries.ts', 'src/contracts.ts'], {
+    test: ['test/queries.test.ts', 'test/contracts.test.ts'], spec: 'witness-spec.json', signal: controller.signal });
+  assert.equal(report.evaluation, 'incomplete');
+  assert.equal(report.baseline, undefined);
+  assert.ok(report.mutants.length > 2);
+  for (const mutant of report.mutants) {
+    assert.equal(mutant.status, 'unevaluated', JSON.stringify(mutant));
+    assert.equal(mutant.statusReason, 'Interrupted by signal (SIGINT)');
+  }
+  assert.ok(report.mutants.some(mutant => mutant.rule === 'paired-source/v1'));
+  assert.deepEqual(report.diagnostics, []);
+});
+
+function undoRepository() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-undo-abort-')));
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args],
+    { encoding: 'latin1', stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-q');
+  writeFileSync(join(root, 'subject.js'), 'export const a = 1;\nexport const keep = 0;\nexport const b = 2;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  writeFileSync(join(root, 'subject.js'), 'export const a = 10;\nexport const keep = 0;\nexport const b = 20;\n');
+  return root;
+}
+
+test('an undo-changes run whose baseline is interrupted is incomplete, not a baseline error', async () => {
+  const root = undoRepository();
+  const controller = new AbortController();
+  try {
+    const run = { sourceTrialsAsync: () => async () => {
+      controller.abort('SIGTERM');
+      return { status: 'timeout', tests: [], output: 'Vitest did not finish in time' };
+    } };
+    const report = await analyzeUndoneChangesAsync(root, ['subject.js'], { since: 'HEAD', signal: controller.signal }, run);
+    assert.equal(report.evaluation, 'incomplete');
+    assert.equal(report.baseline, undefined);
+    assert.deepEqual(report.mutants.map(mutant => [mutant.location.line, mutant.status, mutant.statusReason]), [
+      [1, 'unevaluated', 'Interrupted by signal (SIGTERM)'],
+      [3, 'unevaluated', 'Interrupted by signal (SIGTERM)'],
+    ]);
+    const merged = withUndoneChanges({ mutants: [], diagnostics: [], evaluation: 'evaluated' }, report);
+    assert.equal(merged.evaluation, 'incomplete');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('undo-changes trials stopped by the signal are unevaluated, not errors', async () => {
+  const root = undoRepository();
+  const controller = new AbortController();
+  const loaded = [{ file: 'subject.test.js', name: 'runs', status: 'passed' }];
+  try {
+    const run = { sourceTrialsAsync: () => async settings => {
+      if (settings.trial.replacement.includes('a = 1')) return { status: 'failed', tests: [{ ...loaded[0], status: 'failed' }] };
+      controller.abort('SIGTERM');
+      return { status: 'error', tests: [], output: 'aborted' };
+    } };
+    const report = await analyzeUndoneChangesAsync(root, ['subject.js'], { since: 'HEAD', concurrency: 1, signal: controller.signal,
+      existingBaseline: { status: 'passed', tests: loaded, plain: true } }, run);
+    assert.equal(report.evaluation, 'incomplete');
+    assert.deepEqual(report.mutants.map(mutant => [mutant.location.line, mutant.status, mutant.statusReason]), [
+      [1, 'killed', undefined],
+      [3, 'unevaluated', 'Interrupted by signal (SIGTERM)'],
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

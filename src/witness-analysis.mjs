@@ -11,7 +11,7 @@ import { inParallel } from './in-parallel.mjs';
 import { canonicalPath, inside, runVitestAsync, withCopy } from './vitest.mjs';
 import { parseSource, discoverWitnessRules } from './witness-rules.mjs';
 import { fixtureCalls, witnessProposals } from './witness-fixtures.mjs';
-import { prepareContracts, evaluateContracts } from './witness-contracts.mjs';
+import { prepareContracts, evaluateContracts, unevaluatedContract } from './witness-contracts.mjs';
 import { parseSortConstraints } from './witness-order.mjs';
 import { discoverySources, discoverContracts } from './witness-discovery.mjs';
 
@@ -187,6 +187,16 @@ export async function analyzeWitnesses(project, files, options) {
   // Each candidate, and each contract after them, is tried in copies of its own, several at a time.
   // The report keeps the candidates' order whatever order they finish in.
   const concurrency = options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1));
+  // A baseline the signal stopped says nothing about the project: the run is interrupted, and every candidate and
+  // explicit plan is left unevaluated.
+  if (baseline.status !== 'passed' && options.signal?.aborted) {
+    const statusReason = interruptedReason(options.signal);
+    return { ...report, evaluation: 'incomplete', mutants: [
+      ...candidates.map(({ id, location, rule, edit }) => ({ id, location, rule, edit: [location.start, location.end],
+        original: edit.original, replacement: edit.replacement, status: 'unevaluated', statusReason })),
+      ...plans.map(plan => ({ ...unevaluatedContract(plan, snapshots), statusReason })),
+    ] };
+  }
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: {
       status: baseline.status,

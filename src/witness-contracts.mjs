@@ -61,6 +61,28 @@ export function confirmsContract(status, seedPassed, singletons, checked) {
   return status === 'survived' && seedPassed && singletons.every(result => result.status === 'killed' && result.seedFailed) && checked;
 }
 
+// A plan's report entry before any trial has settled it.
+export function unevaluatedContract({ id, edits, name }, snapshots) {
+  const scope = edits.map(edit => {
+    const source = snapshots.get(edit.file);
+    return { ...edit, start: Buffer.byteLength(source.slice(0, edit.start)), end: Buffer.byteLength(source.slice(0, edit.end)) };
+  });
+  return {
+    id,
+    rule: edits.length === 2 ? 'paired-source/v1' : 'contract-source/v1',
+    name,
+    edits: scope,
+    location: {
+      file: scope[0].file,
+      line: scope[0].line,
+      ...(scope[0].column !== undefined ? { column: scope[0].column } : {}),
+      start: scope[0].start,
+      end: scope[0].end,
+    },
+    status: 'unevaluated',
+  };
+}
+
 export async function evaluateContracts(plans, attempt, baseline, snapshots, verifyAppend, report, concurrency = 1, options = {}) {
   const testFiles = new Set(baseline.tests.map(test => test.file));
   const auditIgnores = options['audit-ignores'] === true;
@@ -72,26 +94,7 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     ignoreDirectivesByFile.set(file, parsed);
     return parsed;
   };
-  const unevaluated = ({ id, edits, name }) => {
-    const scope = edits.map(edit => {
-      const source = snapshots.get(edit.file);
-      return { ...edit, start: Buffer.byteLength(source.slice(0, edit.start)), end: Buffer.byteLength(source.slice(0, edit.end)) };
-    });
-    return {
-      id,
-      rule: edits.length === 2 ? 'paired-source/v1' : 'contract-source/v1',
-      name,
-      edits: scope,
-      location: {
-        file: scope[0].file,
-        line: scope[0].line,
-        ...(scope[0].column !== undefined ? { column: scope[0].column } : {}),
-        start: scope[0].start,
-        end: scope[0].end,
-      },
-      status: 'unevaluated',
-    };
-  };
+  const unevaluated = plan => unevaluatedContract(plan, snapshots);
   const interrupted = () => `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
   // Once the signal is aborted no further plan starts a trial; those left are reported as not evaluated. The check
   // sits right before the first trial (no await before it), so ignored plans and plans without a seed keep their
