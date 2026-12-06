@@ -233,6 +233,18 @@ export function settleInThread(plans, events, tests) {
 
 // Cuts each test file's list into parts of near-equal estimated cost, one part per lane. A lane runs its test
 // files beside each other, so every lane gets a part of every file that is long enough to cut.
+// How many Vitest instances ("lanes") a session may use. Every instance runs the project's globalSetup and keeps
+// it until it closes, numbers its workers from VITEST_POOL_ID=1, and shares the copy's TMT_WORKER_INDEX and
+// --worker-env values with the others. A suite that holds shared resources (globalSetup, fileParallelism: false,
+// or --worker-env given) therefore gets one instance at a time: test files still run beside each other inside it.
+export function laneLimits({ concurrency = 1, isolatedTrials = false, sharedResources = false } = {}) {
+  return {
+    trialLanes: sharedResources ? 1 : concurrency,
+    freshLanes: !sharedResources && !isolatedTrials && concurrency > 1 ? concurrency : 1,
+    oneInstanceAtATime: sharedResources,
+  };
+}
+
 export function sharePlans(plans, count) {
   const shares = [];
   for (const [module, list] of Object.entries(plans)) {

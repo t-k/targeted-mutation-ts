@@ -134,7 +134,7 @@ Every run works in temporary copies of the project, and more than one copy can r
 
 `TMPDIR` is left as it is unless you ask: `--worker-env TMPDIR='{tmpdir}'` gives each copy its own. (On macOS the nested path can push Unix socket paths that browsers create under `TMPDIR` past the 104-byte limit, so keep it for suites without a browser.)
 
-Within one copy, Vitest's own `VITEST_POOL_ID` tells its workers apart. `--concurrency 1` runs one suite at a time end to end, including the recording run, so a suite whose servers listen on fixed ports needs no other change.
+Within one copy, the mutation session keeps a single Vitest instance open at a time when `--worker-env` is given or the configuration has `globalSetup` or `fileParallelism: false`, so the instance's own `VITEST_POOL_ID` tells its workers apart (without these, the session may open further Vitest instances beside the first one, each numbering its workers from 1 again and sharing the copy's variables). `--concurrency 1` runs one suite at a time end to end, including the recording run, so a suite whose servers listen on fixed ports needs no other change.
 
 Copies are made under `--temp-dir DIR` (or the `TMT_TMPDIR` environment variable), and otherwise in the system temporary directory (`TMPDIR`). `node_modules` is linked rather than copied and `.git` is left out; build output such as `.next`, `dist`, or `coverage` is copied unless excluded, so pass `--copy-exclude-gitignore` (or `--copy-exclude .next`) for large Next.js and similar projects.
 

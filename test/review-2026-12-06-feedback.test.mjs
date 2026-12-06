@@ -196,6 +196,47 @@ test('worker env e2e: every copy sees its own index, TMPDIR and templated variab
   }
 }));
 
+// A suite whose test file holds a fixed port for a while and logs every run that finds it taken. With
+// enough planned trials the session would open further Vitest instances ("lanes") beside the first one in
+// the same copy; they share the copy's TMT_WORKER_INDEX and --worker-env values and number their workers
+// from VITEST_POOL_ID=1 again, so the suite must get one instance at a time.
+function busyPortProject(root) {
+  const conditions = Array.from({ length: 8 }, (_, index) => `n > ${index + 1}`).join(' && ');
+  writeFileSync(join(root, 'subject.ts'), `export const check = (n: number) => ${conditions};\n`);
+  writeFileSync(join(root, 'subject.test.ts'), `import { createServer } from 'node:net';
+import { appendFileSync } from 'node:fs';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { check } from './subject';
+const server = createServer();
+const log = ${JSON.stringify(join(root, 'seen.log'))};
+beforeAll(async () => {
+  try {
+    await new Promise((ok, fail) => { server.once('error', fail); server.listen(Number(process.env.PORT), '127.0.0.1', () => ok(undefined)); });
+  } catch (error) {
+    appendFileSync(log, JSON.stringify({ clash: String(error.code), pool: process.env.VITEST_POOL_ID, index: process.env.TMT_WORKER_INDEX }) + '\\n');
+    throw error;
+  }
+  appendFileSync(log, JSON.stringify({ pool: process.env.VITEST_POOL_ID, index: process.env.TMT_WORKER_INDEX }) + '\\n');
+  await new Promise(ok => setTimeout(ok, 700));
+});
+afterAll(() => new Promise(ok => server.close(() => ok(undefined))));
+it('checks', () => {
+  expect(check(9)).toBe(true);
+  expect(check(1)).toBe(false);
+});
+`);
+}
+
+test('worker env e2e: a copy never runs two Vitest instances at once when --worker-env is given', { timeout: 180_000 }, () => temporaryProject(root => {
+  busyPortProject(root);
+  const run = tmt(['analyze', root, 'subject.ts', '--concurrency', '4', '--format', 'json', '--worker-env', 'PORT={worker+48610}']);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).evaluation, 'evaluated', run.stderr);
+  const lines = seen(root);
+  assert.ok(lines.length >= 4, JSON.stringify(lines));
+  assert.deepEqual(lines.filter(line => line.clash), [], JSON.stringify(lines));
+}));
+
 // F4 ----------------------------------------------------------------------------------------------
 
 const unreachedReport = {
@@ -365,7 +406,7 @@ test('function summary e2e: --summary by-function adds functionSummary to JSON',
 
 test('help: documents the per-copy environment, the copy location, multiple targets and gaps', () => {
   for (const text of ['--worker-env NAME=VALUE', '{worker}', '{tmpdir}', 'TMT_WORKER_INDEX', 'TMT_WORKER_TMPDIR', '--temp-dir DIR', 'TMT_TMPDIR', 'TMPDIR',
-    '--summary by-function', '--concurrency 1', 'one run', 'test gap']) {
+    '--summary by-function', '--concurrency 1', 'one run', 'test gap', 'one Vitest instance open at a time', 'VITEST_POOL_ID']) {
     assert.ok(usage.includes(text), text);
   }
 });

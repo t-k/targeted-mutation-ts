@@ -13,7 +13,7 @@ import { candidateKey } from './shard.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
-import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy } from './vitest.mjs';
+import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy, workerEnvGiven } from './vitest.mjs';
 
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
 const session = fileURLToPath(new URL('./standard-session.mjs', import.meta.url));
@@ -255,6 +255,7 @@ export async function analyzeConventional(project, files, options) {
       })),
       isolatedTrials: options['isolated-trials'] === true,
       concurrency: sessionConcurrency,
+      ...(workerEnvGiven() ? { workerEnv: true } : {}),
       verifyTrials: options['verify-trials'] ?? 0,
       runTimeout: runTimeoutMs,
       baselineTimeout: baselineTimeoutMs,

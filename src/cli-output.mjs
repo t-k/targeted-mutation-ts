@@ -104,7 +104,8 @@ Runner (analyze):
                                 {tmpdir} the copy's own temporary directory (e.g. TMPDIR={tmpdir}).
                                 Repeatable. Also "workerEnv": { "NAME": "VALUE" } in targeted-mutation.config.json.
                                 Tests in each copy also get TMT_WORKER_INDEX (0-based, distinct among copies
-                                running at the same time) and TMT_WORKER_TMPDIR.
+                                running at the same time) and TMT_WORKER_TMPDIR. With --worker-env, each copy
+                                keeps one Vitest instance open at a time; VITEST_POOL_ID tells its workers apart.
   --temp-dir DIR                Make the temporary project copies under DIR (default: TMT_TMPDIR, else TMPDIR
                                 or the system temporary directory).
 

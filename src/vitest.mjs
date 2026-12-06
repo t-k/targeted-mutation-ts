@@ -358,6 +358,11 @@ export function setWorkerEnv(templates = []) {
   workerEnvTemplates = templates;
 }
 
+// Whether `--worker-env` (or `"workerEnv"`) gave any variable: the suite then holds per-copy resources.
+export function workerEnvGiven() {
+  return workerEnvTemplates.length > 0;
+}
+
 // Variables for processes started in the copy at `temp`: its worker index, a temporary directory of its own
 // (TMT_WORKER_TMPDIR), and the `--worker-env` values for that index. Empty for a directory that is not a live copy.
 // TMPDIR itself is left alone unless `--worker-env TMPDIR={tmpdir}` asks for it: on macOS a nested TMPDIR pushes
