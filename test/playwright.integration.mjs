@@ -873,3 +873,81 @@ test('checks rendered state', async ({ page }) => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Playwright attributes coverage from pages opened in beforeAll to the tests of that file', () => {
+  assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-playwright-before-all-'));
+  try {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'e2e'), { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'pw-before-all-e2e', type: 'module' }));
+    writeFileSync(join(root, 'playwright.config.ts'), `
+import { defineConfig } from '@playwright/test';
+const port = Number(process.env.PORT);
+const baseURL = 'http://127.0.0.1:' + port;
+export default defineConfig({
+  testDir: './e2e',
+  fullyParallel: false,
+  retries: 0,
+  use: { baseURL, browserName: 'chromium' },
+  projects: [{ name: 'chromium' }],
+  webServer: { command: 'node server.mjs', url: baseURL, reuseExistingServer: false },
+});
+`);
+    writeFileSync(join(root, 'src/label.ts'), 'export function label(n: number): string {\n  return n >= 10 ? "big" : "small";\n}\n');
+    writeFileSync(join(root, 'server.mjs'), `
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import ts from 'typescript';
+
+const labelCode = ts.transpileModule(readFileSync(new URL('./src/label.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+}).outputText;
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  if (url.pathname === '/label.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end(labelCode);
+    return;
+  }
+  const n = Number(url.searchParams.get('n') ?? 0);
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(\`<!doctype html>
+    <div id="out"></div>
+    <script type="module">
+      import { label } from '/label.js';
+      document.getElementById('out').textContent = label(\${n});
+    </script>\`);
+});
+
+server.listen(Number(process.env.PORT), '127.0.0.1');
+`);
+    // The only page that loads the module is opened in beforeAll; the test only reads it.
+    writeFileSync(join(root, 'e2e/label.spec.ts'), `
+import { expect, test, type Page } from '@playwright/test';
+
+let page: Page;
+test.beforeAll(async ({ browser }) => {
+  page = await browser.newPage();
+  await page.goto('/?n=10');
+});
+test.afterAll(async () => {
+  await page.close();
+});
+
+test('reads the label rendered in beforeAll', async () => {
+  await expect(page.locator('#out')).toHaveText('big');
+});
+`);
+
+    const report = JSON.parse(exec(process.execPath, [
+      'bin/tmt.mjs', 'analyze', root, 'src/label.ts', '--runner', 'playwright', '--project', 'chromium',
+    ]));
+    assert.equal(report.operatorExecution, 'session', JSON.stringify(report.trials ?? report.capabilities));
+    const boundary = report.mutants.filter(m => m.location.line === 2);
+    assert.ok(boundary.length >= 1, JSON.stringify(report.mutants));
+    assert.ok(boundary.every(m => m.status !== 'unreached'), `beforeAll coverage was dropped: ${JSON.stringify(boundary.map(m => [m.rule, m.status]))}`);
+    assert.ok(boundary.some(m => m.status === 'killed'), `expected the >= to > boundary to be killed: ${JSON.stringify(boundary.map(m => [m.rule, m.status]))}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
