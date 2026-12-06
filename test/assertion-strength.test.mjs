@@ -156,7 +156,7 @@ test('a survivor whose test makes the telling call gets the value to compare wit
   assert.match(refused.stderr, /--suggest-assertions applies to/);
 }));
 
-test('the runs are shared and bounded: one for a call as it is, one per finding, and none where nothing can be compared', () => project({ 'subject.ts': subject, 'subject.test.ts': suite }, async root => {
+test('the runs are shared and bounded: one for a call as it is, one more before its first suggestion, one per finding, and none where nothing can be compared', () => project({ 'subject.ts': subject, 'subject.test.ts': suite }, async root => {
   const seen = [];
   const values = { original: '"600"', edited: '"203"' };
   const run = { sourceTrials: (_root, subjects, options) => settings => {
@@ -168,7 +168,9 @@ test('the runs are shared and bounded: one for a call as it is, one per finding,
   const report = { diagnostics: [gap('(cents + rate)'), gap('(cents / rate)'), { kind: 'INPUT GAP', location: { file: 'subject.ts' }, mutations: [{}] },
     { ...gap('x'), tests: [{ file: 'subject.test.ts', name: 'sizes' }] }] };
   await strengthenAssertions(root, report, {}, run);
-  assert.deepEqual(seen, [['subject.test.ts', 'as it is', true, true], ['subject.test.ts', ' (cents + rate) ', true, true], ['subject.test.ts', ' (cents / rate) ', true, true]]);
+  // The second run as it is confirms the value before a suggestion and is shared by both findings (run side by side).
+  assert.deepEqual(seen, [['subject.test.ts', 'as it is', true, true], ['subject.test.ts', ' (cents + rate) ', true, true],
+    ['subject.test.ts', ' (cents / rate) ', true, true], ['subject.test.ts', 'as it is', true, true]]);
   assert.deepEqual(report.diagnostics.map(entry => entry.suggestedTest), ['expect(fee(200, 3)).toBe(600)', 'expect(fee(200, 3)).toBe(600)', undefined, undefined]);
   // Plain object/array return values suggest `toStrictEqual`.
   Object.assign(values, { original: '"{ total: 600 }"', edited: '"{ total: 203 }"' });

@@ -230,6 +230,9 @@ export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_00
     ...(obsDir ? { TMT_WORKSPACE: root, TMT_NODE_OBS_DIR: obsDir, NODE_OPTIONS: mergedNodeOptions } : {}),
   };
   delete env.NODE_TEST_CONTEXT;
+  // Marks the processes that `node:test` starts for the selected test files; the preload consumes it there.
+  if (obsDir) env.TMT_NODE_TEST_FILE = '1';
+  else delete env.TMT_NODE_TEST_FILE;
   return {
     report,
     obsDir,
@@ -246,10 +249,16 @@ export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_00
   };
 }
 
-function readNodeObservations(obsDir) {
+export function readNodeObservations(obsDir) {
   if (!obsDir || !existsSync(obsDir)) return [];
   const records = [];
   for (const name of readdirSync(obsDir).sort()) {
+    // A Worker ended while messages it sent were not yet in its record: its coverage may be short, which is
+    // treated like a child that records nothing.
+    if (name.endsWith('.json.pending')) {
+      records.push({ isChildProcess: true, isWorker: true, untrackedChildSpawned: true });
+      continue;
+    }
     if (!name.endsWith('.json')) continue;
     try {
       records.push(JSON.parse(readFileSync(resolve(obsDir, name), 'utf8')));

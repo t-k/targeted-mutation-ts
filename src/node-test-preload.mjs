@@ -1,11 +1,22 @@
 import cp from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join, relative, resolve, sep } from 'node:path';
+import workerThreads from 'node:worker_threads';
+import { createObservationFlusher } from './node-observation-flush.mjs';
 
 const obsDir = process.env.TMT_NODE_OBS_DIR;
 const rawWorkspace = process.env.TMT_WORKSPACE;
+const { isMainThread, threadId } = workerThreads;
+
+// The runner puts this marker in its own environment, and `node:test` starts each test file from there with
+// NODE_TEST_CONTEXT set. The test file takes the marker away at once, so processes and Workers that its tests
+// start do not inherit it: they still record coverage, but they do not boot a `node:test` harness of their own
+// (which wrote binary frames to their stdout and reported their script as an unexpected test file).
+// The runner and its supervisor have no NODE_TEST_CONTEXT and pass the marker on untouched.
+const isTestFile = isMainThread && Boolean(process.env.NODE_TEST_CONTEXT) && process.env.TMT_NODE_TEST_FILE === '1';
+if (isMainThread && process.env.NODE_TEST_CONTEXT) delete process.env.TMT_NODE_TEST_FILE;
 
 function canonicalPath(p) {
   try {
@@ -39,10 +50,11 @@ if (obsDir && rawWorkspace) {
   ns.loadedFiles = ns.loadedFiles || [];
 
   let untrackedChildSpawned = false;
+  const preloadName = 'node-test-preload.mjs';
   const checkSpawnArgs = args => {
     const opts = args.find(a => a && typeof a === 'object' && !Array.isArray(a));
     if (opts && Object.hasOwn(opts, 'env') && opts.env) {
-      if (!opts.env.TMT_NODE_OBS_DIR || !String(opts.env.NODE_OPTIONS ?? '').includes('node-test-preload.mjs')) {
+      if (!opts.env.TMT_NODE_OBS_DIR || !String(opts.env.NODE_OPTIONS ?? '').includes(preloadName)) {
         untrackedChildSpawned = true;
       }
     }
@@ -55,6 +67,22 @@ if (obsDir && rawWorkspace) {
       return orig.apply(this, args);
     };
   }
+  // A Worker reads TMT_NODE_OBS_DIR from the environment it is given and loads this preload through its
+  // execArgv. One given an environment or execArgv without them records nothing, like a child with a clean env.
+  const OriginalWorker = workerThreads.Worker;
+  if (typeof OriginalWorker === 'function') {
+    const checkWorkerOptions = opts => {
+      if (!opts || typeof opts !== 'object') return;
+      if (opts.env && typeof opts.env === 'object' && !opts.env.TMT_NODE_OBS_DIR) untrackedChildSpawned = true;
+      if (Array.isArray(opts.execArgv) && !opts.execArgv.some(arg => String(arg).includes(preloadName))) untrackedChildSpawned = true;
+    };
+    workerThreads.Worker = class Worker extends OriginalWorker {
+      constructor(filename, opts) {
+        try { checkWorkerOptions(opts); } catch {}
+        super(filename, opts);
+      }
+    };
+  }
   try { syncBuiltinESMExports(); } catch {}
 
   const activeTests = [];
@@ -62,8 +90,8 @@ if (obsDir && rawWorkspace) {
   const occurrences = new Map();
   let observedFile = normalizeFile(workspace, process.argv[1] ?? '');
 
-  // Only register node:test hooks inside test runner processes (not child processes spawned by tests).
-  if (process.env.NODE_TEST_CONTEXT) {
+  // Only register node:test hooks in the main thread of a test file (not in processes or Workers its tests start).
+  if (isTestFile) {
     const { afterEach, beforeEach } = await import('node:test');
     beforeEach(t => {
       const relFile = normalizeFile(workspace, t?.filePath) || observedFile;
@@ -89,14 +117,16 @@ if (obsDir && rawWorkspace) {
     });
   }
 
-  let flushed = false;
+  // One file per process or thread, replaced as a whole each time it is written: a reader sees the latest complete
+  // snapshot, and a `.part` left by an interrupted write is ignored.
+  const outPath = join(obsDir, `${process.pid}-${isMainThread ? 'main' : `w${threadId}`}-${randomUUID()}.json`);
+  let written = '';
   const flush = () => {
-    if (flushed) return;
-    flushed = true;
     try {
-      const payload = {
+      const text = JSON.stringify({
         file: observedFile,
-        isChildProcess: !process.env.NODE_TEST_CONTEXT,
+        isChildProcess: !isTestFile,
+        ...(isMainThread ? {} : { isWorker: true }),
         ...(untrackedChildSpawned ? { untrackedChildSpawned: true } : {}),
         ...(concurrentTestsDetected ? { concurrentTestsDetected: true } : {}),
         coverage: ns.mutantCoverage ?? { static: {}, perTest: {} },
@@ -104,21 +134,49 @@ if (obsDir && rawWorkspace) {
         comparisons: ns.comparisons ?? {},
         loadedComparisons: ns.loadedComparisons ?? [],
         loadedFiles: ns.loadedFiles ?? [],
-      };
-      const outPath = join(obsDir, `${process.pid}-${randomUUID()}.json`);
-      writeFileSync(outPath + '.part', JSON.stringify(payload), 'utf8');
+      });
+      if (text === written) return;
+      writeFileSync(outPath + '.part', text, 'utf8');
       renameSync(outPath + '.part', outPath);
+      written = text;
     } catch {
       // Missing observation file is detected by the parent and safely triggers fallback.
     }
   };
   process.on('exit', flush);
 
+  // `worker.terminate()` ends a Worker without an `exit` event. What the Worker covered before it answered is
+  // written before each message leaves it, so whatever the test could see survives a later terminate(). A Worker
+  // that sends faster than that can be written leaves a `.pending` marker instead until its next write, and the
+  // runner then takes its coverage as incomplete.
+  if (!isMainThread) {
+    const pendingPath = outPath + '.pending';
+    const flusher = createObservationFlusher({
+      write: flush,
+      markPending: () => {
+        try { writeFileSync(pendingPath, ''); return true; } catch { return false; }
+      },
+      clearPending: () => {
+        try { rmSync(pendingPath, { force: true }); } catch {}
+      },
+    });
+    process.removeListener('exit', flush);
+    process.on('exit', flusher.flush);
+    for (const Port of [workerThreads.MessagePort, globalThis.BroadcastChannel]) {
+      const original = Port?.prototype?.postMessage;
+      if (typeof original !== 'function') continue;
+      Port.prototype.postMessage = function postMessageAfterFlush(...args) {
+        flusher.beforeSend();
+        return original.apply(this, args);
+      };
+    }
+  }
+
   // A server that a test starts and then stops with a signal ends without an `exit` event, and what it covered
   // would be lost: its mutations would read as unreached. Where the program handles the signal itself nothing
   // changes; otherwise the record is written and the signal is delivered again, so the exit looks the same.
-  // (A process started by a test inherits NODE_TEST_CONTEXT, so the variable does not tell the two apart.)
-  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  // Signals reach the main thread only.
+  for (const signal of isMainThread ? ['SIGTERM', 'SIGINT', 'SIGHUP'] : []) {
     const onSignal = () => {
       if (process.listenerCount(signal) > 1) return;
       flush();
