@@ -38,10 +38,13 @@ function stopHookGroup() {
   const refused = killOnce(-hook.pid);
   if (refused) killOnce(hook.pid);
   if (!stopping) {
+    // The shell's exit does not end this: a process that joined the group late outlives it. It ends when a kill
+    // has gone through after the shell is gone, when the group is gone (ESRCH), or after five seconds.
     let left = 50;
     stopping = setInterval(() => {
-      if (hookExited || --left <= 0) return clearInterval(stopping);
-      if (killOnce(-hook.pid)) killOnce(hook.pid);
+      const answer = killOnce(-hook.pid);
+      if (answer === 'EPERM' && !hookExited) killOnce(hook.pid);
+      if (answer === 'ESRCH' || (answer === undefined && hookExited) || --left <= 0) clearInterval(stopping);
     }, 100);
   }
   return refused;
@@ -78,7 +81,6 @@ for (const [signal, number] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) 
 hook = spawn(command, { shell: true, detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
 hook.once('exit', (status, signal) => {
   hookExited = true;
-  clearInterval(stopping);
   settle({ status, signal }, status ?? 1);
 });
 hook.once('error', error => settle({ error: error.message }, 1));

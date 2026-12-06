@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { sep } from 'node:path';
-import { sourceTrials, sourceTrialsAsync, verdict } from './analysis.mjs';
+import { hookAfterFailedRuns, hookAfterFailedRunsAsync, sourceTrials, sourceTrialsAsync, verdict } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { selectScope } from './scope.mjs';
@@ -455,7 +455,8 @@ export function analyzeUndoneChanges(project, files, options, run = { sourceTria
   const { root, revision, subjects, trials, fileHunks } = prepareUndoPlan(project, files, options);
   const report = { mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
   if (!trials.length) return report;
-  const attempt = run.sourceTrials(root, subjects, options);
+  // A revert that fails may leave external state behind, like any failed trial.
+  const attempt = hookAfterFailedRuns(run.sourceTrials(root, subjects, options), root, options);
   const baseline = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
     ? options.existingBaseline : attempt();
   if (baseline.status !== 'passed') {
@@ -499,7 +500,7 @@ export async function analyzeUndoneChangesAsync(project, files, options, run = d
   const report = { mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
   if (!trials.length) return report;
   const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials;
-  const attempt = runnerFactory(root, subjects, options);
+  const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, options), root, options);
   const baseline = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
     ? options.existingBaseline : await attempt();
   // A baseline or trial the signal stopped is an interruption: its changes are left unevaluated.

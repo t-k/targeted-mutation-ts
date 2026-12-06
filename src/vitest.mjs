@@ -126,7 +126,13 @@ export function isLinkedWorktree(directory) {
   try {
     // ENOTDIR when `directory` is a file.
     if (!lstatSync(pointer, { throwIfNoEntry: false })?.isFile()) return false;
-    return /^gitdir:.*[\\/]worktrees[\\/][^\\/]+[\\/]?\s*$/.test(readFileSync(pointer, 'utf8').split('\n', 1)[0]);
+    const line = readFileSync(pointer, 'utf8').split('\n', 1)[0];
+    const named = /^gitdir:\s*(.*[\\/]worktrees[\\/][^\\/]+)[\\/]?\s*$/.exec(line);
+    if (!named) return false;
+    // A submodule can sit at a path that ends the same way (`.git/modules/vendor/worktrees/x`). Where the git
+    // directory can be read, a linked worktree is told by its `commondir` file, which a submodule does not have.
+    const gitDirectory = resolve(directory, named[1]);
+    return existsSync(gitDirectory) ? existsSync(resolve(gitDirectory, 'commondir')) : true;
   } catch {
     return false;
   }

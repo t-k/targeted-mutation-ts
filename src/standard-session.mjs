@@ -198,7 +198,10 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
     remaining = Object.fromEntries(Object.entries(remaining).filter(([module]) => !stopped.has(module))
       .map(([module, list]) => [module, list.filter(plan => plan.id !== stuck[1].id && !answered.has(JSON.stringify([module, plan.id])))])
       .filter(([, list]) => list.length));
-    await Promise.race([lane.context.close(), new Promise(resolveClose => setTimeout(resolveClose, 5_000))]);
+    const closeStarted = Date.now();
+    const closed = await closeContext(lane.context);
+    if (!closed && closeMustFinish) throw teardownOverran();
+    grantDeadline(Date.now() - closeStarted);
     lane.context = await createContext(lane);
     lane.specs = filterSelectedSpecs(await lane.context.globTestSpecifications(files));
   }
@@ -208,6 +211,21 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
 // How long a closing Vitest instance is waited for. A suite with shared resources (a `globalSetup` that holds a port,
 // `--worker-env`) gets a whole run's time: its teardown must have released them before the next instance starts.
 let closeWaitMs = 5_000;
+// Set for a suite with shared resources: an instance that did not finish closing must not be followed by another.
+let closeMustFinish = false;
+const teardownOverran = () => new Error(`A Vitest instance did not finish closing within ${Math.round(closeWaitMs / 1000)} s, so the next one would start while its globalSetup teardown still holds the suite's resources. Shorten the teardown or raise --timeout.`);
+
+// Closes a Vitest instance that is being replaced. False when it did not finish in time.
+async function closeContext(context) {
+  let closed = false;
+  let waiting;
+  await Promise.race([
+    Promise.resolve().then(() => context?.close?.()).then(() => { closed = true; }, () => { closed = false; }),
+    new Promise(resolveClose => { waiting = setTimeout(resolveClose, closeWaitMs); }),
+  ]);
+  clearTimeout(waiting);
+  return closed;
+}
 
 async function disposeLane(lane) {
   if (!lane) return true;
@@ -216,14 +234,7 @@ async function disposeLane(lane) {
   if (idx !== -1) lanes.splice(idx, 1);
   // Trigger cancellation without blocking on an unsettled cancel promise; enforce one shared deadline across close().
   Promise.resolve().then(() => lane.context?.cancelCurrentRun?.('timeout')).catch(() => {});
-  let closed = false;
-  let waiting;
-  await Promise.race([
-    Promise.resolve().then(() => lane.context?.close?.()).then(() => { closed = true; }, () => { closed = false; }),
-    new Promise(resolveClose => { waiting = setTimeout(resolveClose, closeWaitMs); }),
-  ]);
-  clearTimeout(waiting);
-  return closed;
+  return closeContext(lane.context);
 }
 
 async function run(specs, state, lane = lanes[0], timeoutMs = runTimeout) {
@@ -352,8 +363,10 @@ try {
   const projectHasSharedStateConfig = hasGlobalSetup(baselineLane.context.config) || baselineLane.context.projects.some(project =>
     hasGlobalSetup(project.config) || project.config?.fileParallelism === false);
   const limits = laneLimits({ concurrency, isolatedTrials, sharedResources: projectHasSharedStateConfig || workerEnv });
-  if (limits.oneInstanceAtATime) closeWaitMs = Math.max(closeWaitMs, runTimeout);
-  const teardownOverran = () => new Error(`A Vitest instance did not finish closing within ${Math.round(closeWaitMs / 1000)} s, so the next one would start while its globalSetup teardown still holds the suite's resources. Shorten the teardown or raise --timeout.`);
+  if (limits.oneInstanceAtATime) {
+    closeWaitMs = Math.max(closeWaitMs, runTimeout);
+    closeMustFinish = true;
+  }
   const freshLanePool = [];
   const { specs } = baselineLane;
   const discovered = new Set(specs.map(spec => inside(workspace, spec.moduleId)));
@@ -365,15 +378,6 @@ try {
   const baseline = await run(specs, baselineState, baselineLane, baselineTimeout);
   const baselineTiming = baselineLane.timing;
   const baselineTime = Date.now() - baselineStarted;
-  if (distinctBaselineLane) {
-    const closeStarted = Date.now();
-    const closed = await disposeLane(baselineLane);
-    if (!closed && limits.oneInstanceAtATime) throw teardownOverran();
-    // The time a teardown takes is not the trials'.
-    grantDeadline(Date.now() - closeStarted);
-    lanes.length = 0;
-    lanes.push(await openLane(0));
-  }
   const passed = baseline.snapshot.tests.filter(test => test.status === 'passed');
   const tests = new Map(passed.map(test => [test.id, test]));
   const coveredModules = new Set(baseline.records.flatMap(record => record.modules.map(([project, file]) =>
@@ -398,6 +402,17 @@ try {
       failedTests: failed } });
   } else {
     record({ baseline: { status: 'passed', tests: baseline.snapshot.tests.length, elapsedMs: baselineTime } });
+    // The baseline is on record before its lane is replaced: a teardown that overruns then ends the session as an
+    // error after a passing baseline, not as a baseline that never ran.
+    if (distinctBaselineLane) {
+      const closeStarted = Date.now();
+      const closed = await disposeLane(baselineLane);
+      if (!closed && closeMustFinish) throw teardownOverran();
+      // The time a teardown takes is not the trials'.
+      grantDeadline(Date.now() - closeStarted);
+      lanes.length = 0;
+      lanes.push(await openLane(0));
+    }
     const loadedFiles = [...new Set(baseline.records.flatMap(r => Array.isArray(r.loadedFiles) ? r.loadedFiles : []))];
     if (loadedFiles.length) record({ loadedFiles });
     const baselineCoverage = indexCoverage(baseline.records, tests);

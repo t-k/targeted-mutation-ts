@@ -3,7 +3,7 @@ import { isUtf8 } from 'node:buffer';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
-import { canonicalPath, copyPathIsExcluded, inside, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
+import { canonicalPath, copyPathIsExcluded, inside, isLinkedWorktree, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
 const sourceName = /(?<!\.d|\.test|\.spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const runnerConfig = /^(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
@@ -70,6 +70,8 @@ export function listSource(root, exclusions = [], dir = root, inclusions = []) {
     if (entry.name.startsWith('.') || entry.name === 'node_modules' || isPackageOutputDirectory(root, dir, entry.name)) continue;
     const path = resolve(dir, entry.name);
     if (copyPathIsExcluded(root, path, exclusions, inclusions)) continue;
+    // A nested git worktree is not in the copy, so its files are not candidates either.
+    if (entry.isDirectory() && isLinkedWorktree(path) && nestedWorktreeOf(root, path, inclusions)) continue;
     if (entry.isDirectory()) result.push(...listSource(root, exclusions, path, inclusions));
     if (entry.isFile() && sourceName.test(entry.name) && !runnerConfig.test(entry.name)) result.push(relative(root, path));
   }

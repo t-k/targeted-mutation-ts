@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -553,4 +553,69 @@ test('a source file inside a nested git worktree is refused, as other paths left
     assert.doesNotThrow(() => selectScope(project, ['wt/feature/src/a.mjs'], { 'copy-include': ['wt/feature/src'] }));
     assert.throws(() => selectScope(project, ['wt/feature/src/a.mjs'], { 'copy-include': ['src'] }), /Source is excluded from trial copies/);
   });
+});
+
+test('discovery without file arguments skips a nested git worktree instead of failing on its files', async () => {
+  const { selectScope } = await import('../src/scope.mjs');
+  temporaryProject(project => {
+    mkdirSync(join(project, 'wt/feature/src'), { recursive: true });
+    mkdirSync(join(project, 'src'), { recursive: true });
+    writeFileSync(join(project, 'wt/feature/.git'), 'gitdir: /repo/.git/worktrees/feature\n');
+    writeFileSync(join(project, 'wt/feature/src/a.mjs'), 'export const a = n => n > 1;\n');
+    writeFileSync(join(project, 'src/a.mjs'), 'export const a = n => n > 1;\n');
+    const files = scope => [...new Set(scope.map(entry => entry.file ?? entry))].sort();
+    assert.deepEqual(files(selectScope(project, [])), ['src/a.mjs']);
+    assert.deepEqual(files(selectScope(project, [], { 'copy-include': ['wt/feature'] })), ['src/a.mjs', 'wt/feature/src/a.mjs']);
+  });
+});
+
+test('a submodule whose path ends like a worktree entry is told apart by its git directory', async () => {
+  const { isLinkedWorktree } = await import('../src/vitest.mjs');
+  temporaryProject(project => {
+    const put = (file, content) => { mkdirSync(dirname(join(project, file)), { recursive: true }); writeFileSync(join(project, file), content); };
+    // A submodule at vendor/worktrees/feature: its git directory has no `commondir`.
+    put('.git/modules/vendor/worktrees/feature/HEAD', 'ref: refs/heads/main\n');
+    put('vendor/worktrees/feature/.git', 'gitdir: ../../../.git/modules/vendor/worktrees/feature\n');
+    assert.equal(isLinkedWorktree(join(project, 'vendor/worktrees/feature')), false);
+    // A linked worktree: its entry in the repository has one.
+    put('.git/worktrees/topic/commondir', '../..\n');
+    put('checkouts/topic/.git', `gitdir: ${join(project, '.git/worktrees/topic')}\n`);
+    assert.equal(isLinkedWorktree(join(project, 'checkouts/topic')), true);
+    // A pointer whose target is gone is judged by its path.
+    put('stale/.git', 'gitdir: /nowhere/.git/worktrees/stale\n');
+    assert.equal(isLinkedWorktree(join(project, 'stale')), true);
+    assert.equal(isLinkedWorktree(join(project, 'vendor')), false);
+  });
+});
+
+test('the hook wrappers run the command only after a run with an edit in place that did not pass', async () => {
+  const { hookAfterFailedRuns, hookAfterFailedRunsAsync } = await import('../src/analysis.mjs');
+  const project = mkdtempSync(join(tmpdir(), 'tmt-review-r1-'));
+  try {
+    const seen = join(project, 'seen.txt');
+    const options = { 'after-failed-trial': `echo "$TMT_FAILED_TRIAL_REASON $TMT_MUTANT_ID $SLOT" >> ${JSON.stringify(seen)}` };
+    const lines = () => (existsSync(seen) ? readFileSync(seen, 'utf8').trim().split('\n') : []);
+    const trial = { site: { id: 'm1' } };
+    const sync = hookAfterFailedRuns(settings => ({ status: settings.status }), project, options);
+    sync({ status: 'failed', isBaseline: true });
+    sync({ status: 'passed', trial });
+    assert.deepEqual(lines(), []);
+    sync({ status: 'failed', trial });
+    sync({ status: 'timeout', trial });
+    sync({ status: 'failed', witness: {} });
+    assert.deepEqual(lines().map(line => line.trim()), ['killed m1', 'timeout m1', 'killed']);
+    rmSync(seen);
+    const parallel = hookAfterFailedRunsAsync(async settings => ({ status: settings.status, copyEnv: { SLOT: settings.slot } }), project, options);
+    await parallel({ status: 'failed', isBaseline: true, slot: 'b' });
+    await parallel({ status: 'passed', trial, slot: 'p' });
+    assert.deepEqual(lines(), []);
+    assert.deepEqual(await parallel({ status: 'failed', trial, slot: 's3' }), { status: 'failed', copyEnv: { SLOT: 's3' } });
+    assert.deepEqual(lines(), ['killed m1 s3']);
+    // Without the option the attempt is handed back as it is.
+    const plain = () => ({ status: 'failed' });
+    assert.equal(hookAfterFailedRuns(plain, project, {}), plain);
+    assert.equal(hookAfterFailedRunsAsync(plain, project, {}), plain);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
 });

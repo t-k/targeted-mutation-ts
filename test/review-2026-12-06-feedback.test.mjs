@@ -708,5 +708,14 @@ export default async function setup() {
     const report = JSON.parse(run.stdout);
     assert.equal(report.evaluation, 'evaluated', run.stdout.slice(0, 2000));
     assert.ok(report.mutants.length >= 1 && report.mutants.every(mutant => mutant.status === 'killed'), run.stdout.slice(0, 2000));
+    // A teardown that outlasts --timeout: the run does not go on in another mode as if nothing had happened.
+    rmSync(refused, { force: true });
+    const overrun = tmt(['analyze', root, 'subject.ts', '--format', 'json', '--baseline-workers', '1', '--concurrency', '2', '--timeout', '6', '--baseline-timeout', '60',
+      '--worker-env', `PORT={worker+${port}}`, '--copy-exclude', 'refused.log']);
+    const cut = JSON.parse(overrun.stdout);
+    assert.equal(cut.evaluation, 'incomplete', overrun.stdout.slice(0, 2000));
+    assert.match(overrun.stdout + overrun.stderr, /did not finish closing within 6 s/);
+    assert.ok(cut.mutants.every(mutant => mutant.status !== 'killed' && mutant.status !== 'survived'), overrun.stdout.slice(0, 2000));
+    assert.equal(existsSync(refused) ? readFileSync(refused, 'utf8') : '', '');
   });
 });

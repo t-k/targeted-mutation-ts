@@ -1225,6 +1225,27 @@ export function hookAfterFailedRuns(attempt, root, options) {
   };
 }
 
+// The same for trials that run beside each other: each result names the variables of its own copy.
+export function hookAfterFailedRunsAsync(attempt, root, options) {
+  if (!options['after-failed-trial']) return attempt;
+  return async settings => {
+    const run = await attempt(settings);
+    if ((settings?.trial || settings?.witness) && run.status !== 'passed' && !cutBySignal(options.signal, run)) {
+      runAfterFailedTrialHook(options['after-failed-trial'], {
+        cwd: root,
+        reason: run.status === 'failed' ? 'killed' : run.status,
+        mutantId: settings.trial?.site?.id ?? '',
+        workspace: root,
+        originalRoot: root,
+        env: run.copyEnv ?? lastCopyEnvironment(),
+        timeoutMs: (options.timeout ?? 60) * 1000,
+        signal: options.signal,
+      });
+    }
+    return run;
+  };
+}
+
 function analyzeNode(root, subjects, report, options) {
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   const attempt = hookAfterFailedRuns(sourceTrials(root, subjects, options), root, options);
