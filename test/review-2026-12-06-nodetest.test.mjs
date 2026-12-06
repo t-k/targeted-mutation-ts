@@ -93,8 +93,9 @@ function workerFixture(ending, env) {
       "import { Worker } from 'node:worker_threads';",
       'async function ask(n) {',
       `  const worker = new Worker(new URL('../src/wk.mjs', import.meta.url), { ${envOption[env]}workerData: n });`,
+      "  const exited = once(worker, 'exit');",
       "  const [answer] = await once(worker, 'message');",
-      "  await once(worker, 'exit');",
+      '  await exited;',
       '  return answer;',
       '}',
       "test('the worker answers at the limit', async () => {",
@@ -169,5 +170,68 @@ test('node runner: the test-file marker is consumed before the test runs and nev
     assert.equal(report.baseline.status, 'passed');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// --- C6: --suggest-assertions and values that change from run to run -----------------------------------------
+
+const feeSubject = 'export const fee = (cents: number, rate: number) => cents * rate;\n';
+const feeSuite = "import { expect, it } from 'vitest';\nimport { fee } from './subject';\nit('charges', () => { expect(fee(200, 3)).toBeGreaterThan(0); });\n";
+const feeGap = () => ({ kind: 'ASSERTION GAP', location: { file: 'subject.ts', line: 1, column: 1 }, tests: [{ file: 'subject.test.ts', name: 'charges' }],
+  mutations: [{ edit: [52, 64], replacement: '(cents + rate)', source: { edit: [52, 64], replacement: ' (cents + rate) ' } }] });
+
+// Each recording is the formatted value the call gives; `original` lists the values of successive runs as they are.
+async function suggest(recordings) {
+  const { strengthenAssertions } = await import('../src/assertion-strength.mjs');
+  const root = project({ 'subject.ts': feeSubject, 'subject.test.ts': feeSuite });
+  try {
+    const runs = [];
+    let asItIs = 0;
+    const run = { sourceTrials: () => settings => {
+      runs.push(settings.trial ? 'edit' : 'as it is');
+      const value = settings.trial ? recordings.edited : recordings.original[Math.min(asItIs++, recordings.original.length - 1)];
+      return { status: 'passed', collected: `${JSON.stringify(value)}\n` };
+    } };
+    const report = { diagnostics: [feeGap()] };
+    await strengthenAssertions(root, report, {}, run);
+    return { suggestedTest: report.diagnostics[0].suggestedTest, runs };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('suggest-assertions: a value that differs between two runs as they are is not pinned', async () => {
+  // Math.random()-like: each run as it is gives another value.
+  const random = await suggest({ original: ['0.123', '0.456'], edited: '0.789' });
+  assert.equal(random.suggestedTest, undefined);
+  assert.deepEqual(random.runs, ['as it is', 'edit', 'as it is']);
+  // A stable value is suggested; the second run as it is is made only because a suggestion is about to be made.
+  const stable = await suggest({ original: ['600'], edited: '203' });
+  assert.equal(stable.suggestedTest, 'expect(fee(200, 3)).toBe(600)');
+  assert.deepEqual(stable.runs, ['as it is', 'edit', 'as it is']);
+  const same = await suggest({ original: ['600'], edited: '600' });
+  assert.equal(same.suggestedTest, undefined);
+  assert.deepEqual(same.runs, ['as it is', 'edit']);
+});
+
+test('suggest-assertions: a UUID, a timestamp or a current epoch time is not pinned even when two runs agree', async () => {
+  const now = Date.now();
+  const volatile = [
+    '"3f2b9c1e-8a4d-4f6b-9c2e-1d7a5b3c9e0f"',
+    '{ id: "3F2B9C1E-8A4D-4F6B-9C2E-1D7A5B3C9E0F", total: 600 }',
+    '"2026-12-06T09:15:30.123Z"',
+    '"2026-12-06 09:15:30"',
+    '{ at: "2026-12-06T09:15:30+09:00" }',
+    String(now),
+    `[${now - 1000}, 600]`,
+  ];
+  for (const value of volatile) {
+    const result = await suggest({ original: [value], edited: '203' });
+    assert.equal(result.suggestedTest, undefined, value);
+  }
+  // Values that only look alike are still suggested: a date without a time, a long number, a short id, an old epoch.
+  for (const value of ['"2026-12-06"', '1234567890123456', '42', '"3f2b9c1e"', String(now - 50 * 365 * 24 * 3600 * 1000)]) {
+    const result = await suggest({ original: [value], edited: '203' });
+    assert.ok(result.suggestedTest?.includes(value), `${value}: ${result.suggestedTest}`);
   }
 });

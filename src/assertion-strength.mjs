@@ -1079,6 +1079,22 @@ function ${name}(value) {
 const valuesOf = run => (run.collected ?? '').split('\n').filter(Boolean).map(line => JSON.parse(line));
 const matcherFor = formatted => (formatted.startsWith('[') || formatted.startsWith('{')) ? 'toStrictEqual' : 'toBe';
 
+// A value that a test run makes up afresh (an id, the time) would differ on the next run, and an assertion that
+// pins it would fail. These shapes are taken as such even when two runs happen to agree: a UUID, a date with a time
+// of day, and a whole number of milliseconds within ten years of now.
+const uuidPattern = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+const dateTimePattern = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+const epochWindowMs = 10 * 365 * 24 * 3600 * 1000;
+export function looksVolatile(formatted) {
+  if (typeof formatted !== 'string') return false;
+  if (uuidPattern.test(formatted) || dateTimePattern.test(formatted)) return true;
+  const now = Date.now();
+  for (const [digits] of formatted.matchAll(/(?<![\w.])\d{12,13}(?![\w.])/g)) {
+    if (Math.abs(Number(digits) - now) <= epochWindowMs) return true;
+  }
+  return false;
+}
+
 function parseFormattedObject(formatted, ts) {
   if (typeof formatted !== 'string' || !formatted.startsWith('{') || !formatted.endsWith('}')) return null;
   const wrapped = `(${formatted})`;
@@ -1340,7 +1356,19 @@ export async function strengthenAssertions(root, report, options, run = defaultR
   }
   if (!candidates.length) return report;
 
+  // Runs as they are, shared across findings: the first for each call or end state, and a second one made only
+  // before a suggestion is published, to leave out values that change from run to run.
   const originalPromises = new Map();
+  const confirmPromises = new Map();
+  const recordOnce = (cache, id, record) => {
+    let promise = cache.get(id);
+    if (!promise) {
+      promise = record();
+      cache.set(id, promise);
+      promise.catch(() => { if (cache.get(id) === promise) cache.delete(id); });
+    }
+    return promise;
+  };
   let tried = 0;
   const evaluateCandidate = async ({ gap, trial, calls, endTargets }, sessionRun) => {
     let perGapTried = 0;
@@ -1348,20 +1376,15 @@ export async function strengthenAssertions(root, report, options, run = defaultR
     const pass1Limit = endTargets.length ? 3 : 4;
     for (const { id, testFile, text, call, attempt } of calls) {
       if (tried >= 24 || perGapTried >= pass1Limit) break;
-      let originalPromise = originalPromises.get(id);
-      if (!originalPromise) {
-        originalPromise = (async () => {
-          const key = randomUUID().replaceAll('-', '');
-          const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
-          const rewriteContent = recordingCall(text, call, key, collect);
-          const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect }) : null;
-          const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect });
-          return valuesOf(outcome);
-        })();
-        originalPromises.set(id, originalPromise);
-        originalPromise.catch(() => { if (originalPromises.get(id) === originalPromise) originalPromises.delete(id); });
-      }
-      const original = await originalPromise;
+      const record = async () => {
+        const key = randomUUID().replaceAll('-', '');
+        const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
+        const rewriteContent = recordingCall(text, call, key, collect);
+        const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect }) : null;
+        const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect });
+        return valuesOf(outcome);
+      };
+      const original = await recordOnce(originalPromises, id, record);
       if (!original?.length || original.includes(null)) continue;
       if (tried >= 24 || perGapTried >= 4) break;
       tried++;
@@ -1386,6 +1409,9 @@ export async function strengthenAssertions(root, report, options, run = defaultR
       const targetExpr = narrowed ? formatTargetPath(baseExpr, narrowed.path, !call.bound && call.awaited) : baseExpr;
       const expectedText = narrowed ? narrowed.original : original[at];
       const editedText = narrowed ? narrowed.edited : edited[at];
+      if (looksVolatile(expectedText)) continue;
+      const again = await recordOnce(confirmPromises, id, record);
+      if (again.length !== original.length || again[at] !== original[at]) continue;
       gap.suggestedTest = `expect(${targetExpr}).${matcherFor(expectedText)}(${expectedText})`;
       gap.strengthens = {
         file: testFile, test: call.test, line: call.line, column: call.column, call: call.text,
@@ -1397,20 +1423,15 @@ export async function strengthenAssertions(root, report, options, run = defaultR
     // state (Proxy stores, DOM elements, callback variables, event arrays).
     for (const { id, testFile, text, target, attempt } of endTargets) {
       if (tried >= 24 || perGapTried >= 4) break;
-      let originalPromise = originalPromises.get(id);
-      if (!originalPromise) {
-        originalPromise = (async () => {
-          const key = randomUUID().replaceAll('-', '');
-          const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
-          const rewriteContent = recordingTestEndState(text, target, key, collect);
-          const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect }) : null;
-          const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect });
-          return valuesOf(outcome);
-        })();
-        originalPromises.set(id, originalPromise);
-        originalPromise.catch(() => { if (originalPromises.get(id) === originalPromise) originalPromises.delete(id); });
-      }
-      const original = await originalPromise;
+      const record = async () => {
+        const key = randomUUID().replaceAll('-', '');
+        const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
+        const rewriteContent = recordingTestEndState(text, target, key, collect);
+        const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect }) : null;
+        const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect });
+        return valuesOf(outcome);
+      };
+      const original = await recordOnce(originalPromises, id, record);
       if (!original?.length) continue;
       if (tried >= 24 || perGapTried >= 4) break;
       tried++;
@@ -1427,7 +1448,10 @@ export async function strengthenAssertions(root, report, options, run = defaultR
         diff = diffEndSnapshots(original[i], edited[i], ts);
         if (diff) break;
       }
-      if (!diff) continue;
+      if (!diff || looksVolatile(diff.original)) continue;
+      // Any state that differs between two runs as they are is left alone.
+      const again = await recordOnce(confirmPromises, id, record);
+      if (again.length !== original.length || again.some((snapshot, i) => diffEndSnapshots(original[i], snapshot, ts))) continue;
       gap.suggestedTest = diff.suggestedTest;
       gap.strengthens = {
         kind: 'state', file: testFile, test: target.test, line: target.line, column: target.column,
