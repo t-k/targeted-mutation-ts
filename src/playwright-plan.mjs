@@ -549,17 +549,16 @@ export function checkPlaywrightTestSelection({ expectedFiles, tests, projects })
   };
 }
 
-const escapeLocation = file => String(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 // An isolated trial runs every test in the files of the tests that reached the edit, so a test never runs without
 // the earlier tests of its file that it may depend on (serial suites, shared pages, stored state). The reaching
-// tests remain the ones whose passing makes a survivor.
-export function isolatedTrialSelection(plan, passedTests, allLocations) {
+// tests remain the ones whose passing makes a survivor. `exactFilters` turns workspace-relative files into the
+// anchored filters the baseline uses, so a file is never joined by another one whose path ends the same way.
+export function isolatedTrialSelection(plan, passedTests, allLocations, exactFilters) {
   if (plan.serverStatic) {
     return { expectedTestIds: [...passedTests.keys()], locations: allLocations, testIds: undefined };
   }
   const expectedTestIds = plan.orderedTestIds;
-  const locations = [...new Set(expectedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean).map(escapeLocation))];
+  const locations = exactFilters([...new Set(expectedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean))]);
   return { expectedTestIds, locations, testIds: undefined };
 }
 

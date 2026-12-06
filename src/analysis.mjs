@@ -1093,6 +1093,26 @@ function restoreNodeCheckpointMutant(site, cached) {
   };
 }
 
+// An edit whose trial the signal cut, or that never started: it says nothing about the tests.
+function interruptedNodeResult(site, signal) {
+  return {
+    result: {
+      id: site.id,
+      site: site.id,
+      location: site.location,
+      rule: site.rule,
+      operator: site.operator,
+      original: site.original,
+      edit: site.edit,
+      replacement: site.replacement,
+      status: 'unevaluated',
+      statusReason: `Interrupted by signal (${signal.reason || 'SIGTERM'})`,
+      evidence: 'reexecuted',
+    },
+    diagnostic: null,
+  };
+}
+
 function buildNodeTrialResult(site, mutant, baseline) {
   const status = verdict(mutant, baseline);
   const result = {
@@ -1243,6 +1263,15 @@ export async function analyzeNodeAsync(project, files, options) {
   options.onProgress?.('Running baseline tests...');
   const baseline = await attempt({ isBaseline: true });
   const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
+  if (baseline.status !== 'passed' && options.signal?.aborted) {
+    // A baseline the signal stopped says nothing about the project: the run is interrupted, not failing.
+    const mutants = collectNodeSites(subjects, options)
+      .map(({ site, ignored }) => (ignored !== undefined ? buildNodeIgnoredResult(site, ignored) : interruptedNodeResult(site, options.signal)).result);
+    return {
+      ...report, evaluation: 'incomplete', interrupted: true, mutants,
+      unevaluatedCount: mutants.filter(mutant => mutant.status === 'unevaluated').length,
+    };
+  }
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: nodeBaselineError(baseline, baselineTimeoutSeconds) };
   }
@@ -1321,24 +1350,14 @@ export async function analyzeNodeAsync(project, files, options) {
     }
     if (options.signal?.aborted) {
       done++;
-      return {
-        result: {
-          id: site.id,
-          site: site.id,
-          location: site.location,
-          rule: site.rule,
-          operator: site.operator,
-          original: site.original,
-          edit: site.edit,
-          replacement: site.replacement,
-          status: 'unevaluated',
-          statusReason: `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`,
-          evidence: 'reexecuted',
-        },
-        diagnostic: null,
-      };
+      return interruptedNodeResult(site, options.signal);
     }
     const mutant = await attempt({ trial });
+    // A runner the signal stopped mid-trial did not finish its tests; a trial that completed keeps its verdict.
+    if (options.signal?.aborted && !['passed', 'failed'].includes(mutant.status)) {
+      done++;
+      return interruptedNodeResult(site, options.signal);
+    }
     const built = buildNodeTrialResult(site, mutant, baseline);
     if (sampledPrior) {
       built.result.priorKilled = priorProvenance(sampledPrior);

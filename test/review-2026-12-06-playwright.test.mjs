@@ -371,11 +371,12 @@ test('C2: isolated trial selection runs the whole files of the reaching tests, n
     ['a2', { id: 'a2', file: 'e2e/a.spec.ts' }],
     ['b1', { id: 'b1', file: 'e2e/b+c.spec.ts' }],
   ]);
-  const selection = isolatedTrialSelection({ serverStatic: false, orderedTestIds: ['a2', 'b1'] }, passedTests, ['^all$']);
+  const exact = files => files.map(file => `^/ws/${file}$`);
+  const selection = isolatedTrialSelection({ serverStatic: false, orderedTestIds: ['a2', 'b1'] }, passedTests, ['^all$'], exact);
   assert.equal(selection.testIds, undefined, 'test ids would drop a prerequisite test in the same file');
   assert.deepEqual(selection.expectedTestIds, ['a2', 'b1']);
-  assert.deepEqual(selection.locations, ['e2e/a\\.spec\\.ts', 'e2e/b\\+c\\.spec\\.ts']);
-  const serverStatic = isolatedTrialSelection({ serverStatic: true, orderedTestIds: ['a2'] }, passedTests, ['^all$']);
+  assert.deepEqual(selection.locations, ['^/ws/e2e/a.spec.ts$', '^/ws/e2e/b+c.spec.ts$']);
+  const serverStatic = isolatedTrialSelection({ serverStatic: true, orderedTestIds: ['a2'] }, passedTests, ['^all$'], exact);
   assert.deepEqual(serverStatic.expectedTestIds, ['a1', 'a2', 'b1']);
   assert.deepEqual(serverStatic.locations, ['^all$']);
   assert.equal(serverStatic.testIds, undefined);

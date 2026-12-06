@@ -190,3 +190,52 @@ test('stage two: a carried gap and a gap of this stage on the same code get dist
   assert.equal(new Set(ids).size, 2, ids.join(' '));
   assert.equal(ids[0], firstStageGap.findingId);
 }));
+
+// Playwright isolated trials ---------------------------------------------------------------------------------------
+
+test('an isolated Playwright trial selects the reaching spec file by its exact path', async () => temporaryProject(async root => {
+  const { isolatedTrialSelection } = await import('../src/playwright-plan.mjs');
+  const { exactTestFilters } = await import('../src/playwright.mjs');
+  const { canonicalPath } = await import('../src/vitest.mjs');
+  mkdirSync(join(root, 'e2e'), { recursive: true });
+  mkdirSync(join(root, 'packages/app/e2e'), { recursive: true });
+  writeFileSync(join(root, 'e2e/foo.spec.ts'), '');
+  writeFileSync(join(root, 'packages/app/e2e/foo.spec.ts'), '');
+  const workspace = canonicalPath(root);
+  const passedTests = new Map([['t1', { id: 't1', file: 'e2e/foo.spec.ts' }]]);
+  const { locations } = isolatedTrialSelection({ serverStatic: false, orderedTestIds: ['t1'] }, passedTests, [],
+    files => exactTestFilters(workspace, files));
+  assert.equal(locations.length, 1);
+  const filter = new RegExp(locations[0]);
+  const posix = path => path.replaceAll('\\', '/');
+  assert.ok(filter.test(posix(join(workspace, 'e2e/foo.spec.ts'))));
+  assert.equal(filter.test(posix(join(workspace, 'packages/app/e2e/foo.spec.ts'))), false);
+  // The same filters the baseline is given for --test e2e/foo.spec.ts.
+  assert.deepEqual(locations, exactTestFilters(workspace, ['e2e/foo.spec.ts']));
+}));
+
+// Signals --------------------------------------------------------------------------------------------------------
+
+test('a node source-rewrite run whose baseline is interrupted is incomplete, not a baseline error', async () => {
+  const { analyzeNodeAsync } = await import('../src/analysis.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-review-r1-node-'));
+  try {
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'r1-node', type: 'module' }));
+    writeFileSync(join(root, 'limit.mjs'), 'export const under = n => n < 10;\n// tmt:ignore[comparison-boundary] fixed by the protocol\nexport const over = n => n > 20;\n');
+    writeFileSync(join(root, 'limit.test.mjs'),
+      "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { under } from './limit.mjs';\ntest('under', () => assert.equal(under(1), true));\n");
+    const controller = new AbortController();
+    controller.abort('SIGINT');
+    const report = await analyzeNodeAsync(root, ['limit.mjs'], { test: ['limit.test.mjs'], mutators: 'targeted', signal: controller.signal });
+    assert.equal(report.evaluation, 'incomplete');
+    assert.equal(report.interrupted, true);
+    assert.equal(report.baseline, undefined);
+    const unevaluated = report.mutants.filter(mutant => mutant.status === 'unevaluated');
+    assert.ok(unevaluated.length >= 1);
+    assert.equal(report.unevaluatedCount, unevaluated.length);
+    for (const mutant of unevaluated) assert.equal(mutant.statusReason, 'Interrupted by signal (SIGINT)');
+    assert.ok(report.mutants.every(mutant => ['unevaluated', 'ignored'].includes(mutant.status)), JSON.stringify(report.mutants.map(m => m.status)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

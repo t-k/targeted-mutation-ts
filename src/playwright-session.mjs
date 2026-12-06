@@ -840,7 +840,7 @@ async function runSession() {
     }
 
     const { expectedTestIds, locations: targetLocations, testIds: isolatedTestIds } =
-      isolatedTrialSelection(plan, passedTests, initialLocations);
+      isolatedTrialSelection(plan, passedTests, initialLocations, files => exactTestFilters(workspace, files));
 
     const isoPass = await executePass({
       phase: 'trial',
