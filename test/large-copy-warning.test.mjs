@@ -69,8 +69,8 @@ function buildLayout(dir, layout) {
     return {
       expectedBytes: 2020,
       expectedFiles: 5,
-      expectedTopByBytes: ['build/benchmarks', 'build/node-headers', 'build'],
-      expectedTopByFiles: ['build/node-headers', 'build/benchmarks', 'build'],
+      expectedTopByBytes: ['build/benchmarks', 'build/node-headers', 'build/compiler-module.node'],
+      expectedTopByFiles: ['build/node-headers', 'build/benchmarks', 'build/compiler-module.node'],
       excludeToChange: ['build/benchmarks'],
     };
   }
@@ -243,12 +243,32 @@ test('large copy warning aggregates final totals after cpSync and excludes symli
     assert.deepEqual(warnings[0].topPaths, [
       { path: 'build/benchmarks', bytes: 4096, files: 1 },
       { path: 'build/node-headers', bytes: 2048, files: 2 },
-      { path: 'build', bytes: 512, files: 1 },
+      { path: 'build/addon.node', bytes: 512, files: 1 },
     ]);
     assert.match(
       warnings[0].message,
-      /Top copied paths: build\/benchmarks \(4KB, 1 file\), build\/node-headers \(2KB, 2 files\), build \(512B, 1 file\)\.$/,
+      /Top copied paths: build\/benchmarks \(4KB, 1 file\), build\/node-headers \(2KB, 2 files\), build\/addon\.node \(512B, 1 file\)\.$/,
     );
+
+    // Depth-3-only subdirectory (parts.length === 3) also keeps sibling direct file separate from the parent dir.
+    const depth3Only = mkdtempSync(join(tmpdir(), 'tmt-large-copy-depth3-'));
+    try {
+      mkdirSync(join(depth3Only, 'dist', 'chunks'), { recursive: true });
+      writeFileSync(join(depth3Only, 'dist', 'index.js'), Buffer.alloc(600));
+      writeFileSync(join(depth3Only, 'dist', 'chunks', 'a.js'), Buffer.alloc(1200));
+      const d3Warnings = [];
+      withCopy(depth3Only, () => {}, {
+        largeCopyBytes: 500,
+        onLargeCopy: info => d3Warnings.push(info),
+      });
+      assert.equal(d3Warnings.length, 1);
+      assert.deepEqual(d3Warnings[0].topPaths, [
+        { path: 'dist/chunks', bytes: 1200, files: 1 },
+        { path: 'dist/index.js', bytes: 600, files: 1 },
+      ]);
+    } finally {
+      rmSync(depth3Only, { recursive: true, force: true });
+    }
   } finally {
     rmSync(project, { recursive: true, force: true });
     rmSync(external, { recursive: true, force: true });
@@ -428,6 +448,74 @@ test('large copy stderr dedup key distinguishes single-field config changes and 
       onLargeCopy: info => callbackWarnings.push(info),
     });
     assert.equal(callbackWarnings.length, 2);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('large copy warning distinguishes Infinity and -Infinity thresholds in stderr dedup key', () => {
+  resetLargeCopyWarnings();
+  const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-inf-'));
+  try {
+    mkdirSync(join(project, 'heavy'), { recursive: true });
+    mkdirSync(join(project, 'many'), { recursive: true });
+    writeFileSync(join(project, 'heavy', 'big.bin'), Buffer.alloc(1000));
+    writeFileSync(join(project, 'many', 'a.bin'), Buffer.alloc(10));
+    writeFileSync(join(project, 'many', 'b.bin'), Buffer.alloc(10));
+
+    const stderr = captureStderr(() => {
+      withCopy(project, () => {}, { largeCopyBytes: Infinity, largeCopyFiles: 2 });
+      withCopy(project, () => {}, { largeCopyBytes: -Infinity, largeCopyFiles: 2 });
+    });
+    const lines = stderr.trim().split('\n');
+    assert.equal(lines.length, 2, stderr);
+    // First (largeCopyBytes: Infinity) prioritizes files: many first
+    assert.match(lines[0], /Top copied paths: many \(20B, 2 files\), heavy \(1000B, 1 file\)\.$/);
+    // Second (largeCopyBytes: -Infinity) prioritizes bytes: heavy first
+    assert.match(lines[1], /Top copied paths: heavy \(1000B, 1 file\), many \(20B, 2 files\)\.$/);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('large copy warning escapes control characters in message while preserving raw topPaths', { skip: process.platform === 'win32' }, () => {
+  resetLargeCopyWarnings();
+  const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-ctrl-'));
+  try {
+    const weirdName = 'bad\n\r\t\x1bname.bin';
+    writeFileSync(join(project, weirdName), Buffer.alloc(600));
+    const warnings = [];
+    withCopy(project, () => {}, {
+      largeCopyBytes: 500,
+      onLargeCopy: info => warnings.push(info),
+    });
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].topPaths[0].path, weirdName);
+    assert.equal(warnings[0].message.includes('\n'), false, warnings[0].message);
+    assert.equal(warnings[0].message.includes('\r'), false, warnings[0].message);
+    assert.equal(warnings[0].message.includes('\t'), false, warnings[0].message);
+    assert.equal(warnings[0].message.includes('\x1b'), false, warnings[0].message);
+    assert.match(warnings[0].message, /Top copied paths: bad\\n\\r\\t\\x1bname\.bin \(600B, 1 file\)\.$/);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('large copy warning deduplicates case-variant exclude/include paths on Windows', { skip: process.platform !== 'win32' }, () => {
+  resetLargeCopyWarnings();
+  const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-win-case-'));
+  try {
+    mkdirSync(join(project, 'Assets', 'Keep'), { recursive: true });
+    mkdirSync(join(project, 'src'), { recursive: true });
+    writeFileSync(join(project, 'src', 'big.bin'), Buffer.alloc(600));
+    writeFileSync(join(project, 'Assets', 'Keep', 'k.bin'), Buffer.alloc(200));
+
+    const stderr = captureStderr(() => {
+      withCopy(project, () => {}, { exclude: ['Assets'], include: ['Assets/Keep'], largeCopyBytes: 500 });
+      withCopy(project, () => {}, { exclude: ['assets'], include: ['assets/keep'], largeCopyBytes: 500 });
+    });
+    const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
+    assert.equal(matches.length, 1, stderr);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
