@@ -440,6 +440,7 @@ function formatBytes(bytes) {
 export const DEFAULT_LARGE_COPY_BYTES = 500 * 1024 * 1024;
 export const DEFAULT_LARGE_COPY_FILES = 10_000;
 const MAX_TOP_COPIED_PATHS = 3;
+// Deduplicate default stderr large-copy warnings per module instance (one CLI session) and copy configuration.
 const warnedLargeCopies = new Set();
 
 export function resetLargeCopyWarnings() {
@@ -474,9 +475,7 @@ function selectTopCopiedPaths(statsByBucket, prioritizeFiles) {
 }
 
 function formatLargeCopyWarning(copiedBytes, copiedFiles, topPaths) {
-  const topSummary = topPaths.length
-    ? ` Top copied paths: ${topPaths.map(entry => `${entry.path} (${formatBytes(entry.bytes)}, ${entry.files === 1 ? '1 file' : `${entry.files} files`})`).join(', ')}.`
-    : '';
+  const topSummary = ` Top copied paths: ${topPaths.map(entry => `${entry.path} (${formatBytes(entry.bytes)}, ${entry.files === 1 ? '1 file' : `${entry.files} files`})`).join(', ')}.`;
   return `Warning: Copying a large project (${formatBytes(copiedBytes)}, ${copiedFiles} files) into a temporary directory. ` +
     'Consider passing --copy-exclude-gitignore (or setting "copyExcludeGitignore": true), excluding large directories with --copy-exclude <PATH>, or setting "copyExclude" in targeted-mutation.config.json.' +
     topSummary;
@@ -484,9 +483,9 @@ function formatLargeCopyWarning(copiedBytes, copiedFiles, topPaths) {
 
 function largeCopyWarningKey(source, exclusions, inclusions, largeCopyBytes, largeCopyFiles) {
   return JSON.stringify([
-    source,
-    exclusions.toSorted(compareCodeUnit),
-    inclusions.toSorted(compareCodeUnit),
+    normalizeExclusionKey(source),
+    exclusions.map(normalizeExclusionKey).sort(compareCodeUnit),
+    inclusions.map(normalizeExclusionKey).sort(compareCodeUnit),
     largeCopyBytes,
     largeCopyFiles,
   ]);
@@ -636,7 +635,7 @@ export function createCopy(project, {
         return keep;
       },
     });
-    if (copiedBytes >= largeCopyBytes || copiedFiles >= largeCopyFiles) {
+    if (copiedFiles > 0 && (copiedBytes >= largeCopyBytes || copiedFiles >= largeCopyFiles)) {
       const topPaths = selectTopCopiedPaths(statsByBucket, copiedBytes < largeCopyBytes);
       const message = formatLargeCopyWarning(copiedBytes, copiedFiles, topPaths);
       if (onLargeCopy) {

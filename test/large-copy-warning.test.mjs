@@ -156,20 +156,16 @@ test('PICT matrix: large copy warning top paths and stderr deduplication across 
         const warnings = [];
         withCopy(project, () => {}, { exclude: baseExclude, ...thresholds, onLargeCopy: w => warnings.push(w) });
         withCopy(project, () => {}, { exclude: baseExclude, ...thresholds, onLargeCopy: w => warnings.push(w) });
-        if (trigger === 'below_both') {
+        if (trigger === 'below_both' || layout === 'empty_zero_threshold') {
           assert.equal(warnings.length, 0, `${trigger}/${layout}/${delivery}`);
         } else {
           assert.equal(warnings.length, 2, `${trigger}/${layout}/${delivery}`);
           assert.equal(warnings[0].bytes, info.expectedBytes);
           assert.equal(warnings[0].files, info.expectedFiles);
           assert.deepEqual(warnings[0].topPaths.map(p => p.path), expectedTop, `${trigger}/${layout}/${delivery}`);
-          if (expectedTop.length) {
-            assert.match(warnings[0].message, /Top copied paths: /);
-            for (const p of expectedTop) {
-              assert.ok(warnings[0].message.includes(p), `missing ${p} in ${warnings[0].message}`);
-            }
-          } else {
-            assert.doesNotMatch(warnings[0].message, /Top copied paths:/);
+          assert.match(warnings[0].message, /Top copied paths: /);
+          for (const p of expectedTop) {
+            assert.ok(warnings[0].message.includes(p), `missing ${p} in ${warnings[0].message}`);
           }
         }
       } else if (delivery === 'stderr_same_config') {
@@ -178,22 +174,22 @@ test('PICT matrix: large copy warning top paths and stderr deduplication across 
           withCopy(project, () => {}, { exclude: baseExclude, ...thresholds });
         });
         const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
-        assert.equal(matches.length, trigger === 'below_both' ? 0 : 1, `${trigger}/${layout}/${delivery}: ${stderr}`);
-        if (trigger !== 'below_both' && expectedTop.length) {
+        const expectedCount = trigger === 'below_both' || layout === 'empty_zero_threshold' ? 0 : 1;
+        assert.equal(matches.length, expectedCount, `${trigger}/${layout}/${delivery}: ${stderr}`);
+        if (expectedCount === 1) {
           assert.match(stderr, /Top copied paths: /);
           assert.ok(stderr.includes(expectedTop[0]), `${trigger}/${layout}/${delivery}: ${stderr}`);
         }
       } else if (delivery === 'stderr_changed_config') {
-        const changedExclude = info.excludeToChange;
         if (layout === 'empty_zero_threshold') {
-          // Empty project has no paths to exclude, so change largeCopyFiles threshold instead.
           const stderr = captureStderr(() => {
             withCopy(project, () => {}, { exclude: baseExclude, largeCopyBytes: 0, largeCopyFiles: 0 });
             withCopy(project, () => {}, { exclude: baseExclude, largeCopyBytes: 0, largeCopyFiles: 1 });
           });
           const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
-          assert.equal(matches.length, 2, `${trigger}/${layout}/${delivery}: ${stderr}`);
+          assert.equal(matches.length, 0, `${trigger}/${layout}/${delivery}: ${stderr}`);
         } else {
+          const changedExclude = info.excludeToChange;
           const secondThresholds = trigger === 'below_both'
             ? thresholds
             : { largeCopyBytes: 1, largeCopyFiles: 1 };
@@ -211,7 +207,8 @@ test('PICT matrix: large copy warning top paths and stderr deduplication across 
           withCopy(project, () => {}, { exclude: baseExclude, ...thresholds });
         });
         const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
-        assert.equal(matches.length, 2, `${trigger}/${layout}/${delivery}: ${stderr}`);
+        const expectedCount = layout === 'empty_zero_threshold' ? 0 : 2;
+        assert.equal(matches.length, expectedCount, `${trigger}/${layout}/${delivery}: ${stderr}`);
       }
     } finally {
       rmSync(project, { recursive: true, force: true });
@@ -232,7 +229,7 @@ test('large copy warning aggregates final totals after cpSync and excludes symli
     writeFileSync(join(project, 'build', 'addon.node'), Buffer.alloc(512));
     writeFileSync(join(project, 'excluded-big', 'skip.bin'), Buffer.alloc(100_000));
     writeFileSync(join(external, 'linked.bin'), Buffer.alloc(50_000));
-    symlinkSync(join(external, 'linked.bin'), join(project, 'link.bin'));
+    symlinkSync(join(external, 'linked.bin'), join(project, 'link.bin'), 'file');
 
     const warnings = [];
     withCopy(project, () => {}, {
@@ -341,11 +338,11 @@ test('large copy warning switches sort priority at exact largeCopyBytes boundary
     writeFileSync(join(project, 'heavy', 'big.bin'), Buffer.alloc(1000));
     // Total: 2200 bytes, 8 files.
 
-    // Exact bytes boundary (copiedBytes === largeCopyBytes): bytes priority, then files desc on 400B tie.
+    // Exact bytes boundary (copiedBytes === largeCopyBytes, files below threshold): warns with bytes priority, then files desc on 400B tie.
     const atBytesBoundary = [];
     withCopy(project, () => {}, {
       largeCopyBytes: 2200,
-      largeCopyFiles: 1,
+      largeCopyFiles: 100,
       onLargeCopy: info => atBytesBoundary.push(info),
     });
     assert.equal(atBytesBoundary.length, 1);
@@ -384,6 +381,53 @@ test('large copy warning tie-breaks equal files and equal bytes by code unit ord
     assert.equal(warnings.length, 1);
     // Code unit order: 'B-dir' < 'M-dir' < 'a-dir' < 'z-dir'
     assert.deepEqual(warnings[0].topPaths.map(p => p.path), ['B-dir', 'M-dir', 'a-dir']);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('large copy stderr dedup key distinguishes single-field config changes and stays independent of onLargeCopy', () => {
+  resetLargeCopyWarnings();
+  const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-key-fields-'));
+  try {
+    mkdirSync(join(project, 'build', 'keep'), { recursive: true });
+    mkdirSync(join(project, 'build', 'drop'), { recursive: true });
+    mkdirSync(join(project, 'src'), { recursive: true });
+    writeFileSync(join(project, 'src', 'main.bin'), Buffer.alloc(600));
+    writeFileSync(join(project, 'build', 'keep', 'addon.bin'), Buffer.alloc(300));
+    writeFileSync(join(project, 'build', 'drop', 'cache.bin'), Buffer.alloc(300));
+
+    const callbackWarnings = [];
+    // 1. Callback call must not suppress the first default stderr warning for the same config.
+    withCopy(project, () => {}, {
+      exclude: ['build'],
+      largeCopyBytes: 500,
+      largeCopyFiles: 100,
+      onLargeCopy: info => callbackWarnings.push(info),
+    });
+    assert.equal(callbackWarnings.length, 1);
+
+    // 2. Default stderr fires once, then each single-field change fires once more:
+    //    (a) baseline, (b) exclude only, (c) include only, (d) largeCopyBytes only, (e) largeCopyFiles only.
+    const stderr = captureStderr(() => {
+      withCopy(project, () => {}, { exclude: ['build'], largeCopyBytes: 500, largeCopyFiles: 100 });
+      withCopy(project, () => {}, { exclude: ['build'], largeCopyBytes: 500, largeCopyFiles: 100 }); // duplicate -> suppressed
+      withCopy(project, () => {}, { exclude: ['build/drop'], largeCopyBytes: 500, largeCopyFiles: 100 }); // exclude changed
+      withCopy(project, () => {}, { exclude: ['build'], include: ['build/keep'], largeCopyBytes: 500, largeCopyFiles: 100 }); // include changed
+      withCopy(project, () => {}, { exclude: ['build'], largeCopyBytes: 400, largeCopyFiles: 100 }); // largeCopyBytes changed
+      withCopy(project, () => {}, { exclude: ['build'], largeCopyBytes: 500, largeCopyFiles: 1 }); // largeCopyFiles changed
+    });
+    const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
+    assert.equal(matches.length, 5, stderr);
+
+    // 3. Callback still fires after stderr dedup has recorded the same config.
+    withCopy(project, () => {}, {
+      exclude: ['build'],
+      largeCopyBytes: 500,
+      largeCopyFiles: 100,
+      onLargeCopy: info => callbackWarnings.push(info),
+    });
+    assert.equal(callbackWarnings.length, 2);
   } finally {
     rmSync(project, { recursive: true, force: true });
   }
