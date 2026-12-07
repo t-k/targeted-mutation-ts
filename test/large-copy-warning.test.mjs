@@ -325,3 +325,66 @@ test('large copy warning emits only once to stderr across multiple concurrent-st
     rmSync(project, { recursive: true, force: true });
   }
 });
+
+test('large copy warning switches sort priority at exact largeCopyBytes boundary and tie-breaks by secondary metric', () => {
+  const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-boundary-'));
+  try {
+    // Names intentionally oppose file-count order so a broken comparator cannot pass by directory order.
+    mkdirSync(join(project, 'a-few'), { recursive: true });
+    mkdirSync(join(project, 'm-mid'), { recursive: true });
+    mkdirSync(join(project, 'z-many'), { recursive: true });
+    mkdirSync(join(project, 'heavy'), { recursive: true });
+    writeFileSync(join(project, 'a-few', 'b1.bin'), Buffer.alloc(400));
+    writeFileSync(join(project, 'm-mid', 'a1.bin'), Buffer.alloc(200));
+    writeFileSync(join(project, 'm-mid', 'a2.bin'), Buffer.alloc(200));
+    for (let i = 0; i < 4; i++) writeFileSync(join(project, 'z-many', `m${i}.bin`), Buffer.alloc(100));
+    writeFileSync(join(project, 'heavy', 'big.bin'), Buffer.alloc(1000));
+    // Total: 2200 bytes, 8 files.
+
+    // Exact bytes boundary (copiedBytes === largeCopyBytes): bytes priority, then files desc on 400B tie.
+    const atBytesBoundary = [];
+    withCopy(project, () => {}, {
+      largeCopyBytes: 2200,
+      largeCopyFiles: 1,
+      onLargeCopy: info => atBytesBoundary.push(info),
+    });
+    assert.equal(atBytesBoundary.length, 1);
+    // heavy (1000B, 1f), z-many (400B, 4f), m-mid (400B, 2f) beat a-few (400B, 1f)
+    assert.deepEqual(atBytesBoundary[0].topPaths.map(p => p.path), ['heavy', 'z-many', 'm-mid']);
+
+    // 1 byte below bytes boundary (copiedBytes === largeCopyBytes - 1), files threshold hit: files priority.
+    const belowBytesBoundary = [];
+    withCopy(project, () => {}, {
+      largeCopyBytes: 2201,
+      largeCopyFiles: 8,
+      onLargeCopy: info => belowBytesBoundary.push(info),
+    });
+    assert.equal(belowBytesBoundary.length, 1);
+    // z-many (4f, 400B), m-mid (2f, 400B), heavy (1f, 1000B) beats a-few (1f, 400B)
+    assert.deepEqual(belowBytesBoundary[0].topPaths.map(p => p.path), ['z-many', 'm-mid', 'heavy']);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('large copy warning tie-breaks equal files and equal bytes by code unit order in files-priority mode', () => {
+  const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-files-tie-'));
+  try {
+    for (const name of ['z-dir', 'a-dir', 'M-dir', 'B-dir']) {
+      mkdirSync(join(project, name), { recursive: true });
+      writeFileSync(join(project, name, 'f1.bin'), Buffer.alloc(100));
+      writeFileSync(join(project, name, 'f2.bin'), Buffer.alloc(100));
+    }
+    const warnings = [];
+    withCopy(project, () => {}, {
+      largeCopyBytes: 10_000,
+      largeCopyFiles: 8,
+      onLargeCopy: info => warnings.push(info),
+    });
+    assert.equal(warnings.length, 1);
+    // Code unit order: 'B-dir' < 'M-dir' < 'a-dir' < 'z-dir'
+    assert.deepEqual(warnings[0].topPaths.map(p => p.path), ['B-dir', 'M-dir', 'a-dir']);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});

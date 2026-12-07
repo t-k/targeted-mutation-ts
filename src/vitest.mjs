@@ -447,11 +447,8 @@ export function resetLargeCopyWarnings() {
 }
 
 function copyStatsBucket(source, filePath) {
-  const rel = relative(source, filePath);
-  const parts = rel.split(sep).filter(Boolean);
-  if (parts.length === 0) return null;
-  if (parts.length <= 2) return parts[0];
-  return `${parts[0]}/${parts[1]}`;
+  const parts = relative(source, filePath).split(sep).filter(Boolean);
+  return parts.length <= 2 ? parts[0] : `${parts[0]}/${parts[1]}`;
 }
 
 function compareCodeUnit(a, b) {
@@ -488,8 +485,8 @@ function formatLargeCopyWarning(copiedBytes, copiedFiles, topPaths) {
 function largeCopyWarningKey(source, exclusions, inclusions, largeCopyBytes, largeCopyFiles) {
   return JSON.stringify([
     source,
-    [...exclusions].sort(compareCodeUnit),
-    [...inclusions].sort(compareCodeUnit),
+    exclusions.toSorted(compareCodeUnit),
+    inclusions.toSorted(compareCodeUnit),
     largeCopyBytes,
     largeCopyFiles,
   ]);
