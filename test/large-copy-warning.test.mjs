@@ -1,0 +1,327 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createCopy, resetLargeCopyWarnings, withCopy } from '../src/vitest.mjs';
+
+function captureStderr(fn) {
+  let output = '';
+  const originalWrite = process.stderr.write;
+  process.stderr.write = (chunk, encoding, callback) => {
+    output += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString(typeof encoding === 'string' ? encoding : 'utf8');
+    if (typeof encoding === 'function') encoding();
+    else if (typeof callback === 'function') callback();
+    return true;
+  };
+  try {
+    fn();
+  } finally {
+    process.stderr.write = originalWrite;
+  }
+  return output;
+}
+
+function buildLayout(dir, layout) {
+  if (layout === 'empty_zero_threshold') {
+    return {
+      expectedBytes: 0,
+      expectedFiles: 0,
+      expectedTopByBytes: [],
+      expectedTopByFiles: [],
+      excludeToChange: [],
+    };
+  }
+  if (layout === 'root_files') {
+    writeFileSync(join(dir, 'big.bin'), Buffer.alloc(600));
+    writeFileSync(join(dir, 'small.bin'), Buffer.alloc(100));
+    return {
+      expectedBytes: 700,
+      expectedFiles: 2,
+      expectedTopByBytes: ['big.bin', 'small.bin'],
+      expectedTopByFiles: ['big.bin', 'small.bin'],
+      excludeToChange: ['small.bin'],
+    };
+  }
+  if (layout === 'depth1_dirs') {
+    mkdirSync(join(dir, 'assets'), { recursive: true });
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'assets', 'hero.bin'), Buffer.alloc(800));
+    writeFileSync(join(dir, 'src', 'a.js'), Buffer.alloc(50));
+    writeFileSync(join(dir, 'src', 'b.js'), Buffer.alloc(50));
+    writeFileSync(join(dir, 'src', 'c.js'), Buffer.alloc(50));
+    return {
+      expectedBytes: 950,
+      expectedFiles: 4,
+      expectedTopByBytes: ['assets', 'src'],
+      expectedTopByFiles: ['src', 'assets'],
+      excludeToChange: ['src'],
+    };
+  }
+  if (layout === 'depth2_plus') {
+    mkdirSync(join(dir, 'build', 'node-headers', 'include', 'node'), { recursive: true });
+    mkdirSync(join(dir, 'build', 'benchmarks', 'suite'), { recursive: true });
+    writeFileSync(join(dir, 'build', 'compiler-module.node'), Buffer.alloc(120));
+    writeFileSync(join(dir, 'build', 'node-headers', 'include', 'node', 'v8.h'), Buffer.alloc(300));
+    writeFileSync(join(dir, 'build', 'node-headers', 'include', 'node', 'uv.h'), Buffer.alloc(300));
+    writeFileSync(join(dir, 'build', 'node-headers', 'include', 'node', 'node.h'), Buffer.alloc(300));
+    writeFileSync(join(dir, 'build', 'benchmarks', 'suite', 'data.bin'), Buffer.alloc(1000));
+    return {
+      expectedBytes: 2020,
+      expectedFiles: 5,
+      expectedTopByBytes: ['build/benchmarks', 'build/node-headers', 'build'],
+      expectedTopByFiles: ['build/node-headers', 'build/benchmarks', 'build'],
+      excludeToChange: ['build/benchmarks'],
+    };
+  }
+  // mixed_more_than_3
+  mkdirSync(join(dir, 'build', 'node-headers', 'a'), { recursive: true });
+  mkdirSync(join(dir, 'build', 'benchmarks'), { recursive: true });
+  mkdirSync(join(dir, 'cache', 'tiny'), { recursive: true });
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  mkdirSync(join(dir, 'ignored-dir'), { recursive: true });
+  writeFileSync(join(dir, 'root.bin'), Buffer.alloc(40));
+  writeFileSync(join(dir, 'build', 'node-headers', 'a', 'h1.h'), Buffer.alloc(400));
+  writeFileSync(join(dir, 'build', 'node-headers', 'a', 'h2.h'), Buffer.alloc(400));
+  writeFileSync(join(dir, 'build', 'benchmarks', 'b.bin'), Buffer.alloc(500));
+  for (let i = 0; i < 4; i++) {
+    writeFileSync(join(dir, 'cache', 'tiny', `f${i}.txt`), Buffer.alloc(10));
+  }
+  writeFileSync(join(dir, 'src', 'index.js'), Buffer.alloc(100));
+  writeFileSync(join(dir, 'ignored-dir', 'huge.bin'), Buffer.alloc(5000));
+  return {
+    expectedBytes: 1480,
+    expectedFiles: 9,
+    expectedTopByBytes: ['build/node-headers', 'build/benchmarks', 'src'],
+    expectedTopByFiles: ['cache/tiny', 'build/node-headers', 'build/benchmarks'],
+    baseExclude: ['ignored-dir'],
+    excludeToChange: ['ignored-dir', 'src'],
+  };
+}
+
+function thresholdsFor(trigger, info) {
+  if (info.expectedFiles === 0) {
+    return { largeCopyBytes: 0, largeCopyFiles: 0 };
+  }
+  if (trigger === 'below_both') {
+    return { largeCopyBytes: info.expectedBytes + 1, largeCopyFiles: info.expectedFiles + 1 };
+  }
+  if (trigger === 'bytes_only') {
+    return { largeCopyBytes: Math.max(1, info.expectedBytes - 100), largeCopyFiles: info.expectedFiles + 100 };
+  }
+  if (trigger === 'files_only') {
+    return { largeCopyBytes: info.expectedBytes + 10_000, largeCopyFiles: info.expectedFiles };
+  }
+  // both
+  return { largeCopyBytes: Math.max(1, info.expectedBytes - 100), largeCopyFiles: info.expectedFiles };
+}
+
+// 21 rows generated by PICT from docs.local/coverage-ledger/large-copy-warning.pict
+// with seeds docs.local/coverage-ledger/large-copy-warning.seed.tsv (verified with pict-check).
+const PICT_CASES = [
+  ['both', 'depth2_plus', 'stderr_same_config'],
+  ['files_only', 'depth2_plus', 'callback_repeated'],
+  ['bytes_only', 'mixed_more_than_3', 'stderr_changed_config'],
+  ['both', 'empty_zero_threshold', 'callback_repeated'],
+  ['below_both', 'root_files', 'stderr_same_config'],
+  ['bytes_only', 'root_files', 'callback_repeated'],
+  ['bytes_only', 'depth2_plus', 'stderr_after_reset'],
+  ['files_only', 'mixed_more_than_3', 'stderr_after_reset'],
+  ['both', 'root_files', 'stderr_after_reset'],
+  ['below_both', 'depth1_dirs', 'callback_repeated'],
+  ['bytes_only', 'depth1_dirs', 'stderr_after_reset'],
+  ['both', 'empty_zero_threshold', 'stderr_after_reset'],
+  ['files_only', 'root_files', 'stderr_changed_config'],
+  ['both', 'depth1_dirs', 'stderr_changed_config'],
+  ['both', 'empty_zero_threshold', 'stderr_changed_config'],
+  ['below_both', 'depth2_plus', 'stderr_changed_config'],
+  ['bytes_only', 'mixed_more_than_3', 'stderr_same_config'],
+  ['files_only', 'depth1_dirs', 'stderr_same_config'],
+  ['both', 'mixed_more_than_3', 'callback_repeated'],
+  ['both', 'empty_zero_threshold', 'stderr_same_config'],
+  ['below_both', 'mixed_more_than_3', 'stderr_same_config'],
+];
+
+test('PICT matrix: large copy warning top paths and stderr deduplication across 21 combinations', () => {
+  for (const [trigger, layout, delivery] of PICT_CASES) {
+    resetLargeCopyWarnings();
+    const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-pict-'));
+    try {
+      const info = buildLayout(project, layout);
+      const baseExclude = info.baseExclude ?? [];
+      const thresholds = thresholdsFor(trigger, info);
+      const expectedTop = trigger === 'files_only' ? info.expectedTopByFiles : info.expectedTopByBytes;
+
+      if (delivery === 'callback_repeated') {
+        const warnings = [];
+        withCopy(project, () => {}, { exclude: baseExclude, ...thresholds, onLargeCopy: w => warnings.push(w) });
+        withCopy(project, () => {}, { exclude: baseExclude, ...thresholds, onLargeCopy: w => warnings.push(w) });
+        if (trigger === 'below_both') {
+          assert.equal(warnings.length, 0, `${trigger}/${layout}/${delivery}`);
+        } else {
+          assert.equal(warnings.length, 2, `${trigger}/${layout}/${delivery}`);
+          assert.equal(warnings[0].bytes, info.expectedBytes);
+          assert.equal(warnings[0].files, info.expectedFiles);
+          assert.deepEqual(warnings[0].topPaths.map(p => p.path), expectedTop, `${trigger}/${layout}/${delivery}`);
+          if (expectedTop.length) {
+            assert.match(warnings[0].message, /Top copied paths: /);
+            for (const p of expectedTop) {
+              assert.ok(warnings[0].message.includes(p), `missing ${p} in ${warnings[0].message}`);
+            }
+          } else {
+            assert.doesNotMatch(warnings[0].message, /Top copied paths:/);
+          }
+        }
+      } else if (delivery === 'stderr_same_config') {
+        const stderr = captureStderr(() => {
+          withCopy(project, () => {}, { exclude: baseExclude, ...thresholds });
+          withCopy(project, () => {}, { exclude: baseExclude, ...thresholds });
+        });
+        const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
+        assert.equal(matches.length, trigger === 'below_both' ? 0 : 1, `${trigger}/${layout}/${delivery}: ${stderr}`);
+        if (trigger !== 'below_both' && expectedTop.length) {
+          assert.match(stderr, /Top copied paths: /);
+          assert.ok(stderr.includes(expectedTop[0]), `${trigger}/${layout}/${delivery}: ${stderr}`);
+        }
+      } else if (delivery === 'stderr_changed_config') {
+        const changedExclude = info.excludeToChange;
+        if (layout === 'empty_zero_threshold') {
+          // Empty project has no paths to exclude, so change largeCopyFiles threshold instead.
+          const stderr = captureStderr(() => {
+            withCopy(project, () => {}, { exclude: baseExclude, largeCopyBytes: 0, largeCopyFiles: 0 });
+            withCopy(project, () => {}, { exclude: baseExclude, largeCopyBytes: 0, largeCopyFiles: 1 });
+          });
+          const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
+          assert.equal(matches.length, 2, `${trigger}/${layout}/${delivery}: ${stderr}`);
+        } else {
+          const secondThresholds = trigger === 'below_both'
+            ? thresholds
+            : { largeCopyBytes: 1, largeCopyFiles: 1 };
+          const stderr = captureStderr(() => {
+            withCopy(project, () => {}, { exclude: baseExclude, ...thresholds });
+            withCopy(project, () => {}, { exclude: changedExclude, ...secondThresholds });
+          });
+          const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
+          assert.equal(matches.length, trigger === 'below_both' ? 0 : 2, `${trigger}/${layout}/${delivery}: ${stderr}`);
+        }
+      } else if (delivery === 'stderr_after_reset') {
+        const stderr = captureStderr(() => {
+          withCopy(project, () => {}, { exclude: baseExclude, ...thresholds });
+          resetLargeCopyWarnings();
+          withCopy(project, () => {}, { exclude: baseExclude, ...thresholds });
+        });
+        const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
+        assert.equal(matches.length, 2, `${trigger}/${layout}/${delivery}: ${stderr}`);
+      }
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  }
+});
+
+test('large copy warning aggregates final totals after cpSync and excludes symlinks and excluded directories', () => {
+  const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-final-'));
+  const external = mkdtempSync(join(tmpdir(), 'tmt-large-copy-ext-'));
+  try {
+    mkdirSync(join(project, 'build', 'node-headers', 'include'), { recursive: true });
+    mkdirSync(join(project, 'build', 'benchmarks'), { recursive: true });
+    mkdirSync(join(project, 'excluded-big'), { recursive: true });
+    writeFileSync(join(project, 'build', 'node-headers', 'include', 'a.h'), Buffer.alloc(1024));
+    writeFileSync(join(project, 'build', 'node-headers', 'include', 'b.h'), Buffer.alloc(1024));
+    writeFileSync(join(project, 'build', 'benchmarks', 'bench.bin'), Buffer.alloc(4096));
+    writeFileSync(join(project, 'build', 'addon.node'), Buffer.alloc(512));
+    writeFileSync(join(project, 'excluded-big', 'skip.bin'), Buffer.alloc(100_000));
+    writeFileSync(join(external, 'linked.bin'), Buffer.alloc(50_000));
+    symlinkSync(join(external, 'linked.bin'), join(project, 'link.bin'));
+
+    const warnings = [];
+    withCopy(project, () => {}, {
+      exclude: ['excluded-big'],
+      largeCopyBytes: 1000,
+      onLargeCopy: info => warnings.push(info),
+    });
+    assert.equal(warnings.length, 1);
+    assert.equal(warnings[0].bytes, 4096 + 2048 + 512);
+    assert.equal(warnings[0].files, 4);
+    assert.deepEqual(warnings[0].topPaths, [
+      { path: 'build/benchmarks', bytes: 4096, files: 1 },
+      { path: 'build/node-headers', bytes: 2048, files: 2 },
+      { path: 'build', bytes: 512, files: 1 },
+    ]);
+    assert.match(
+      warnings[0].message,
+      /Top copied paths: build\/benchmarks \(4KB, 1 file\), build\/node-headers \(2KB, 2 files\), build \(512B, 1 file\)\.$/,
+    );
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(external, { recursive: true, force: true });
+  }
+});
+
+test('large copy warning tie-breaks deterministically by code unit order and handles exclude order independence', () => {
+  resetLargeCopyWarnings();
+  const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-tie-'));
+  try {
+    mkdirSync(join(project, 'B-dir'), { recursive: true });
+    mkdirSync(join(project, 'a-dir'), { recursive: true });
+    mkdirSync(join(project, 'skip-a'), { recursive: true });
+    mkdirSync(join(project, 'skip-b'), { recursive: true });
+    writeFileSync(join(project, 'B-dir', 'f.bin'), Buffer.alloc(600));
+    writeFileSync(join(project, 'a-dir', 'f.bin'), Buffer.alloc(600));
+    writeFileSync(join(project, 'skip-a', 's.bin'), Buffer.alloc(10));
+    writeFileSync(join(project, 'skip-b', 's.bin'), Buffer.alloc(10));
+
+    const warnings = [];
+    withCopy(project, () => {}, {
+      exclude: ['skip-a', 'skip-b'],
+      largeCopyBytes: 500,
+      onLargeCopy: info => warnings.push(info),
+    });
+    // Code unit order: 'B' (66) < 'a' (97)
+    assert.deepEqual(warnings[0].topPaths.map(p => p.path), ['B-dir', 'a-dir']);
+
+    // Different order of equivalent exclusions deduplicates to a single stderr warning.
+    const stderr = captureStderr(() => {
+      const c1 = createCopy(project, { exclude: ['skip-a', 'skip-b'], largeCopyBytes: 500 });
+      c1.dispose();
+      const c2 = createCopy(project, { exclude: ['skip-b', 'skip-a'], largeCopyBytes: 500 });
+      c2.dispose();
+    });
+    const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
+    assert.equal(matches.length, 1, stderr);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('large copy warning emits only once to stderr across multiple concurrent-style copies', async () => {
+  resetLargeCopyWarnings();
+  const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-concurrent-'));
+  try {
+    mkdirSync(join(project, 'build', 'node-headers'), { recursive: true });
+    writeFileSync(join(project, 'build', 'node-headers', 'big.h'), Buffer.alloc(2048));
+
+    let stderr = '';
+    const originalWrite = process.stderr.write;
+    process.stderr.write = (chunk, encoding, callback) => {
+      stderr += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString(typeof encoding === 'string' ? encoding : 'utf8');
+      if (typeof encoding === 'function') encoding();
+      else if (typeof callback === 'function') callback();
+      return true;
+    };
+    try {
+      await Promise.all(Array.from({ length: 4 }, () =>
+        withCopy(project, async () => {
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }, { largeCopyBytes: 500 }),
+      ));
+    } finally {
+      process.stderr.write = originalWrite;
+    }
+    const matches = stderr.match(/Warning: Copying a large project/g) ?? [];
+    assert.equal(matches.length, 1, stderr);
+    assert.match(stderr, /Top copied paths: build\/node-headers \(2KB, 1 file\)\.$/m);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});

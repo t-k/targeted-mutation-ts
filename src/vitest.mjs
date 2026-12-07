@@ -439,6 +439,61 @@ function formatBytes(bytes) {
 
 export const DEFAULT_LARGE_COPY_BYTES = 500 * 1024 * 1024;
 export const DEFAULT_LARGE_COPY_FILES = 10_000;
+const MAX_TOP_COPIED_PATHS = 3;
+const warnedLargeCopies = new Set();
+
+export function resetLargeCopyWarnings() {
+  warnedLargeCopies.clear();
+}
+
+function copyStatsBucket(source, filePath) {
+  const rel = relative(source, filePath);
+  const parts = rel.split(sep).filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.length <= 2) return parts[0];
+  return `${parts[0]}/${parts[1]}`;
+}
+
+function compareCodeUnit(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function selectTopCopiedPaths(statsByBucket, prioritizeFiles) {
+  const entries = [];
+  for (const [path, stats] of statsByBucket) {
+    entries.push({ path, bytes: stats.bytes, files: stats.files });
+  }
+  entries.sort((a, b) => {
+    if (prioritizeFiles) {
+      if (b.files !== a.files) return b.files - a.files;
+      if (b.bytes !== a.bytes) return b.bytes - a.bytes;
+    } else {
+      if (b.bytes !== a.bytes) return b.bytes - a.bytes;
+      if (b.files !== a.files) return b.files - a.files;
+    }
+    return compareCodeUnit(a.path, b.path);
+  });
+  return entries.slice(0, MAX_TOP_COPIED_PATHS);
+}
+
+function formatLargeCopyWarning(copiedBytes, copiedFiles, topPaths) {
+  const topSummary = topPaths.length
+    ? ` Top copied paths: ${topPaths.map(entry => `${entry.path} (${formatBytes(entry.bytes)}, ${entry.files === 1 ? '1 file' : `${entry.files} files`})`).join(', ')}.`
+    : '';
+  return `Warning: Copying a large project (${formatBytes(copiedBytes)}, ${copiedFiles} files) into a temporary directory. ` +
+    'Consider passing --copy-exclude-gitignore (or setting "copyExcludeGitignore": true), excluding large directories with --copy-exclude <PATH>, or setting "copyExclude" in targeted-mutation.config.json.' +
+    topSummary;
+}
+
+function largeCopyWarningKey(source, exclusions, inclusions, largeCopyBytes, largeCopyFiles) {
+  return JSON.stringify([
+    source,
+    [...exclusions].sort(compareCodeUnit),
+    [...inclusions].sort(compareCodeUnit),
+    largeCopyBytes,
+    largeCopyFiles,
+  ]);
+}
 
 function snapshotWorkspaceTree(root) {
   const entries = new Map();
@@ -540,9 +595,9 @@ export function createCopy(project, {
     const root = resolve(temp, 'project');
     mkdirSync(resolve(temp, 'tmp'));
     const moduleTrees = [];
+    const statsByBucket = new Map();
     let copiedFiles = 0;
     let copiedBytes = 0;
-    let warnedLargeCopy = false;
     const copyStarted = Date.now();
     let lastProgressAt = copyStarted;
     onProgress?.('Copying project to temporary workspace...');
@@ -562,12 +617,15 @@ export function createCopy(project, {
           if (st?.isFile()) {
             copiedFiles++;
             copiedBytes += st.size;
-            if (!warnedLargeCopy && (copiedBytes >= largeCopyBytes || copiedFiles >= largeCopyFiles)) {
-              warnedLargeCopy = true;
-              const message = `Warning: Copying a large project (${formatBytes(copiedBytes)}, ${copiedFiles} files) into a temporary directory. ` +
-                'Consider passing --copy-exclude-gitignore (or setting "copyExcludeGitignore": true), excluding large directories with --copy-exclude <PATH>, or setting "copyExclude" in targeted-mutation.config.json.';
-              if (onLargeCopy) onLargeCopy({ bytes: copiedBytes, files: copiedFiles, message });
-              else process.stderr.write(message + '\n');
+            const bucket = copyStatsBucket(source, path);
+            if (bucket) {
+              let entry = statsByBucket.get(bucket);
+              if (!entry) {
+                entry = { bytes: 0, files: 0 };
+                statsByBucket.set(bucket, entry);
+              }
+              entry.bytes += st.size;
+              entry.files++;
             }
             if (onProgress) {
               const now = Date.now();
@@ -581,6 +639,19 @@ export function createCopy(project, {
         return keep;
       },
     });
+    if (copiedBytes >= largeCopyBytes || copiedFiles >= largeCopyFiles) {
+      const topPaths = selectTopCopiedPaths(statsByBucket, copiedBytes < largeCopyBytes);
+      const message = formatLargeCopyWarning(copiedBytes, copiedFiles, topPaths);
+      if (onLargeCopy) {
+        onLargeCopy({ bytes: copiedBytes, files: copiedFiles, topPaths, message });
+      } else {
+        const key = largeCopyWarningKey(source, exclusions, inclusions, largeCopyBytes, largeCopyFiles);
+        if (!warnedLargeCopies.has(key)) {
+          warnedLargeCopies.add(key);
+          process.stderr.write(message + '\n');
+        }
+      }
+    }
     if (onProgress && (Date.now() - copyStarted >= 500 || copiedFiles >= 1_000)) {
       onProgress(`Copied ${copiedFiles} files (${formatBytes(copiedBytes)}).`);
     }
