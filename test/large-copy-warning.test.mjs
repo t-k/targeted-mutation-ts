@@ -478,24 +478,29 @@ test('large copy warning distinguishes Infinity and -Infinity thresholds in stde
   }
 });
 
-test('large copy warning escapes control characters in message while preserving raw topPaths', { skip: process.platform === 'win32' }, () => {
+test('large copy warning escapes control characters and backslashes in message while preserving raw topPaths', { skip: process.platform === 'win32' }, () => {
   resetLargeCopyWarnings();
   const project = mkdtempSync(join(tmpdir(), 'tmt-large-copy-ctrl-'));
   try {
-    const weirdName = 'bad\n\r\t\x1bname.bin';
-    writeFileSync(join(project, weirdName), Buffer.alloc(600));
+    const controlName = 'bad\n\r\t\x1bname.bin';
+    const literalBackslashName = 'bad\\nname.bin';
+    writeFileSync(join(project, controlName), Buffer.alloc(700));
+    writeFileSync(join(project, literalBackslashName), Buffer.alloc(600));
     const warnings = [];
     withCopy(project, () => {}, {
       largeCopyBytes: 500,
       onLargeCopy: info => warnings.push(info),
     });
     assert.equal(warnings.length, 1);
-    assert.equal(warnings[0].topPaths[0].path, weirdName);
+    assert.deepEqual(warnings[0].topPaths.map(p => p.path), [controlName, literalBackslashName]);
     assert.equal(warnings[0].message.includes('\n'), false, warnings[0].message);
     assert.equal(warnings[0].message.includes('\r'), false, warnings[0].message);
     assert.equal(warnings[0].message.includes('\t'), false, warnings[0].message);
     assert.equal(warnings[0].message.includes('\x1b'), false, warnings[0].message);
-    assert.match(warnings[0].message, /Top copied paths: bad\\n\\r\\t\\x1bname\.bin \(600B, 1 file\)\.$/);
+    assert.match(
+      warnings[0].message,
+      /Top copied paths: bad\\n\\r\\t\\x1bname\.bin \(700B, 1 file\), bad\\\\nname\.bin \(600B, 1 file\)\.$/,
+    );
   } finally {
     rmSync(project, { recursive: true, force: true });
   }

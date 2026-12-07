@@ -493,7 +493,8 @@ function selectTopCopiedPaths(statsByKey, dirsWithSubdirs, prioritizeFiles) {
 }
 
 function formatWarningPath(value) {
-  return value.replace(/[\x00-\x1f\x7f]/g, ch => {
+  return value.replace(/[\\\x00-\x1f\x7f]/g, ch => {
+    if (ch === '\\') return '\\\\';
     if (ch === '\n') return '\\n';
     if (ch === '\r') return '\\r';
     if (ch === '\t') return '\\t';
