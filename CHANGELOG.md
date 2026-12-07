@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.9
+
+Changes you may notice after upgrading:
+
+- The large temporary-copy warning (`Warning: Copying a large project ...`) is now computed after the copy finishes and appends the top copied paths (up to three relative paths with byte and file counts, ordered by bytes when the byte threshold is reached and by file count when only the file threshold is reached), so it is immediately clear which directories or files to narrow with `--copy-exclude` or `--copy-include`.
+- Default `stderr` large-copy warnings are now emitted once per CLI session (per copy configuration) instead of repeating for every trial copy created during parallel runs. Callers passing an explicit `onLargeCopy` callback still receive every notification (now including `topPaths`).
+
 ## 0.11.8
 
 Changes you may notice after upgrading:
