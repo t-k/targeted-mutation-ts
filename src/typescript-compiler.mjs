@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire, enableCompileCache, getCompileCacheDir } from 'node:module';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
@@ -32,12 +33,33 @@ function activateCompileCache() {
   enableCompileCache({ directory: bytecode, portable: true });
 }
 
+// TypeScript 7 publishes `typescript` without the JavaScript compiler API: the package root exports only `version`. An
+// override that forces one TypeScript release on every package can hand it to the tool, which then fails far from the
+// cause. Explain the cause where the package is loaded.
+function requireCompilerApi() {
+  const ts = require('typescript');
+  if (typeof ts?.createSourceFile === 'function') return ts;
+  let found = `version ${typeof ts?.version === 'string' ? ts.version : 'unknown'}`;
+  let location = require.resolve('typescript');
+  try {
+    const manifestPath = require.resolve('typescript/package.json');
+    found = String(JSON.parse(readFileSync(manifestPath, 'utf8')).version);
+    location = dirname(manifestPath);
+  } catch {
+    // The version that `typescript` exports is the best remaining description.
+  }
+  throw new Error(`targeted-mutation needs the JavaScript API of TypeScript 5.9 or 6, but its \`typescript\` dependency ` +
+    `resolved to typescript@${found} at ${location}, which does not provide that API. Your project can keep ` +
+    'TypeScript 7: targeted-mutation installs its own TypeScript 6 unless an override replaces it. Exempt targeted-mutation ' +
+    'from any override of `typescript` (see "TypeScript 7" in the README).');
+}
+
 export function loadTypeScript() {
   if (prepareOnLoad) {
     prepareOnLoad = false;
     activateCompileCache();
   }
-  return require('typescript');
+  return requireCompilerApi();
 }
 
 export function withTypeScriptSyntax(read) {

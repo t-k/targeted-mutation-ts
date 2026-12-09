@@ -251,6 +251,46 @@ registerHooks({ load(url, context, next) {
   const vitest5Audit = JSON.parse(run(process.execPath, [entry, 'analyze', ...profiles.Targeted]));
   assert.equal(vitest5Audit.mutants[0].evidence, portable ? 'reexecuted' : 'predicted');
   assert.equal(vitest5Audit.mutants[0].audit.status, 'agreed');
+
+  // TypeScript 7 has no JavaScript compiler API. A project on TypeScript 7 keeps the tool on its own TypeScript 6, and the
+  // strict tsconfig still drives the type-based suppression of an equivalent `nullish-equality/v1` edit.
+  mkdirSync(join(cwd, 'typed/src'), { recursive: true });
+  writeFileSync(join(cwd, 'typed/src/target.ts'), "export function pick(x: string | null) {\n  return x === null ? 'empty' : x;\n}\n");
+  writeFileSync(join(cwd, 'typed/tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, target: 'esnext', module: 'nodenext', noEmit: true } }));
+  const nullishEdits = (...flags) => {
+    const report = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--list', '--format', 'json', ...flags]));
+    return report.mutants.filter(mutant => mutant.rule === 'nullish-equality/v1').length;
+  };
+  const toolTypeScript = () => {
+    for (const path of ['node_modules/targeted-mutation/node_modules/typescript', 'node_modules/typescript']) {
+      const manifest = join(cwd, path, 'package.json');
+      if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, 'utf8')).version;
+    }
+    return null;
+  };
+  install('typescript@7.0.2');
+  assert.equal(JSON.parse(readFileSync(join(cwd, 'node_modules/typescript/package.json'), 'utf8')).version, '7.0.2');
+  assert.match(toolTypeScript(), /^6\./);
+  assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
+  // An override that forces TypeScript 7 on every package reaches the tool and stops it with the cause and the remedy.
+  const manifestPath = join(cwd, 'package.json');
+  const withOverrides = overrides => {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, overrides: { ...project.overrides, ...overrides } }));
+    run(npm, ['install', '--no-audit', '--no-fund', ...(portable ? ['--omit=optional'] : [])]);
+    if (portable && existsSync(platformPackage)) rmSync(platformPackage, { recursive: true, force: true });
+  };
+  withOverrides({ typescript: '7.0.2' });
+  assert.equal(toolTypeScript(), '7.0.2');
+  const forced = invoke(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--list', '--format', 'json']);
+  assert.equal(forced.status, 1, forced.stdout + forced.stderr);
+  assert.match(forced.stderr, /needs the JavaScript API of TypeScript 5\.9 or 6, but its `typescript` dependency resolved to typescript@7\.0\.2/);
+  // The remedy in the README: keep the override for the project and exempt the tool from it.
+  withOverrides({ typescript: '7.0.2', 'targeted-mutation': { typescript: '^6.0.3' } });
+  assert.equal(JSON.parse(readFileSync(join(cwd, 'node_modules/typescript/package.json'), 'utf8')).version, '7.0.2');
+  assert.match(toolTypeScript(), /^6\./);
+  assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
+
   console.log(portable
     ? 'Installed portable runtime used the TypeScript fallback and Vitest runner'
     : 'Installed runtime used the native extractor, compiled Lean decision and Vitest audit');
