@@ -146,6 +146,23 @@ add addon-parse "addon.c parse: 64/128 reserve, one heap retry, limits, no overf
 add addon-locations "addon.c locations: argument checks and locator buffers, any size_t, no leak" \
   verify_addon.c '' proof_locations "--unwind 2 --unsigned-overflow-check --memory-leak-check --malloc-may-fail --malloc-fail-null" \
   builtin pass
+# parser.c sets up the tape the extracted parser runs on. The F* proofs assume `heap input`; the stubs in
+# verify_parser.c check it, with binding_capacity read from the F* source so the two cannot drift apart.
+binding_capacity=$(sed -n 's/^let binding_capacity : U32.t = \([0-9]*\)ul$/\1/p' proof/fstar/TmtPulseMemory.fst)
+if [[ -z "$binding_capacity" ]]; then
+  echo "[cbmc] cannot read binding_capacity from proof/fstar/TmtPulseMemory.fst" >&2
+  exit 1
+fi
+# parser-glue uses --arrays-uf-always: the 2367-entry bindings and 4096-byte marks arrays took 36 s to solve with the
+# default array encoding and take under 1 s this way; the parser-* mutants below show each violation is still found.
+# parser-source-limit needs memchr.0:1: __CPROVER_assume does not prune symex, so without a bound CBMC unwinds the
+# unreachable memchr loop over a symbolic size without end (over 10 minutes and 5 GB before it was stopped).
+add parser-glue "parser.c: tape meets the F* precondition (binding_capacity bindings, zeroed marks, clamped capacity, private_possible), any capacity, sources <= 4 B" \
+  verify_parser.c "-DTMT_PROOF_BINDING_CAPACITY=$binding_capacity" proof_parser_glue \
+  "--unwindset memchr.0:5 --unsigned-overflow-check --arrays-uf-always" builtin pass
+add parser-source-limit "parser.c: a source above TMT_SOURCE_MAX never reaches the parser, any uint32_t size" \
+  verify_parser.c "-DTMT_PROOF_BINDING_CAPACITY=$binding_capacity" proof_parser_source_limit \
+  "--unwindset memchr.0:1 --unsigned-overflow-check" builtin pass
 
 # Sanity: each mutant puts a small bug into a scratch copy of the code under check (never the tree) and names the
 # checks that must then fail. A check that still passes with the bug would be vacuous.
@@ -186,6 +203,13 @@ mutant addon-retry-limit native/addon.c 'if (capacity > TMT_CANDIDATES_MAX)' 'if
   addon-parse
 mutant addon-leak native/addon.c 'error:\n  free(output);' 'error:' addon-parse
 mutant addon-size-limit native/addon.c 'size >= UINT32_MAX' 'size > UINT32_MAX' addon-locations
+mutant parser-bindings native/parser.c 'bindings[2367]' 'bindings[2366]' parser-glue
+mutant parser-marks native/parser.c 'memset(marks, 0, capacity);' '' parser-glue
+mutant parser-clamp native/parser.c 'capacity = TMT_CANDIDATES_MAX;' 'capacity = TMT_CANDIDATES_MAX + 1;' parser-glue
+mutant parser-private native/parser.c "memchr(source, '#', size)" "memchr(source, '\$', size)" parser-glue
+mutant parser-conflict native/parser.c 'repeated_name.first == conflict.repeated_name.last' \
+  'repeated_name.first != conflict.repeated_name.last' parser-glue
+mutant parser-limit native/parser.c 'if (size > TMT_SOURCE_MAX)' 'if (size > TMT_SOURCE_MAX + 1)' parser-source-limit
 
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-64; else shasum -a 256 | cut -c1-64; fi; }
 script_digest=$(cat "$0" verification/cbmc/prepare-sources.mjs | sha256)
