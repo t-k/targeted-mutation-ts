@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -252,8 +252,9 @@ registerHooks({ load(url, context, next) {
   assert.equal(vitest5Audit.mutants[0].evidence, portable ? 'reexecuted' : 'predicted');
   assert.equal(vitest5Audit.mutants[0].audit.status, 'agreed');
 
-  // TypeScript 7 has no JavaScript compiler API. A project on TypeScript 7 keeps the tool on its own TypeScript 6, and the
-  // strict tsconfig still drives the type-based suppression of an equivalent `nullish-equality/v1` edit.
+  // The typescript 7 package does not export the JavaScript compiler API. A project on TypeScript 7 keeps the tool on its
+  // own TypeScript 6, and the strict tsconfig still drives the type-based suppression of an equivalent
+  // `nullish-equality/v1` edit.
   mkdirSync(join(cwd, 'typed/src'), { recursive: true });
   writeFileSync(join(cwd, 'typed/src/target.ts'), "export function pick(x: string | null) {\n  return x === null ? 'empty' : x;\n}\n");
   writeFileSync(join(cwd, 'typed/tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, target: 'esnext', module: 'nodenext', noEmit: true } }));
@@ -268,9 +269,23 @@ registerHooks({ load(url, context, next) {
     }
     return null;
   };
-  install('typescript@7.0.2');
+  // Another dependency that asks for TypeScript 6, packed locally: it shows whether an override reaches packages
+  // other than the tool.
+  mkdirSync(join(cwd, 'uses-ts'));
+  writeFileSync(join(cwd, 'uses-ts/package.json'),
+    JSON.stringify({ name: 'uses-ts', version: '1.0.0', dependencies: { typescript: '^6.0.3' } }));
+  run(npm, ['pack', './uses-ts', '--silent']);
+  const usesTypeScript = () => {
+    for (const path of ['node_modules/uses-ts/node_modules/typescript', 'node_modules/typescript']) {
+      const manifest = join(cwd, path, 'package.json');
+      if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, 'utf8')).version;
+    }
+    return null;
+  };
+  install('typescript@7.0.2', './uses-ts-1.0.0.tgz');
   assert.equal(JSON.parse(readFileSync(join(cwd, 'node_modules/typescript/package.json'), 'utf8')).version, '7.0.2');
   assert.match(toolTypeScript(), /^6\./);
+  assert.match(usesTypeScript(), /^6\./);
   assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
   // An override that forces TypeScript 7 on every package reaches the tool and stops it with the cause and the remedy.
   const manifestPath = join(cwd, 'package.json');
@@ -282,13 +297,19 @@ registerHooks({ load(url, context, next) {
   };
   withOverrides({ typescript: '$typescript' });
   assert.equal(toolTypeScript(), '7.0.2');
+  assert.equal(usesTypeScript(), '7.0.2');
   const forced = invoke(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--list', '--format', 'json']);
   assert.equal(forced.status, 1, forced.stdout + forced.stderr);
-  assert.match(forced.stderr, /needs the JavaScript API of TypeScript 5\.9 or 6, but its `typescript` dependency resolved to typescript@7\.0\.2/);
+  assert.match(forced.stderr, /needs the JavaScript API of TypeScript 5\.9 or 6, but its `typescript` dependency resolved to typescript@7\.0\.2 at /);
+  assert.ok(forced.stderr.includes(`at ${realpathSync(join(cwd, 'node_modules/typescript'))}, which does not provide that API.`),
+    forced.stderr);
+  assert.match(forced.stderr, /Exempt targeted-mutation from any override of `typescript` \(see "TypeScript 7" in the README\)\./);
   // The remedy in the README: keep the override for the project and exempt the tool from it.
   withOverrides({ typescript: '$typescript', 'targeted-mutation': { typescript: '^6.0.3' } });
   assert.equal(JSON.parse(readFileSync(join(cwd, 'node_modules/typescript/package.json'), 'utf8')).version, '7.0.2');
   assert.match(toolTypeScript(), /^6\./);
+  // The exemption leaves the project's override in force for every other package.
+  assert.equal(usesTypeScript(), '7.0.2');
   assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
 
   console.log(portable
