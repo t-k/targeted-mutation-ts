@@ -67,7 +67,7 @@ jobs:
     name: CBMC SIMD patch, positions, and add-on
     if: github.event.repository.visibility == 'public'
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -91,7 +91,14 @@ jobs:
           (cd "$RUNNER_TEMP/kissat" && ./configure && make -j"$(nproc)")
           echo "$RUNNER_TEMP/kissat/build" >> "$GITHUB_PATH"
       - name: Run the CBMC checks
+        # The clause limit is the size gate; hosted runners build formulas more slowly than the 30 s default allows.
+        env:
+          TMT_CBMC_MAX_DIMACS_SECONDS: 90
         run: npm run verify:cbmc -- --no-cache
+      - name: Check that the CBMC checks catch injected bugs
+        run: npm run verify:cbmc -- --sanity --no-cache
+        env:
+          TMT_CBMC_MAX_DIMACS_SECONDS: 90
       - name: Show the CBMC logs
         if: failure()
         run: tail -n 40 build/verify-logs/cbmc/*.log
