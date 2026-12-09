@@ -77,6 +77,21 @@ Requirements:
 
 The tool copies the project to a temporary directory and runs the project's own test code and configuration there. Run it only on code you trust, as you would run the test suite. Note that a mutation can invert or remove a guard that redirects requests to a local mock/fake endpoint, so keep tests isolated from live external services (use dummy credentials or network isolation).
 
+### TypeScript 7
+
+The tool reads source files and types through the JavaScript API of TypeScript 5.9 or 6, which it installs as its own dependency. TypeScript 7 does not provide that API, but a project on TypeScript 7 needs no change: the package manager installs TypeScript 6 for the tool beside the project's TypeScript 7, and the type checks read the project's `tsconfig.json` with it.
+
+An override that forces one TypeScript release on every package also replaces the tool's copy, and the tool then stops with an error that names the resolved `typescript`. Exempt the tool from the override. With npm:
+
+```json
+{
+  "overrides": {
+    "typescript": "$typescript",
+    "targeted-mutation": { "typescript": "^6.0.3" }
+  }
+}
+```
+
 ## Use
 
 ```sh

@@ -280,13 +280,13 @@ registerHooks({ load(url, context, next) {
     run(npm, ['install', '--no-audit', '--no-fund', ...(portable ? ['--omit=optional'] : [])]);
     if (portable && existsSync(platformPackage)) rmSync(platformPackage, { recursive: true, force: true });
   };
-  withOverrides({ typescript: '7.0.2' });
+  withOverrides({ typescript: '$typescript' });
   assert.equal(toolTypeScript(), '7.0.2');
   const forced = invoke(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--list', '--format', 'json']);
   assert.equal(forced.status, 1, forced.stdout + forced.stderr);
   assert.match(forced.stderr, /needs the JavaScript API of TypeScript 5\.9 or 6, but its `typescript` dependency resolved to typescript@7\.0\.2/);
   // The remedy in the README: keep the override for the project and exempt the tool from it.
-  withOverrides({ typescript: '7.0.2', 'targeted-mutation': { typescript: '^6.0.3' } });
+  withOverrides({ typescript: '$typescript', 'targeted-mutation': { typescript: '^6.0.3' } });
   assert.equal(JSON.parse(readFileSync(join(cwd, 'node_modules/typescript/package.json'), 'utf8')).version, '7.0.2');
   assert.match(toolTypeScript(), /^6\./);
   assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
