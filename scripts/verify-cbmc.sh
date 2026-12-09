@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# CBMC checks of the handwritten C around the extracted parser. See docs/development.md ("Verifying the
+# handwritten C") for what each check proves and its bounds.
+#
+#   scripts/verify-cbmc.sh [--no-cache] [--only <key-substring>] [--sanity]
+#
+# --sanity runs the checks against scratch copies of the code with small bugs put in (see `mutant` below) and
+# requires every one of those runs to fail.
+# Environment: CBMC_EXE, TMT_VERIFY_JOBS (default: CPU count, at most 4), TMT_CBMC_SOLVER (auto | builtin | kissat |
+# cadical; auto routes the heavy end-to-end checks to kissat or cadical when one is installed).
+# Logs go to build/verify-logs/cbmc/, successful results are cached in build/verify-cache/cbmc/.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# macOS: CBMC preprocesses with the first clang on PATH; the system one finds the SDK headers.
+if [[ -x /usr/bin/clang ]]; then export PATH="/usr/bin:$PATH"; fi
+
+no_cache=${TMT_VERIFY_NOCACHE:-0}
+only=''
+sanity=0
+while (($#)); do
+  case "$1" in
+    --no-cache) no_cache=1 ;;
+    --only) only=${2:?--only needs a key substring}; shift ;;
+    --sanity) sanity=1 ;;
+    *) echo "Unknown option: $1 (supported: --no-cache, --only <key>, --sanity)" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+cbmc=${CBMC_EXE:-$(command -v cbmc || true)}
+[[ -n "$cbmc" && -x "$cbmc" ]] || { echo 'cbmc not found (brew install cbmc, or set CBMC_EXE)' >&2; exit 1; }
+cpp=${CC_PRE:-$(command -v clang || command -v cc)}
+cbmc_version=$("$cbmc" --version | head -n 1)
+
+find_solver() {
+  local name
+  for name in "$@"; do
+    if command -v "$name" >/dev/null 2>&1; then command -v "$name"; return 0; fi
+  done
+  return 1
+}
+heavy_solver=''
+case "${TMT_CBMC_SOLVER:-auto}" in
+  auto) heavy_solver=$(find_solver kissat cadical || true) ;;
+  builtin) ;;
+  kissat|cadical) heavy_solver=$(find_solver "$TMT_CBMC_SOLVER") || { echo "$TMT_CBMC_SOLVER not found" >&2; exit 1; } ;;
+  *) echo "TMT_CBMC_SOLVER must be auto, builtin, kissat, or cadical" >&2; exit 2 ;;
+esac
+
+if [[ -n "${TMT_VERIFY_JOBS:-}" ]]; then
+  jobs=$TMT_VERIFY_JOBS
+else
+  jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+  if ((jobs > 4)); then jobs=4; fi
+fi
+
+gen=build/verify-c/gen
+logs=build/verify-logs/cbmc
+cache=build/verify-cache/cbmc
+mkdir -p "$gen" "$logs" "$cache"
+
+# The patched functions come from the real build-time transformation, never from a hand-written copy.
+node verification/cbmc/prepare-sources.mjs "$gen"
+
+common=(--bounds-check --pointer-check --signed-overflow-check --unwinding-assertions)
+includes=(-Iverification/cbmc/simd-model -Iverification/cbmc/napi-model -Iverification/cbmc -I"$gen"
+  -Inative -Inative/generated -Inative/runtime)
+
+# key | description and bounds | harness | defines | function | extra CBMC flags | solver (light|heavy) | expect
+checks=()
+add() { checks+=("$1|$2|$3|$4|$5|$6|$7|$8"); }
+
+window=24     # step lemma: bytes of source around the 16/17-byte kernel window
+patch=24      # end-to-end patched == extracted: every source up to this many bytes
+reach=34      # reachability: two consecutive 16-byte steps need 32 bytes (33 for block comments)
+pos=18        # positions.c equivalence: every source up to this many bytes
+offsets=2     # positions.c equivalence: every list of up to this many offsets
+
+for arch in NEON SSE2; do
+  a=$(printf %s "$arch" | tr A-Z a-z)
+  add "kernel-scan-$a" "tmt_simd_scan ($arch) == scalar spec, all 16-byte windows and sentinels" \
+    verify_simd_kernels.c "-DTMT_CBMC_ARCH_$arch" proof_simd_scan "--unwind 17" light pass
+  add "kernel-comment-$a" "tmt_comment_run ($arch) == scalar spec, all 17-byte windows, both line states" \
+    verify_simd_kernels.c "-DTMT_CBMC_ARCH_$arch" proof_comment_run "--unwind 17" light pass
+  add "kernel-ascii-$a" "plain_ascii_block ($arch) == scalar spec, all 16-byte windows" \
+    verify_simd_kernels.c "-DTMT_CBMC_ARCH_$arch" proof_plain_ascii_block "--unwind 17" light pass
+  for fn in line_comment block_comment string_end; do
+    add "step-$fn-$a" "$fn fast step ($arch) == k extracted iterations, any source length (window $window B)" \
+      verify_simd_step.c "-DTMT_CBMC_ARCH_$arch -DTMT_CBMC_WINDOW=$window" "proof_step_$fn" \
+      "--unwind $((window + 2)) --unsigned-overflow-check" light pass
+  done
+  for fn in line_comment block_comment string_end; do
+    add "patch-$fn-$a" "$fn patched ($arch) == extracted, every source <= $patch B, any start/fuel/state" \
+      verify_simd_patch.c "-DTMT_CBMC_ARCH_$arch -DTMT_CBMC_SOURCE_MAX=$patch" "proof_$fn" \
+      "--unwind $((patch + 2))" heavy pass
+  done
+  add "patch-string_end-extended-$a" "string_end patched ($arch) == extracted with extended escapes, <= $patch B" \
+    verify_simd_patch.c "-DTMT_CBMC_ARCH_$arch -DTMT_CBMC_SOURCE_MAX=$patch -DTMT_CBMC_EXTENDED" proof_string_end \
+    "--unwind $((patch + 2))" heavy pass
+  add "positions-equal-$a" "positions.c SIMD ($arch) == scalar, every source <= $pos B, <= $offsets offsets" \
+    verify_positions.c "-DTMT_CBMC_ARCH_$arch -DTMT_CBMC_SOURCE_MAX=$pos -DTMT_CBMC_OFFSETS=$offsets" \
+    proof_positions_equivalence "--unwind $((pos + 2)) --unwindset locate_scalar.1:$((offsets + 1)),locate_simd.1:$((offsets + 1)) --unsigned-overflow-check" heavy pass
+  add "positions-examples-$a" "positions.c scalar and SIMD ($arch) == hand-written locations (CR/LF/U+2028/UTF-8)" \
+    verify_positions.c "-DTMT_CBMC_ARCH_$arch" proof_positions_examples "--unwind 24 --unsigned-overflow-check" \
+    light pass
+done
+# The bounds are only meaningful if the fast paths are taken: these must find a counterexample.
+for fn in line_comment block_comment; do
+  add "reach-double-$fn" "REACH $fn: two consecutive 16-byte steps occur within $reach B (expected to fail)" \
+    verify_simd_patch.c "-DTMT_CBMC_ARCH_NEON -DTMT_CBMC_SOURCE_MAX=$reach -DTMT_CBMC_REACH=1" "proof_$fn" \
+    "--unwind $((reach + 2))" heavy fail
+  add "reach-partial-$fn" "REACH $fn: a 16-byte step then a partial step within $patch B (expected to fail)" \
+    verify_simd_patch.c "-DTMT_CBMC_ARCH_NEON -DTMT_CBMC_SOURCE_MAX=$patch -DTMT_CBMC_REACH=2" "proof_$fn" \
+    "--unwind $((patch + 2))" heavy fail
+done
+add addon-parse "addon.c parse: 64/128 reserve, one heap retry, limits, no overflow/leak/double free, any size_t" \
+  verify_addon.c '' proof_parse "--unwind 2 --unsigned-overflow-check --memory-leak-check --malloc-may-fail --malloc-fail-null" \
+  light pass
+add addon-locations "addon.c locations: argument checks and locator buffers, any size_t, no leak" \
+  verify_addon.c '' proof_locations "--unwind 2 --unsigned-overflow-check --memory-leak-check --malloc-may-fail --malloc-fail-null" \
+
+# Sanity: each mutant puts a small bug into a scratch copy of the code under check (never the tree) and names the
+# checks that must then fail. A check that still passes with the bug would be vacuous.
+# name | file (native/... or gen/...) | text to replace (first occurrence) | replacement | checks expected to fail
+mutants=()
+mutant() { mutants+=("$1|$2|$3|$4|$5"); }
+mutant scan-neon-226 native/runtime/tmt_simd_scan.h \
+  '  hits = vorrq_u8(hits, vceqq_u8(bytes, vdupq_n_u8(226)));' \
+  '  hits = vorrq_u8(hits, vceqq_u8(bytes, vdupq_n_u8(225)));' 'kernel-scan-neon step-line_comment-neon'
+mutant scan-neon-miss native/runtime/tmt_simd_scan.h 'lanes, vdupq_n_u8(16)));' 'lanes, vdupq_n_u8(17)));' \
+  kernel-scan-neon
+mutant scan-sse2-226 native/runtime/tmt_simd_scan.h \
+  '  hits = _mm_or_si128(hits, _mm_cmpeq_epi8(bytes, _mm_set1_epi8((char)226)));' \
+  '  hits = _mm_or_si128(hits, _mm_cmpeq_epi8(bytes, _mm_set1_epi8((char)225)));' 'kernel-scan-sse2 step-string_end-sse2'
+mutant comment-neon-slash native/runtime/tmt_simd_scan.h "vceqq_u8(next, vdupq_n_u8('/'))" \
+  "vceqq_u8(next, vdupq_n_u8('*'))" 'kernel-comment-neon step-block_comment-neon'
+mutant comment-sse2-slash native/runtime/tmt_simd_scan.h "_mm_cmpeq_epi8(next, _mm_set1_epi8('/'))" \
+  "_mm_cmpeq_epi8(next, _mm_set1_epi8('*'))" kernel-comment-sse2
+mutant ascii-neon-limit native/positions.c 'vmaxvq_u8(vorrq_u8(bytes, endings)) < 128' \
+  'vmaxvq_u8(vorrq_u8(bytes, endings)) <= 128' 'kernel-ascii-neon positions-equal-neon'
+mutant ascii-sse2-lf native/positions.c '_mm_set1_epi8(10))' '_mm_set1_epi8(11))' 'kernel-ascii-sse2 positions-equal-sse2'
+mutant positions-block-column native/positions.c 'column += 16;' 'column += 15;' 'positions-equal-neon positions-examples-neon'
+mutant positions-block-bound native/positions.c 'target - at >= 16' 'target - at >= 15' 'positions-equal-sse2'
+mutant positions-astral native/positions.c 'byte >= 240 ? 2 : 1' 'byte > 240 ? 2 : 1' 'positions-examples-sse2'
+mutant positions-separator native/positions.c 'byte == 226 &&' 'byte == 227 &&' 'positions-examples-neon'
+mutant patch-block-guard gen/patched-scans.c 'input.size - at >= 17U' 'input.size - at >= 16U' 'patch-block_comment-neon'
+mutant step-block-guard gen/fast-paths.h 'input.size - at >= 17U' 'input.size - at >= 16U' 'step-block_comment-sse2'
+mutant patch-line-fuel gen/patched-scans.c 'fuel >= 16U' 'fuel >= 15U' 'patch-line_comment-sse2'
+mutant step-line-fuel gen/fast-paths.h 'fuel >= 16U' 'fuel >= 15U' 'step-line_comment-neon'
+mutant patch-string-backslash gen/patched-scans.c 'delimiter, 92)' 'delimiter, 93)' \
+  'patch-string_end-neon patch-string_end-extended-sse2'
+mutant step-string-backslash gen/fast-paths.h 'delimiter, 92)' 'delimiter, 93)' 'step-string_end-neon'
+mutant addon-reserve native/addon.c '? 64 :' '? 65 :' addon-parse
+mutant addon-threshold native/addon.c 'size < 16 * 1024' 'size <= 16 * 1024' addon-parse
+mutant addon-retry-capacity native/addon.c 'capacity = (uint32_t)(size / 3);' 'capacity = (uint32_t)(size / 2);' addon-parse
+mutant addon-retry-limit native/addon.c 'if (capacity > TMT_CANDIDATES_MAX)' 'if (capacity > TMT_CANDIDATES_MAX + 1)' \
+  addon-parse
+mutant addon-leak native/addon.c $'error:\n  free(output);\n' $'error:\n' addon-parse
+mutant addon-size-limit native/addon.c 'size >= UINT32_MAX' 'size > UINT32_MAX' addon-locations
+
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-64; else shasum -a 256 | cut -c1-64; fi; }
+script_digest=$(cat "$0" verification/cbmc/prepare-sources.mjs | sha256)
+results=$(mktemp -d "${TMPDIR:-/tmp}/tmt-cbmc.XXXXXX")
+
+# run_check <id> <check fields...> [<extra include directory>]: one CBMC run, cached when it succeeds.
+run_check() {
+  local id=$1 key=$2 label=$3 harness=$4 defines=$5 fn=$6 extra=$7 weight=$8 expect=$9 shadow=${10:-}
+  local src="verification/cbmc/$harness" log="$logs/$id.log" solver=builtin
+  local solver_flags=() search=("${includes[@]}")
+  if [[ -n "$shadow" ]]; then search=(-I"$shadow" "${includes[@]}"); fi
+  if [[ $weight == heavy && -n "$heavy_solver" ]]; then
+    solver_flags=(--external-sat-solver "$heavy_solver"); solver=$(basename "$heavy_solver")
+  fi
+  local pre="$results/$id.i"
+  # shellcheck disable=SC2086
+  if ! "$cpp" -E -P "${search[@]}" $defines "$src" >"$pre" 2>"$log"; then
+    echo "[cbmc] FAILED  $id: preprocessing failed (log: $log)"; return 1
+  fi
+  local digest
+  digest=$( { printf '%s\n' "$cbmc_version" "$script_digest" "$key" "$defines" "$fn" "$extra" "$solver" "$expect";
+    cat "$pre"; } | sha256)
+  if [[ $no_cache == 0 && -f "$cache/$id.$digest" ]]; then
+    echo "[cbmc] CACHED  $label"; return 0
+  fi
+  local start=$SECONDS status=0
+  # shellcheck disable=SC2086
+  "$cbmc" "$src" "${search[@]}" $defines --function "$fn" "${common[@]}" $extra \
+    ${solver_flags[@]+"${solver_flags[@]}"} >"$log" 2>&1 &
+  echo "$!" >"$results/$id.pid"
+  wait "$!" || status=$?
+  local took=$((SECONDS - start)) verdict
+  verdict=$(grep -E '^VERIFICATION (SUCCESSFUL|FAILED)$' "$log" | tail -n 1 || true)
+  if { [[ $expect == pass && $status == 0 && $verdict == 'VERIFICATION SUCCESSFUL' ]]; } ||
+     { [[ $expect == fail && $status == 10 && $verdict == 'VERIFICATION FAILED' ]]; }; then
+    rm -f "$cache/$id".*
+    touch "$cache/$id.$digest"
+    if [[ -n "$shadow" ]]; then
+      echo "[cbmc] OK      $label: fails as required ($(grep -m 1 'FAILURE' "$log" | sed 's/^ *//'), ${took}s)"
+    else
+      echo "[cbmc] OK      $label (${took}s, $solver)"
+    fi
+    return 0
+  fi
+  echo "[cbmc] FAILED  $label (exit $status, expected to $expect, ${took}s; log: $log)"
+  grep -E 'FAILURE|error|ERROR' "$log" | head -n 10 | sed 's/^/         /' || true
+  return 1
+}
+
+# Each job records its own status, and the PID of its cbmc so an interrupted run stops it.
+pids=()
+cleanup() {
+  local file
+  for file in "$results"/*.pid; do
+    [[ -e "$file" ]] || continue
+    kill "$(cat "$file")" 2>/dev/null || true
+  done
+  if ((${#pids[@]})); then kill "${pids[@]}" 2>/dev/null || true; fi
+  rm -rf "$results"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+reap_one() {
+  local i
+  while true; do
+    for i in "${!pids[@]}"; do
+      if ! kill -0 "${pids[$i]}" 2>/dev/null; then
+        wait "${pids[$i]}" || true
+        unset 'pids[i]'
+        if ((${#pids[@]})); then pids=("${pids[@]}"); else pids=(); fi
+        return
+      fi
+    done
+    sleep 0.2
+  done
+}
+
+selected=()
+schedule() {
+  local id=$1
+  shift
+  selected+=("$id")
+  while ((${#pids[@]} >= jobs)); do reap_one; done
+  ( set +e; run_check "$id" "$@"; echo "$?" >"$results/$id.status" ) &
+  pids+=("$!")
+}
+
+find_check() {
+  local check
+  for check in "${checks[@]}"; do
+    [[ ${check%%|*} == "$1" ]] && { printf '%s\n' "$check"; return 0; }
+  done
+  echo "[cbmc] unknown check $1" >&2
+  return 1
+}
+
+echo "[cbmc] $cbmc_version; $jobs jobs; heavy solver: ${heavy_solver:-builtin}"
+if ((sanity)); then
+  scratch=build/verify-c/mutants
+  rm -rf "$scratch"
+  for entry in "${mutants[@]}"; do
+    IFS='|' read -r name file from to targets <<<"$entry"
+    [[ -z "$only" || $name == *"$only"* ]] || continue
+    case "$file" in gen/*) original="$gen/${file#gen/}" ;; *) original=$file ;; esac
+    dir="$scratch/$name"
+    mkdir -p "$dir"
+    FROM=$from TO=$to perl -0pe 'BEGIN { $f = $ENV{FROM}; $t = $ENV{TO} } $n = s/\Q$f\E/$t/; END { exit($n ? 0 : 3) }' \
+      "$original" >"$dir/$(basename "$file")" || { echo "[cbmc] mutant $name: '$from' not found in $file" >&2; exit 1; }
+    for target in $targets; do
+      IFS='|' read -r key label harness defines fn extra weight expect <<<"$(find_check "$target")"
+      schedule "mutant-$name-$key" "$key" "mutant $name ($file) vs $key" "$harness" "$defines" "$fn" "$extra" \
+        "$weight" fail "$dir"
+    done
+  done
+else
+  for check in "${checks[@]}"; do
+    IFS='|' read -r key label harness defines fn extra weight expect <<<"$check"
+    [[ -z "$only" || $key == *"$only"* ]] || continue
+    schedule "$key" "$key" "$label" "$harness" "$defines" "$fn" "$extra" "$weight" "$expect"
+  done
+fi
+while ((${#pids[@]})); do reap_one; done
+
+if ((${#selected[@]} == 0)); then echo "[cbmc] nothing matches '$only'" >&2; exit 2; fi
+failed=0
+for id in "${selected[@]}"; do
+  [[ -f "$results/$id.status" && $(cat "$results/$id.status") == 0 ]] || failed=$((failed + 1))
+done
+if ((failed)); then echo "[cbmc] $failed of ${#selected[@]} runs FAILED" >&2; exit 1; fi
+if ((sanity)); then
+  echo "[cbmc] all ${#selected[@]} mutant runs failed as required"
+else
+  echo "[cbmc] all ${#selected[@]} checks passed"
+fi
