@@ -283,12 +283,13 @@ run_check() {
   local took=$((SECONDS - start)) verdict summary
   verdict=$(grep -E '^VERIFICATION (SUCCESSFUL|FAILED)$' "$log" | tail -n 1 || true)
   summary="$size; ${took}s, $(peak_mib "$log"), $solver"
-  # An expected failure must come from a property of the code: a failed unwinding assertion or a callee without a
-  # body is a problem of the harness, and a REACH run must fail on its REACH assertion.
+  # An expected failure must come from a property of the code. A failed unwinding assertion or a callee without a
+  # body is a limit of the harness: it may come along with a real failure but never counts as one. A REACH run must
+  # fail on its REACH assertion.
   local unrelated=''
   if [[ $expect == fail ]]; then
-    if grep -qE '(\.unwind\.[0-9]+\]|\.no-body\.).*: FAILURE$' "$log"; then
-      unrelated='an unwinding assertion or a missing function body failed'
+    if ! grep -E '^\[[^]]+\] .*: FAILURE$' "$log" | grep -qvE '^\[[^]]*(\.unwind\.[0-9]+|\.no-body\.[^]]*)\]'; then
+      unrelated='only unwinding assertions or missing function bodies failed'
     elif [[ $key == reach-* ]] && ! grep -qE '\] line [0-9]+ REACH: .*: FAILURE$' "$log"; then
       unrelated='the REACH assertion did not fail'
     fi
