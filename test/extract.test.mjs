@@ -242,3 +242,27 @@ test('candidate capacity grows once while preserving order and never leaks a par
     assert.deepEqual(result.candidates, extractFallback(source, options).candidates);
   }
 });
+
+test('the first candidate reserve holds 64 candidates below 16 KiB and 128 from 16 KiB, and one more takes the heap retry', () => {
+  // `metrics.candidateBytes` is the size of the heap retry, and zero when the first reserve held every candidate.
+  // A source of `size` bytes, or of its natural length when `size` is undefined, with `count` comparisons.
+  const sized = (count, size) => {
+    const body = 'export let value: number = 0;\n' + 'value += (0 < 1) + (2 >= 3);\n'.repeat(Math.floor(count / 2)) +
+      (count % 2 ? 'value += 4 > 5;\n' : '');
+    return size === undefined ? body : '/*' + ' '.repeat(size - body.length - 5) + '*/\n' + body;
+  };
+  for (const [dialect, file] of [['ts', 'input.ts'], ['tsx', 'input.tsx']]) {
+    for (const [size, reserve] of [[undefined, 64], [16 * 1024 - 1, 64], [16 * 1024, 128]]) {
+      for (const count of [reserve, reserve + 1]) {
+        const source = sized(count, size);
+        if (size !== undefined) assert.equal(Buffer.byteLength(source), size);
+        const result = extract(source, { file, dialect, ...fast });
+        assert.equal(result.path, 'fast', `${file} ${count}`);
+        assert.equal(result.metrics.candidateBytes > 0, count > reserve, `${file} ${count}`);
+        assert.deepEqual(result.candidates.map(site => source.slice(...site.edit)),
+          [...Array(Math.floor(count / 2)).fill(['<', '>=']).flat(), ...(count % 2 ? ['>'] : [])], `${file} ${count}`);
+        assert.deepEqual(result.candidates, extractFallback(source, { file, dialect, ...fast }).candidates, `${file} ${count}`);
+      }
+    }
+  }
+});
