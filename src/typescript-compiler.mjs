@@ -38,18 +38,12 @@ function activateCompileCache() {
 // cause. Explain the cause where the package is loaded.
 function requireCompilerApi() {
   const ts = require('typescript');
-  if (typeof ts?.createSourceFile === 'function') return ts;
-  let found = `version ${typeof ts?.version === 'string' ? ts.version : 'unknown'}`;
-  let location = require.resolve('typescript');
-  try {
-    const manifestPath = require.resolve('typescript/package.json');
-    found = String(JSON.parse(readFileSync(manifestPath, 'utf8')).version);
-    location = dirname(manifestPath);
-  } catch {
-    // The version that `typescript` exports is the best remaining description.
-  }
+  if (typeof ts.createSourceFile === 'function') return ts;
+  // Every TypeScript release, 7 included, exports its package.json.
+  const { version } = require('typescript/package.json');
+  const location = dirname(require.resolve('typescript/package.json'));
   throw new Error(`targeted-mutation needs the JavaScript API of TypeScript 5.9 or 6, but its \`typescript\` dependency ` +
-    `resolved to typescript@${found} at ${location}, which does not provide that API. Your project can keep ` +
+    `resolved to typescript@${version} at ${location}, which does not provide that API. Your project can keep ` +
     'TypeScript 7: targeted-mutation installs its own TypeScript 6 unless an override replaces it. Exempt targeted-mutation ' +
     'from any override of `typescript` (see "TypeScript 7" in the README).');
 }

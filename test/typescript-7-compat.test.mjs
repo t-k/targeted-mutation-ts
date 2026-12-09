@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -12,7 +12,7 @@ const BIN = resolve(ROOT, 'bin/tmt.mjs');
 // TypeScript 7 publishes `typescript` with the same entry points as 7.0.2: the package root exports only the version, and
 // the compiler API lives under `typescript/unstable/*`. A package manager override can hand this package to the tool.
 function withTypeScript7(run) {
-  const scratch = mkdtempSync(join(tmpdir(), 'tmt-typescript-7-'));
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-typescript-7-')));
   try {
     const fake = join(scratch, 'node_modules/typescript');
     mkdirSync(join(fake, 'lib'), { recursive: true });
@@ -50,9 +50,9 @@ Module._resolveFilename = function (request, parent, ...rest) {
 
 function assertExplains(stderr, fake) {
   assert.match(stderr, /needs the JavaScript API of TypeScript 5\.9 or 6/);
-  assert.match(stderr, /typescript@7\.0\.2/);
-  assert.ok(stderr.includes(fake), stderr);
-  assert.match(stderr, /override/);
+  assert.ok(stderr.includes(`resolved to typescript@7.0.2 at ${fake}, which does not provide that API.`), stderr);
+  assert.match(stderr, /Your project can keep TypeScript 7: targeted-mutation installs its own TypeScript 6 unless an override replaces it\./);
+  assert.match(stderr, /Exempt targeted-mutation from any override of `typescript` \(see "TypeScript 7" in the README\)\./);
   assert.doesNotMatch(stderr, /TypeError|is not a function|\n\s+at /);
 }
 
