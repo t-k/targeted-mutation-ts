@@ -1,0 +1,6 @@
+Target: parse, positions
+Runner: replay, leaks, lsan, fuzz
+Platform: darwin, linux
+
+IF [Runner] = "leaks" THEN [Platform] = "darwin";
+IF [Runner] = "lsan" THEN [Platform] = "linux";

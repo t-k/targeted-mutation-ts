@@ -40,6 +40,8 @@
     "verify:cbmc": "bash scripts/verify-cbmc.sh",
     "verify:smt": "bash scripts/verify-smt.sh",
     "verify:pal": "bash scripts/verify-pal.sh",
+    "test:native-sanitize": "bash scripts/fuzz-native.sh replay",
+    "fuzz:native": "bash scripts/fuzz-native.sh fuzz",
     "pretest": "node scripts/build-all.mjs",
     "audit:extraction": "node scripts/audit-extraction.mjs",
     "build:lean": "node scripts/build-lean.mjs",

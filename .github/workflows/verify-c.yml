@@ -12,6 +12,9 @@ on:
       - verification/cbmc/**
       - verification/smt/**
       - verification/pal/**
+      - scripts/fuzz-native.sh
+      - test/native/**
+      - test/fuzz/**
   push:
     branches: [main]
     paths:
@@ -24,6 +27,9 @@ on:
       - verification/cbmc/**
       - verification/smt/**
       - verification/pal/**
+      - scripts/fuzz-native.sh
+      - test/native/**
+      - test/fuzz/**
   workflow_call:
   workflow_dispatch:
 
@@ -102,3 +108,36 @@ jobs:
       - name: Show the CBMC logs
         if: failure()
         run: tail -n 40 build/verify-logs/cbmc/*.log
+
+  sanitizers:
+    name: ASan, UBSan, LeakSanitizer, and libFuzzer
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CC: clang-18
+      FUZZ_CC: clang-18
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.14.0
+          package-manager-cache: false
+      - name: Install clang with the sanitizer and libFuzzer runtimes
+        run: sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends clang-18 libclang-rt-18-dev
+      # On x86-64 this checks the SSE2 paths; developers on Apple silicon check the NEON paths locally.
+      - name: Replay the corpus with sanitizers and leak detection
+        run: npm run test:native-sanitize
+      - name: Check that the replay catches injected bugs
+        run: bash scripts/fuzz-native.sh sanity
+      - name: Fuzz each target for 60 seconds
+        run: npm run fuzz:native -- 60
+      - name: Keep the crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: build/fuzz/artifacts/
+          if-no-files-found: ignore

@@ -1,0 +1,13 @@
+Target	Runner	Platform
+parse	replay	darwin
+parse	leaks	darwin
+parse	lsan	linux
+parse	fuzz	linux
+positions	fuzz	darwin
+positions	replay	darwin
+positions	replay	linux
+positions	leaks	darwin
+parse	fuzz	darwin
+positions	lsan	linux
+positions	fuzz	linux
+parse	replay	linux

@@ -8,6 +8,8 @@ Changes you may notice after upgrading:
 
 Development: `npm run verify:cbmc`, `verify:smt`, and `verify:pal` check the handwritten C around the extracted parser and the SIMD fast paths patched into it with CBMC, Z3, and C with PAL ([Verify the handwritten C](docs/development.md#verify-the-handwritten-c)); the shipped native code is unchanged.
 
+Development: `npm run test:native-sanitize` replays a seed corpus through the native extractor built with AddressSanitizer and UndefinedBehaviorSanitizer (plus `leaks` on macOS and LeakSanitizer on Linux), and `npm run fuzz:native` fuzzes it with libFuzzer. Both compare the SIMD and scalar builds and check the results against a reference ([Sanitizers and fuzzing](docs/development.md#sanitizers-and-fuzzing-of-the-native-extractor)).
+
 Removed:
 
 - The standalone JavaScript and TypeScript compiler experiment (`src/compiler.cjs`, `bin/tmt-compile.mjs`, `native/compiler/`, the `TmtPulseCompiler` proof and its tests and benchmarks) has moved to its own project, [pulsec](https://github.com/t-k/pulsec). Mutation analysis never used it, and its native addons were not part of the published packages, so nothing changes for users of `targeted-mutation`. The dev-only `src/compiler*.cjs` files are no longer in the package, and `npm test` no longer builds the compiler addons before the tests run. The native extractor and its F★/Pulse proofs are unchanged.
