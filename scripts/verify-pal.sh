@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # C with PAL: unbounded memory safety of the scalar tmt_locate_positions (native/positions.c, TMT_DISABLE_SIMD).
 #
-#   scripts/verify-pal.sh
+#   scripts/verify-pal.sh [--sanity]
 #
+# --sanity puts small bugs into scratch copies of the annotated function and requires F* to reject each one.
 # PAL translates the C function to Pulse and F* checks it, for every input size and every offset list: each array
 # access is in bounds and there is no undefined behaviour. Unsigned arithmetic is modular in C, so PAL does not
 # treat its wrap-around as an error; the CBMC checks (scripts/verify-cbmc.sh) cover unsigned overflow up to their
@@ -15,6 +16,13 @@
 # Logs go to build/verify-logs/pal/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+sanity=0
+case "${1:-}" in
+  '') ;;
+  --sanity) sanity=1 ;;
+  *) echo "Unknown option: $1 (supported: --sanity)" >&2; exit 2 ;;
+esac
 
 # macOS: the system clang finds the SDK headers.
 if [[ -x /usr/bin/clang ]]; then export PATH="/usr/bin:$PATH"; fi
@@ -65,16 +73,57 @@ for flags in -DTMT_DISABLE_SIMD -UTMT_DISABLE_SIMD; do
 done
 echo '[pal] OK      annotated copy == native/positions.c after preprocessing (scalar and host SIMD builds)'
 
-start=$SECONDS
-if ! "$pal" --portable -I verification/pal/include -I "$home/examples" -DC2PULSE -DTMT_DISABLE_SIMD \
+# translate <source> <output directory> <log>: PAL translation of the scalar build.
+translate() {
+  mkdir -p "$2"
+  "$pal" --portable -I verification/pal/include -I "$home/examples" -DC2PULSE -DTMT_DISABLE_SIMD \
     --only-function tmt_locate_positions --only-function unicode_line_separator --only-function plain_ascii_block \
-    "$work/positions.c" -o "$work/out" >"$logs/translate.log" 2>&1; then
+    "$1" -o "$2" >"$3" 2>&1 && ! grep -q 'severity": 1' "$2/diagnostics.json"
+}
+
+# check <output directory> <module> <log>: F* checks one generated module.
+check() {
+  (cd "$1" && "$fstar" --z3rlimit 30 --include "$home/pulse" --include . --cache_checked_modules \
+    --cache_dir "$OLDPWD/$work/cache" "$2.fst") >"$3" 2>&1
+}
+
+start=$SECONDS
+if ((sanity)); then
+  # name # text in native/positions.c # replacement. Each one makes an access out of bounds for some input. A
+  # mutant counts only if PAL translates it and F* then rejects it.
+  mutants=(
+    'offset-past-end#target > size ||#target > size + 1 ||'
+    'previous-at-start#byte == 13 || at == 0 || source[at - 1]#byte == 13 || source[at - 1]'
+    'block-bound#target - at >= 16#target - at >= 15'
+    'separator-skip#at += 2;#at += 3;'
+    'location-index#locations[2 * index + 1] = column;#locations[2 * index + 2] = column;'
+  )
+  failed=0
+  for entry in "${mutants[@]}"; do
+    IFS='#' read -r name from to <<<"$entry"
+    dir=$work/mutants/$name
+    mkdir -p "$dir"
+    FROM=$from TO=$to perl -0pe 'BEGIN { $f = $ENV{FROM}; $t = $ENV{TO} } $n = s/\Q$f\E/$t/; END { exit($n ? 0 : 3) }' \
+      "$work/positions.c" >"$dir/positions.c" || { echo "[pal] mutant $name: text not found" >&2; exit 1; }
+    if ! translate "$dir/positions.c" "$dir/out" "$logs/mutant-$name-translate.log"; then
+      echo "[pal] FAILED  mutant $name: PAL could not translate it (log: $logs/mutant-$name-translate.log)" >&2
+      failed=1
+    elif check "$dir/out" FuncImpl_tmt_locate_positions "$logs/mutant-$name.log"; then
+      echo "[pal] FAILED  mutant $name: F* accepted it" >&2
+      failed=1
+    else
+      error=$(grep -h -m 1 -A 2 'Error' "$logs/mutant-$name.log" | tr -s ' \n' ' ' | cut -c1-110 || true)
+      echo "[pal] OK      mutant $name rejected: $error"
+    fi
+  done
+  ((failed == 0)) || exit 1
+  echo "[pal] all ${#mutants[@]} mutants rejected ($((SECONDS - start))s)"
+  exit 0
+fi
+
+if ! translate "$work/positions.c" "$work/out" "$logs/translate.log"; then
   echo "[pal] FAILED: translation (log: $logs/translate.log)" >&2
   tail -n 20 "$logs/translate.log" >&2
-  exit 1
-fi
-if grep -q 'severity": 1' "$work/out/diagnostics.json"; then
-  echo "[pal] FAILED: translation reported errors ($work/out/diagnostics.json)" >&2
   exit 1
 fi
 
@@ -92,8 +141,7 @@ for module in Func_plain_ascii_block FuncImpl_unicode_line_separator FuncImpl_tm
   if grep -n 'admit\|assume val\|assume (' "$file" >/dev/null; then
     echo "[pal] FAILED: $module contains an admit or assumption" >&2; failed=1; continue
   fi
-  if (cd "$work/out" && "$fstar" --z3rlimit 30 --include "$home/pulse" --include . --cache_checked_modules \
-      --cache_dir ../cache "$module.fst") >"$logs/$module.log" 2>&1; then
+  if check "$work/out" "$module" "$logs/$module.log"; then
     echo "[pal] OK      $module"
   else
     echo "[pal] FAILED  $module (log: $logs/$module.log)" >&2
