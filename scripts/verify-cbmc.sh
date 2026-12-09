@@ -119,6 +119,7 @@ add addon-parse "addon.c parse: 64/128 reserve, one heap retry, limits, no overf
   light pass
 add addon-locations "addon.c locations: argument checks and locator buffers, any size_t, no leak" \
   verify_addon.c '' proof_locations "--unwind 2 --unsigned-overflow-check --memory-leak-check --malloc-may-fail --malloc-fail-null" \
+  light pass
 
 # Sanity: each mutant puts a small bug into a scratch copy of the code under check (never the tree) and names the
 # checks that must then fail. A check that still passes with the bug would be vacuous.
