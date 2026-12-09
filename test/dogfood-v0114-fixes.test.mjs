@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { computeCampaignContextDetails, openCheckpoint } from '../src/checkpoint.mjs';
-import { compile } from '../src/compiler.mjs';
 import { extract, sourceDialect } from '../src/extract.mjs';
 import { classifyNodeTestEvents } from '../src/node-test.mjs';
 import { attachPlaywrightSpecWitnesses } from '../src/operator-analysis.mjs';
@@ -267,36 +266,6 @@ test('O9: extract and sourceDialect infer TSX case-insensitively for .TSX files'
   assert.notEqual(ext.path, 'diagnostic', `expected Upper.TSX to extract cleanly, got ${JSON.stringify(ext)}`);
   assert.equal(ext.candidates.length, 1);
   assert.equal(ext.candidates[0].operator, '>=');
-});
-
-test('O10: standalone compiler applies one diagnostic policy to invalid JSX entities across native, explicit, sourcemap, es2018, and SharedArrayBuffer inputs', () => {
-  const invalidSrc = 'export const a = <div title="&#x110000;" />;\n';
-  const validBoundary = 'export const a = <div title="&#x10FFFF;" />;\n';
-  const invalidBytes = Buffer.from(invalidSrc, 'utf8');
-  const sab = new SharedArrayBuffer(invalidBytes.length);
-  const sabView = new Uint8Array(sab);
-  sabView.set(invalidBytes);
-
-  for (const input of [invalidSrc, invalidBytes, sab, sabView]) {
-    for (const opts of [
-      { file: 'a.tsx' },
-      { file: 'a.tsx', module: 'esm' },
-      { file: 'a.tsx', sourceMap: true },
-      { file: 'a.tsx', target: 'es2018' },
-    ]) {
-      const res = compile(input, opts);
-      assert.equal(res.code, null, `expected diagnostic rejection for ${JSON.stringify(opts)}`);
-      assert.ok(res.diagnostics.length >= 1);
-      assert.equal(res.diagnostics[0].code, 'INVALID_JSX_ENTITY');
-      assert.equal(res.diagnostics[0].file, 'a.tsx');
-      assert.ok(res.diagnostics[0].start > 0 && res.diagnostics[0].end > res.diagnostics[0].start);
-    }
-  }
-  for (const opts of [{ file: 'a.tsx' }, { file: 'a.tsx', target: 'es2018' }]) {
-    const ok = compile(validBoundary, opts);
-    assert.equal(typeof ok.code, 'string', `expected U+10FFFF boundary entity to compile for ${JSON.stringify(opts)}`);
-    assert.equal(ok.diagnostics.length, 0);
-  }
 });
 
 test('O11: CLI help documents --checkpoint FILE as required argument', () => {

@@ -1,5 +1,0 @@
-Form: Numeric, Strings, Automatic, Classic, Function
-Layout: Compact, Unicode, Multiline
-Tail: Complete, Broken
-
-IF [Layout] = "Multiline" THEN [Form] IN {"Automatic", "Classic", "Function"};

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Removed:
+
+- The standalone JavaScript and TypeScript compiler experiment (`src/compiler.cjs`, `bin/tmt-compile.mjs`, `native/compiler/`, the `TmtPulseCompiler` proof and its tests and benchmarks) has moved to its own project, [pulsec](https://github.com/t-k/pulsec). Mutation analysis never used it, and its native addons were not part of the published packages, so nothing changes for users of `targeted-mutation`. The dev-only `src/compiler*.cjs` files are no longer in the package, and `npm test` no longer builds the compiler addons before the tests run. The native extractor and its F★/Pulse proofs are unchanged.
+
 ## 0.11.9
 
 Changes you may notice after upgrading:

@@ -62,10 +62,11 @@ jobs:
           fi
           changed=$(git diff --name-only --no-renames "$base" HEAD -- \
             .github/workflows/verify-fstar.yml package.json \
-            scripts/verify-fstar.sh scripts/verify-compiler.sh scripts/build-native.mjs scripts/build-compiler.mjs \
+            scripts/verify-fstar.sh scripts/build-native.mjs \
             scripts/native-simd-source.mjs proof/fstar/ \
-            native/compiler/ native/generated/ native/pulse/ native/runtime/ native/parser.c native/parser.h native/addon.c \
-            'verification/pict/pulse-*' 'verification/pict/candidate-publication.*')
+            native/generated/ native/pulse/ native/runtime/ native/parser.c native/parser.h native/addon.c \
+            'verification/pict/pulse-*' 'verification/pict/candidate-publication.*' \
+            'verification/pict/compiler-assertion-cursor.*' 'verification/pict/projection-guard-run.*')
           if [[ -n "$changed" ]]; then
             echo 'relevant=true' >> "$GITHUB_OUTPUT"
           else
@@ -104,4 +105,4 @@ jobs:
         env:
           FSTAR_EXE: ${{ runner.temp }}/fstar/bin/fstar.exe
           KARAMEL_EXE: ${{ runner.temp }}/fstar/bin/krml
-        run: npm run verify:fstar && npm run verify:compiler
+        run: npm run verify:fstar

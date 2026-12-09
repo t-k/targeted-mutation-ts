@@ -48,8 +48,6 @@
     "pack:runtime": "npm run build:lean && node scripts/pack-runtime.mjs",
     "test:native-profile": "node --test test/native-profile.integration.mjs",
     "test:package": "node scripts/test-package.mjs",
-    "build:compiler": "node scripts/build-compiler.mjs",
-    "verify:compiler": "sh scripts/verify-compiler.sh",
     "publish:packages": "node scripts/publish-packages.mjs"
   },
   "dependencies": {

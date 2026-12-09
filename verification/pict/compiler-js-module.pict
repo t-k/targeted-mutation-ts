@@ -1,3 +1,0 @@
-Source: StaticImport, StaticExport, LateExport, DynamicImport, UnicodeIdentifier, Directive, UnicodeDirective, Invalid
-Input: Text, Bytes
-Output: Preserve, CommonJS, Map

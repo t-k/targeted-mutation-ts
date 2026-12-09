@@ -1,3 +1,0 @@
-Construct: Shift, ShiftTrivia, Generic, SpacedAngles, EnumProperty, EnumLexicalRegions, RuntimeEnum, ComputedEnum, InvalidEnum
-LineBreak: LF, CRLF
-Input: Text, Bytes

@@ -6,7 +6,6 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const cliTasks = process.argv.slice(2);
 const defaultTasks = [
   resolve(root, 'scripts/build-native.mjs'),
-  resolve(root, 'scripts/build-compiler.mjs'),
   resolve(root, 'scripts/build-typescript-syntax.mjs'),
   resolve(root, 'scripts/build-lean.mjs'),
 ];

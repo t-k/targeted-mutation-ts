@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -51,116 +51,41 @@ test('build-all runs task scripts concurrently and propagates the first non-zero
   }
 });
 
-test('build-compiler waits for all parallel compiler jobs to settle before removing scratch on failure', { skip: process.platform === 'win32' }, () => {
-  const scratch = mkdtempSync(join(tmpdir(), 'tmt-compiler-settle-'));
+test('build-all builds the native extractor, the TypeScript syntax projection and Lean by default, and nothing else', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'tmt-build-all-defaults-'));
   try {
-    mkdirSync(join(scratch, 'scripts'), { recursive: true });
-    mkdirSync(join(scratch, 'headers'), { recursive: true });
-    mkdirSync(join(scratch, 'native/compiler/generated/direct'), { recursive: true });
-    mkdirSync(join(scratch, 'native/runtime'), { recursive: true });
-    writeFileSync(join(scratch, 'headers/node_api.h'), '/* stub */\n');
-    writeFileSync(join(scratch, 'native/compiler/validate-js.cc'), '/* stub */\n');
-    writeFileSync(join(scratch, 'native/compiler/addon.c'), '/* stub */\n');
-    writeFileSync(join(scratch, 'native/compiler/lowering.c'), '/* stub */\n');
-    writeFileSync(join(scratch, 'native/compiler/generated/Custard.c'), '/* stub */\n');
-    writeFileSync(join(scratch, 'native/compiler/generated/direct/Custard.c'), '/* stub */\n');
-    for (const script of ['build-compiler.mjs', 'native-simd-source.mjs']) {
-      cpSync(resolve(ROOT, 'scripts', script), join(scratch, 'scripts', script));
+    mkdirSync(join(fixture, 'scripts'), { recursive: true });
+    cpSync(resolve(ROOT, 'scripts/build-all.mjs'), join(fixture, 'scripts/build-all.mjs'));
+    // A stub for every build script the checkout has ever run by default, including the removed compiler build.
+    const stubs = ['build-native', 'build-typescript-syntax', 'build-lean', 'build-compiler'];
+    for (const name of stubs) {
+      writeFileSync(join(fixture, `scripts/${name}.mjs`),
+        `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(join(fixture, `${name}.out`))}, '');\n`);
     }
-
-    const logFile = join(scratch, 'settle.log');
-    const fakeCc = join(scratch, 'fake-cc.sh');
-    writeFileSync(fakeCc, `#!/bin/sh
-if [ "$1" = "--version" ]; then echo "clang 18.0"; exit 0; fi
-out=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "-o" ]; then out="$arg"; fi
-  prev="$arg"
-done
-case "$out" in
-  *validate-js.o)
-    printf 'ok' > "$out"
-    exit 0
-    ;;
-  *compiler.node)
-    echo "direct-compiler-boom" >&2
-    exit 2
-    ;;
-  *)
-    sleep 0.25
-    dir="$(dirname "$out")"
-    base="$(basename "$out")"
-    if [ -d "$dir" ]; then
-      echo "scratch-alive:$base" >> "${logFile}"
-    else
-      echo "scratch-deleted-early:$base" >> "${logFile}"
-    fi
-    printf 'ok' > "$out"
-    exit 0
-    ;;
-esac
-`);
-    chmodSync(fakeCc, 0o755);
-
-    const res = spawnSync(process.execPath, [join(scratch, 'scripts/build-compiler.mjs')], {
-      cwd: scratch,
-      encoding: 'utf8',
-      env: { ...process.env, CC: fakeCc, CXX: fakeCc, TMT_NODE_INCLUDE: join(scratch, 'headers') },
-    });
-    assert.notEqual(res.status, 0);
-    assert.match(res.stderr, /direct-compiler-boom/);
-    const lines = readFileSync(logFile, 'utf8').trim().split(/\r?\n/).sort();
-    assert.deepEqual(lines, ['scratch-alive:compiler-js.node', 'scratch-alive:compiler-module.node']);
+    const run = spawnSync(process.execPath, [join(fixture, 'scripts/build-all.mjs')], { cwd: fixture, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(stubs.filter(name => existsSync(join(fixture, `${name}.out`))),
+      ['build-native', 'build-typescript-syntax', 'build-lean']);
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    rmSync(fixture, { recursive: true, force: true });
   }
 });
 
-test('PICT combinations exercise build-all + build-compiler interaction, manifest overrides stripping, and node runner flags', () => {
+test('PICT combinations exercise build-all with a failing sibling, manifest overrides stripping, and node runner flags', () => {
   const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'));
   const fixture = mkdtempSync(join(tmpdir(), 'tmt-pict-all-'));
   try {
     mkdirSync(join(fixture, 'scripts'), { recursive: true });
-    mkdirSync(join(fixture, 'headers'), { recursive: true });
-    mkdirSync(join(fixture, 'native/compiler/generated/direct'), { recursive: true });
-    mkdirSync(join(fixture, 'native/runtime'), { recursive: true });
-    for (const script of ['build-all.mjs', 'build-compiler.mjs', 'native-simd-source.mjs']) {
-      cpSync(resolve(ROOT, 'scripts', script), join(fixture, 'scripts', script));
-    }
-    writeFileSync(join(fixture, 'headers/node_api.h'), '/* stub */\n');
-    writeFileSync(join(fixture, 'native/compiler/validate-js.cc'), '/* stub */\n');
-    writeFileSync(join(fixture, 'native/compiler/addon.c'), '/* stub */\n');
-    writeFileSync(join(fixture, 'native/compiler/lowering.c'), '/* stub */\n');
-    writeFileSync(join(fixture, 'native/compiler/generated/Custard.c'), '/* stub */\n');
-    writeFileSync(join(fixture, 'native/compiler/generated/direct/Custard.c'), '/* stub */\n');
+    cpSync(resolve(ROOT, 'scripts/build-all.mjs'), join(fixture, 'scripts/build-all.mjs'));
 
-    const stubCc = join(fixture, process.platform === 'win32' ? 'stub-cc.cmd' : 'stub-cc.sh');
-    const stubHelper = join(fixture, 'stub-cc-impl.mjs');
-    writeFileSync(stubHelper, `import { writeFileSync } from 'node:fs';
-const args = process.argv.slice(2);
-if (args[0] === '--version') { console.log('clang 18.0'); process.exit(0); }
-const outIdx = args.lastIndexOf('-o');
-if (outIdx >= 0 && args[outIdx + 1]) writeFileSync(args[outIdx + 1], 'stub');
-`);
-    if (process.platform === 'win32') {
-      writeFileSync(stubCc, `@"${process.execPath}" "${stubHelper}" %*\r\n`);
-    } else {
-      writeFileSync(stubCc, `#!/bin/sh\nexec "${process.execPath}" "${stubHelper}" "$@"\n`);
-      chmodSync(stubCc, 0o755);
-    }
-
-    const invokeOrdinary = join(fixture, 'run-ordinary.mjs');
-    const invokeAudit = join(fixture, 'run-audit.mjs');
+    // The slow task finishes after a failing sibling has already exited: build-all must still wait for its output.
+    const slowTask = join(fixture, 'slow-task.mjs');
     const siblingPass = join(fixture, 'sibling-pass.mjs');
     const siblingFail = join(fixture, 'sibling-fail.mjs');
-    writeFileSync(invokeOrdinary, `import { spawnSync } from 'node:child_process';
-const r = spawnSync(process.execPath, ['scripts/build-compiler.mjs'], { stdio: 'inherit' });
-process.exit(r.status ?? 1);
-`);
-    writeFileSync(invokeAudit, `import { spawnSync } from 'node:child_process';
-const r = spawnSync(process.execPath, ['scripts/build-compiler.mjs', '--audit-v8'], { stdio: 'inherit' });
-process.exit(r.status ?? 1);
+    writeFileSync(slowTask, `import { mkdirSync, writeFileSync } from 'node:fs';
+await new Promise(resolve => setTimeout(resolve, 200));
+mkdirSync('build', { recursive: true });
+writeFileSync('build/slow.out', 'done');
 `);
     writeFileSync(siblingPass, `process.stdout.write('sibling-ok\\n');\n`);
     writeFileSync(siblingFail, `process.stderr.write('sibling-fail\\n'); process.exit(6);\n`);
@@ -173,30 +98,20 @@ process.exit(r.status ?? 1);
     writeFileSync(join(proj, 'test/a.test.mjs'),
       "import test from 'node:test'; import assert from 'node:assert/strict'; import { ok } from '../src/a.mjs'; test('ok', () => assert.equal(ok(1), true));\n");
 
-    // Node CLI flag behavior is orthogonal to compiler build directories; evaluate each distinct flag once against `proj` and assert on every row.
+    // Node CLI flag behavior is orthogonal to the build tasks; evaluate each distinct flag once against `proj` and assert on every row.
     const flagCache = new Map();
 
-    for (const [buildMode, parallelOutcome, manifestOverrides, nodeRunnerFlag] of PICT_ROWS) {
-      // Uncached per-row interaction between BuildMode and ParallelOutcome inside build-all.mjs (skip stubbed shell CC on Windows where spawn without shell expects .exe)
-      if (process.platform !== 'win32') {
-        rmSync(join(fixture, 'build'), { recursive: true, force: true });
-        const compilerTask = buildMode === 'AuditV8' ? invokeAudit : invokeOrdinary;
-        const tasks = parallelOutcome === 'AllPass'
-          ? [compilerTask, siblingPass]
-          : parallelOutcome === 'FirstFails'
-            ? [siblingFail, compilerTask]
-            : [compilerTask, siblingFail];
-        const buildRes = spawnSync(process.execPath, [join(fixture, 'scripts/build-all.mjs'), ...tasks], {
-          cwd: fixture,
-          encoding: 'utf8',
-          env: { ...process.env, CC: stubCc, CXX: stubCc, TMT_NODE_INCLUDE: join(fixture, 'headers') },
-        });
-        assert.equal(buildRes.status, parallelOutcome === 'AllPass' ? 0 : 6, buildRes.stderr);
-        const outDir = buildMode === 'AuditV8' ? join(fixture, 'build/compiler-v8-audit') : join(fixture, 'build');
-        assert.equal(existsSync(join(outDir, 'compiler-module.node')), true);
-        assert.equal(existsSync(join(outDir, 'compiler-js.node')), true);
-        assert.equal(existsSync(join(outDir, 'compiler.node')), buildMode === 'Ordinary');
-      }
+    for (const [parallelOutcome, manifestOverrides, nodeRunnerFlag] of PICT_ROWS) {
+      rmSync(join(fixture, 'build'), { recursive: true, force: true });
+      const tasks = parallelOutcome === 'AllPass'
+        ? [slowTask, siblingPass]
+        : parallelOutcome === 'FirstFails'
+          ? [siblingFail, slowTask]
+          : [slowTask, siblingFail];
+      const buildRes = spawnSync(process.execPath, [join(fixture, 'scripts/build-all.mjs'), ...tasks], { cwd: fixture, encoding: 'utf8' });
+      assert.equal(buildRes.status, parallelOutcome === 'AllPass' ? 0 : 6, buildRes.stderr);
+      assert.equal(readFileSync(join(fixture, 'build/slow.out'), 'utf8'), 'done');
+      if (parallelOutcome !== 'AllPass') assert.match(buildRes.stderr, /sibling-fail/);
 
       const candidateRoot = manifestOverrides === 'Present'
         ? { ...pkg, overrides: { minimatch: '^11.0.10', qs: '^6.17.1' } }

@@ -1,16 +1,17 @@
-BuildMode	ParallelOutcome	ManifestOverrides	NodeRunnerFlag
-Ordinary	AllPass	Present	AuditAllowed
-AuditV8	AllPass	Present	RelatedRejected
-Ordinary	FirstFails	Present	WitnessesRejected
-AuditV8	SecondFails	Absent	ConfigRejected
-Ordinary	SecondFails	Present	InvalidRunner
-AuditV8	FirstFails	Absent	AuditAllowed
-Ordinary	FirstFails	Present	ConfigRejected
-AuditV8	FirstFails	Absent	InvalidRunner
-Ordinary	AllPass	Absent	WitnessesRejected
-AuditV8	AllPass	Present	ConfigRejected
-AuditV8	SecondFails	Present	AuditAllowed
-AuditV8	AllPass	Present	InvalidRunner
-Ordinary	SecondFails	Absent	RelatedRejected
-AuditV8	SecondFails	Absent	WitnessesRejected
-AuditV8	FirstFails	Absent	RelatedRejected
+ParallelOutcome	ManifestOverrides	NodeRunnerFlag
+AllPass	Present	AuditAllowed
+AllPass	Present	RelatedRejected
+FirstFails	Present	WitnessesRejected
+SecondFails	Absent	ConfigRejected
+SecondFails	Present	InvalidRunner
+FirstFails	Absent	ConfigRejected
+SecondFails	Absent	WitnessesRejected
+FirstFails	Absent	RelatedRejected
+FirstFails	Absent	InvalidRunner
+SecondFails	Present	RelatedRejected
+AllPass	Absent	ConfigRejected
+FirstFails	Absent	AuditAllowed
+AllPass	Present	InvalidRunner
+AllPass	Absent	WitnessesRejected
+AllPass	Present	ConfigRejected
+SecondFails	Present	AuditAllowed

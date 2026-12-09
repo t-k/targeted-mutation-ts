@@ -1,4 +1,3 @@
-BuildMode: Ordinary, AuditV8
 ParallelOutcome: AllPass, FirstFails, SecondFails
 ManifestOverrides: Absent, Present
 NodeRunnerFlag: AuditAllowed, RelatedRejected, WitnessesRejected, ConfigRejected, InvalidRunner
