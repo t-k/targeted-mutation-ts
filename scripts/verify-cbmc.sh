@@ -73,8 +73,8 @@ add() { checks+=("$1|$2|$3|$4|$5|$6|$7|$8"); }
 
 window=24     # step lemma: bytes of source around the 16/17-byte kernel window
 patch=24      # end-to-end patched == extracted: every source up to this many bytes
-reach=34      # reachability: two consecutive 16-byte steps need 32 bytes (33 for block comments)
-pos=18        # positions.c equivalence: every source up to this many bytes
+reach=33      # reachability: two consecutive 16-byte steps need 32 bytes (33 for block comments)
+pos=18       # positions.c equivalence: every source up to this many bytes
 offsets=2     # positions.c equivalence: every list of up to this many offsets
 
 for arch in NEON SSE2; do
@@ -95,9 +95,10 @@ for arch in NEON SSE2; do
       verify_simd_patch.c "-DTMT_CBMC_ARCH_$arch -DTMT_CBMC_SOURCE_MAX=$patch" "proof_$fn" \
       "--unwind $((patch + 2))" heavy pass
   done
-  add "patch-string_end-extended-$a" "string_end patched ($arch) == extracted with extended escapes, <= $patch B" \
-    verify_simd_patch.c "-DTMT_CBMC_ARCH_$arch -DTMT_CBMC_SOURCE_MAX=$patch -DTMT_CBMC_EXTENDED" proof_string_end \
-    "--unwind $((patch + 2))" heavy pass
+  # The end-to-end string_end runs with extended = false. `extended` reaches only escape_end, which both loops call
+  # with the same arguments, and the step lemma above takes it nondeterministic. With extended = true the nested
+  # unicode_escape loop made the run exceed 20 minutes at 24, 20, and 18 bytes, so it is not part of this script
+  # (verify_simd_patch.c still accepts -DTMT_CBMC_EXTENDED).
   add "positions-equal-$a" "positions.c SIMD ($arch) == scalar, every source <= $pos B, <= $offsets offsets" \
     verify_positions.c "-DTMT_CBMC_ARCH_$arch -DTMT_CBMC_SOURCE_MAX=$pos -DTMT_CBMC_OFFSETS=$offsets" \
     proof_positions_equivalence "--unwind $((pos + 2)) --unwindset locate_scalar.1:$((offsets + 1)),locate_simd.1:$((offsets + 1)) --unsigned-overflow-check" heavy pass
@@ -123,7 +124,7 @@ add addon-locations "addon.c locations: argument checks and locator buffers, any
 
 # Sanity: each mutant puts a small bug into a scratch copy of the code under check (never the tree) and names the
 # checks that must then fail. A check that still passes with the bug would be vacuous.
-# name | file (native/... or gen/...) | text to replace (first occurrence) | replacement | checks expected to fail
+# name | file (native/... or gen/...) | text to replace (first occurrence; \n is a newline) | replacement | checks expected to fail
 mutants=()
 mutant() { mutants+=("$1|$2|$3|$4|$5"); }
 mutant scan-neon-226 native/runtime/tmt_simd_scan.h \
@@ -150,14 +151,14 @@ mutant step-block-guard gen/fast-paths.h 'input.size - at >= 17U' 'input.size - 
 mutant patch-line-fuel gen/patched-scans.c 'fuel >= 16U' 'fuel >= 15U' 'patch-line_comment-sse2'
 mutant step-line-fuel gen/fast-paths.h 'fuel >= 16U' 'fuel >= 15U' 'step-line_comment-neon'
 mutant patch-string-backslash gen/patched-scans.c 'delimiter, 92)' 'delimiter, 93)' \
-  'patch-string_end-neon patch-string_end-extended-sse2'
+  'patch-string_end-neon patch-string_end-sse2'
 mutant step-string-backslash gen/fast-paths.h 'delimiter, 92)' 'delimiter, 93)' 'step-string_end-neon'
 mutant addon-reserve native/addon.c '? 64 :' '? 65 :' addon-parse
 mutant addon-threshold native/addon.c 'size < 16 * 1024' 'size <= 16 * 1024' addon-parse
 mutant addon-retry-capacity native/addon.c 'capacity = (uint32_t)(size / 3);' 'capacity = (uint32_t)(size / 2);' addon-parse
 mutant addon-retry-limit native/addon.c 'if (capacity > TMT_CANDIDATES_MAX)' 'if (capacity > TMT_CANDIDATES_MAX + 1)' \
   addon-parse
-mutant addon-leak native/addon.c $'error:\n  free(output);\n' $'error:\n' addon-parse
+mutant addon-leak native/addon.c 'error:\n  free(output);' 'error:' addon-parse
 mutant addon-size-limit native/addon.c 'size >= UINT32_MAX' 'size > UINT32_MAX' addon-locations
 
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-64; else shasum -a 256 | cut -c1-64; fi; }
@@ -262,6 +263,7 @@ if ((sanity)); then
   rm -rf "$scratch"
   for entry in "${mutants[@]}"; do
     IFS='|' read -r name file from to targets <<<"$entry"
+    from=$(printf '%b' "$from"); to=$(printf '%b' "$to")
     [[ -z "$only" || $name == *"$only"* ]] || continue
     case "$file" in gen/*) original="$gen/${file#gen/}" ;; *) original=$file ;; esac
     dir="$scratch/$name"

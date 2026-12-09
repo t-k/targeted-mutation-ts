@@ -17,10 +17,10 @@
 #include "parser.h"
 
 #ifndef TMT_CBMC_SOURCE_MAX
-#define TMT_CBMC_SOURCE_MAX 20
+#define TMT_CBMC_SOURCE_MAX 18
 #endif
 #ifndef TMT_CBMC_OFFSETS
-#define TMT_CBMC_OFFSETS 3
+#define TMT_CBMC_OFFSETS 2
 #endif
 
 #define TMT_DISABLE_SIMD

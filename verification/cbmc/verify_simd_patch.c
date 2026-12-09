@@ -55,8 +55,9 @@ typedef struct {
  * An exactly sized source of TMT_CBMC_SOURCE_MAX arbitrary bytes. The loops read only at and after their start
  * offset and compare the start with the size only through `at < size` and `size - at`, so a start of
  * size - r behaves like a start of 0 in an r-byte source. (escape_end passes the size as the fuel of
- * unicode_escape, but that loop meets the end of the source, where peek yields a non-digit 0, before the fuel.) The arbitrary start therefore covers every source length
- * up to the bound, and every such source still ends at the end of its allocation, so an overrun is reported. A
+ * unicode_escape, but that loop meets the end of the source, where peek yields a non-digit 0, before the fuel.)
+ * The arbitrary start therefore covers every source length up to the bound, and every such source still ends at
+ * the end of its allocation, so an overrun is reported. A
  * symbolic allocation size would make CBMC use unbounded arrays, which grew the formula to 112M clauses.
  */
 static symbolic_source make_source(void) {
@@ -81,6 +82,13 @@ static void same_cursor(TmtPulseParser_cursor expected, TmtPulseParser_cursor ac
   __CPROVER_assert(expected.newline == actual.newline, "the patched loop reports the same line state");
 }
 
+/* A reachability run needs only the patched function, which halves its formula. */
+#if defined(TMT_CBMC_REACH)
+#define compare(expected_call, actual) ((void)(actual))
+#else
+#define compare(expected_call, actual) same_cursor((expected_call), (actual))
+#endif
+
 static void finish(symbolic_source *made) {
   if (made->probe < made->tape.size) {
     __CPROVER_assert(made->tape.source[made->probe] == made->before, "the source is not modified");
@@ -98,9 +106,8 @@ static void finish(symbolic_source *made) {
 void proof_line_comment(void) {
   symbolic_source made = make_source();
   const uint32_t at = nondet_u32(), fuel = nondet_u32();
-  const TmtPulseParser_cursor expected = TmtPulseParser_line_comment(made.tape, at, fuel);
   const TmtPulseParser_cursor actual = TmtPulseParser_line_comment_simd(made.tape, at, fuel);
-  same_cursor(expected, actual);
+  compare(TmtPulseParser_line_comment(made.tape, at, fuel), actual);
   finish(&made);
 }
 
@@ -108,9 +115,8 @@ void proof_block_comment(void) {
   symbolic_source made = make_source();
   const uint32_t at = nondet_u32(), fuel = nondet_u32();
   const bool newline = nondet_bool();
-  const TmtPulseParser_cursor expected = TmtPulseParser_block_comment(made.tape, at, newline, fuel);
   const TmtPulseParser_cursor actual = TmtPulseParser_block_comment_simd(made.tape, at, newline, fuel);
-  same_cursor(expected, actual);
+  compare(TmtPulseParser_block_comment(made.tape, at, newline, fuel), actual);
   finish(&made);
 }
 
@@ -124,8 +130,7 @@ void proof_string_end(void) {
 #else
   const bool extended = false;
 #endif
-  const TmtPulseParser_cursor expected = TmtPulseParser_string_end(made.tape, at, delimiter, fuel, extended);
   const TmtPulseParser_cursor actual = TmtPulseParser_string_end_simd(made.tape, at, delimiter, fuel, extended);
-  same_cursor(expected, actual);
+  compare(TmtPulseParser_string_end(made.tape, at, delimiter, fuel, extended), actual);
   finish(&made);
 }
