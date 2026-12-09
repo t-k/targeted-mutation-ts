@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
 Changes you may notice after upgrading:
 
-- A project on TypeScript 7 is supported as it is: the tool keeps its own TypeScript 6 (TypeScript 7 has no JavaScript compiler API) and reads the project's `tsconfig.json` with it. When an override forces TypeScript 7 on every package and replaces the tool's copy, the tool now stops with an error that names the resolved `typescript` and its location and explains how to exempt the tool, instead of failing with `Cannot read properties of undefined`. See "TypeScript 7" in the README.
+- A project on TypeScript 7 is supported as it is: the tool keeps its own TypeScript 6 (the `typescript` 7 package no longer exports the JavaScript compiler API the tool uses; its new API is experimental, under `typescript/unstable/*`) and reads the project's `tsconfig.json` with it. When an override forces TypeScript 7 on every package and replaces the tool's copy, the tool now stops with an error that names the resolved `typescript` and its location and explains how to exempt the tool, instead of failing with `Cannot read properties of undefined`. See "TypeScript 7" in the README.
 
 Development: `npm run verify:cbmc`, `verify:smt`, and `verify:pal` check the handwritten C around the extracted parser and the SIMD fast paths patched into it with CBMC, Z3, and C with PAL ([Verify the handwritten C](docs/development.md#verify-the-handwritten-c)); the shipped native code is unchanged.
 
@@ -12,7 +12,7 @@ Development: `npm run test:native-sanitize` replays a seed corpus through the na
 
 Removed:
 
-- The standalone JavaScript and TypeScript compiler experiment (`src/compiler.cjs`, `bin/tmt-compile.mjs`, `native/compiler/`, the `TmtPulseCompiler` proof and its tests and benchmarks) has moved to its own project, [pulsec](https://github.com/t-k/pulsec). Mutation analysis never used it, and its native addons were not part of the published packages, so nothing changes for users of `targeted-mutation`. The dev-only `src/compiler*.cjs` files are no longer in the package, and `npm test` no longer builds the compiler addons before the tests run. The native extractor and its F★/Pulse proofs are unchanged.
+- The standalone JavaScript and TypeScript compiler experiment (`src/compiler.mjs`, `src/compiler.cjs` and its `src/compiler-*.cjs` modules, `bin/tmt-compile.mjs`, `native/compiler/`, `docs/compiler.md`, the `TmtPulseCompiler` proof and its tests and benchmarks) has moved to its own project, [pulsec](https://github.com/t-k/pulsec). Mutation analysis never used it, and its native addons were never published, so the `targeted-mutation` command works as before. The package no longer contains those `src/compiler*` files: code that imported them from `targeted-mutation` should move to `pulsec` and its `compile()` (pulsec 0.4.8 declares TypeScript 5.9 or 6 as an optional peer, so npm refuses to install it next to TypeScript 7 unless the project's override covers it). `npm test` no longer builds the compiler addons. The native extractor and its F★/Pulse proofs are unchanged.
 
 ## 0.11.9
 
