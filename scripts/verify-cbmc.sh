@@ -283,8 +283,18 @@ run_check() {
   local took=$((SECONDS - start)) verdict summary
   verdict=$(grep -E '^VERIFICATION (SUCCESSFUL|FAILED)$' "$log" | tail -n 1 || true)
   summary="$size; ${took}s, $(peak_mib "$log"), $solver"
+  # An expected failure must come from a property of the code: a failed unwinding assertion or a callee without a
+  # body is a problem of the harness, and a REACH run must fail on its REACH assertion.
+  local unrelated=''
+  if [[ $expect == fail ]]; then
+    if grep -qE '(\.unwind\.[0-9]+\]|\.no-body\.).*: FAILURE$' "$log"; then
+      unrelated='an unwinding assertion or a missing function body failed'
+    elif [[ $key == reach-* ]] && ! grep -qE '\] line [0-9]+ REACH: .*: FAILURE$' "$log"; then
+      unrelated='the REACH assertion did not fail'
+    fi
+  fi
   if { [[ $expect == pass && $status == 0 && $verdict == 'VERIFICATION SUCCESSFUL' ]]; } ||
-     { [[ $expect == fail && $status == 10 && $verdict == 'VERIFICATION FAILED' ]]; }; then
+     { [[ $expect == fail && $status == 10 && $verdict == 'VERIFICATION FAILED' && -z $unrelated ]]; }; then
     rm -f "$cache/$id".*
     printf '%s\n' "$summary" >"$cache/$id.$digest"
     if [[ -n "$shadow" ]]; then
@@ -294,7 +304,7 @@ run_check() {
     fi
     return 0
   fi
-  echo "[cbmc] FAILED  $label (exit $status, expected to $expect; $summary; log: $log)"
+  echo "[cbmc] FAILED  $label (exit $status, expected to $expect${unrelated:+, but $unrelated}; $summary; log: $log)"
   grep -E 'FAILURE|error|ERROR' "$log" | head -n 10 | sed 's/^/         /' || true
   return 1
 }

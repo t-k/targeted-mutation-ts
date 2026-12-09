@@ -22,18 +22,23 @@ logs=build/verify-logs/smt
 mkdir -p "$logs"
 echo "[smt] $("$z3" --version)"
 
-# run_model <model> <log>: prints one line per theorem; sets `proved` and `expected`, returns z3's exit status.
+# run_model <model> <log>: prints one line per theorem; sets `proved` (unsat), `refuted` (sat), `answered`, and
+# `expected`, and returns z3's exit status.
 run_model() {
   local model=$1 log=$2 status=0 theorem answer
   expected=$(grep -c '^(check-sat)' "$model")
   proved=0
+  refuted=0
+  answered=0
   "$z3" -smt2 "$model" >"$log" 2>&1 || status=$?
   # The output alternates the echoed theorem and its answer.
   while IFS= read -r theorem && IFS= read -r answer; do
+    answered=$((answered + 1))
     if [[ $answer == unsat ]]; then
       echo "[smt] OK      $theorem (all inputs)"
       proved=$((proved + 1))
     else
+      [[ $answer == sat ]] && refuted=$((refuted + 1))
       echo "[smt] FAILED  $theorem: $answer"
     fi
   done <"$log"
@@ -56,11 +61,14 @@ if ((sanity)); then
     IFS='|' read -r name from to <<<"$entry"
     FROM=$from TO=$to perl -0pe 'BEGIN { $f = $ENV{FROM}; $t = $ENV{TO} } $n = s/\Q$f\E/$t/; END { exit($n ? 0 : 3) }' \
       verification/smt/simd_equiv.smt2 >"$scratch/$name.smt2" || { echo "[smt] mutant $name: text not found" >&2; exit 1; }
-    run_model "$scratch/$name.smt2" "$logs/mutant-$name.log" >"$logs/mutant-$name.summary" || true
-    if ((proved < expected)); then
+    status=0
+    run_model "$scratch/$name.smt2" "$logs/mutant-$name.log" >"$logs/mutant-$name.summary" || status=$?
+    # Caught means a counterexample: z3 finished, answered every theorem, and at least one answer is sat. An error,
+    # a crash, or unknown is not a catch.
+    if ((status == 0 && answered == expected && refuted > 0)); then
       echo "[smt] OK      mutant $name breaks: $(grep -m 1 FAILED "$logs/mutant-$name.summary" | sed 's/^\[smt\] FAILED  //')"
     else
-      echo "[smt] FAILED  mutant $name: every theorem still holds" >&2
+      echo "[smt] FAILED  mutant $name: no counterexample (z3 exit $status, $answered of $expected answered, $refuted sat)" >&2
       failed=1
     fi
   done

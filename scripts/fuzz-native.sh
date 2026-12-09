@@ -36,7 +36,7 @@ join() {
   local failed=0 pid
   for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || failed=1; done
   pids=()
-  ((failed == 0)) || { log 'a compilation failed'; exit 1; }
+  ((failed == 0)) || { log 'a compilation failed'; return 1; }
 }
 
 # The generated parser as it ships (SIMD fast paths patched in) and as extracted (scalar), from the same steps as
@@ -77,17 +77,18 @@ build_flavor() {
   local gen=$out/gen obj=$out/obj
   rm -rf "$out"
   mkdir -p "$obj"
-  generate "$gen"
+  # Every step checks its status: sanity calls this inside `if`, where set -e does not apply.
+  generate "$gen" || return 1
   local includes=(-I "$native" -I "$native/runtime" -I native/generated)
 
   # The scalar build carries the prefix scalar_ on every global symbol it defines.
   local sysroot=($(sysroot_flags "$compiler"))
-  "$compiler" -std=c11 -O0 -w ${sysroot[@]+"${sysroot[@]}"} "${includes[@]}" -c "$gen/scalar.c" -o "$obj/symbols-custard.o"
-  "$compiler" -std=c11 -O0 -w ${sysroot[@]+"${sysroot[@]}"} "${includes[@]}" -c "$native/parser.c" -o "$obj/symbols-parser.o"
+  "$compiler" -std=c11 -O0 -w ${sysroot[@]+"${sysroot[@]}"} "${includes[@]}" -c "$gen/scalar.c" -o "$obj/symbols-custard.o" || return 1
+  "$compiler" -std=c11 -O0 -w ${sysroot[@]+"${sysroot[@]}"} "${includes[@]}" -c "$native/parser.c" -o "$obj/symbols-parser.o" || return 1
   nm -g "$obj/symbols-custard.o" "$obj/symbols-parser.o" | awk 'NF == 3 && $2 ~ /^[TDBSRC]$/ { print $3 }' |
     sed -e "s/^$( ((darwin)) && echo _ )//" | sort -u |
-    awk '{ printf "#define %s scalar_%s\n", $1, $1 }' > "$gen/scalar-names.h"
-  grep -q '^#define tmt_parse scalar_tmt_parse$' "$gen/scalar-names.h" || { log 'cannot rename the scalar build'; exit 1; }
+    awk '{ printf "#define %s scalar_%s\n", $1, $1 }' > "$gen/scalar-names.h" || return 1
+  grep -q '^#define tmt_parse scalar_tmt_parse$' "$gen/scalar-names.h" || { log 'cannot rename the scalar build'; return 1; }
 
   spawn "$compiler" "${flags[@]}" "${includes[@]}" -c "$gen/shipped.c" -o "$obj/custard.o"
   spawn "$compiler" "${flags[@]}" "${includes[@]}" -c "$native/parser.c" -o "$obj/parser.o"
@@ -98,11 +99,11 @@ build_flavor() {
     -c "$native/positions.c" -o "$obj/scalar-positions.o"
   spawn "$compiler" "${flags[@]}" "${includes[@]}" -DTMT_FUZZ_TARGET_PARSE -c test/native/fuzz_targets.c -o "$obj/target-parse.o"
   spawn "$compiler" "${flags[@]}" "${includes[@]}" -DTMT_FUZZ_TARGET_POSITIONS -c test/native/fuzz_targets.c -o "$obj/target-positions.o"
-  join
+  join || return 1
   "$compiler" ${link[@]+"${link[@]}"} "$obj/target-parse.o" "$obj/custard.o" "$obj/parser.o" \
-    "$obj/scalar-custard.o" "$obj/scalar-parser.o" -o "$out/parse"
+    "$obj/scalar-custard.o" "$obj/scalar-parser.o" -o "$out/parse" || return 1
   "$compiler" ${link[@]+"${link[@]}"} "$obj/target-positions.o" "$obj/custard.o" "$obj/positions.o" \
-    "$obj/scalar-positions.o" -o "$out/positions"
+    "$obj/scalar-positions.o" -o "$out/positions" || return 1
 }
 
 fuzz_compiler() {
@@ -201,7 +202,8 @@ case "$mode" in
       cp -R native/. "$copy/"
       perl -0pi -e "$edit" "$copy/$file"
       if cmp -s "native/$file" "$copy/$file"; then log "mutant did not apply: $file: $edit"; exit 1; fi
-      if ! build_flavor asan "$build/sanity/out" "$copy" > "$build/sanity.log" 2>&1; then
+      if ! build_flavor asan "$build/sanity/out" "$copy" > "$build/sanity.log" 2>&1 ||
+         [[ ! -x "$build/sanity/out/parse" || ! -x "$build/sanity/out/positions" ]]; then
         cat "$build/sanity.log"; log "mutant does not build: $expect"; exit 1
       fi
       if replay_asan "$build/sanity/out" > "$build/sanity.log" 2>&1; then
