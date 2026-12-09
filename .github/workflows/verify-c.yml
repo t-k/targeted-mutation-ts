@@ -1,0 +1,97 @@
+name: Verify handwritten C
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/verify-c.yml
+      - native/**
+      - scripts/native-simd-source.mjs
+      - scripts/verify-cbmc.sh
+      - scripts/verify-smt.sh
+      - scripts/verify-pal.sh
+      - verification/cbmc/**
+      - verification/smt/**
+      - verification/pal/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/verify-c.yml
+      - native/**
+      - scripts/native-simd-source.mjs
+      - scripts/verify-cbmc.sh
+      - scripts/verify-smt.sh
+      - scripts/verify-pal.sh
+      - verification/cbmc/**
+      - verification/smt/**
+      - verification/pal/**
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-c-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CBMC_VERSION: 6.11.0
+  CBMC_SHA256: b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8
+  Z3_VERSION: 4.15.4
+  Z3_SHA256: a41b690e89c343931471506cdc6d957b6044a200fd2d240cc017432afdff7d3e
+  KISSAT_COMMIT: 8af8e56f174b778aef3aa45af9f739b2a5f492c2 # rel-4.0.4
+
+jobs:
+  smt:
+    name: Z3 SIMD kernel equivalence
+    # Workflows start once the repository is public.
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Z3
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/z3.zip" \
+            "https://github.com/Z3Prover/z3/releases/download/z3-${Z3_VERSION}/z3-${Z3_VERSION}-x64-glibc-2.39.zip"
+          printf '%s  %s\n' "$Z3_SHA256" "$RUNNER_TEMP/z3.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/z3.zip" -d "$RUNNER_TEMP"
+          echo "Z3_EXE=$RUNNER_TEMP/z3-${Z3_VERSION}-x64-glibc-2.39/bin/z3" >> "$GITHUB_ENV"
+      - run: npm run verify:smt
+      - name: Check that the SMT proofs catch injected bugs
+        run: npm run verify:smt -- --sanity
+
+  cbmc:
+    name: CBMC SIMD patch, positions, and add-on
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.14.0
+          package-manager-cache: false
+      - name: Install the pinned CBMC
+        run: |
+          deb="$RUNNER_TEMP/cbmc.deb"
+          curl --fail --silent --show-error --location --retry 3 --output "$deb" \
+            "https://github.com/diffblue/cbmc/releases/download/cbmc-${CBMC_VERSION}/ubuntu-24.04-cbmc-${CBMC_VERSION}-Linux.deb"
+          printf '%s  %s\n' "$CBMC_SHA256" "$deb" | sha256sum -c -
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$deb"
+          cbmc --version
+      - name: Build the pinned Kissat
+        run: |
+          git clone --quiet https://github.com/arminbiere/kissat.git "$RUNNER_TEMP/kissat"
+          git -C "$RUNNER_TEMP/kissat" checkout --quiet "$KISSAT_COMMIT"
+          (cd "$RUNNER_TEMP/kissat" && ./configure && make -j"$(nproc)")
+          echo "$RUNNER_TEMP/kissat/build" >> "$GITHUB_PATH"
+      - name: Run the CBMC checks
+        run: npm run verify:cbmc -- --no-cache
+      - name: Show the CBMC logs
+        if: failure()
+        run: tail -n 40 build/verify-logs/cbmc/*.log
