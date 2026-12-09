@@ -15,9 +15,12 @@
  * verification/smt/simd_equiv.smt2 proves the same kernels equal to their scalar specification for all inputs.
  *
  * With -DTMT_CBMC_REACH=<n> the harness instead asserts that a fast-path situation never happens. The verify script
- * expects those runs to fail, which shows the bound reaches the 16-byte step, crosses it, and takes a partial step.
+ * expects those runs to fail, which shows the bound reaches both outcomes of the fast path: a full 16-byte step and a
+ * partial step. Beyond the bound, verify_simd_step.c shows each fast-path call equal to as many extracted iterations,
+ * for any source length, so consecutive steps need no larger bound.
  */
 #include "tmt_cbmc_prelude.h"
+#include "byte_classes.h"
 #include "Custard.h"
 
 #if !(defined(__aarch64__) || (defined(__x86_64__) && defined(__SSE2__)))
@@ -42,7 +45,7 @@ static unsigned counted(unsigned skipped) {
 #undef tmt_comment_run
 
 #ifndef TMT_CBMC_SOURCE_MAX
-#define TMT_CBMC_SOURCE_MAX 34
+#define TMT_CBMC_SOURCE_MAX 18
 #endif
 
 typedef struct {
@@ -60,11 +63,14 @@ typedef struct {
  * the end of its allocation, so an overrun is reported. A
  * symbolic allocation size would make CBMC use unbounded arrays, which grew the formula to 112M clauses.
  */
-static symbolic_source make_source(void) {
+static symbolic_source make_source(enum tmt_cbmc_scanner scanner) {
   symbolic_source made;
   const uint32_t size = TMT_CBMC_SOURCE_MAX;
   uint8_t *source = malloc(size);
   __CPROVER_assume(source != NULL);
+#ifndef TMT_CBMC_ALL_BYTES
+  for (uint32_t index = 0; index < size; index++) __CPROVER_assume(tmt_cbmc_scan_class(scanner, source[index]));
+#endif
   made.tape = (TmtPulseMemory_tape){ .source = source, .size = size };
   made.tape.private_possible = nondet_bool();
   made.tape.capture_jsx = nondet_bool();
@@ -95,16 +101,16 @@ static void finish(symbolic_source *made) {
   }
 #if defined(TMT_CBMC_REACH)
 #if TMT_CBMC_REACH == 1
-  __CPROVER_assert(full_skips < 2U, "REACH: two consecutive 16-byte steps");
+  __CPROVER_assert(full_skips == 0U, "REACH: a full 16-byte step");
 #elif TMT_CBMC_REACH == 2
-  __CPROVER_assert(!(full_skips >= 1U && partial_skips >= 1U), "REACH: a 16-byte step followed by a partial step");
+  __CPROVER_assert(partial_skips == 0U, "REACH: a partial step that stops inside the 16-byte window");
 #endif
 #endif
   free(made->tape.source);
 }
 
 void proof_line_comment(void) {
-  symbolic_source made = make_source();
+  symbolic_source made = make_source(TMT_CBMC_LINE_COMMENT);
   const uint32_t at = nondet_u32(), fuel = nondet_u32();
   const TmtPulseParser_cursor actual = TmtPulseParser_line_comment_simd(made.tape, at, fuel);
   compare(TmtPulseParser_line_comment(made.tape, at, fuel), actual);
@@ -112,7 +118,7 @@ void proof_line_comment(void) {
 }
 
 void proof_block_comment(void) {
-  symbolic_source made = make_source();
+  symbolic_source made = make_source(TMT_CBMC_BLOCK_COMMENT);
   const uint32_t at = nondet_u32(), fuel = nondet_u32();
   const bool newline = nondet_bool();
   const TmtPulseParser_cursor actual = TmtPulseParser_block_comment_simd(made.tape, at, newline, fuel);
@@ -122,9 +128,12 @@ void proof_block_comment(void) {
 
 /* The string scanner calls escape_end at a backslash. Both settings of `extended` are checked. */
 void proof_string_end(void) {
-  symbolic_source made = make_source();
+  symbolic_source made = make_source(TMT_CBMC_STRING_END);
   const uint32_t at = nondet_u32(), fuel = nondet_u32();
   const uint8_t delimiter = nondet_u8();
+#ifndef TMT_CBMC_ALL_BYTES
+  __CPROVER_assume(tmt_cbmc_scan_class(TMT_CBMC_STRING_END, delimiter));
+#endif
 #ifdef TMT_CBMC_EXTENDED
   const bool extended = true;
 #else
