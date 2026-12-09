@@ -81,7 +81,7 @@ The tool copies the project to a temporary directory and runs the project's own 
 
 The tool reads source files and types through the JavaScript API of TypeScript 5.9 or 6, which it installs as its own dependency. TypeScript 7 does not provide that API, but a project on TypeScript 7 needs no change: the package manager installs TypeScript 6 for the tool beside the project's TypeScript 7, and the type checks read the project's `tsconfig.json` with it.
 
-An override that forces one TypeScript release on every package also replaces the tool's copy, and the tool then stops with an error that names the resolved `typescript`. Exempt the tool from the override. With npm:
+An override that forces one TypeScript release on every package also replaces the tool's copy, and the tool then stops with an error that names the resolved `typescript`. Exempt the tool from the override. With npm, where `$typescript` stands for the version of the project's own `typescript` dependency:
 
 ```json
 {

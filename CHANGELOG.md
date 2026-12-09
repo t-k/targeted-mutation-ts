@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Changes you may notice after upgrading:
+
+- A project on TypeScript 7 is supported as it is: the tool keeps its own TypeScript 6 (TypeScript 7 has no JavaScript compiler API) and reads the project's `tsconfig.json` with it. When an override forces TypeScript 7 on every package and replaces the tool's copy, the tool now stops with an error that names the resolved `typescript` and its location and explains how to exempt the tool, instead of failing with `Cannot read properties of undefined`. See "TypeScript 7" in the README.
+
 Removed:
 
 - The standalone JavaScript and TypeScript compiler experiment (`src/compiler.cjs`, `bin/tmt-compile.mjs`, `native/compiler/`, the `TmtPulseCompiler` proof and its tests and benchmarks) has moved to its own project, [pulsec](https://github.com/t-k/pulsec). Mutation analysis never used it, and its native addons were not part of the published packages, so nothing changes for users of `targeted-mutation`. The dev-only `src/compiler*.cjs` files are no longer in the package, and `npm test` no longer builds the compiler addons before the tests run. The native extractor and its F★/Pulse proofs are unchanged.
