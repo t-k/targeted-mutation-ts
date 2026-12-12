@@ -1109,3 +1109,45 @@ test('free shipping starts at 5000 yen', async ({ page }) => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Playwright retries an unconfirmed timeout on checkpoint resume', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-pw-resume-'));
+  try {
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}');
+    cpSync('fixtures/playwright/playwright.config.ts', join(root, 'playwright.config.ts'));
+    mkdirSync(join(root, 'e2e'));
+    writeFileSync(join(root, 'server.mjs'), `
+      import { createServer } from 'node:http';
+      createServer((req, res) => res.end('<p>Frozen</p>')).listen(Number(process.env.PORT), '127.0.0.1');
+    `);
+    writeFileSync(join(root, 'subject.mjs'), 'export const eligible = x => x >= 18;');
+    writeFileSync(join(root, 'e2e/frozen.spec.mjs'), `
+      import { readFileSync } from 'node:fs';
+      import { test } from '@playwright/test';
+      test('frozen page', async ({ page }) => {
+        await page.goto('/');
+        // Only the source rewrite stalls. The instrumented and original baselines both pass.
+        if (readFileSync(new URL('../subject.mjs', import.meta.url), 'utf8').trim() === 'export const eligible = x => x > 18;') {
+          test.setTimeout(500);
+          await new Promise(() => {});
+        }
+      });
+    `);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const run = spawnSync(process.execPath, [
+        'bin/tmt.mjs', 'analyze', root, 'subject.mjs', '--runner', 'playwright',
+        '--project', 'chromium', '--test', 'e2e/frozen.spec.mjs', '--checkpoint', join(root, 'resume.jsonl'), '--format', 'json',
+      ], { encoding: 'utf8', timeout: 120_000 });
+      assert.equal(run.status, 1, run.stderr || run.stdout);
+      const report = JSON.parse(run.stdout);
+      assert.equal(report.sessionFallbackReason, 'no-runtime-switch-observations', run.stdout);
+      assert.equal(report.evaluation, 'incomplete');
+      assert.equal(report.sourceApplication, 'unconfirmed');
+      assert.equal(report.mutants.find(m => m.rule === 'comparison-boundary/v1')?.status, 'timeout');
+      assert.equal(report.checkpoint.applied, 0);
+      assert.equal(report.checkpoint.resumed, attempt === 1);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
