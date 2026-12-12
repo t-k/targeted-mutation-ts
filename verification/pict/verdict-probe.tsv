@@ -1,0 +1,7 @@
+Mode	Spacing	Operand	Input
+Import	Space	Group	Below
+Import	Compact	Group	Equal
+Preload	Compact	Group	Above
+Import	Space	Array	Above
+Preload	Compact	Array	Below
+Preload	Space	Array	Equal
