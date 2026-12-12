@@ -119,8 +119,8 @@ export function classifyNodeTestEvents(report, exitCode, expectedFiles = []) {
       if (hasChildren || event.testType === 'suite') continue;
     }
 
-    // Parent suites / tests with subtests emit a container summary event after their children.
-    if (hasChildren || event.testType === 'suite') {
+    // A test can make its own assertions after awaiting subtests. Keep it in both inventories.
+    if (event.testType === 'suite') {
       if (event.type === 'test:fail' && failureType && failureType !== 'subtestsFailed' &&
           failureType !== 'hookFailed' && failureType !== 'uncaughtException' && failureType !== 'unhandledRejection') {
         const message = errorMessage || `Suite failed: ${fullName}`;

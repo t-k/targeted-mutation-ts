@@ -128,7 +128,8 @@ export function instrument(root, file, source, sites, preloadedBinding, coverage
       }
       const id = JSON.stringify(site.id);
       const siteArgument = coverageSites?.has(site.id) ? recordHit + '(' + id + ')' : id;
-      chunks.push(source.subarray(from, first).toString(), comparison,
+      // Keep the identifier separate from an adjacent keyword, as in return(x)>=18.
+      chunks.push(source.subarray(from, first).toString(), ' ', comparison,
         '(' + [siteArgument, JSON.stringify(site.operator), JSON.stringify(site.replacement)].join(',') + ',(',
         render(first, afterLeft), source.subarray(afterLeft, site.edit[0]).toString(), '),(',
         source.subarray(site.edit[1], rightStart).toString(), render(rightStart, last), '))');
