@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Comparison probes preserve the keyword in compact expressions such as `return(x)>=18`.
+- The Node runner recognizes a clean environment when `fork` receives a URL and runs trials even if the child could not record coverage. An assertion in a parent test can now kill an edit after its subtests finish.
+- Playwright retries source rewrites that timed out before the run could confirm that the app received the edits. Resuming a checkpoint keeps the evaluation incomplete while those timeouts remain unconfirmed.
+- Changes to copied inputs with names starting with `.tmt-` invalidate checkpoints. The current invocation's declared output files remain excluded.
+
 ## 0.12.0
 
 Changes you may notice after upgrading:
