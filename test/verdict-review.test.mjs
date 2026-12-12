@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { checkpointKeyForTrial, checkpointRestoredSymbol, computeCampaignContext } from '../src/checkpoint.mjs';
 import { extract } from '../src/extract.mjs';
+import { classifyNodeTestEvents } from '../src/node-test.mjs';
 import { analyzeOperators } from '../src/operator-analysis.mjs';
 import { instrument } from '../src/probe.mjs';
 
@@ -29,13 +30,16 @@ for (const row of rows) {
     const binding = mode === 'Preload' ? 'probe' : undefined;
     mkdirSync(join(root, '.tmt-probe'));
     writeFileSync(join(root, '.tmt-probe/probe-runtime.mjs'),
-      'export function loaded() {} export function compare(id, op, replacement, a, b) { return a >= b }');
+      'export const rows = []; export function loaded() {} export function compare(id, op, replacement, a, b) { rows.push([id, op, a, b]); return a >= b }');
     const prelude = binding ? "import * as probe from './.tmt-probe/probe-runtime.mjs';\n" : '';
     writeFileSync(join(root, file), prelude + instrument(root, file, source, sites, binding));
     const { f } = await import(pathToFileURL(join(root, file)));
-    for (let i = 1; i <= 32; i++) {
+    const runtime = await import(pathToFileURL(join(root, '.tmt-probe/probe-runtime.mjs')));
+    for (let i = 1; i <= (input === 'Equal' ? 1 : 32); i++) {
       const x = 18 + { Below: -i, Equal: 0, Above: i }[input];
       assert.equal(f(x), x >= 18);
+      assert.deepEqual(runtime.rows, [['c1', '>=', x, 18]]);
+      runtime.rows.length = 0;
     }
   });
 }
@@ -54,12 +58,12 @@ function analyzeNode(t, body, child = false) {
   return report;
 }
 
-test('a URL fork without observation variables forces a boundary trial', t => {
+for (const argv of ['', '[], ']) test('a clean URL fork forces a trial with ' + (argv ? 'explicit' : 'implicit') + ' argv', t => {
   const report = analyzeNode(t, `
     import { fork } from 'node:child_process';
     import { once } from 'node:events';
     test('fork', async () => {
-      const child = fork(new URL('./child.mjs', import.meta.url), [], { env: {} });
+      const child = fork(new URL('./child.mjs', import.meta.url), ${argv}{ env: {} });
       const [value] = await once(child, 'message');
       assert.equal(value, true);
     });
@@ -75,6 +79,18 @@ test('a parent assertion after a passing subtest kills the boundary', t => {
       assert.equal(eligible(18), true);
     });
   `);
+});
+
+test('a failed subtest retains its test parent and excludes the enclosing suite', () => {
+  const frames = ['suite', 'parent', 'child'].map((name, nesting) => ({ name, nesting, file: 'a.test.mjs' }));
+  const events = [
+    ...frames.map(frame => ({ ...frame, type: 'test:start' })),
+    ...frames.reverse().map(frame => ({ ...frame, type: 'test:fail', testType: frame.nesting ? 'test' : 'suite',
+      error: { failureType: frame.name === 'child' ? 'testCodeFailure' : 'subtestsFailed' } })),
+  ];
+  const result = classifyNodeTestEvents({ events, summary: { success: false } }, 1);
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(result.tests.map(entry => entry.name), ['suite > parent > child', 'suite > parent']);
 });
 
 test('unconfirmed Playwright timeouts are retried while confirmed files stay cached', async t => {
@@ -111,6 +127,8 @@ test('copied .tmt- fixtures invalidate the campaign while declared outputs do no
   const context = () => computeCampaignContext([], { checkpoint }, root);
   writeFileSync(input, '17');
   const initial = context();
+  mkdirSync(join(root, 'reports'));
+  writeFileSync(join(root, 'reports/ignored.json'), 'ignored');
   writeFileSync(checkpoint, 'output');
   assert.equal(context(), initial);
   writeFileSync(input, '18');

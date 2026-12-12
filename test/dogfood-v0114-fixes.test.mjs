@@ -76,13 +76,13 @@ test('checks ages from fixture', () => {
     const secretA = 'SUPER_SECRET_TOKEN_ALPHA_999';
     const secretB = 'SUPER_SECRET_TOKEN_BETA_888';
     const envCkpt = join(root, '.tmt-env-ckpt.jsonl');
-    const detailsA = computeCampaignContextDetails([], { runner: 'node', 'checkpoint-env': ['MY_BEHAVIOR_KEY'] }, root, { MY_BEHAVIOR_KEY: secretA });
+    const detailsA = computeCampaignContextDetails([], { runner: 'node', checkpoint: envCkpt, 'checkpoint-env': ['MY_BEHAVIOR_KEY'] }, root, { MY_BEHAVIOR_KEY: secretA });
     const storeA = openCheckpoint(envCkpt, detailsA.context, detailsA);
     assert.equal(storeA.matched, false);
     const rawCkpt = readFileSync(envCkpt, 'utf8');
     assert.ok(!rawCkpt.includes(secretA), 'checkpoint file must not store environment variable values in plaintext');
 
-    const detailsB = computeCampaignContextDetails([], { runner: 'node', 'checkpoint-env': ['MY_BEHAVIOR_KEY'] }, root, { MY_BEHAVIOR_KEY: secretB });
+    const detailsB = computeCampaignContextDetails([], { runner: 'node', checkpoint: envCkpt, 'checkpoint-env': ['MY_BEHAVIOR_KEY'] }, root, { MY_BEHAVIOR_KEY: secretB });
     assert.notEqual(detailsA.envHash, detailsB.envHash);
     assert.notEqual(detailsA.context, detailsB.context);
     const storeB = openCheckpoint(envCkpt, detailsB.context, detailsB);
