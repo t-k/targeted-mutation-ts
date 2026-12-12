@@ -58,7 +58,7 @@ function analyzeNode(t, body, child = false) {
   return report;
 }
 
-for (const argv of ['', '[], ']) test('a clean URL fork forces a trial with ' + (argv ? 'explicit' : 'implicit') + ' argv', t => {
+for (const argv of ['', '[], ', 'undefined, ', 'null, ']) test('a clean URL fork forces a trial with argv ' + (argv.slice(0, -2) || 'omitted'), t => {
   const report = analyzeNode(t, `
     import { fork } from 'node:child_process';
     import { once } from 'node:events';

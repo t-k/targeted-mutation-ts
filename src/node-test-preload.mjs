@@ -52,8 +52,8 @@ if (obsDir && rawWorkspace) {
   let untrackedChildSpawned = false;
   const preloadName = 'node-test-preload.mjs';
   const checkSpawnArgs = args => {
-    // The first argument can itself be a URL. Only the optional argv array precedes options.
-    const opts = args[Array.isArray(args[1]) ? 2 : 1];
+    // Skip the executable or module URL. argv may be omitted, null, undefined or an array.
+    const opts = args.slice(1).find(arg => arg && typeof arg === 'object' && !Array.isArray(arg));
     if (opts && Object.hasOwn(opts, 'env') && opts.env) {
       if (!opts.env.TMT_NODE_OBS_DIR || !String(opts.env.NODE_OPTIONS ?? '').includes(preloadName)) {
         untrackedChildSpawned = true;
