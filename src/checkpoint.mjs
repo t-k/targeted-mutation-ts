@@ -123,7 +123,6 @@ function collectProjectContextFiles(root, dir = root, out = { source: [], fixtur
     // What a trial copy holds can change what a test observes, so the context follows the copy
     // (`copyPathIsExcluded`): `src/build`, `.fixtures` and the like are part of it. The exceptions are the
     // directories tools keep their own state in, and the `coverage` a run rewrites at a package root.
-    if (entry.name.startsWith('.tmt-')) continue;
     if (entry.isDirectory() && (CONTEXT_TOOL_STATE_DIRS.has(entry.name) ||
         (entry.name === 'coverage' && (dir === root || existsSync(resolve(dir, 'package.json')))))) continue;
     const full = resolve(dir, entry.name);

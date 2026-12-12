@@ -630,7 +630,7 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
   }), focused);
 }
 
-export function annotatePlaywrightSourceRewriteFallback(report, fallbackReason) {
+export function annotatePlaywrightSourceRewriteFallback(report, fallbackReason, unconfirmed) {
   if (!fallbackReason) return report;
   const withReason = { ...report, sessionFallbackReason: fallbackReason };
   if (fallbackReason !== 'no-runtime-switch-observations') return withReason;
@@ -668,6 +668,7 @@ export function annotatePlaywrightSourceRewriteFallback(report, fallbackReason) 
   const updatedMutants = mutants.map(mutant => {
     if (isConfirmed(mutant) || isSettledExternally(mutant)) return mutant;
     hasUnconfirmedMutant = true;
+    unconfirmed?.add(mutant);
     const key = mutant.site ?? mutant.id;
     if (mutant.status !== 'survived') return mutant;
     if (key) unconfirmedSites.add(key);
@@ -743,12 +744,15 @@ export async function analyzeOperators(
   const rewriting = (fallbackReason = undefined) => {
     const isPwFallback = runOptions.runner === 'playwright' && Boolean(fallbackReason);
     const out = run.analyze(project, files, { ...runOptions, mutators: profile, ...(isPwFallback ? { deferCheckpointRecord: true } : {}) });
+    // A timeout keeps its reported status, but restoring it would bypass source confirmation.
+    const unconfirmed = new Set();
     const annotated = runOptions.runner === 'playwright'
-      ? annotatePlaywrightSourceRewriteFallback(out, fallbackReason)
+      ? annotatePlaywrightSourceRewriteFallback(out, fallbackReason, unconfirmed)
       : out;
     if (isPwFallback && checkpointStore) {
       const diagBySite = new Map((annotated.diagnostics ?? []).map(gap => [gap.site, gap]));
       for (const mutant of annotated.mutants ?? []) {
+        if (unconfirmed.has(mutant)) continue;
         if (mutant.evidence === 'prior-report' || mutant[checkpointRestoredSymbol] || mutant.status === 'ignored' || mutant.status === 'unevaluated') continue;
         checkpointStore.record(checkpointKeyForTrial(mutant), mutant, diagBySite.get(mutant.site ?? mutant.id));
       }
