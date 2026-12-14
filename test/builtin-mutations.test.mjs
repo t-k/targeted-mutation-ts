@@ -206,3 +206,44 @@ test('sequence-end/v1 marks scripts/release-manifests.mjs main[0] reads after ma
     assert.match(mutant.targeted?.equivalenceReason ?? '', /main\.length === 1/);
   }
 });
+
+test('sequence-end/v1 does not mark likely-equivalent when guard condition mutates, bracket-calls, or aliases the array', async () => {
+  const { targetedGap } = await import('../src/targeted-gaps.mjs');
+  const unsafeSources = [
+    'export function f(a) { if (a.length === 1 && a.push(2)) return a[0]; return null; }\n',
+    'export function f(a) { if (a.length !== 1 || a.push(2)) throw new Error("x"); return a[0]; }\n',
+    'export function f(a) { if (a.length === 1) { a["push"](2); return a[0]; } return null; }\n',
+    'export function f(a) { if (a.length === 1) { const b = a; return a[0]; } return null; }\n',
+  ];
+  for (const source of unsafeSources) {
+    const ends = collectMutations(source, 'unsafe.js', { targeted: true })
+      .filter(m => m.name === 'sequence-end/v1');
+    assert.equal(ends.length, 1, source);
+    assert.equal(ends[0].targeted?.equivalenceHint, undefined, source);
+  }
+  // Observed value difference always overrides static likely-equivalent hints.
+  const gap = targetedGap({
+    id: 'm1',
+    mutatorName: 'sequence-end/v1',
+    original: 'a[0]',
+    replacement: 'a.at(-1)',
+    edit: [0, 4],
+    location: { file: 'a.js', line: 1, column: 1 },
+    status: 'survived',
+    evidence: 'reexecuted',
+    targeted: {
+      operator: 'idx0',
+      form: 'at-1',
+      left: 'a',
+      equivalenceHint: 'likely-equivalent',
+      equivalenceReason: 'static guess',
+    },
+  }, {
+    agreeing: 0,
+    differing: [{ id: 't1', file: 'a.test.js', name: 'differs' }],
+    differ: 1,
+    agree: 0,
+  });
+  assert.equal(gap?.kind, 'ASSERTION GAP');
+  assert.equal(gap?.equivalenceHint, undefined);
+});

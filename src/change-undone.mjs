@@ -5,6 +5,7 @@ import { availableParallelism } from 'node:os';
 import { sep } from 'node:path';
 import { hookAfterFailedRuns, hookAfterFailedRunsAsync, sourceTrials, sourceTrialsAsync, verdict } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
+import { applyAfterFailedTrialTotals, mergeHookTrials } from './standard-plan.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { selectScope } from './scope.mjs';
 import { byteOffsets } from './source-text.mjs';
@@ -486,7 +487,7 @@ export function analyzeUndoneChanges(project, files, options, run = { sourceTria
   for (const trial of buildTogetherTrials(needsTogether, fileHunks)) {
     recordOutcome(trial, trial.parses ? attempt({ trial }) : null);
   }
-  return report;
+  return applyAfterFailedTrialTotals(report, options);
 }
 
 const defaultUndoAsyncRun = { sourceTrialsAsync };
@@ -558,16 +559,18 @@ export async function analyzeUndoneChangesAsync(project, files, options, run = d
     if (incomplete) report.evaluation = 'incomplete';
     if (diagnostic) report.diagnostics.push(diagnostic);
   }
-  return report;
+  return applyAfterFailedTrialTotals(report, options);
 }
 
 // Adds the undone changes to the report of the profile that ran beside them.
 export function withUndoneChanges(report, undone) {
   if (report.evaluation === 'baseline_error') return report;
   if (undone.evaluation === 'baseline_error') return { ...report, evaluation: 'baseline_error', baseline: undone.baseline };
-  if (undone.evaluation === 'no_sites') return { ...report, changesSince: undone.since };
+  const mergedTrials = mergeHookTrials(report.trials, undone.trials);
+  if (undone.evaluation === 'no_sites') return { ...report, changesSince: undone.since, ...(mergedTrials ? { trials: mergedTrials } : {}) };
   return {
     ...report, changesSince: undone.since,
+    ...(mergedTrials ? { trials: mergedTrials } : {}),
     evaluation: report.evaluation === 'incomplete' || undone.evaluation === 'incomplete' ? 'incomplete' : 'evaluated',
     mutants: [...report.mutants, ...undone.mutants], diagnostics: [...report.diagnostics, ...undone.diagnostics],
   };

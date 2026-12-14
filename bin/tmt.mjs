@@ -582,7 +582,7 @@ try {
     if (runValues['undo-changes'] && !runValues.list && !interruptedSignal) {
       const { analyzeUndoneChangesAsync, withUndoneChanges } = await import('../src/change-undone.mjs');
       const { baselineRunSymbol } = await import('../src/analysis.mjs');
-      if (result.evaluation !== 'baseline_error') {
+      if (result.evaluation !== 'baseline_error' && !result.sessionFailure?.teardownOverran) {
         result = withUndoneChanges(result, await analyzeUndoneChangesAsync(project, files, { ...runValues, existingBaseline: result[baselineRunSymbol] }));
       }
     }

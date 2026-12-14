@@ -147,7 +147,9 @@ export function targetedGap(mutant, seen) {
   const colSuffix = Number.isInteger(mutant.location?.column) && mutant.location.column > 0
     ? `@${mutant.location.column}`
     : '';
-  const autoIgnoreSelector = mutant.targeted?.equivalenceHint && baseRule
+  const observedDiff = Boolean(seen && (seen.differ > 0 || (Array.isArray(seen.differing) && seen.differing.length > 0) || seen.valueDiffer));
+  const useEquivalenceHint = Boolean(mutant.targeted?.equivalenceHint) && !observedDiff;
+  const autoIgnoreSelector = useEquivalenceHint && baseRule
     ? (mutant.targeted?.form ? `${baseRule}${colSuffix}:${mutant.targeted.form}` : `${baseRule}${colSuffix}`)
     : undefined;
   const common = {
@@ -159,7 +161,7 @@ export function targetedGap(mutant, seen) {
     ...(mutant.mutatorName === 'equality-constant/v1' && (mutant.targeted?.form === 'true' || mutant.targeted?.form === 'false') ? {
       constantForm: mutant.targeted.form,
     } : {}),
-    ...(mutant.targeted?.equivalenceHint ? {
+    ...(useEquivalenceHint ? {
       equivalenceHint: mutant.targeted.equivalenceHint,
       equivalenceReason: mutant.targeted.equivalenceReason,
       ...(autoIgnoreSelector ? { ignoreSelector: autoIgnoreSelector } : {}),

@@ -11,7 +11,7 @@ import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { analyzePlaywrightSession } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { computeShardSelection } from './shard.mjs';
-import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, recordAfterFailedTrialResult, runAfterFailedTrialHook } from './standard-plan.mjs';
+import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, mergeHookTrials, recordAfterFailedTrialResult, runAfterFailedTrialHook } from './standard-plan.mjs';
 import { canonicalPath, inside, lastCopyEnvironment } from './vitest.mjs';
 
 const order = (a, b) => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
@@ -840,10 +840,11 @@ export async function analyzeOperators(
   const mergedMutants = [...focused.mutants, ...added.map(mutant => fromSession(mutant, profile))].sort(order);
   const interrupted = Boolean(session.interrupted || focused.interrupted || runOptions.signal?.aborted);
   const unevaluatedCount = mergedMutants.filter(m => m.status === 'unevaluated').length;
+  const mergedTrials = mergeHookTrials(session.trials, focused.trials);
   return carryBaseline(finalize({
     ...focused,
     operatorExecution: 'session',
-    trials: session.trials,
+    ...(mergedTrials ? { trials: mergedTrials } : {}),
     ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
     ...(session.sessionFailure ? { sessionFailure: session.sessionFailure } : {}),
     ...(session.unloadedFiles?.length ? { unloadedFiles: session.unloadedFiles } : {}),

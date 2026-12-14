@@ -224,3 +224,71 @@ test('makeAttempt invokes afterRun before retrying an overlapping failed trace r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('analyzeOperators merges session and focused source-rewrite hook counts', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tmt-merge-hook-trials-'));
+  try {
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'merge-hook-trials', type: 'module' }));
+    const src = 'export function check(x) { return x > 0; }\n';
+    writeFileSync(join(dir, 'src/check.mjs'), src);
+
+    const warnings = [];
+    const options = {
+      runner: 'vitest',
+      mutators: 'targeted',
+      'after-failed-trial': 'exit 9',
+      timeout: 5,
+      onHookWarning: msg => warnings.push(msg),
+    };
+    const site = {
+      id: 'cmp-1',
+      location: { file: 'src/check.mjs', line: 1, column: 35, start: 34, end: 39 },
+      rule: 'comparison-boundary/v1',
+      operator: '>',
+      original: '>',
+      edit: [36, 37],
+      replacement: '>=',
+    };
+    const trial = {
+      site,
+      rule: site.rule,
+      edit: site.edit,
+      replacement: site.replacement,
+      observation: { rows: [], loaded: true, complete: true },
+    };
+
+    const report = await analyzeOperators(dir, ['src/check.mjs'], options, {
+      prepareAnalysis: (_p, _f, prepOpts) => ({
+        root: dir,
+        report: { schemaVersion: 1, runner: 'vitest', extraction: [], mutants: [], diagnostics: [], evaluation: 'evaluated', instrumented: { stable: true }, baseline: { status: 'passed', tests: 1 } },
+        options: prepOpts,
+        attempt: hookAfterFailedRuns(() => ({ status: 'failed', tests: [{ id: 't1', name: 't1', status: 'failed' }] }), dir, prepOpts),
+        baseline: { status: 'passed', tests: [{ id: 't1', name: 't1', status: 'passed' }] },
+        baselineMs: 10,
+        traced: { status: 'passed', trace: [] },
+        trace: [],
+        trials: [trial],
+        skips: new Set(),
+        subjects: [{ file: 'src/check.mjs', input: Buffer.from(src), sites: [site] }],
+      }),
+      completeAnalysis,
+      analyzeConventional: async () => ({
+        schemaVersion: 1,
+        runner: 'vitest',
+        extraction: [],
+        baseline: { status: 'passed', tests: 1 },
+        evaluation: 'evaluated',
+        trials: { workers: 1, inWorker: 1, isolated: 1, afterFailedTrialRuns: 2, afterFailedTrialFailures: 1 },
+        mutants: [],
+        diagnostics: [],
+      }),
+    });
+
+    assert.equal(report.trials?.afterFailedTrialRuns, 3);
+    assert.equal(report.trials?.afterFailedTrialFailures, 2);
+    assert.equal(warnings.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

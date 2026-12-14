@@ -1518,6 +1518,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       if (ts.isElementAccessExpression(p) && p.expression === child) {
         const [gp, gchild] = up(p);
         if (isAssignmentTarget(gchild) || ts.isDeleteExpression(gp) ||
+            (ts.isCallExpression(gp) && gp.expression === gchild) ||
             ((ts.isPrefixUnaryExpression(gp) || ts.isPostfixUnaryExpression(gp)) && [K.PlusPlusToken, K.MinusMinusToken].includes(gp.operator)) ||
             (isAssignment(gp) && gp.left === gchild)) {
           return true;
@@ -1528,6 +1529,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         if (ts.isCallExpression(gp) && gp.expression === gchild) return true;
       }
       if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && Array.isArray(p.arguments) && p.arguments.includes(child)) {
+        return true;
+      }
+      if ((ts.isVariableDeclaration(p) && p.initializer === child) ||
+          (isAssignment(p) && p.right === child)) {
         return true;
       }
       return false;
@@ -1585,7 +1590,8 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       }
       if (ts.isIfStatement(cur) && cur.thenStatement === child && isLengthCheck(cur.expression, targetName, false)) {
         const limit = inLoop ? Infinity : accessStart;
-        if (!mayMutateOrShadowTarget(cur.thenStatement, targetName, limit)) return hint;
+        if (!mayMutateOrShadowTarget(cur.expression, targetName, Infinity) &&
+            !mayMutateOrShadowTarget(cur.thenStatement, targetName, limit)) return hint;
       }
       if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isCaseClause(cur) || ts.isDefaultClause(cur)) {
         const stmts = cur.statements ?? [];
@@ -1596,8 +1602,8 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
             if (ts.isIfStatement(stmt) && !stmt.elseStatement &&
                 isLengthCheck(stmt.expression, targetName, true) && alwaysExits(stmt.thenStatement)) {
               const limit = inLoop ? Infinity : accessStart;
-              let unsafe = false;
-              for (let j = i + 1; j <= stmtIdx; j++) {
+              let unsafe = mayMutateOrShadowTarget(stmt.expression, targetName, Infinity);
+              for (let j = i + 1; !unsafe && j <= stmtIdx; j++) {
                 if (mayMutateOrShadowTarget(stmts[j], targetName, limit)) {
                   unsafe = true;
                   break;

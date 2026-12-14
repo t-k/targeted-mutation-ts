@@ -450,6 +450,7 @@ try {
     }
     record({ plan: { baselineSettled: settledBeforeDecide, pendingTrials: pending.length } });
     let hadRunnerError = false;
+    let hadTeardownOverrun = false;
     let lastRunnerError = null;
     const failedMutants = [];
     const recordFailedMutant = id => {
@@ -718,6 +719,7 @@ try {
                 assessed = { status: 'timeout', statusReason: 'Vitest did not finish before its deadline' };
                 if (!trial.disposed) {
                   hadRunnerError = true;
+                  hadTeardownOverrun = true;
                   lastRunnerError = 'Timed-out Vitest lane did not close cleanly before recovery';
                   recordFailedMutant(id);
                   abortSession = true;
@@ -737,6 +739,7 @@ try {
               const disposed = await disposeLane(workerLane);
               workerLane = null;
               hadRunnerError = true;
+              if (trialError?.teardownOverran || !disposed) hadTeardownOverrun = true;
               lastRunnerError = String(trialError?.message ?? trialError);
               recordFailedMutant(id);
               assessed = { status: 'error', statusReason: lastRunnerError };
@@ -818,7 +821,11 @@ try {
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}) } });
     if (hadRunnerError) {
       const activeMutants = [...failedMutants, ...snapshotActiveMutants().filter(m => !failedMutants.some(f => f.id === m.id))];
-      record({ error: lastRunnerError ?? 'Vitest fresh trial runner error', ...(activeMutants.length ? { activeMutants } : {}) });
+      record({
+        error: lastRunnerError ?? 'Vitest fresh trial runner error',
+        ...(hadTeardownOverrun ? { teardownOverran: true } : {}),
+        ...(activeMutants.length ? { activeMutants } : {}),
+      });
     } else {
       record({ complete: true });
     }

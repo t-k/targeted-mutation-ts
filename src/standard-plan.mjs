@@ -518,7 +518,7 @@ export function ensureAfterFailedTrialTracker(options) {
   if (!options[afterFailedTrialTrackerSymbol]) {
     Object.defineProperty(options, afterFailedTrialTrackerSymbol, {
       value: { runs: 0, failures: 0, warned: false },
-      enumerable: false,
+      enumerable: true,
       configurable: true,
     });
   }
@@ -559,4 +559,18 @@ export function applyAfterFailedTrialTotals(report, options) {
     ...(nextFailures > 0 ? { afterFailedTrialFailures: nextFailures } : {}),
   };
   return report;
+}
+
+export function mergeHookTrials(primary, secondary) {
+  if (!primary && !secondary) return undefined;
+  const a = primary && typeof primary === 'object' ? primary : {};
+  const b = secondary && typeof secondary === 'object' ? secondary : {};
+  const runs = (a.afterFailedTrialRuns ?? 0) + (b.afterFailedTrialRuns ?? 0);
+  const failures = (a.afterFailedTrialFailures ?? 0) + (b.afterFailedTrialFailures ?? 0);
+  const merged = {
+    ...a,
+    ...(runs > 0 ? { afterFailedTrialRuns: runs } : {}),
+    ...(failures > 0 ? { afterFailedTrialFailures: failures } : {}),
+  };
+  return Object.keys(merged).length ? merged : undefined;
 }
