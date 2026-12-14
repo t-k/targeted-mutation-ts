@@ -13,6 +13,7 @@ import { candidateKey } from './shard.mjs';
 import { armExtendableDeadline, DEADLINE_EXTENSION_ENV, plannedEditShareMs } from './session-deadline.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import { selectScope } from './scope.mjs';
+import { warnAfterFailedTrialFailureOnce } from './standard-plan.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy, workerEnvGiven } from './vitest.mjs';
 
@@ -508,8 +509,12 @@ export async function analyzeConventional(project, files, options) {
     }
     const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
     const { elapsedMs: _baselineElapsedMs, ...reportedBaseline } = baseline;
+    const sessionTrials = events.find(event => event.trials)?.trials;
+    if ((sessionTrials?.afterFailedTrialFailures ?? 0) > 0) {
+      warnAfterFailedTrialFailureOnce(options, `${sessionTrials.afterFailedTrialFailures} failure(s) in session`);
+    }
     const out = {
-      ...report, baseline: reportedBaseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: events.find(event => event.trials)?.trials,
+      ...report, baseline: reportedBaseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: sessionTrials,
       ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
       ...(sessionFailure ? { sessionFailure } : {}),
       ...(unloadedFiles ? { unloadedFiles } : {}),

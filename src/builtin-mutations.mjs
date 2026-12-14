@@ -1540,6 +1540,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const walk = cur => {
       if (!cur || found) return;
       if (begin(cur) >= beforeOffset) return;
+      if (ts.isAwaitExpression(cur) || ts.isYieldExpression(cur)) {
+        found = true;
+        return;
+      }
       if (ts.isFunctionLike(cur) && cur.parameters?.some(param => bindingNameContains(param.name, targetName))) {
         return;
       }
@@ -1578,6 +1582,54 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       equivalenceReason: `likely equivalent: ${targetName}.length === 1 is guarded in scope, so first and last elements are identical`,
     };
 
+    const hasCallExpression = exprNode => {
+      let hasCall = false;
+      const scan = cur => {
+        if (!cur || hasCall) return;
+        if (ts.isCallExpression(cur) || ts.isNewExpression(cur)) {
+          hasCall = true;
+          return;
+        }
+        ts.forEachChild(cur, scan);
+      };
+      scan(exprNode);
+      return hasCall;
+    };
+
+    const hasPriorAliasOrEscape = guardStart => {
+      let fnScope = accessNode.parent;
+      while (fnScope && !ts.isFunctionLike(fnScope) && !ts.isSourceFile(fnScope)) {
+        fnScope = fnScope.parent;
+      }
+      if (!fnScope) return false;
+      const body = ts.isFunctionLike(fnScope) ? fnScope.body : fnScope;
+      if (!body) return false;
+      let escaped = false;
+      const scan = cur => {
+        if (!cur || escaped) return;
+        if (begin(cur) >= guardStart) return;
+        if (ts.isFunctionLike(cur) && cur.parameters?.some(param => bindingNameContains(param.name, targetName))) {
+          return;
+        }
+        if (ts.isIdentifier(cur) && cur.text === targetName) {
+          const [p, child] = up(cur);
+          const isPropName = (ts.isPropertyAccessExpression(p) && p.name === child) ||
+            (ts.isPropertyAssignment(p) && p.name === child);
+          if (!isPropName) {
+            if ((ts.isVariableDeclaration(p) && p.initializer === child) ||
+                (isAssignment(p) && p.right === child) ||
+                ((ts.isCallExpression(p) || ts.isNewExpression(p)) && Array.isArray(p.arguments) && p.arguments.includes(child))) {
+              escaped = true;
+              return;
+            }
+          }
+        }
+        ts.forEachChild(cur, scan);
+      };
+      scan(body);
+      return escaped;
+    };
+
     // Walk enclosing statements/blocks within the same function without crossing function boundaries.
     let child = accessNode;
     let cur = accessNode.parent;
@@ -1590,7 +1642,9 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       }
       if (ts.isIfStatement(cur) && cur.thenStatement === child && isLengthCheck(cur.expression, targetName, false)) {
         const limit = inLoop ? Infinity : accessStart;
-        if (!mayMutateOrShadowTarget(cur.expression, targetName, Infinity) &&
+        if (!hasCallExpression(cur.expression) &&
+            !hasPriorAliasOrEscape(begin(cur)) &&
+            !mayMutateOrShadowTarget(cur.expression, targetName, Infinity) &&
             !mayMutateOrShadowTarget(cur.thenStatement, targetName, limit)) return hint;
       }
       if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isCaseClause(cur) || ts.isDefaultClause(cur)) {
@@ -1602,7 +1656,9 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
             if (ts.isIfStatement(stmt) && !stmt.elseStatement &&
                 isLengthCheck(stmt.expression, targetName, true) && alwaysExits(stmt.thenStatement)) {
               const limit = inLoop ? Infinity : accessStart;
-              let unsafe = mayMutateOrShadowTarget(stmt.expression, targetName, Infinity);
+              let unsafe = hasCallExpression(stmt.expression) ||
+                hasPriorAliasOrEscape(begin(stmt)) ||
+                mayMutateOrShadowTarget(stmt.expression, targetName, Infinity);
               for (let j = i + 1; !unsafe && j <= stmtIdx; j++) {
                 if (mayMutateOrShadowTarget(stmts[j], targetName, limit)) {
                   unsafe = true;

@@ -214,6 +214,9 @@ test('sequence-end/v1 does not mark likely-equivalent when guard condition mutat
     'export function f(a) { if (a.length !== 1 || a.push(2)) throw new Error("x"); return a[0]; }\n',
     'export function f(a) { if (a.length === 1) { a["push"](2); return a[0]; } return null; }\n',
     'export function f(a) { if (a.length === 1) { const b = a; return a[0]; } return null; }\n',
+    'export function f(a) { const alias = a; if (a.length === 1) { alias.push(2); return a.at(0); } return null; }\n',
+    'export function f(a, grow) { if (a.length === 1 && grow()) return a[0]; return null; }\n',
+    'export async function f(a, p) { if (a.length !== 1) throw new Error("x"); await p; return a[0]; }\n',
   ];
   for (const source of unsafeSources) {
     const ends = collectMutations(source, 'unsafe.js', { targeted: true })
@@ -221,29 +224,30 @@ test('sequence-end/v1 does not mark likely-equivalent when guard condition mutat
     assert.equal(ends.length, 1, source);
     assert.equal(ends[0].targeted?.equivalenceHint, undefined, source);
   }
-  // Observed value difference always overrides static likely-equivalent hints.
-  const gap = targetedGap({
-    id: 'm1',
-    mutatorName: 'sequence-end/v1',
-    original: 'a[0]',
-    replacement: 'a.at(-1)',
-    edit: [0, 4],
-    location: { file: 'a.js', line: 1, column: 1 },
-    status: 'survived',
-    evidence: 'reexecuted',
-    targeted: {
-      operator: 'idx0',
-      form: 'at-1',
-      left: 'a',
-      equivalenceHint: 'likely-equivalent',
-      equivalenceReason: 'static guess',
-    },
-  }, {
-    agreeing: 0,
-    differing: [{ id: 't1', file: 'a.test.js', name: 'differs' }],
-    differ: 1,
-    agree: 0,
-  });
-  assert.equal(gap?.kind, 'ASSERTION GAP');
-  assert.equal(gap?.equivalenceHint, undefined);
+  // Observed value difference (including outside-test observations with string-array `differ`) overrides static hints.
+  for (const seen of [
+    { agreeing: 0, differing: [{ id: 't1', file: 'a.test.js', name: 'differs' }], differ: ['[1, 2]'], agree: [] },
+    { agreeing: 0, differing: [], outside: true, differ: ['[1, 2]'], agree: [] },
+  ]) {
+    const gap = targetedGap({
+      id: 'm1',
+      mutatorName: 'sequence-end/v1',
+      original: 'a[0]',
+      replacement: 'a.at(-1)',
+      edit: [0, 4],
+      location: { file: 'a.js', line: 1, column: 1 },
+      status: 'survived',
+      evidence: 'reexecuted',
+      targeted: {
+        operator: 'idx0',
+        form: 'at-1',
+        left: 'a',
+        equivalenceHint: 'likely-equivalent',
+        equivalenceReason: 'static guess',
+      },
+    }, seen);
+    assert.equal(gap?.kind, 'ASSERTION GAP');
+    assert.equal(gap?.equivalenceHint, undefined);
+    assert.equal(gap?.ignoreSelector, undefined);
+  }
 });

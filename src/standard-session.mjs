@@ -819,6 +819,16 @@ try {
       ...(totals.afterFailedTrialRuns ? { afterFailedTrialRuns: totals.afterFailedTrialRuns } : {}),
       ...(totals.afterFailedTrialFailures ? { afterFailedTrialFailures: totals.afterFailedTrialFailures } : {}),
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}) } });
+    if (closeMustFinish && !hadTeardownOverrun) {
+      for (const lane of lanes.splice(0)) {
+        const closed = await disposeLane(lane);
+        if (!closed) {
+          hadRunnerError = true;
+          hadTeardownOverrun = true;
+          lastRunnerError ??= teardownOverran().message;
+        }
+      }
+    }
     if (hadRunnerError) {
       const activeMutants = [...failedMutants, ...snapshotActiveMutants().filter(m => !failedMutants.some(f => f.id === m.id))];
       record({

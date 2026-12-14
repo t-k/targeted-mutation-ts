@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { applyAfterFailedTrialTotals } from './standard-plan.mjs';
 import { hookAfterFailedRunsAsync, sourceTrialsAsync } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
@@ -1492,7 +1493,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
     }
     await inParallel(batch, batch.length, candidate => evaluateCandidate(candidate, null));
   }
-  return report;
+  return applyAfterFailedTrialTotals(report, options);
 }
 
 // The plain source edits are for the runs above and are not part of the report.

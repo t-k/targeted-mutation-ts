@@ -525,6 +525,15 @@ export function ensureAfterFailedTrialTracker(options) {
   return options[afterFailedTrialTrackerSymbol];
 }
 
+export function warnAfterFailedTrialFailureOnce(options, detail) {
+  const tracker = ensureAfterFailedTrialTracker(options);
+  if (!tracker || tracker.warned) return;
+  tracker.warned = true;
+  const message = `Warning: --after-failed-trial hook failed (${detail}); subsequent trials may run against dirty external state.`;
+  if (typeof options.onHookWarning === 'function') options.onHookWarning(message);
+  else process.stderr.write(`${message}\n`);
+}
+
 export function recordAfterFailedTrialResult(options, hookRes) {
   if (!hookRes?.ran) return;
   const tracker = ensureAfterFailedTrialTracker(options);
@@ -533,14 +542,9 @@ export function recordAfterFailedTrialResult(options, hookRes) {
   const failed = hookRes.status !== 0 || Boolean(hookRes.error);
   if (!failed) return;
   tracker.failures += 1;
-  if (!tracker.warned) {
-    tracker.warned = true;
-    const detail = hookRes.error
-      ?? (Number.isInteger(hookRes.status) ? `exit ${hookRes.status}` : 'unknown error');
-    const message = `Warning: --after-failed-trial hook failed (${detail}); subsequent trials may run against dirty external state.`;
-    if (typeof options.onHookWarning === 'function') options.onHookWarning(message);
-    else process.stderr.write(`${message}\n`);
-  }
+  const detail = hookRes.error
+    ?? (Number.isInteger(hookRes.status) ? `exit ${hookRes.status}` : 'unknown error');
+  warnAfterFailedTrialFailureOnce(options, detail);
 }
 
 export function applyAfterFailedTrialTotals(report, options) {

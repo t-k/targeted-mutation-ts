@@ -147,7 +147,12 @@ export function targetedGap(mutant, seen) {
   const colSuffix = Number.isInteger(mutant.location?.column) && mutant.location.column > 0
     ? `@${mutant.location.column}`
     : '';
-  const observedDiff = Boolean(seen && (seen.differ > 0 || (Array.isArray(seen.differing) && seen.differing.length > 0) || seen.valueDiffer));
+  const observedDiff = Boolean(seen && (
+    (Array.isArray(seen.differ) ? seen.differ.length > 0 : Boolean(seen.differ)) ||
+    (Array.isArray(seen.differing) && seen.differing.length > 0) ||
+    Boolean(seen.outside) ||
+    Boolean(seen.valueDiffer)
+  ));
   const useEquivalenceHint = Boolean(mutant.targeted?.equivalenceHint) && !observedDiff;
   const autoIgnoreSelector = useEquivalenceHint && baseRule
     ? (mutant.targeted?.form ? `${baseRule}${colSuffix}:${mutant.targeted.form}` : `${baseRule}${colSuffix}`)

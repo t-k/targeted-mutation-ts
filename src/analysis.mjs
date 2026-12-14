@@ -1672,7 +1672,7 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
     const input = readFileSync(inside(root, file));
     return { file, input, digest: sha(input), sites: [] };
   });
-  const attempt = sourceTrials(root, allScopedSubjects, options);
+  const attempt = hookAfterFailedRuns(sourceTrials(root, allScopedSubjects, options), root, options);
   if (!subjects.length) return { report, attempt, specification: options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {} };
 
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};

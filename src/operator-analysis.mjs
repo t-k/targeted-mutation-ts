@@ -596,15 +596,6 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
     prepared,
     suppressEnclosingDiagnostics([...combinedDiagnostics, ...compDiags], mergedMutants),
     mergedMutants,
-    (status, mutantId) => {
-      if (!runOptions['after-failed-trial']) return;
-      const root = canonicalPath(project);
-      const hookRes = runAfterFailedTrialHook(runOptions['after-failed-trial'], {
-        cwd: root, reason: status, mutantId, workspace: root, originalRoot: root, env: lastCopyEnvironment(),
-        timeoutMs: (runOptions.timeout ?? 60) * 1000, signal: runOptions.signal,
-      });
-      recordAfterFailedTrialResult(runOptions, hookRes);
-    },
   );
   if (plainBaseline?.status === 'passed') {
     Object.defineProperty(focused, baselineRunSymbol, {
@@ -616,11 +607,12 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
 
   const interrupted = Boolean(session.interrupted || focused.interrupted || runOptions.signal?.aborted);
   const unevaluatedCount = mergedMutants.filter(m => m.status === 'unevaluated').length;
+  const mergedTrials = mergeHookTrials(session.trials, focused.trials);
   return carryBaseline(finalize({
     ...focused,
     runner: 'playwright',
     operatorExecution: 'session',
-    trials: session.trials,
+    ...(mergedTrials ? { trials: mergedTrials } : {}),
     ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
     ...(session.sessionFailure ? { sessionFailure: session.sessionFailure } : {}),
     ...(session.unloadedFiles?.length ? { unloadedFiles: session.unloadedFiles } : {}),
