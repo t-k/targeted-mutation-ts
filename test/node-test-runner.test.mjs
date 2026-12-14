@@ -397,9 +397,9 @@ test('self-dogfooding: CLI --runner node analyzes TMT src/source-text.mjs with u
   const stdout = execFileSync(process.execPath, [
     bin, 'analyze', '--runner', 'node', '--no-config', '--format', 'json',
     '--test', 'test/source-text.test.mjs',
-    '--lines', 'src/source-text.mjs:1-25',
+    '--lines', 'src/source-text.mjs:7',
     '--concurrency', '2',
-    '--copy-exclude', 'build',
+    '--copy-exclude-gitignore',
     '--copy-exclude', 'proof',
     '--copy-exclude', 'fixtures',
     '.', 'src/source-text.mjs',

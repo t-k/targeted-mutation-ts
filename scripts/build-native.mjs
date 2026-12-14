@@ -57,8 +57,8 @@ function nativeOptimizationFlags(compiler) {
       input: 'int tmt_lto_probe(void) { return 0; }',
       encoding: 'utf8',
     });
-    if (probe.error) throw probe.error;
-    if (probe.status === 0) flags.push('-flto');
+    if (probe.error && probe.error.code !== 'EPIPE') throw probe.error;
+    if (!probe.error && probe.status === 0) flags.push('-flto');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

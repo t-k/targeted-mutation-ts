@@ -70,8 +70,11 @@ test('SIMD specialization declines an unfamiliar scalar function body', { skip: 
     writeFileSync(join(scratch, 'scripts/native-simd-source.mjs'), readFileSync('scripts/native-simd-source.mjs'));
     const compiler = join(scratch, 'compiler');
     writeFileSync(compiler, `#!/usr/bin/env node
-const { writeFileSync } = require('node:fs');
+const { readFileSync, writeFileSync } = require('node:fs');
 const args = process.argv.slice(2);
+if (args.includes('-')) {
+  try { readFileSync(0); } catch {}
+}
 const source = args.find(arg => arg.endsWith('/Custard.c') || arg.endsWith('/Custard.cold.c') || arg.endsWith('/Custard.simd.c'));
 writeFileSync(args[args.lastIndexOf('-o') + 1], source ?? 'probe');
 `);
