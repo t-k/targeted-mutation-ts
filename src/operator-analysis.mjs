@@ -11,7 +11,7 @@ import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { analyzePlaywrightSession } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { computeShardSelection } from './shard.mjs';
-import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, mergeHookTrials, recordAfterFailedTrialResult, runAfterFailedTrialHook } from './standard-plan.mjs';
+import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, mergeHookTrials, recordAfterFailedTrialResult, runAfterFailedTrialHook, shareAfterFailedTrialTracker } from './standard-plan.mjs';
 import { canonicalPath, inside, lastCopyEnvironment } from './vitest.mjs';
 
 const order = (a, b) => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
@@ -173,9 +173,7 @@ export function sessionPassThrough(options) {
   for (const name of SESSION_OPTIONS_WHEN_TRUTHY) if (options[name]) passed[name] = options[name];
   for (const name of SESSION_OPTIONS_WHEN_DEFINED) if (options[name] !== undefined) passed[name] = options[name];
   for (const name of SESSION_OPTIONS_WHEN_NOT_EMPTY) if (options[name]?.length) passed[name] = options[name];
-  const trackerSymbol = Symbol.for('targeted-mutation-ts/after-failed-trial-tracker');
-  if (options[trackerSymbol]) passed[trackerSymbol] = options[trackerSymbol];
-  return passed;
+  return shareAfterFailedTrialTracker(options, passed);
 }
 
 // Starts the session, prepares the focused analysis while it runs (or first, with --concurrency 1), and waits for both.
@@ -189,7 +187,7 @@ async function besideSession(project, files, options, run, profile, stopsSession
   const extras = new Promise(resolveList => { listExtras = resolveList; });
   let resolveStaticSampled;
   const staticSampledPromise = new Promise(res => { resolveStaticSampled = res; });
-  const prepare = () => run.prepareAnalysis(project, files, { ...options, mutators: undefined, traceIsBaseline: true });
+  const prepare = () => run.prepareAnalysis(project, files, shareAfterFailedTrialTracker(options, { ...options, mutators: undefined, traceIsBaseline: true }));
   // With --concurrency 1 nothing runs beside anything else: the recording run (the focused baseline) ends before
   // the session starts, so suites that bind fixed ports or shared resources never meet themselves.
   const serial = options.concurrency === 1;
@@ -206,13 +204,13 @@ async function besideSession(project, files, options, run, profile, stopsSession
       return { prepared, ended: prepared.report, stopped: true, extras: [], derivedSampledPriorKeys: new Set() };
     }
   }
-  const started = run.analyzeConventional(project, files, {
+  const started = run.analyzeConventional(project, files, shareAfterFailedTrialTracker(options, {
     mutators: profile, lines: options.lines, since: options.since, config: options.config, test: options.test,
     'copy-exclude': options['copy-exclude'], dialect: options.dialect, 'isolated-trials': options['isolated-trials'],
     concurrency: options.concurrency, 'verify-trials': options['verify-trials'], timeout: options.timeout, signal: stop.signal, extras,
     ...sessionPassThrough(options),
     ...(options['sample-prior-killed'] !== undefined ? { onStaticSampled: count => resolveStaticSampled(count) } : {}),
-  }).then(report => ({ report }), error => ({ error })).finally(() => {
+  })).then(report => ({ report }), error => ({ error })).finally(() => {
     options.signal?.removeEventListener('abort', onOuterAbort);
   });
   if (!serial) {

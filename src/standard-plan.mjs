@@ -518,11 +518,23 @@ export function ensureAfterFailedTrialTracker(options) {
   if (!options[afterFailedTrialTrackerSymbol]) {
     Object.defineProperty(options, afterFailedTrialTrackerSymbol, {
       value: { runs: 0, failures: 0, warned: false },
-      enumerable: true,
+      enumerable: false,
       configurable: true,
     });
   }
   return options[afterFailedTrialTrackerSymbol];
+}
+
+export function shareAfterFailedTrialTracker(source, target) {
+  const tracker = source?.[afterFailedTrialTrackerSymbol];
+  if (tracker && target && typeof target === 'object') {
+    Object.defineProperty(target, afterFailedTrialTrackerSymbol, {
+      value: tracker,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return target;
 }
 
 export function warnAfterFailedTrialFailureOnce(options, detail) {
