@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.13.1
+
+### Fixed
+
+- Type-based nullish equivalence now resolves the default of `strictNullChecks` from the project's own TypeScript version when `tsconfig.json` omits both `strict` and `strictNullChecks` (enabled on TypeScript 6 and 7, disabled on 5.9 or when unresolved).
+- `sequence-end/v1` marks `arr[0]`, `arr.at(0)`, `arr.at(-1)`, and `arr[arr.length - 1]` as `likely-equivalent` when guarded by `arr.length === 1` / `if (arr.length !== 1) throw|return` in scope without intervening mutations or aliases, while always letting observed runtime differences override static hints.
+- Source-rewrite paths (`--runner node`, Playwright `--audit` / fallback, Vitest `--audit`, `--witnesses`, `--undo-changes`, and `--suggest-assertions`) and sessions now consistently count `--after-failed-trial` hook runs and failures in `trials.afterFailedTrialRuns` / `trials.afterFailedTrialFailures`, merge counts across mixed runs, and emit a single warning on hook failure.
+- Trace retries inside `makeAttempt` now invoke `--after-failed-trial` after a failed overlapping run before starting the synchronous-trace retry.
+- When a Vitest session stops because a `globalSetup` teardown overran its limit (including fresh lanes and final lane shutdown), unsettled comparison trials stay `unevaluated` instead of launching fresh source-rewrite trials, and `--undo-changes` is skipped for that incomplete run.
+- Native LTO probing tolerates `EPIPE` from compilers that exit before draining stdin, and the Node CLI self-test excludes gitignored directories and narrows its target line range to stay well within its timeout under heavy host load.
+
 ## 0.13.0
 
 ### Changed
