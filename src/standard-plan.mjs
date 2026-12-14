@@ -510,3 +510,53 @@ export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutan
     ...(outcome.killRefused ? { killRefused: outcome.killRefused } : {}),
   };
 }
+
+const afterFailedTrialTrackerSymbol = Symbol.for('targeted-mutation-ts/after-failed-trial-tracker');
+
+export function ensureAfterFailedTrialTracker(options) {
+  if (!options || typeof options !== 'object') return null;
+  if (!options[afterFailedTrialTrackerSymbol]) {
+    Object.defineProperty(options, afterFailedTrialTrackerSymbol, {
+      value: { runs: 0, failures: 0, warned: false },
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return options[afterFailedTrialTrackerSymbol];
+}
+
+export function recordAfterFailedTrialResult(options, hookRes) {
+  if (!hookRes?.ran) return;
+  const tracker = ensureAfterFailedTrialTracker(options);
+  if (!tracker) return;
+  tracker.runs += 1;
+  const failed = hookRes.status !== 0 || Boolean(hookRes.error);
+  if (!failed) return;
+  tracker.failures += 1;
+  if (!tracker.warned) {
+    tracker.warned = true;
+    const detail = hookRes.error
+      ?? (Number.isInteger(hookRes.status) ? `exit ${hookRes.status}` : 'unknown error');
+    const message = `Warning: --after-failed-trial hook failed (${detail}); subsequent trials may run against dirty external state.`;
+    if (typeof options.onHookWarning === 'function') options.onHookWarning(message);
+    else process.stderr.write(`${message}\n`);
+  }
+}
+
+export function applyAfterFailedTrialTotals(report, options) {
+  const tracker = options?.[afterFailedTrialTrackerSymbol];
+  if (!report || !tracker || (tracker.runs === 0 && tracker.failures === 0)) return report;
+  const runs = tracker.runs;
+  const failures = tracker.failures;
+  tracker.runs = 0;
+  tracker.failures = 0;
+  const prev = report.trials && typeof report.trials === 'object' ? report.trials : {};
+  const nextRuns = (prev.afterFailedTrialRuns ?? 0) + runs;
+  const nextFailures = (prev.afterFailedTrialFailures ?? 0) + failures;
+  report.trials = {
+    ...prev,
+    ...(nextRuns > 0 ? { afterFailedTrialRuns: nextRuns } : {}),
+    ...(nextFailures > 0 ? { afterFailedTrialFailures: nextFailures } : {}),
+  };
+  return report;
+}

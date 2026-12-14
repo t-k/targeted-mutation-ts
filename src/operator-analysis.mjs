@@ -11,7 +11,7 @@ import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { analyzePlaywrightSession } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { computeShardSelection } from './shard.mjs';
-import { runAfterFailedTrialHook } from './standard-plan.mjs';
+import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, recordAfterFailedTrialResult, runAfterFailedTrialHook } from './standard-plan.mjs';
 import { canonicalPath, inside, lastCopyEnvironment } from './vitest.mjs';
 
 const order = (a, b) => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
@@ -599,10 +599,11 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
     (status, mutantId) => {
       if (!runOptions['after-failed-trial']) return;
       const root = canonicalPath(project);
-      runAfterFailedTrialHook(runOptions['after-failed-trial'], {
+      const hookRes = runAfterFailedTrialHook(runOptions['after-failed-trial'], {
         cwd: root, reason: status, mutantId, workspace: root, originalRoot: root, env: lastCopyEnvironment(),
         timeoutMs: (runOptions.timeout ?? 60) * 1000, signal: runOptions.signal,
       });
+      recordAfterFailedTrialResult(runOptions, hookRes);
     },
   );
   if (plainBaseline?.status === 'passed') {
@@ -718,8 +719,10 @@ export async function analyzeOperators(
     ...(shardSelection?.derivedKeys ? { derivedShardKeys: shardSelection.derivedKeys } : {}),
     ...(checkpointStore ? { checkpointStore } : {}),
   };
+  ensureAfterFailedTrialTracker(runOptions);
   const finalize = report => {
     let out = shardSelection?.meta ? { ...report, shard: shardSelection.meta } : report;
+    applyAfterFailedTrialTotals(out, runOptions);
     if (checkpointStore) {
       if (out.evaluation === 'evaluated') checkpointStore.complete();
       const raw = checkpointStore.summary();
@@ -795,6 +798,7 @@ export async function analyzeOperators(
     : prepared;
   const baseSettled = sessionVerdicts(session, extras);
   const vitestInputByFile = new Map((preparedWithSampling.subjects ?? []).map(subject => [subject.file, subject.input]));
+  const teardownOverran = Boolean(session.sessionFailure?.teardownOverran);
   const settled = trial => {
     const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
     const candidate = trialPriorCandidate(trial, vitestInputByFile);
@@ -813,12 +817,15 @@ export async function analyzeOperators(
     if (verdictResult && isSampled && prior && !verdictResult.priorKilled) {
       return { ...verdictResult, priorKilled: priorProvenance(prior) };
     }
+    if (!verdictResult && teardownOverran) {
+      return { status: 'unevaluated', statusReason: session.sessionFailure.reason };
+    }
     return verdictResult;
   };
   const completed = ended ?? run.completeAnalysis(preparedWithSampling, settled);
   if (checkpointStore) {
     for (const mutant of completed.mutants ?? []) {
-      if (mutant.evidence === 'prior-report' || mutant.status === 'ignored') continue;
+      if (mutant.evidence === 'prior-report' || mutant.status === 'ignored' || mutant.status === 'unevaluated') continue;
       checkpointStore.record(checkpointKeyForTrial(mutant), mutant);
     }
   }

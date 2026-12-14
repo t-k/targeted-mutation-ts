@@ -675,11 +675,13 @@ export function formatSessionFailure({ runnerLabel = 'Session', events = [], run
   const activeMutants = Array.isArray(lastErrorEvent?.activeMutants) && lastErrorEvent.activeMutants.length
     ? lastErrorEvent.activeMutants
     : undefined;
+  const teardownOverran = Boolean(lastErrorEvent?.teardownOverran);
   return {
     reason,
     ...(run.status !== null && run.status !== undefined ? { exitCode: run.status } : {}),
     ...(run.signal ? { signal: run.signal } : {}),
     ...(activeMutants ? { activeMutants } : {}),
+    ...(teardownOverran ? { teardownOverran: true } : {}),
     ...(stderr ? { stderr } : {}),
   };
 }

@@ -213,7 +213,11 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
 let closeWaitMs = 5_000;
 // Set for a suite with shared resources: an instance that did not finish closing must not be followed by another.
 let closeMustFinish = false;
-const teardownOverran = () => new Error(`A Vitest instance did not finish closing within ${Math.round(closeWaitMs / 1000)} s, so the next one would start while its globalSetup teardown still holds the suite's resources. Shorten the teardown or raise --timeout.`);
+const teardownOverran = () => {
+  const err = new Error(`A Vitest instance did not finish closing within ${Math.round(closeWaitMs / 1000)} s, so the next one would start while its globalSetup teardown still holds the suite's resources. Shorten the teardown or raise --timeout.`);
+  err.teardownOverran = true;
+  return err;
+};
 
 // Closes a Vitest instance that is being replaced. False when it did not finish in time.
 async function closeContext(context) {
@@ -750,7 +754,12 @@ try {
                 originalRoot: originalRoot ?? '',
                 timeoutMs: runTimeout,
               });
-              if (hookRes.ran) totals.afterFailedTrialRuns = (totals.afterFailedTrialRuns ?? 0) + 1;
+              if (hookRes.ran) {
+                totals.afterFailedTrialRuns = (totals.afterFailedTrialRuns ?? 0) + 1;
+                if (hookRes.status !== 0 || hookRes.error) {
+                  totals.afterFailedTrialFailures = (totals.afterFailedTrialFailures ?? 0) + 1;
+                }
+              }
               grantDeadline(Date.now() - hookStartedAt);
             }
             if (sampled.has(id) && assessed.status !== settled.get(id).status) totals.mismatches.push({ id, worker: settled.get(id).status, fresh: assessed.status });
@@ -805,6 +814,7 @@ try {
       ...(workerStopReasons ? { workerStopReasons } : {}),
       ...(workerStops.length ? { workerStops } : {}),
       ...(totals.afterFailedTrialRuns ? { afterFailedTrialRuns: totals.afterFailedTrialRuns } : {}),
+      ...(totals.afterFailedTrialFailures ? { afterFailedTrialFailures: totals.afterFailedTrialFailures } : {}),
       ...(verifyTrials ? { verified: { sampled: totals.sampled, mismatches: totals.mismatches } } : {}) } });
     if (hadRunnerError) {
       const activeMutants = [...failedMutants, ...snapshotActiveMutants().filter(m => !failedMutants.some(f => f.id === m.id))];
@@ -816,7 +826,7 @@ try {
   exitStatus = 0;
 } catch (error) {
   const activeMutants = snapshotActiveMutants();
-  record({ error: error.message, ...(activeMutants.length ? { activeMutants } : {}) });
+  record({ error: error.message, ...(error?.teardownOverran ? { teardownOverran: true } : {}), ...(activeMutants.length ? { activeMutants } : {}) });
 } finally {
   await Promise.race([Promise.all(lanes.map(lane => Promise.resolve().then(() => lane.context?.close?.()).catch(() => {}))), new Promise(resolveClose => setTimeout(resolveClose, 5_000))]);
   // Vitest sets the exit code of a run with failures, and a worker caught in an endless loop outlives its

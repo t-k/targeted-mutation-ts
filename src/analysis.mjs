@@ -9,7 +9,7 @@ import { extractLoopCounterNonNegative, extractReachability, filterReachableThre
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
-import { runAfterFailedTrialHook } from './standard-plan.mjs';
+import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, recordAfterFailedTrialResult, runAfterFailedTrialHook } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
@@ -200,7 +200,7 @@ export function verdict(run, baseline) {
   return run.status === 'passed' ? 'survived' : 'killed';
 }
 
-function makeAttempt(root, subjects, runner, copyExclude, probeChecks, settings = {}, copyInclude = []) {
+export function makeAttempt(root, subjects, runner, copyExclude, probeChecks, settings = {}, copyInclude = [], afterRun = null) {
   const { tracing = false, activate, trial, witness, coverageSites, synchronousTrace, collect, isBaseline = false } = settings;
   const attempt = withCopy(root, (workspace, temp) => {
     const trace = tracing ? resolve(temp, 'trace.jsonl') : undefined;
@@ -240,8 +240,9 @@ function makeAttempt(root, subjects, runner, copyExclude, probeChecks, settings 
     const { rows, overlap } = inspectTrace(trace);
     return { ...result, trace: rows, overlap, synchronousTrace };
   }, { exclude: copyExclude, include: copyInclude });
+  afterRun?.(attempt, settings);
   if (attempt.overlap && !synchronousTrace && ['passed', 'failed'].includes(attempt.status)) {
-    return makeAttempt(root, subjects, runner, copyExclude, probeChecks, { ...settings, synchronousTrace: true }, copyInclude);
+    return makeAttempt(root, subjects, runner, copyExclude, probeChecks, { ...settings, synchronousTrace: true }, copyInclude, afterRun);
   }
   return attempt;
 }
@@ -840,16 +841,17 @@ function analyzePlaywright(root, subjects, report, options, specification) {
   // webServer writes) behind, so the reset hook runs before the next run starts.
   const afterFailedTrial = (status, site) => {
     if (!options['after-failed-trial'] || ['survived', 'ignored', 'unreached', 'passed'].includes(status)) return;
-    runAfterFailedTrialHook(options['after-failed-trial'], {
+    const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
       cwd: root,
       reason: status,
       mutantId: site.id,
       workspace: root,
       originalRoot: root,
-        env: lastCopyEnvironment(),
+      env: lastCopyEnvironment(),
       timeoutMs: (options.timeout ?? 60) * 1000,
       signal: options.signal,
     });
+    recordAfterFailedTrialResult(options, hookRes);
   };
 
   // Pre-plan sites so runs where every selected edit is already resolved (ignored / prior-report / checkpoint)
@@ -1059,7 +1061,7 @@ function analyzePlaywright(root, subjects, report, options, specification) {
       options.checkpointStore.record(checkpointKeyForTrial(result), result, diagnostic ?? undefined);
     }
   }
-  return report;
+  return applyAfterFailedTrialTotals(report, options);
 }
 
 function nodeBaselineError(baseline, timeoutSeconds) {
@@ -1201,16 +1203,13 @@ function buildNodeIgnoredResult(site, ignored) {
   };
 }
 
-// A source-rewrite run that had an edit or a witness in place and did not pass may leave external state behind (a
-// database row, a file outside the copy), so the `--after-failed-trial` command runs before the next run starts.
-// The runs are sequential: the copy released last is the one this run used.
-export function hookAfterFailedRuns(attempt, root, options) {
-  if (!options['after-failed-trial']) return attempt;
-  return settings => {
-    const run = attempt(settings);
+function createAfterRunHook(root, options) {
+  if (!options?.['after-failed-trial']) return null;
+  ensureAfterFailedTrialTracker(options);
+  return (run, settings) => {
     const edited = settings?.trial || settings?.witness || settings?.activate;
     if (edited && run.status !== 'passed') {
-      runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
         cwd: root,
         reason: run.status === 'failed' ? 'killed' : run.status,
         mutantId: settings.trial?.site?.id ?? settings.activate ?? '',
@@ -1220,7 +1219,20 @@ export function hookAfterFailedRuns(attempt, root, options) {
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
+      recordAfterFailedTrialResult(options, hookRes);
     }
+  };
+}
+
+// A source-rewrite run that had an edit or a witness in place and did not pass may leave external state behind (a
+// database row, a file outside the copy), so the `--after-failed-trial` command runs before the next run starts.
+// The runs are sequential: the copy released last is the one this run used.
+export function hookAfterFailedRuns(attempt, root, options) {
+  const afterRun = createAfterRunHook(root, options);
+  if (!afterRun) return attempt;
+  return settings => {
+    const run = attempt(settings);
+    afterRun(run, settings);
     return run;
   };
 }
@@ -1228,10 +1240,11 @@ export function hookAfterFailedRuns(attempt, root, options) {
 // The same for trials that run beside each other: each result names the variables of its own copy.
 export function hookAfterFailedRunsAsync(attempt, root, options) {
   if (!options['after-failed-trial']) return attempt;
+  ensureAfterFailedTrialTracker(options);
   return async settings => {
     const run = await attempt(settings);
     if ((settings?.trial || settings?.witness) && run.status !== 'passed' && !cutBySignal(options.signal, run)) {
-      runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
         cwd: root,
         reason: run.status === 'failed' ? 'killed' : run.status,
         mutantId: settings.trial?.site?.id ?? '',
@@ -1241,6 +1254,7 @@ export function hookAfterFailedRunsAsync(attempt, root, options) {
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
+      recordAfterFailedTrialResult(options, hookRes);
     }
     return run;
   };
@@ -1289,7 +1303,7 @@ function analyzeNode(root, subjects, report, options) {
     done++;
     options.onProgress?.(`Mutants: ${done}/${entries.length} completed`);
   }
-  return report;
+  return applyAfterFailedTrialTotals(report, options);
 }
 
 export async function analyzeNodeAsync(project, files, options) {
@@ -1419,7 +1433,7 @@ export async function analyzeNodeAsync(project, files, options) {
       if (built.diagnostic) built.diagnostic.priorKilled = priorProvenance(sampledPrior);
     }
     if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(built.result.status)) {
-      runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
         cwd: root,
         reason: built.result.status,
         mutantId: site.id,
@@ -1429,6 +1443,7 @@ export async function analyzeNodeAsync(project, files, options) {
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
+      recordAfterFailedTrialResult(options, hookRes);
     }
     if (ignored !== undefined) {
       const auditStatus = built.result.status;
@@ -1460,7 +1475,7 @@ export async function analyzeNodeAsync(project, files, options) {
     report.interrupted = true;
     report.unevaluatedCount = report.mutants.filter(m => m.status === 'unevaluated').length;
   }
-  return report;
+  return applyAfterFailedTrialTotals(report, options);
 }
 
 function definitive(status) {
@@ -1523,7 +1538,8 @@ export function prepareAnalysis(project, files, options) {
     ...(settings?.isBaseline && baselineWorkers > 1 ? { workers: baselineWorkers } : {}),
   });
   const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
-  const attempt = hookAfterFailedRuns(settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks, settings, options['copy-include']), root, options);
+  const afterRun = createAfterRunHook(root, options);
+  const attempt = settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks, settings, options['copy-include'], afterRun);
   // Beside a session, which runs the suite on its own, the recording run stands for the baseline when it passes.
   // Otherwise the plain baseline runs first, so a failing suite is reported as before.
   const baselineStart = Date.now();
@@ -1887,7 +1903,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
     const gap = diagnose(trial, result, root, report.runner);
     if (gap && result.uiDiffs?.length) gap.uiDiffs = result.uiDiffs;
     if (gap && result.priorKilled) gap.priorKilled = result.priorKilled;
-    if (options.checkpointStore) {
+    if (options.checkpointStore && result.status !== 'unevaluated') {
       options.checkpointStore.record(checkpointKeyForTrial(result), result, gap ?? undefined);
     }
     if (gap) {
@@ -1926,5 +1942,5 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
     if (witnessCount > 0) parts.push(`${witnessCount} witness`);
     options.onProgress?.(`${phaseLabel} finished: ${completedTrials}/${totalTrials} settled (${parts.join(', ')}, ${elapsedSec}s).`);
   }
-  return report;
+  return applyAfterFailedTrialTotals(report, options);
 }

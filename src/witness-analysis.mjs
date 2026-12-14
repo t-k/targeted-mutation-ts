@@ -8,7 +8,7 @@ import { selectScope } from './scope.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { availableParallelism } from 'node:os';
 import { inParallel } from './in-parallel.mjs';
-import { runAfterFailedTrialHook } from './standard-plan.mjs';
+import { applyAfterFailedTrialTotals, recordAfterFailedTrialResult, runAfterFailedTrialHook } from './standard-plan.mjs';
 import { canonicalPath, hookEnvironment, inside, runVitestAsync, withCopy } from './vitest.mjs';
 import { parseSource, discoverWitnessRules } from './witness-rules.mjs';
 import { fixtureCalls, witnessProposals } from './witness-fixtures.mjs';
@@ -40,10 +40,11 @@ export function runAttempt(root, options, snapshots, edits = [], append, capture
   return attemptInCopy(root, options, snapshots, edits, append, capture).then(({ copyEnv, ...result }) => {
     // A run with an edit or a candidate test in place that did not pass may have left external state behind.
     if (options['after-failed-trial'] && (edits.length || append) && result.status !== 'passed') {
-      runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
         cwd: root, reason: result.status === 'failed' ? 'killed' : result.status, workspace: root, originalRoot: root,
         env: copyEnv, timeoutMs: (options.timeout ?? 60) * 1000, signal: options.signal,
       });
+      recordAfterFailedTrialResult(options, hookRes);
     }
     return result;
   });
@@ -319,5 +320,5 @@ export async function analyzeWitnesses(project, files, options, runTrial = runAt
   // A trial the runner could not finish is neither a kill nor a survivor, and an interrupted run left some untried.
   if (report.mutants.some(mutant => mutant.status === 'error' || mutant.auditStatus === 'error' ||
       (options.signal?.aborted && mutant.status === 'unevaluated'))) report.evaluation = 'incomplete';
-  return report;
+  return applyAfterFailedTrialTotals(report, options);
 }
