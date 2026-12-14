@@ -162,7 +162,7 @@ function carryBaseline(target, source) {
 // Options the session takes over from the campaign as they are. An option is passed only when it is set, by the
 // test its kind calls for, so that the session sees its own defaults for the rest.
 const SESSION_OPTIONS_WHEN_TRUTHY = [
-  'after-failed-trial', 'audit-ignores', 'skipKilledMap', 'emptyScope', 'shardKeys', 'checkpointStore', 'exclude-rule',
+  'after-failed-trial', 'onHookWarning', 'audit-ignores', 'skipKilledMap', 'emptyScope', 'shardKeys', 'checkpointStore', 'exclude-rule',
   'type-check', 'tsconfig', 'onTypeCheckWarning', 'onProgress', 'reusableCopy',
 ];
 const SESSION_OPTIONS_WHEN_DEFINED = ['sample-prior-killed', 'baseline-timeout', 'baseline-workers', 'progressIntervalMs'];
@@ -173,6 +173,8 @@ export function sessionPassThrough(options) {
   for (const name of SESSION_OPTIONS_WHEN_TRUTHY) if (options[name]) passed[name] = options[name];
   for (const name of SESSION_OPTIONS_WHEN_DEFINED) if (options[name] !== undefined) passed[name] = options[name];
   for (const name of SESSION_OPTIONS_WHEN_NOT_EMPTY) if (options[name]?.length) passed[name] = options[name];
+  const trackerSymbol = Symbol.for('targeted-mutation-ts/after-failed-trial-tracker');
+  if (options[trackerSymbol]) passed[trackerSymbol] = options[trackerSymbol];
   return passed;
 }
 
@@ -432,16 +434,19 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants,
       };
     }
 
+    const witnessMutantId = mutant?.id ?? gap.site ?? '';
     const witness = {
       content: match.witness,
       name: 'tmt-witness-' + randomUUID() + '.spec.ts',
       directory: match.witnessDirectory ?? dirname(passedTest.file),
+      mutantId: witnessMutantId,
+      rawHookReason: true,
     };
     const edit = matchedMutation?.edit ?? mutant?.edit;
     const replacement = matchedMutation?.replacement ?? mutant?.replacement;
     const sourceEdit = matchedMutation?.source ?? mutant?.source;
     const trial = {
-      site: { location: gap.location },
+      site: { id: witnessMutantId, location: gap.location },
       edit,
       replacement,
       ...(sourceEdit ? { source: sourceEdit } : {}),

@@ -1532,7 +1532,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         return true;
       }
       if ((ts.isVariableDeclaration(p) && p.initializer === child) ||
-          (isAssignment(p) && p.right === child)) {
+          (isAssignment(p) && p.right === child) ||
+          (ts.isPropertyAssignment(p) && p.initializer === child) ||
+          ts.isShorthandPropertyAssignment(p) ||
+          ts.isArrayLiteralExpression(p)) {
         return true;
       }
       return false;
@@ -1617,7 +1620,11 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
             (ts.isPropertyAssignment(p) && p.name === child);
           if (!isPropName) {
             if ((ts.isVariableDeclaration(p) && p.initializer === child) ||
+                (ts.isParameter(p) && p.initializer === child) ||
                 (isAssignment(p) && p.right === child) ||
+                (ts.isPropertyAssignment(p) && p.initializer === child) ||
+                ts.isShorthandPropertyAssignment(p) ||
+                ts.isArrayLiteralExpression(p) ||
                 ((ts.isCallExpression(p) || ts.isNewExpression(p)) && Array.isArray(p.arguments) && p.arguments.includes(child))) {
               escaped = true;
               return;
@@ -1626,6 +1633,11 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         }
         ts.forEachChild(cur, scan);
       };
+      if (ts.isFunctionLike(fnScope) && Array.isArray(fnScope.parameters)) {
+        for (const param of fnScope.parameters) {
+          if (param.initializer) scan(param.initializer);
+        }
+      }
       scan(body);
       return escaped;
     };

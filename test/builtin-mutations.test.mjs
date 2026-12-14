@@ -217,6 +217,8 @@ test('sequence-end/v1 does not mark likely-equivalent when guard condition mutat
     'export function f(a) { const alias = a; if (a.length === 1) { alias.push(2); return a.at(0); } return null; }\n',
     'export function f(a, grow) { if (a.length === 1 && grow()) return a[0]; return null; }\n',
     'export async function f(a, p) { if (a.length !== 1) throw new Error("x"); await p; return a[0]; }\n',
+    'export function f(a, alias = a) { if (a.length !== 1) return null; alias.push(2); return a.at(0); }\n',
+    'export function f(a) { const holder = { a }; if (a.length !== 1) return null; holder.a.push(2); return a[0]; }\n',
   ];
   for (const source of unsafeSources) {
     const ends = collectMutations(source, 'unsafe.js', { targeted: true })

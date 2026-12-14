@@ -10,6 +10,7 @@ import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mj
 import { readProcessStartSignature } from './playwright-bridge.mjs';
 import { extract } from './extract.mjs';
 import { selectScope } from './scope.mjs';
+import { warnAfterFailedTrialFailureOnce } from './standard-plan.mjs';
 import { candidateKey } from './shard.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { armExtendableDeadline, DEADLINE_EXTENSION_ENV } from './session-deadline.mjs';
@@ -932,6 +933,10 @@ export async function analyzePlaywrightSession(project, files, options) {
       }
     }
 
+    const sessionTrials = events.find(event => event.trials)?.trials;
+    if ((sessionTrials?.afterFailedTrialFailures ?? 0) > 0) {
+      warnAfterFailedTrialFailureOnce(options, `${sessionTrials.afterFailedTrialFailures} failure(s) in Playwright session`);
+    }
     const unevaluatedCount = judged.filter(m => m.status === 'unevaluated').length;
     const out = {
       ...report,
@@ -941,7 +946,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       evaluation: completed ? 'evaluated' : 'incomplete',
       ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
       ...(sessionFailure ? { sessionFailure } : {}),
-      trials: events.find(event => event.trials)?.trials,
+      trials: sessionTrials,
       extras: events.filter(event => event.extra !== undefined),
       mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, auditIgnoreReason: _air, ...mutant }) => mutant),
       diagnostics,

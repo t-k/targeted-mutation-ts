@@ -606,6 +606,10 @@ try {
         stopDetails = workerStopDetails(decisive, allEvents);
         for (const event of allEvents) {
           if (event.stop === undefined) continue;
+          if (event.detail === 'after-failed-trial-error') {
+            totals.afterFailedTrialRuns = (totals.afterFailedTrialRuns ?? 0) + 1;
+            totals.afterFailedTrialFailures = (totals.afterFailedTrialFailures ?? 0) + 1;
+          }
           totals.stopEvents.push({
             module: event.module,
             stop: event.stop,

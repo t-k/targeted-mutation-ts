@@ -1209,10 +1209,13 @@ function createAfterRunHook(root, options) {
   return (run, settings) => {
     const edited = settings?.trial || settings?.witness || settings?.activate;
     if (edited && run.status !== 'passed') {
+      const reason = settings?.witness?.rawHookReason
+        ? run.status
+        : (run.status === 'failed' ? 'killed' : run.status);
       const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
         cwd: root,
-        reason: run.status === 'failed' ? 'killed' : run.status,
-        mutantId: settings.trial?.site?.id ?? settings.activate ?? '',
+        reason,
+        mutantId: settings.trial?.site?.id ?? settings.witness?.mutantId ?? settings.activate ?? '',
         workspace: root,
         originalRoot: root,
         env: lastCopyEnvironment(),
