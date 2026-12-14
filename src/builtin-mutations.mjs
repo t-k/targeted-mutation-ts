@@ -1285,8 +1285,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       probed(node, name, [callee.expression, args[0]])(targetedRules.ends, endSwaps.get(name), rename(node, callee.name, endSwaps.get(name)));
     } else if (name === 'at' && args.length === 1 && ['0', '-1'].includes(source(args[0]).replace(/\s/g, ''))) {
       const first = source(args[0]) === '0';
+      const lengthOneHint = lengthOneGuardHint(callee.expression, node);
       probed(node, first ? 'at0' : 'at-1', [callee.expression])(targetedRules.ends, first ? 'at-1' : 'at0',
-        text.slice(begin(node), begin(args[0])) + (first ? '-1' : '0') + text.slice(args[0].end, node.end));
+        text.slice(begin(node), begin(args[0])) + (first ? '-1' : '0') + text.slice(args[0].end, node.end),
+        lengthOneHint);
     } else if ((name === 'startsWith' || name === 'endsWith') && args.length === 1 && !staysInPlace(args[0])) {
       probed(node, name, [callee.expression, args[0]])(targetedRules.prefixSubstring, 'includes', rename(node, callee.name, 'includes'));
     } else if ((name === 'replace' || name === 'replaceAll') && args.length === 2 && !ts.isRegularExpressionLiteral(strip(args[0])) &&
@@ -1446,6 +1448,173 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   const plainReference = node => ts.isIdentifier(node) || node.kind === K.ThisKeyword ||
     (ts.isPropertyAccessExpression(node) && !node.questionDotToken && ts.isIdentifier(node.name) && plainReference(node.expression));
 
+  const MUTATING_ARRAY_METHODS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'fill', 'copyWithin', 'sort', 'reverse']);
+
+  function isLengthPropOf(expr, targetName) {
+    const inner = strip(expr);
+    if (!inner || !ts.isPropertyAccessExpression(inner) || inner.questionDotToken) return false;
+    if (inner.name.text !== 'length') return false;
+    const base = strip(inner.expression);
+    return Boolean(base && ts.isIdentifier(base) && base.text === targetName);
+  }
+
+  function isNumericOne(expr) {
+    const inner = strip(expr);
+    return Boolean(inner && ts.isNumericLiteral(inner) && Number(inner.text) === 1);
+  }
+
+  function isLengthCheck(expr, targetName, negated) {
+    const inner = strip(expr);
+    if (!inner) return false;
+    if (ts.isPrefixUnaryExpression(inner) && inner.operator === K.ExclamationToken) {
+      return isLengthCheck(inner.operand, targetName, !negated);
+    }
+    if (ts.isBinaryExpression(inner)) {
+      const op = operatorOf(inner);
+      if (!negated && op === '&&') {
+        return isLengthCheck(inner.left, targetName, false) || isLengthCheck(inner.right, targetName, false);
+      }
+      if (negated && op === '||') {
+        return isLengthCheck(inner.left, targetName, true) || isLengthCheck(inner.right, targetName, true);
+      }
+      const matchesOp = negated ? (op === '!==' || op === '!=') : (op === '===' || op === '==');
+      if (matchesOp) {
+        return (isLengthPropOf(inner.left, targetName) && isNumericOne(inner.right)) ||
+          (isNumericOne(inner.left) && isLengthPropOf(inner.right, targetName));
+      }
+    }
+    return false;
+  }
+
+  function alwaysExits(stmt) {
+    if (!stmt) return false;
+    if (ts.isThrowStatement(stmt) || ts.isReturnStatement(stmt) || ts.isBreakStatement(stmt) || ts.isContinueStatement(stmt)) {
+      return true;
+    }
+    if (ts.isBlock(stmt)) return stmt.statements.some(alwaysExits);
+    if (ts.isIfStatement(stmt) && stmt.elseStatement) {
+      return alwaysExits(stmt.thenStatement) && alwaysExits(stmt.elseStatement);
+    }
+    return false;
+  }
+
+  function mayMutateOrShadowTarget(rootNode, targetName, beforeOffset = Infinity) {
+    let found = false;
+    const isMutatingTargetRef = ref => {
+      const [p, child] = up(ref);
+      if (isAssignmentTarget(child) ||
+          ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && [K.PlusPlusToken, K.MinusMinusToken].includes(p.operator)) ||
+          (isAssignment(p) && p.left === child)) {
+        return true;
+      }
+      if (ts.isPropertyAccessExpression(p) && p.expression === child && p.name.text === 'length') {
+        const [gp, gchild] = up(p);
+        if (isAssignmentTarget(gchild) ||
+            ((ts.isPrefixUnaryExpression(gp) || ts.isPostfixUnaryExpression(gp)) && [K.PlusPlusToken, K.MinusMinusToken].includes(gp.operator)) ||
+            (isAssignment(gp) && gp.left === gchild)) {
+          return true;
+        }
+      }
+      if (ts.isElementAccessExpression(p) && p.expression === child) {
+        const [gp, gchild] = up(p);
+        if (isAssignmentTarget(gchild) || ts.isDeleteExpression(gp) ||
+            ((ts.isPrefixUnaryExpression(gp) || ts.isPostfixUnaryExpression(gp)) && [K.PlusPlusToken, K.MinusMinusToken].includes(gp.operator)) ||
+            (isAssignment(gp) && gp.left === gchild)) {
+          return true;
+        }
+      }
+      if (ts.isPropertyAccessExpression(p) && p.expression === child && MUTATING_ARRAY_METHODS.has(p.name.text)) {
+        const [gp, gchild] = up(p);
+        if (ts.isCallExpression(gp) && gp.expression === gchild) return true;
+      }
+      if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && Array.isArray(p.arguments) && p.arguments.includes(child)) {
+        return true;
+      }
+      return false;
+    };
+    const walk = cur => {
+      if (!cur || found) return;
+      if (begin(cur) >= beforeOffset) return;
+      if (ts.isFunctionLike(cur) && cur.parameters?.some(param => bindingNameContains(param.name, targetName))) {
+        return;
+      }
+      if (ts.isVariableDeclaration(cur) && bindingNameContains(cur.name, targetName)) {
+        found = true;
+        return;
+      }
+      if ((ts.isFunctionDeclaration(cur) || ts.isClassDeclaration(cur)) && cur.name?.text === targetName) {
+        found = true;
+        return;
+      }
+      if (ts.isIdentifier(cur) && cur.text === targetName) {
+        const p = cur.parent;
+        const isPropName = (ts.isPropertyAccessExpression(p) && p.name === cur) ||
+          (ts.isPropertyAssignment(p) && p.name === cur);
+        if (!isPropName && isMutatingTargetRef(cur)) {
+          found = true;
+          return;
+        }
+      }
+      ts.forEachChild(cur, walk);
+    };
+    walk(rootNode);
+    return found;
+  }
+
+  function lengthOneGuardHint(receiverNode, accessNode) {
+    if (insideWith(accessNode)) return undefined;
+    const recv = strip(receiverNode);
+    if (!recv || !ts.isIdentifier(recv)) return undefined;
+    const targetName = recv.text;
+    const accessStart = begin(accessNode);
+
+    const hint = {
+      equivalenceHint: 'likely-equivalent',
+      equivalenceReason: `likely equivalent: ${targetName}.length === 1 is guarded in scope, so first and last elements are identical`,
+    };
+
+    // Walk enclosing statements/blocks within the same function without crossing function boundaries.
+    let child = accessNode;
+    let cur = accessNode.parent;
+    let inLoop = false;
+    while (cur && !ts.isFunctionLike(cur)) {
+      if (ts.isForStatement(cur) || ts.isForInStatement(cur) || ts.isForOfStatement(cur) ||
+          ts.isWhileStatement(cur) || ts.isDoStatement(cur)) {
+        if (mayMutateOrShadowTarget(cur, targetName, Infinity)) return undefined;
+        inLoop = true;
+      }
+      if (ts.isIfStatement(cur) && cur.thenStatement === child && isLengthCheck(cur.expression, targetName, false)) {
+        const limit = inLoop ? Infinity : accessStart;
+        if (!mayMutateOrShadowTarget(cur.thenStatement, targetName, limit)) return hint;
+      }
+      if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isCaseClause(cur) || ts.isDefaultClause(cur)) {
+        const stmts = cur.statements ?? [];
+        const stmtIdx = stmts.indexOf(child);
+        if (stmtIdx > 0) {
+          for (let i = stmtIdx - 1; i >= 0; i--) {
+            const stmt = stmts[i];
+            if (ts.isIfStatement(stmt) && !stmt.elseStatement &&
+                isLengthCheck(stmt.expression, targetName, true) && alwaysExits(stmt.thenStatement)) {
+              const limit = inLoop ? Infinity : accessStart;
+              let unsafe = false;
+              for (let j = i + 1; j <= stmtIdx; j++) {
+                if (mayMutateOrShadowTarget(stmts[j], targetName, limit)) {
+                  unsafe = true;
+                  break;
+                }
+              }
+              if (!unsafe) return hint;
+              break;
+            }
+          }
+        }
+      }
+      child = cur;
+      cur = cur.parent;
+    }
+    return undefined;
+  }
+
   function targetedElement(node) {
     // What the element is used for shows above its parentheses and erased TypeScript wrappers.
     let [parent, child] = up(node);
@@ -1462,12 +1631,13 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     if (written || called || ts.isOptionalChain(node) || node.expression.kind === K.SuperKeyword) return;
     const index = strip(node.argumentExpression);
     const receiver = source(node.expression);
+    const lengthOneHint = lengthOneGuardHint(node.expression, node);
     if (ts.isNumericLiteral(index) && index.text === '0') {
-      probed(node, 'idx0', [node.expression])(targetedRules.ends, 'at-1', `${receiver}.at(-1)`);
+      probed(node, 'idx0', [node.expression])(targetedRules.ends, 'at-1', `${receiver}.at(-1)`, lengthOneHint);
     } else if (ts.isBinaryExpression(index) && operatorOf(index) === '-' && ts.isNumericLiteral(strip(index.right)) && strip(index.right).text === '1' &&
         ts.isPropertyAccessExpression(strip(index.left)) && strip(index.left).name.text === 'length' && plainReference(node.expression) &&
         source(strip(index.left).expression) === receiver) {
-      probed(node, 'idxLast', [node.expression])(targetedRules.ends, 'idx0', `${receiver}[0]`);
+      probed(node, 'idxLast', [node.expression])(targetedRules.ends, 'idx0', `${receiver}[0]`, lengthOneHint);
       unprobed.push([begin(node.argumentExpression), node.argumentExpression.end]);
     }
   }

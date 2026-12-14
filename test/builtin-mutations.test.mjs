@@ -123,3 +123,86 @@ test('disable and restore comments ignore the mutations StrykerJS ignores, with 
   for (const mutant of ignored) assert.ok(!output.includes(JSON.stringify(mutant.id)), mutant.replacement);
   for (const mutant of mutants.filter(mutant => mutant.status === undefined)) assert.ok(output.includes(JSON.stringify(mutant.id)));
 });
+
+test('sequence-end/v1 marks guarded length === 1 accesses as likely-equivalent (PICT matrix)', () => {
+  // PICT table: docs.local/coverage-ledger/sequence-end-length-one-guard.tsv (25 rows, 87 pairs, 10 seeds)
+  const cases = [
+    ['ifNotEq1Throw', 'idx0', 'none', 'sameBlockAfterGuard'],
+    ['ifNotEq1Return', 'atMinus1', 'none', 'sameBlockAfterGuard'],
+    ['ifNotEq1Throw', 'at0', 'none', 'sameBlockAfterGuard'],
+    ['ifNotEq1Throw', 'idxLast', 'none', 'sameBlockAfterGuard'],
+    ['ifEq1Branch', 'idx0', 'none', 'insideThenBranch'],
+    ['ifNotEq1Throw', 'idx0', 'reassign', 'sameBlockAfterGuard'],
+    ['ifNotEq1Throw', 'idx0', 'methodMutate', 'sameBlockAfterGuard'],
+    ['ifNotEq1Throw', 'idx0', 'elementAssign', 'sameBlockAfterGuard'],
+    ['ifLengthNeq2', 'idx0', 'none', 'sameBlockAfterGuard'],
+    ['none', 'idx0', 'none', 'sameBlockAfterGuard'],
+    ['ifNotEq1Return', 'idxLast', 'methodMutate', 'outerScope'],
+    ['ifEq1Branch', 'atMinus1', 'methodMutate', 'insideThenBranch'],
+    ['ifNotEq1Return', 'idx0', 'elementAssign', 'outerScope'],
+    ['ifNotEq1Throw', 'atMinus1', 'reassign', 'outerScope'],
+    ['none', 'idxLast', 'reassign', 'sameBlockAfterGuard'],
+    ['none', 'at0', 'elementAssign', 'sameBlockAfterGuard'],
+    ['ifNotEq1Return', 'at0', 'reassign', 'outerScope'],
+    ['none', 'atMinus1', 'elementAssign', 'sameBlockAfterGuard'],
+    ['none', 'at0', 'methodMutate', 'sameBlockAfterGuard'],
+    ['ifEq1Branch', 'idxLast', 'elementAssign', 'insideThenBranch'],
+    ['ifLengthNeq2', 'at0', 'methodMutate', 'sameBlockAfterGuard'],
+    ['ifLengthNeq2', 'atMinus1', 'reassign', 'sameBlockAfterGuard'],
+    ['ifEq1Branch', 'at0', 'reassign', 'insideThenBranch'],
+    ['ifNotEq1Throw', 'idxLast', 'none', 'outerScope'],
+    ['ifLengthNeq2', 'idxLast', 'elementAssign', 'sameBlockAfterGuard'],
+  ];
+  const accessExpr = {
+    idx0: 'arr[0]',
+    idxLast: 'arr[arr.length - 1]',
+    at0: 'arr.at(0)',
+    atMinus1: 'arr.at(-1)',
+  };
+  const mutationStmt = {
+    none: '',
+    reassign: 'arr = other;\n',
+    methodMutate: 'arr.push(99);\n',
+    elementAssign: 'arr[1] = 99;\n',
+  };
+  for (const [guardShape, accessKind, mutationBetween, scopeRelation] of cases) {
+    const expr = accessExpr[accessKind];
+    const mut = mutationStmt[mutationBetween];
+    let body;
+    if (guardShape === 'none') {
+      body = `${mut}return ${expr};`;
+    } else if (guardShape === 'ifLengthNeq2') {
+      body = `if (arr.length !== 2) throw new Error('bad');\n${mut}return ${expr};`;
+    } else if (guardShape === 'ifEq1Branch') {
+      body = `if (arr.length === 1) {\n  ${mut}return ${expr};\n}\nreturn null;`;
+    } else {
+      const exit = guardShape === 'ifNotEq1Throw' ? "throw new Error('bad');" : 'return null;';
+      if (scopeRelation === 'outerScope') {
+        body = `if (arr.length !== 1) ${exit}\n${mut}if (flag) {\n  return ${expr};\n}\nreturn null;`;
+      } else {
+        body = `if (arr.length !== 1) ${exit}\n${mut}return ${expr};`;
+      }
+    }
+    const source = `export function pick(arr, other, flag) {\n${body}\n}\n`;
+    const ends = collectMutations(source, 'pick.js', { targeted: true })
+      .filter(m => m.name === 'sequence-end/v1');
+    assert.equal(ends.length, 1, `expected 1 sequence-end/v1 mutant for ${guardShape}/${accessKind}/${mutationBetween}/${scopeRelation}`);
+    const expectHint = ['ifNotEq1Throw', 'ifNotEq1Return', 'ifEq1Branch'].includes(guardShape) && mutationBetween === 'none';
+    assert.equal(
+      ends[0].targeted?.equivalenceHint,
+      expectHint ? 'likely-equivalent' : undefined,
+      `equivalenceHint mismatch for ${guardShape}/${accessKind}/${mutationBetween}/${scopeRelation}`,
+    );
+  }
+});
+
+test('sequence-end/v1 marks scripts/release-manifests.mjs main[0] reads after main.length !== 1 guard as likely-equivalent', () => {
+  const source = readFileSync('scripts/release-manifests.mjs', 'utf8');
+  const ends = collectMutations(source, 'scripts/release-manifests.mjs', { targeted: true })
+    .filter(m => m.name === 'sequence-end/v1' && source.slice(m.start, m.end) === 'main[0]');
+  assert.equal(ends.length, 6);
+  for (const mutant of ends) {
+    assert.equal(mutant.targeted?.equivalenceHint, 'likely-equivalent');
+    assert.match(mutant.targeted?.equivalenceReason ?? '', /main\.length === 1/);
+  }
+});
