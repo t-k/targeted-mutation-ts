@@ -230,3 +230,76 @@ test('soundness: --type-check preserves non-equivalent mutants for indexed acces
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('strictNullChecks default follows the project TypeScript version when strict is omitted (PICT matrix)', () => {
+  // PICT table: docs.local/coverage-ledger/strict-null-checks-default.tsv (15 rows, 33 pairs, 9 seeds)
+  const cases = [
+    ['omitted', 'omitted', 'unresolved'],
+    ['omitted', 'omitted', 'ts59'],
+    ['omitted', 'omitted', 'ts60'],
+    ['omitted', 'omitted', 'ts70'],
+    ['false', 'omitted', 'ts60'],
+    ['omitted', 'false', 'ts60'],
+    ['omitted', 'true', 'ts59'],
+    ['true', 'omitted', 'ts59'],
+    ['true', 'false', 'ts60'],
+    ['true', 'true', 'unresolved'],
+    ['false', 'true', 'ts60'],
+    ['false', 'false', 'ts59'],
+    ['false', 'false', 'ts70'],
+    ['false', 'false', 'unresolved'],
+    ['true', 'true', 'ts70'],
+  ];
+  const versionMap = { ts59: '5.9.3', ts60: '6.0.3', ts70: '7.0.0-dev.20261201' };
+  const expectedStrictNullChecks = (strictOpt, sncOpt, tsVer) => {
+    if (sncOpt === 'true') return true;
+    if (sncOpt === 'false') return false;
+    if (strictOpt === 'true') return true;
+    if (strictOpt === 'false') return false;
+    return tsVer === 'ts60' || tsVer === 'ts70';
+  };
+
+  const dir = mkdtempSync(resolve(tmpdir(), 'tmt-snc-default-'));
+  try {
+    for (let i = 0; i < cases.length; i++) {
+      const [strictOpt, sncOpt, tsVer] = cases[i];
+      const sub = resolve(dir, `case-${i}-${strictOpt}-${sncOpt}-${tsVer}`);
+      mkdirSync(resolve(sub, 'src'), { recursive: true });
+      if (versionMap[tsVer]) {
+        const tsPkgDir = resolve(sub, 'node_modules/typescript');
+        mkdirSync(tsPkgDir, { recursive: true });
+        writeFileSync(resolve(tsPkgDir, 'package.json'), JSON.stringify({
+          name: 'typescript',
+          version: versionMap[tsVer],
+        }));
+      }
+      const compilerOptions = { target: 'ES2022', module: 'ESNext', noEmit: true };
+      if (strictOpt !== 'omitted') compilerOptions.strict = strictOpt === 'true';
+      if (sncOpt !== 'omitted') compilerOptions.strictNullChecks = sncOpt === 'true';
+      writeFileSync(resolve(sub, 'tsconfig.json'), JSON.stringify({
+        compilerOptions,
+        include: ['src'],
+      }));
+      const source = 'export function isNull(x: string | null) { return x === null; }\n';
+      writeFileSync(resolve(sub, 'src/check.ts'), source);
+
+      const expected = expectedStrictNullChecks(strictOpt, sncOpt, tsVer);
+      const ctx = createTypeContext(sub, ['src/check.ts'], { silent: true });
+      assert.equal(
+        ctx.strictNullChecks,
+        expected,
+        `strict=${strictOpt}, strictNullChecks=${sncOpt}, projectTs=${tsVer}`,
+      );
+      const eqv = ctx.forFile('src/check.ts');
+      const mutations = collectMutations(source, 'src/check.ts', { targeted: true, typeEquivalence: eqv })
+        .filter(m => m.name === 'nullish-equality/v1');
+      assert.equal(
+        mutations.length,
+        expected ? 0 : 1,
+        `suppression mismatch for strict=${strictOpt}, strictNullChecks=${sncOpt}, projectTs=${tsVer}`,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

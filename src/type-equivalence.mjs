@@ -1,4 +1,5 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { canonicalPath } from './vitest.mjs';
@@ -208,8 +209,7 @@ function readParsedConfig(ts, configPath, cache) {
   }
   const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, dirname(key));
   const compilerOptions = parsed.options ?? {};
-  const strictNullChecks = compilerOptions.strictNullChecks === true ||
-    (compilerOptions.strict === true && compilerOptions.strictNullChecks !== false);
+  const strictNullChecks = resolveStrictNullChecks(compilerOptions, key);
   const fileNames = new Set((parsed.fileNames ?? []).map(normalizePath));
   const info = {
     configPath: key,
@@ -222,6 +222,29 @@ function readParsedConfig(ts, configPath, cache) {
   };
   cache.set(key, info);
   return info;
+}
+
+function resolveProjectTypeScriptMajor(configPath) {
+  try {
+    const projectRequire = createRequire(configPath);
+    const pkgPath = projectRequire.resolve('typescript/package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    const match = typeof pkg?.version === 'string' ? /^(\d+)\./.exec(pkg.version.trim()) : null;
+    return match ? Number(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveStrictNullChecks(compilerOptions, configPath) {
+  if (compilerOptions.strictNullChecks === true) return true;
+  if (compilerOptions.strictNullChecks === false) return false;
+  if (compilerOptions.strict === true) return true;
+  if (compilerOptions.strict === false) return false;
+  // TypeScript 6+ enables `strict` (and thus `strictNullChecks`) by default when omitted.
+  // Only rely on that default when the project's own resolved TypeScript is 6+.
+  const major = resolveProjectTypeScriptMajor(configPath);
+  return major !== null && major >= 6;
 }
 
 function resolveReferenceConfigPath(refPath) {
@@ -338,7 +361,7 @@ function buildGroupContext(ts, info, absTargets) {
   const ensureLoaded = (absFile, resolved) => {
     if (sourceCache.has(absFile)) return sourceCache.get(absFile);
     if (!program) {
-      program = ts.createProgram(rootNames, { ...compilerOptions, noEmit: true });
+      program = ts.createProgram(rootNames, { ...compilerOptions, strictNullChecks: true, noEmit: true });
       checker = program.getTypeChecker();
     }
     const sourceFile = program.getSourceFile(absFile) ?? program.getSourceFile(resolved);
