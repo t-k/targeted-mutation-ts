@@ -132,12 +132,13 @@ test('C13: a loop counter hidden by another declaration around the site gives no
 // C14: the two ends of a search agree on one element only for the built-in searches of a plain array.
 const render = source => renderBuiltinSwitches(Buffer.from(source), 'p.js', () => true, { targeted: true, keep: targetedOrBoundary });
 const session = Symbol.for('targeted-mutation-ts/session');
-function observe(source, prepare = '') {
+function observe(source, prepare = '', detector = true) {
   const { output, mutants } = render(source);
-  const mutant = mutants.find(candidate => candidate.mutatorName === targetedRules.ends && candidate.original.includes('.find('));
+  const mutant = mutants.find(candidate => candidate.mutatorName === targetedRules.ends && candidate.original.includes('.find'));
   assert.ok(mutant, source);
   const runIn = (code, state, recording) => {
     const context = vm.createContext({ __stryker__: state });
+    if (detector) context.process = { getBuiltinModule: name => process.getBuiltinModule(name) };
     if (recording) context[session] = { phase: 'baseline' };
     vm.runInContext(prepare, context);
     vm.runInContext(code, context);
@@ -149,6 +150,21 @@ function observe(source, prepare = '') {
   assert.equal(runIn(output, state, true), original);
   const edited = runIn(output, { activeMutant: mutant.id }, false);
   return { original, edited, recorded: [...state.observed[mutant.id].tests.t0] };
+}
+
+const searchCases = readFileSync(new URL('../verification/pict/array-search-identity.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);
+for (const row of searchCases) {
+  const [detector, receiver, op] = row.split('\t');
+  test(`array search identity: ${detector} / ${receiver} / ${op}`, () => {
+    const alternate = { find: 'findLast', findLast: 'find', findIndex: 'findLastIndex', findLastIndex: 'findIndex' }[op];
+    const list = receiver === 'Proxy' ? `new Proxy([1], { get(a, key) { return key === '${alternate}' ? () => 9 : a[key]; } })`
+      : receiver === 'Empty' ? '[]' : '[1]';
+    const source = `function f() { let calls = 0; const value = ${list}.${op}(() => { calls++; return true; }); return [value, calls]; }\n`;
+    const { original, edited, recorded } = observe(source, '', detector === 'Present');
+    assert.equal(JSON.parse(original)[1], receiver === 'Empty' ? 0 : 1);
+    assert.equal(original === edited, receiver !== 'Proxy');
+    assert.deepEqual(recorded, detector === 'Present' && receiver !== 'Proxy' ? [1, 0, 0] : [0, 0, 1]);
+  });
 }
 
 test('C14: a find over at most one element of a plain array is recorded as the same', () => {

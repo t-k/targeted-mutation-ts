@@ -1,0 +1,14 @@
+Detector	Receiver	Operation
+Present	Single	find
+Present	Empty	findIndex
+Missing	Proxy	find
+Missing	Proxy	findLastIndex
+Missing	Single	find
+Present	Proxy	findLast
+Missing	Empty	find
+Present	Single	findLastIndex
+Missing	Single	findIndex
+Missing	Single	findLast
+Present	Proxy	findIndex
+Missing	Empty	findLast
+Missing	Empty	findLastIndex

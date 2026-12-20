@@ -1,0 +1,3 @@
+Detector: Present, Missing
+Receiver: Empty, Single, Proxy
+Operation: find, findLast, findIndex, findLastIndex
