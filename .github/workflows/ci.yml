@@ -121,6 +121,9 @@ jobs:
             test/vitest-scope.test.mjs \
             test/vitest-copy.test.mjs \
             test/vitest-related.test.mjs \
+            test/vitest-exact-specs.test.mjs \
+            test/weakened-pairs.test.mjs \
+            test/vitest-hook-budget.test.mjs \
             test/commonjs-probe.test.mjs \
             test/in-worker-trials.test.mjs \
             test/standard-plan.test.mjs \
