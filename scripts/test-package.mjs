@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -86,6 +87,10 @@ try {
     assert.equal(manifest.optionalDependencies[platformManifest.name], version);
   }
   assert.deepEqual(manifest.dependencies, { typescript: '>=5.9.3 <7' });
+  assert.deepEqual(manifest.bundleDependencies, ['typescript']);
+  const bundledCompiler = join(installed, 'node_modules/typescript');
+  const compilerVersion = dir => createRequire(join(dir, 'package.json'))('typescript/package.json').version;
+  assert.equal(compilerVersion(installed), '6.0.3');
   assert.equal(manifest.private, undefined);
   assert.equal(manifest.license, 'Apache-2.0');
   assert.match(readFileSync(join(installed, 'LICENSE'), 'utf8'), /Apache License/);
@@ -104,8 +109,11 @@ try {
   const expectedInstalled = portable
     ? ['node_modules/targeted-mutation', 'node_modules/typescript']
     : [`node_modules/${platformName}`, 'node_modules/targeted-mutation', 'node_modules/typescript'];
+  const compilerPath = 'node_modules/targeted-mutation/node_modules/typescript';
+  assert.equal(lock.packages[compilerPath]?.inBundle, true);
+  expectedInstalled.push(compilerPath);
   assert.deepEqual(Object.keys(lock.packages).filter(path => path.startsWith('node_modules/') && existsSync(join(cwd, path))).sort(),
-    expectedInstalled);
+    expectedInstalled.sort());
   if (!portable) {
     const nativeDependency = lock.packages[`node_modules/${platformName}`];
     assert.equal(nativeDependency.optional, true);
@@ -234,14 +242,27 @@ registerHooks({ load(url, context, next) {
       renameSync(hiddenPlatform, platformPackage);
     }
   }
-  // The oldest supported compiler has no generated projection and uses the full parser.
+  // Also exercise the unbundled checkout path with the oldest supported compiler and no matching projection.
+  const withoutBundle = check => {
+    const hidden = join(cwd, 'hidden-compiler');
+    renameSync(bundledCompiler, hidden);
+    try {
+      check();
+    } finally {
+      renameSync(hidden, bundledCompiler);
+    }
+  };
   install('typescript@5.9.3');
-  const older = JSON.parse(run(process.execPath, [entry, 'extract', 'broad.ts']));
-  assert.equal(older.fallback, 'typescript');
-  assert.deepEqual(older.candidates.map(candidate => candidate.operator), ['<']);
-  const olderAnalysis = JSON.parse(run(process.execPath, [entry, 'analyze', ...profiles.Targeted]));
-  assert.equal(olderAnalysis.mutants[0].evidence, portable ? 'reexecuted' : 'predicted');
-  assert.equal(olderAnalysis.mutants[0].audit.status, 'agreed');
+  assert.equal(compilerVersion(cwd), '5.9.3');
+  assert.equal(compilerVersion(installed), '6.0.3');
+  withoutBundle(() => {
+    const older = JSON.parse(run(process.execPath, [entry, 'extract', 'broad.ts']));
+    assert.equal(older.fallback, 'typescript');
+    assert.deepEqual(older.candidates.map(candidate => candidate.operator), ['<']);
+    const olderAnalysis = JSON.parse(run(process.execPath, [entry, 'analyze', ...profiles.Targeted]));
+    assert.equal(olderAnalysis.mutants[0].evidence, portable ? 'reexecuted' : 'predicted');
+    assert.equal(olderAnalysis.mutants[0].audit.status, 'agreed');
+  });
   // Verify the packed runtime also works end-to-end with Vitest 5.
   install('vitest@5.1.2');
   const vitest5BuiltIn = JSON.parse(run(process.execPath, [entry, 'analyze', 'fixture', 'src/eligibility.ts', '--mutators', 'full', '--test', 'test/eligibility.test.ts']));
@@ -252,65 +273,79 @@ registerHooks({ load(url, context, next) {
   assert.equal(vitest5Audit.mutants[0].evidence, portable ? 'reexecuted' : 'predicted');
   assert.equal(vitest5Audit.mutants[0].audit.status, 'agreed');
 
-  // The typescript 7 package does not export the JavaScript compiler API. A project on TypeScript 7 keeps the tool on its
-  // own TypeScript 6, and the strict tsconfig still drives the type-based suppression of an equivalent
-  // `nullish-equality/v1` edit.
-  mkdirSync(join(cwd, 'typed/src'), { recursive: true });
-  writeFileSync(join(cwd, 'typed/src/target.ts'), "export function pick(x: string | null) {\n  return x === null ? 'empty' : x;\n}\n");
-  writeFileSync(join(cwd, 'typed/tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, target: 'esnext', module: 'nodenext', noEmit: true } }));
+  // Real TypeScript 7 consumers keep their own tsc, including when every ordinary TypeScript dependency is overridden.
+  const tsc = (...args) => run(join('node_modules/.bin', `tsc${binSuffix}`), args).trim();
+  const typed = join(cwd, 'typed');
+  mkdirSync(join(typed, 'src'), { recursive: true });
+  writeFileSync(join(typed, 'package.json'), JSON.stringify({ type: 'module' }));
+  writeFileSync(join(typed, 'src/target.ts'), "export function pick(x: string | null) { return x === null ? 'empty' : x; }\n");
+  const setOptions = compilerOptions => writeFileSync(join(typed, 'tsconfig.json'), JSON.stringify({ compilerOptions: { noEmit: true, ...compilerOptions } }));
+  setOptions({ strict: true, target: 'esnext', module: 'nodenext' });
   const nullishEdits = (...flags) => {
     const report = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--list', '--format', 'json', ...flags]));
     return report.mutants.filter(mutant => mutant.rule === 'nullish-equality/v1').length;
   };
-  const toolTypeScript = () => {
-    for (const path of ['node_modules/targeted-mutation/node_modules/typescript', 'node_modules/typescript']) {
-      const manifest = join(cwd, path, 'package.json');
-      if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, 'utf8')).version;
-    }
-    return null;
-  };
-  // Another dependency that asks for TypeScript 6, packed locally: it shows whether an override reaches packages
-  // other than the tool.
+  const dependency = join(cwd, 'node_modules/uses-ts');
   mkdirSync(join(cwd, 'uses-ts'));
   writeFileSync(join(cwd, 'uses-ts/package.json'),
     JSON.stringify({ name: 'uses-ts', version: '1.0.0', dependencies: { typescript: '^6.0.3' } }));
   run(npm, ['pack', './uses-ts', '--silent']);
-  const usesTypeScript = () => {
-    for (const path of ['node_modules/uses-ts/node_modules/typescript', 'node_modules/typescript']) {
-      const manifest = join(cwd, path, 'package.json');
-      if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, 'utf8')).version;
-    }
-    return null;
+  const checkVersions = (version, other) => {
+    assert.equal(compilerVersion(cwd), version);
+    assert.equal(tsc('--version'), `Version ${version}`);
+    assert.equal(compilerVersion(installed), '6.0.3');
+    assert.equal(compilerVersion(dependency), other);
+    assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
   };
   install('typescript@7.0.2', './uses-ts-1.0.0.tgz');
-  assert.equal(JSON.parse(readFileSync(join(cwd, 'node_modules/typescript/package.json'), 'utf8')).version, '7.0.2');
-  assert.match(toolTypeScript(), /^6\./);
-  assert.match(usesTypeScript(), /^6\./);
-  assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
-  // An override that forces TypeScript 7 on every package reaches the tool and stops it with the cause and the remedy.
+  checkVersions('7.0.2', '6.0.3');
   const manifestPath = join(cwd, 'package.json');
   const withOverrides = overrides => {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     writeFileSync(manifestPath, JSON.stringify({ ...manifest, overrides: { ...project.overrides, ...overrides } }));
-    run(npm, ['install', '--no-audit', '--no-fund', ...(portable ? ['--omit=optional'] : [])]);
-    if (portable && existsSync(platformPackage)) rmSync(platformPackage, { recursive: true, force: true });
+    install();
   };
   withOverrides({ typescript: '$typescript' });
-  assert.equal(toolTypeScript(), '7.0.2');
-  assert.equal(usesTypeScript(), '7.0.2');
-  const forced = invoke(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--list', '--format', 'json']);
-  assert.equal(forced.status, 1, forced.stdout + forced.stderr);
-  assert.match(forced.stderr, /needs the JavaScript API of TypeScript 5\.9 or 6, but its `typescript` dependency resolved to typescript@7\.0\.2 at /);
-  assert.ok(forced.stderr.includes(`at ${realpathSync(join(cwd, 'node_modules/typescript'))}, which does not provide that API.`),
-    forced.stderr);
-  assert.match(forced.stderr, /Exempt targeted-mutation from any override of `typescript` \(see "TypeScript 7" in the README\)\./);
-  // The remedy in the README: keep the override for the project and exempt the tool from it.
+  checkVersions('7.0.2', '7.0.2');
+  // A damaged or unbundled installation must still explain an incompatible compiler.
+  withoutBundle(() => {
+    const forced = invoke(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--list', '--format', 'json']);
+    assert.equal(forced.status, 1, forced.stdout + forced.stderr);
+    assert.match(forced.stderr, /needs the JavaScript API of TypeScript 5\.9 or 6, but its `typescript` dependency resolved to typescript@7\.0\.2 at /);
+    assert.ok(forced.stderr.includes(`at ${realpathSync(join(cwd, 'node_modules/typescript'))}, which does not provide that API.`), forced.stderr);
+    assert.match(forced.stderr, /Exempt targeted-mutation from any override of `typescript` \(see "TypeScript 7" in the README\)\./);
+  });
+  // Existing projects can retain the exemption from previous releases.
   withOverrides({ typescript: '$typescript', 'targeted-mutation': { typescript: '^6.0.3' } });
-  assert.equal(JSON.parse(readFileSync(join(cwd, 'node_modules/typescript/package.json'), 'utf8')).version, '7.0.2');
-  assert.match(toolTypeScript(), /^6\./);
-  // The exemption leaves the project's override in force for every other package.
-  assert.equal(usesTypeScript(), '7.0.2');
-  assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
+  checkVersions('7.0.2', '7.0.2');
+
+  // Install the CLI after TypeScript, as an existing project would. Adding a renamed dependency can otherwise replace .bin/tsc.
+  run(npm, ['uninstall', 'targeted-mutation', '--no-audit', '--no-fund']);
+  withOverrides({});
+  install('typescript@7.1.2');
+  assert.equal(tsc('--version'), 'Version 7.1.2');
+  install('./main-runtime.tgz');
+  setOptions({ target: 'es2026', module: 'esnext', lib: ['esnext'] });
+  checkVersions('7.1.2', '6.0.3');
+  withOverrides({ typescript: '$typescript' });
+  checkVersions('7.1.2', '7.1.2');
+  writeFileSync(join(typed, 'src/source.ts'), 'import source wasm from "./lib.wasm";\nexport const ready = (n: number) => n >= 18;\n');
+  writeFileSync(join(typed, 'src/formats.d.ts'), 'declare module "*.txt" with { type: "text" } { const text: string; export default text; }\n');
+  tsc('-p', 'typed');
+  const listed = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/source.ts', '--list', '--format', 'json']));
+  assert.ok(listed.mutants.some(m => m.rule === 'comparison-boundary/v1'));
+  const format = JSON.parse(run(process.execPath, [entry, 'extract', 'typed/src/formats.d.ts', '--mode', 'script']));
+  assert.notEqual(format.path, 'diagnostic');
+  writeFileSync(join(typed, 'target.test.mjs'), [
+    "import { test } from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { pick } from './src/target.ts';",
+    "test('pick', () => { assert.equal(pick(null), 'empty'); assert.equal(pick('ok'), 'ok'); });",
+  ].join('\n'));
+  const trial = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--runner', 'node', '--test', 'target.test.mjs']));
+  assert.equal(trial.evaluation, 'evaluated');
+  assert.ok(trial.mutants.some(m => m.rule === 'equality-constant/v1' && m.status === 'killed'));
+  assert.ok(trial.mutants.every(m => m.rule !== 'nullish-equality/v1'));
 
   console.log(portable
     ? 'Installed portable runtime used the TypeScript fallback and Vitest runner'
