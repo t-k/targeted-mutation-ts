@@ -154,7 +154,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     auditIgnores: options['audit-ignores'] === true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
-  const prepared = rawPrepared as ConventionalMutant[];
+  const prepared = rawPrepared as unknown as ConventionalMutant[];
   const report = {
     schemaVersion: 1, runner: 'vitest', mutators: profile,
     extraction: [], mutants: [], diagnostics: [], evaluation: 'no_sites',
@@ -580,7 +580,7 @@ export async function analyzeConventional(project: string, files: string[], opti
       if (unloaded.length) unloadedFiles = unloaded.sort();
     }
     const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
-    const { elapsedMs: _baselineElapsedMs, ...reportedBaseline } = baseline;
+    const { elapsedMs: _baselineElapsedMs, ...reportedBaseline } = baseline as { elapsedMs?: number; [key: string]: unknown };
     const sessionTrials = events.find(event => event.trials)?.trials;
     if ((sessionTrials?.afterFailedTrialFailures ?? 0) > 0) {
       warnAfterFailedTrialFailureOnce(options, `${sessionTrials?.afterFailedTrialFailures} failure(s) in session`);

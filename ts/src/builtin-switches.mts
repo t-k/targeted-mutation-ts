@@ -860,7 +860,7 @@ function asStatementStart(mutant: IdentifiedMutant, text: string): string {
 
 export function renderBuiltinSwitches(input: Buffer | string, file: string, selected: (line: number) => boolean = () => true, options: BuiltinSwitchOptions = {}): { output: string; mutants: RenderedMutant[] } {
   const text = input.toString();
-  const all = collectMutations(text, file, { ...options, selected }) as MutationRecord[];
+  const all = collectMutations(text, file, { ...options, selected }) as unknown as MutationRecord[];
   const found = options.keep ? all.filter((mutation) => options.keep!(mutation, text)) : all;
   if (!found.length) return { output: text, mutants: [] };
   const shouldAuditIgnore = (mutation: MutationRecord): boolean => Boolean(options.auditIgnores && mutation.ignored !== undefined && mutation.ignoredSourceLine !== undefined);

@@ -398,7 +398,7 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
         const gate = await baselineGate;
         if (!gate.ok) {
           if (warmUsable) await worker.close();
-          return !gate.fallback;
+          return !('fallback' in gate && gate.fallback);
         }
         const { oldBaseline } = gate;
 
