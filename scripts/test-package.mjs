@@ -333,14 +333,16 @@ registerHooks({ load(url, context, next) {
     'import source wasm from "./lib.wasm";',
     'export const load = () => import.source("./lib.wasm");',
     'export const ready = (n: number) => n >= 18;',
+    'export const empty = (text: string | null) => text === null;',
   ].join('\n'));
   writeFileSync(join(typed, 'src/formats.d.ts'), [
-    'declare module "*.txt" with { type: "text" } { const text: string; export default text; }',
+    'declare module "*.txt" with { type: "text"\n mode: "raw"; } { const text: string; export default text; }',
     'declare module "wrapper" { import source wasm from "pkg"; export { wasm }; }',
   ].join('\n'));
   tsc('-p', 'typed');
   const listed = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/source.ts', '--list', '--format', 'json']));
   assert.ok(listed.mutants.some(m => m.rule === 'comparison-boundary/v1'));
+  assert.ok(listed.mutants.every(m => m.rule !== 'nullish-equality/v1'));
   const format = JSON.parse(run(process.execPath, [entry, 'extract', 'typed/src/formats.d.ts', '--mode', 'script']));
   assert.notEqual(format.path, 'diagnostic');
   writeFileSync(join(typed, 'target.test.mjs'), [

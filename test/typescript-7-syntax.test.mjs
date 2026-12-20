@@ -140,9 +140,35 @@ test('empty attributes share bindings with the unqualified module and nonempty a
 test('invalid attribute tokens and unterminated strings still produce diagnostics', () => {
   for (const attributes of [
     'type: "\\xZZ"', 'type: "broken\n', 'type: "txt" mode: "css"', '42: "text"', 'type: "text", "type": "text"',
+    'type: "txt" + mode: "css"', 'type: "txt";;', 'type: "txt";,', 'type: "txt"; type: "json"',
+    'type?: "txt"', 'readonly type: "txt"', 'type: "txt" | "css"', '["type"]: "txt"',
   ]) {
     const input = 'declare module "*" with { ' + attributes + ' } {}';
     for (const parser of [full, projected]) assert.equal(parser(input, { file: 'index.d.ts', mode: 'script' }).path, 'diagnostic', input);
+  }
+});
+
+test('ambient attributes use type member separators without changing the module identity', () => {
+  const module = attrs => 'declare module "*.txt" with { ' + attrs + ' } { const text: string; export default text; }\n';
+  const canonical = module('mode: "raw", type: "text"');
+  const options = { file: 'index.d.ts', mode: 'script' };
+  for (const separator of [';', ', ', '\n', '\r\n', ' /* 🐈\n */ ']) {
+    const first = module('type: "text"' + separator + 'mode: "raw";');
+    for (const parser of [full, projected]) {
+      assert.equal(parser(first, options).path, 'fallback', first);
+      assert.equal(parser(first + canonical.replace('raw', 'other'), options).path, 'fallback', first);
+      assert.match(parser(first + canonical, options).diagnostics[0].message, /Identifier 'text' has already been declared/);
+    }
+  }
+});
+
+test('source imports require modern import attributes while ordinary imports retain legacy assertions', () => {
+  const options = { file: 'case.ts', mode: 'module' };
+  for (const parser of [full, projected]) {
+    assert.equal(parser('import data from "pkg" assert { type: "json" };', options).path, 'fallback');
+    assert.equal(parser('import source data from "pkg" assert { type: "json" };', options).path, 'diagnostic');
+    assert.equal(parser('import source data from "pkg" with { type: "json"; };', options).path, 'diagnostic');
+    assert.equal(parser('import source data from "pkg" with { type: "json" };', options).path, 'fallback');
   }
 });
 
@@ -177,6 +203,10 @@ test('a dynamic source import needs a direct call with a specifier and at most o
       const result = parser('const a = ' + value, options);
       assert.equal(result.path, 'diagnostic', value);
       if (value === 'import.source') assert.match(result.diagnostics[0].message, /'import.source' requires a direct call/);
+      if (value.includes('\\u')) assert.match(result.diagnostics[0].message, /escape characters/);
+      if (value.includes('...')) assert.match(result.diagnostics[0].message, /Unexpected token '\.\.\.'/);
+      if (value.endsWith('{}, 1)')) assert.match(result.diagnostics[0].message, /found '1'/);
+      if (value.endsWith('()')) assert.match(result.diagnostics[0].message, /Unexpected token '\)'/);
     }
   }
 });
@@ -212,6 +242,9 @@ test('only exact declaration syntax is eligible for recovery', () => {
     'import source x to "a";',
     'import source class from "a";',
     'import source x from invalid;',
+    '{ import source x from "pkg"; }',
+    'with (outer) { import source x from "pkg"; }',
+    'declare namespace Wrapper { import source x from "pkg"; }',
     'declare module "*" with [ type: "text" } {}',
     'declare module "*" with { type = "text" } {}',
     'declare module "*" with { type: "text", type: "text" } {}',
