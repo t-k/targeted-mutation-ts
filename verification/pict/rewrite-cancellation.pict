@@ -1,0 +1,4 @@
+Stage: Before, During, After, None
+Engine: vitest, playwright, node
+Outcome: Pass, Fail, Error
+Audit: yes, no

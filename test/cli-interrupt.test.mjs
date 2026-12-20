@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -21,7 +22,7 @@ function project(t) {
 
 async function interrupt(cwd, args, signal) {
   const marker = join(cwd, 'ready.pid');
-  const child = spawn(process.execPath, [cli, 'analyze', cwd, 'gate.mjs', '--format', 'json', '--concurrency', '1',
+  const child = spawn(process.execPath, [cli, 'analyze', cwd, 'gate.mjs', '--format', 'json', ...(args.includes('--audit') ? [] : ['--concurrency', '1']),
     '--baseline-timeout', '60', '--timeout', '15', '--progress', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
@@ -86,3 +87,61 @@ test('a PID-only SIGINT stops a reset in a warm Vitest worker', { skip: !posix, 
     'if [ "$TMT_FAILED_TRIAL_REASON" = failed ]; then echo $$ > ready.pid; exec sleep 9; fi'], 'SIGINT');
   assert.ok(report.unevaluatedCount > 0);
 });
+
+for (const [runner, phase, signal] of [['vitest', 'baseline', 'SIGTERM'], ['vitest', 'trial', 'SIGINT'], ['playwright', 'trial', 'SIGTERM']]) {
+  test('a PID-only ' + signal + ' stops the ' + runner + ' audit ' + phase, { skip: !posix, timeout: 120_000 }, async t => {
+    const cwd = project(t);
+    const pw = runner === 'playwright';
+    const serverPid = join(cwd, 'managed.pid');
+    if (pw) {
+      const probe = createServer();
+      await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+      const { port } = probe.address();
+      await new Promise(resolve => probe.close(resolve));
+      const webServer = { command: 'node server.mjs', url: 'http://127.0.0.1:' + port };
+      writeFileSync(join(cwd, 'playwright.config.mjs'), 'export default ' + JSON.stringify({ timeout: 30000, webServer }) + ';\n');
+      writeFileSync(join(cwd, 'server.mjs'), [
+        "import { createServer } from 'node:http';",
+        "import { writeFileSync } from 'node:fs';",
+        'writeFileSync(' + JSON.stringify(serverPid) + ', String(process.pid));',
+        "createServer((req, res) => res.end('ok')).listen(" + port + ", '127.0.0.1');",
+      ].join('\n'));
+    } else writeFileSync(join(cwd, 'vitest.config.mjs'), 'export default { test: { testTimeout: 30000 } };\n');
+    const spec = 'gate.spec.mjs';
+    const checkpoint = join(cwd, 'progress.jsonl');
+    const starts = join(cwd, 'attempts.log');
+    writeFileSync(join(cwd, spec), [
+      'import { test, expect } from ' + JSON.stringify(pw ? '@playwright/test' : 'vitest') + ';',
+      "import { appendFileSync, existsSync, writeFileSync } from 'node:fs';",
+      "import { allow, deny } from './gate.mjs';",
+      'const marker = ' + JSON.stringify(join(cwd, 'ready.pid')) + ';',
+      "test('gate', async () => {",
+      '  const first = allow(10), second = deny(0);',
+      '  if (existsSync(marker)) appendFileSync(' + JSON.stringify(starts) + ', "ran again\\n");',
+      '  if (!existsSync(marker) && ' + (phase === 'baseline' ? 'true' : 'second') + ') {',
+      '    writeFileSync(marker, String(process.pid));',
+      '    await new Promise(resolve => setTimeout(resolve, 9000));',
+      '  }',
+      '  expect([first, second]).toEqual([true, false]);',
+      '});',
+    ].join('\n'));
+    const report = await interrupt(cwd, ['--audit', '--runner', runner, '--test', spec, '--checkpoint', checkpoint,
+      '--after-failed-trial', 'if [ -f ready.pid ]; then echo reset >> attempts.log; fi'], signal);
+    assert.equal(existsSync(starts), false, 'an attempt or cleanup started after interruption');
+    if (pw) {
+      const pid = Number(readFileSync(serverPid));
+      const until = Date.now() + 3_000;
+      while (alive(pid) && Date.now() < until) await pause(25);
+      assert.equal(alive(pid), false, 'a managed server outlived the CLI');
+    }
+    const saved = readFileSync(checkpoint, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line)).filter(row => row.event === 'outcome');
+    assert.ok(saved.every(row => row.outcome.status === 'killed' || row.outcome.status === 'survived'));
+    if (phase === 'trial') {
+      assert.ok(report.mutants.some(m => m.location.line === 1 && m.status === 'killed'));
+      assert.ok(report.mutants.some(m => m.location.line === 2 && m.status === 'unevaluated' && m.statusReason.includes(signal)));
+      assert.ok(saved.some(row => row.outcome.status === 'killed'));
+    } else {
+      assert.equal(saved.length, 0);
+    }
+  });
+}

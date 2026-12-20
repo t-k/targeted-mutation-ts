@@ -94,3 +94,20 @@ test('session spec witness: every witness run that did not pass is reported, in 
   assert.deepEqual(both, ['timeout', 'failed']);
   assert.deepEqual(order, ['original', 'hook', 'edited', 'hook']);
 });
+
+test('an interrupted witness leaves the surviving verdict unconfirmed and starts no rewrite or reset', async () => {
+  const { allMutants, diagnostics, prepared } = leftDropFixture();
+  const controller = new AbortController();
+  const calls = [];
+  const run = prepared.attempt;
+  prepared.options = { signal: controller.signal };
+  prepared.attempt = async args => {
+    if (args.isBaseline) return run(args);
+    calls.push(args.trial ? 'rewrite' : 'original');
+    controller.abort('SIGINT');
+    return { status: 'error', tests: [] };
+  };
+  const out = await attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants, () => calls.push('reset'));
+  assert.deepEqual(calls, ['original']);
+  assert.equal(out.diagnostics[0].verification.rewriteWithWitness, 'unconfirmed');
+});
