@@ -9,6 +9,7 @@ import { extract } from '../src/extract.mjs';
 import { needsProbePreload } from '../src/probe.mjs';
 import { comparisonThresholdSites } from '../src/prototype.mjs';
 import { createTypeScriptExtractor } from '../src/typescript-extraction.mjs';
+import { parseSourceFile } from '../src/typescript-source.mjs';
 import { parseSource } from '../src/witness-rules.mjs';
 
 const require = createRequire(import.meta.url);
@@ -71,9 +72,9 @@ test('source imports bind only the default name and preserve the original runtim
 });
 
 test('import.source specifiers stay untouched while ordinary source calls remain mutable', () => {
-  const input = 'const wasm = import.source("wasm"); import.source(`./wasm`); import.source(`./${name}`); const text = other.source("text");';
+  const input = 'const wasm = import.source("wasm"); import.source(`./wasm`); import.source(`./${name}`); const text = other.source("text"); const literal = "regular";';
   const strings = collectMutations(input, 'case.ts').filter(m => m.name === 'StringLiteral');
-  assert.deepEqual(strings.map(m => input.slice(m.start, m.end)), ['"text"']);
+  assert.deepEqual(strings.map(m => input.slice(m.start, m.end)), ['"text"', '"regular"']);
 });
 
 test('ambient modules distinguish attributes and preserve duplicate checks for matching declarations', () => {
@@ -171,8 +172,10 @@ test('a dynamic source import needs a direct call with a specifier and at most o
     for (const value of ['import.source("m")', 'import.source("m", { with: { type: "text" } })', 'import.source("a")?.then(x => x)', 'import.meta', 'obj.source()']) {
       assert.equal(parser('const a = ' + value, options).path, 'fallback', value);
     }
-    for (const value of ['import.source', 'import.source()', 'import.source(...args)', 'import.source("m", {}, 1)', '(import.source)("m")', 'import.source?.("m")', 'import.source<T>("m")']) {
-      assert.equal(parser('const a = ' + value, options).path, 'diagnostic', value);
+    for (const value of ['import()', 'import.source', 'fn(import.source)', 'import.source()', 'import.source(...args)', 'import.source("m", {}, 1)', '(import.source)("m")', 'import.source?.("m")', 'import.source<T>("m")']) {
+      const result = parser('const a = ' + value, options);
+      assert.equal(result.path, 'diagnostic', value);
+      if (value === 'import.source') assert.match(result.diagnostics[0].message, /'import.source' requires a direct call/);
     }
   }
 });
@@ -184,5 +187,68 @@ test('ambient shorthand declarations may follow one another without semicolons',
   for (const parser of [full, projected]) {
     assert.equal(parser(first + '\n' + second, options).path, 'fallback');
     assert.equal(parser(first.replace('with', 'w\\u0069th'), options).path, 'diagnostic');
+  }
+});
+
+test('quoted, reserved and contextual attribute names all contribute to module identity', () => {
+  const declaration = attrs => `declare module "*" with { ${attrs} } { const data: string; export default data; }\n`;
+  const options = { file: 'config.d.ts', mode: 'script' };
+  for (const key of ['break', 'with', 'default', 'defer', 'identifier', '"content-type"']) {
+    const quoted = key.startsWith('"') ? key : JSON.stringify(key);
+    const first = declaration(key + ': "one"');
+    for (const parser of [full, projected]) {
+      assert.equal(parser(first + declaration(quoted + ': "two"'), options).path, 'fallback', key);
+      const collision = parser(first + declaration(quoted + ': "one"'), options);
+      assert.match(collision.diagnostics[0].message, /Identifier 'data' has already been declared/, key);
+    }
+  }
+});
+
+test('only exact declaration syntax is eligible for recovery', () => {
+  for (const snippet of [
+    'import supply x from "a";',
+    'import s\\u006furce x from "a";',
+    'import source x to "a";',
+    'import source class from "a";',
+    'import source x from invalid;',
+    'declare module "*" with [ type: "text" } {}',
+    'declare module "*" with { type = "text" } {}',
+    'declare module "*" with { type: "text", type: "text" } {}',
+    'declare module Foo with { type: "text" } {}',
+    'const jsx = <div>import source x from "y";</div>; const broken = ;',
+    'const text = "declare module foo with {}"; /* import source x from "m" */ const broken = ;',
+  ]) {
+    const tree = parseSource('case.tsx', snippet);
+    assert.equal(tree.text, snippet, snippet);
+    assert.equal(full(snippet, { file: 'case.tsx', mode: 'module' }).path, 'diagnostic', snippet);
+  }
+});
+
+test('ordinary files keep the single parse path and avoid an extra scanner', () => {
+  const ts = require('typescript');
+  const counted = { ...ts,
+    createScanner() { assert.fail('unexpected recovery scan'); },
+    createSourceFile(...args) {
+      calls++;
+      return ts.createSourceFile(...args);
+    },
+  };
+  let calls = 0;
+  for (const input of ['const source = "from"', 'import source from "from";', 'import { source } from "from";', 'import ordinary from "ordinary";']) {
+    assert.equal(parseSourceFile(counted, 'file.ts', input).text, input);
+  }
+  assert.equal(calls, 4);
+});
+
+test('recovery retains line terminators and UTF-16 positions for downstream tools', () => {
+  for (const newline of ['\r', '\n', '\r\n', '\u2028', '\u2029']) {
+    const prefix = 'declare module "*" with {' + newline + ' "🧵": "📦"' + newline + '} {}' + newline;
+    const input = prefix + compare;
+    const tree = parseSource('file.ts', input);
+    assert.deepEqual(tree.parseDiagnostics, []);
+    assert.equal(tree.text.length, input.length);
+    assert.deepEqual(tree.getLineAndCharacterOfPosition(prefix.length), { line: 3, character: 0 });
+    const result = full(input, { file: 'file.ts', mode: 'module' });
+    assert.equal(result.candidates[0].edit[0], Buffer.byteLength(prefix + compare.slice(0, compare.indexOf('>='))));
   }
 });
