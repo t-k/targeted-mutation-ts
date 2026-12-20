@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { completeAnalysis } from '../src/analysis.mjs';
+import { carryPriorSurvivors, loadPriorSurvivorsFromReports } from '../src/baseline.mjs';
+
+const rows = readFileSync(new URL('../verification/pict/comparison-evidence.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);
+const location = { file: 'limit.mjs', line: 1, start: 24, end: 26 };
+const boundary = { id: 'boundary', rule: 'comparison-boundary/v1', location, edit: [24, 26],
+  operator: '>=', original: '>=', replacement: '>', status: 'killed', evidence: 'prior-report' };
+const shift = { id: 'shift', rule: 'comparison-threshold/v1', location, edit: [27, 29],
+  operator: '>=', original: '10', replacement: '9', status: 'survived', evidence: 'reexecuted' };
+
+for (const row of rows) {
+  const [place, evidence, rule, kind] = row.split('\t');
+  test(`carry comparison evidence: ${row.replaceAll('\t', ' ')}`, t => {
+    const root = mkdtempSync(join(tmpdir(), 'tmt-boundary-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const source = 'export const f = n => n >= 10;\n';
+    writeFileSync(join(root, location.file), source);
+    const digest = createHash('sha256').update(source).digest('hex');
+    const save = (name, data, changed = false) => {
+      const path = join(root, name);
+      writeFileSync(path, JSON.stringify({ evaluation: 'evaluated',
+        sourceDigests: { [location.file]: changed ? 'different' : digest }, ...data }));
+      return path;
+    };
+    const candidate = rule === 'Threshold' ? shift : { ...shift, rule: 'comparison-margin/v1', replacement: '(limit - 1)' };
+    const sibling = { ...shift, id: 'sibling', rule: 'comparison-tighten/v1', replacement: '12' };
+    const prior = save('unit.json', { mutants: [candidate, sibling], diagnostics: [
+      { kind: kind === 'Input' ? 'INPUT GAP' : 'ASSERTION GAP', location, mutations: [candidate, sibling] },
+    ] });
+    const observed = { mutants: [{ ...boundary, ...(evidence !== 'None' ? { integerBoundaryPinned: true } : {}) }],
+      diagnostics: [], evaluation: evidence === 'Partial' ? 'incomplete' : 'evaluated' };
+    const integration = save('integration.json', observed, evidence === 'Changed');
+    const reports = place === 'Before' ? [integration, prior] : place === 'After' ? [prior, integration] : [prior];
+    const current = place === 'Current' ? observed : { mutants: [boundary], diagnostics: [], evaluation: 'evaluated' };
+    const merged = carryPriorSurvivors(current, loadPriorSurvivorsFromReports(reports, { root }));
+    const wanted = kind === 'Input' && evidence === 'Both' ? ['sibling'] : ['shift', 'sibling'];
+    assert.deepEqual(merged.mutants.filter(m => m.status === 'survived').map(m => m.id), wanted);
+    assert.deepEqual(merged.diagnostics.flatMap(g => g.mutations.map(m => m.id)), wanted);
+    assert.deepEqual(merged.mutants.filter(m => m.status === 'killed').map(m => m.id), ['boundary']);
+  });
+}
+
+test('only both adjacent integer outcomes pin the boundary before a reused kill', () => {
+  const operators = { '>=': [0, -1], '<': [0, -1], '>': [0, 1], '<=': [0, 1] };
+  for (const [operator, [equal, neighbor]] of Object.entries(operators)) {
+    for (const rhs of [10, -3, Number.MAX_SAFE_INTEGER - 2, Number.MIN_SAFE_INTEGER + 2]) {
+      for (const varying of [false, true]) {
+        for (const deltas of [[equal], [neighbor], [equal, -neighbor], [neighbor, equal], [equal, neighbor, -neighbor]]) {
+          for (const incomplete of [false, true]) {
+            const rows = deltas.map((delta, i) => {
+              const right = varying && i % 2 ? 0 : rhs;
+              return { operator, operands: [right + delta, right],
+                result: ({ '<': delta < 0, '<=': delta <= 0, '>': delta > 0, '>=': delta >= 0 })[operator] };
+            });
+            const trial = { ...boundary, site: { ...boundary, operator }, observation: { complete: true, rows } };
+            const report = completeAnalysis({ options: {}, report: { mutants: [], diagnostics: [] },
+              observationsIncomplete: incomplete, skips: new Set(), trials: [trial] }, () => boundary);
+            const pinned = deltas.includes(equal) && deltas.includes(neighbor) && !incomplete;
+            assert.equal(report.mutants[0].integerBoundaryPinned, pinned ? true : undefined, JSON.stringify({ operator, rows, incomplete }));
+          }
+        }
+      }
+    }
+  }
+});

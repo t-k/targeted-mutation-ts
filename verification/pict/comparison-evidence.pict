@@ -1,0 +1,5 @@
+Place: Before, After, Current
+Evidence: Both, None, Changed, Partial
+Rule: Threshold, Margin
+Kind: Input, Assertion
+IF [Place]="Current" THEN [Evidence]<>"Changed";
