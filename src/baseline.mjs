@@ -1048,16 +1048,49 @@ function editPlaceKey(location) {
   return `${file}:${location.start}:${location.end}`;
 }
 
+function recordsPinnedBoundary(report, mutant) {
+  return report.evaluation === 'evaluated' && report.capabilities?.thresholdSynthesis !== false &&
+    mutant?.rule === 'comparison-boundary/v1' && mutant.integerBoundaryPinned === true &&
+    (mutant.status === 'killed' || mutant.status === 'survived');
+}
+
+// Only retire a synthesized edit when the earlier report identified it as a missing input. Observing
+// both outcomes cannot establish that any suite asserted the result or killed the edit.
+function withoutPinnedInputGaps(prior) {
+  const retired = new Set();
+  const diagnostics = [];
+  for (const gap of prior.diagnostics) {
+    if (gap.kind !== 'INPUT GAP' || !gap.mutations?.length) {
+      diagnostics.push(gap);
+      continue;
+    }
+    const mutations = gap.mutations.filter(edit => {
+      const rule = edit.rule ?? gap.rule;
+      if (rule !== 'comparison-threshold/v1' && rule !== 'comparison-margin/v1') return true;
+      for (const key of priorKilledKeysForMutant({ ...edit, rule, location: gap.location })) retired.add(key);
+      return false;
+    });
+    if (mutations.length === gap.mutations.length) diagnostics.push(gap);
+    else if (mutations.length) diagnostics.push({ ...gap, rule: mutations[0].rule, mutations });
+  }
+  const mutants = prior.mutants.filter(m => !priorKilledKeysForMutant(m).some(key => retired.has(key)));
+  return { ...prior, mutants, diagnostics };
+}
+
 // Survivors of the `--skip-killed-from` reports, by place: the edits that survived there and the gaps reported
 // for them. The first report with survivors at a place wins.
 export function loadPriorSurvivorsFromReports(paths = [], { root = null } = {}) {
   const map = new Map();
+  const pinned = new Set();
   for (const { filePath, parsed, unchanged } of readPriorReports(paths, root)) {
     const found = new Map();
     for (const mutant of parsed.mutants) {
-      if (mutant?.status !== 'survived') continue;
+      const observed = recordsPinnedBoundary(parsed, mutant);
+      if (mutant?.status !== 'survived' && !observed) continue;
       const key = editPlaceKey(mutant.location);
-      if (!key || map.has(key) || !unchanged(normalizePosixPath(mutant.location.file))) continue;
+      if (!key || !unchanged(normalizePosixPath(mutant.location.file))) continue;
+      if (observed) pinned.add(key);
+      if (mutant.status !== 'survived' || map.has(key)) continue;
       if (!found.has(key)) found.set(key, { source: filePath, mutants: [], diagnostics: [] });
       found.get(key).mutants.push(mutant);
     }
@@ -1066,6 +1099,9 @@ export function loadPriorSurvivorsFromReports(paths = [], { root = null } = {}) 
       if (key && found.has(key)) found.get(key).diagnostics.push(gap);
     }
     for (const [key, entry] of found) map.set(key, entry);
+  }
+  for (const key of pinned) {
+    if (map.has(key)) map.set(key, withoutPinnedInputGaps(map.get(key)));
   }
   return map;
 }
@@ -1093,7 +1129,10 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [],
   const carried = new Map();
   for (const [key, mutants] of byPlace) {
     const prior = priorSurvivors.get(key);
-    if (prior && mutants.every(undecidedHere)) carried.set(key, prior);
+    if (prior && mutants.every(undecidedHere)) {
+      const pinned = mutants.some(mutant => recordsPinnedBoundary(result, mutant));
+      carried.set(key, pinned ? withoutPinnedInputGaps(prior) : prior);
+    }
   }
   if (!carried.size) return result;
   const fromPrior = (mutant, source) => {

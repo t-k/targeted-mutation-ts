@@ -369,8 +369,11 @@ try {
     const validated = validateAndExpandInputs(project, merged.files, runValues);
     let priorSurvivors = null;
     if (runValues['skip-killed-from']?.length) {
-      runValues.skipKilledMap = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
-      priorSurvivors = loadPriorSurvivorsFromReports(runValues['skip-killed-from'], { root: validated.root });
+      const priorKills = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
+      if (!runValues.audit) {
+        runValues.skipKilledMap = priorKills;
+        priorSurvivors = loadPriorSurvivorsFromReports(runValues['skip-killed-from'], { root: validated.root });
+      }
     }
     const files = validated.files;
     // What the sources were when the run began. A report vouches for its kills through these digests, so a file

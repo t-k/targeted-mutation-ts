@@ -322,6 +322,20 @@ function validComparisonRow(site, row) {
     row.operator === site.operator && compare(site.operator, ...row.operands) === row.result;
 }
 
+// Every nonzero integer shift changes at least one of the two outcomes adjacent to the boundary.
+function integerBoundaryPinned({ site, observation }) {
+  if (!observation.complete) return false;
+  const adjacent = site.operator === '>=' || site.operator === '<' ? -1 : 1;
+  let equal = false;
+  let neighbor = false;
+  for (const { operands: [left, right] } of observation.rows) {
+    equal ||= left === right;
+    neighbor ||= left - right === adjacent;
+    if (equal && neighbor) return true;
+  }
+  return false;
+}
+
 function matchObservations(site, { tests, bySite, loaded }) {
   const rows = bySite.get(site.id) ?? [];
   const observed = new Map();
@@ -1772,6 +1786,8 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
     const result = {
       id: mutantId, site: site.id, location: site.location, rule: trial.rule, operator: site.operator,
       original: editOriginal,
+      ...(trial.rule === 'comparison-boundary/v1' && !observationsIncomplete && integerBoundaryPinned(trial)
+        ? { integerBoundaryPinned: true } : {}),
       edit: trial.edit, replacement: trial.replacement, equivalentOnSafeIntegers: trial.equivalentOnSafeIntegers,
       status: trial.ignored !== undefined ? 'ignored' : predicted ? 'survived' : 'unevaluated',
       evidence: trial.ignored !== undefined ? 'ignored' : predicted ? 'predicted' : 'reexecuted',
