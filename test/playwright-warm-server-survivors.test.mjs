@@ -203,3 +203,19 @@ for (const [side, warmVerdict, budget, checkpoint] of warmServerRows) {
     assert.equal(/warm webServer/.test(text), marked);
   });
 }
+
+const samples = readFileSync(new URL('../verification/pict/playwright-combined-verification.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);
+for (const row of samples) {
+  const [planned, derived, budget] = row.split('\t');
+  test(`Playwright verification across planned and derived edits: ${planned} ${derived} ${budget}`, () => {
+    const group = (kind, prefix) => ({ Empty: [], Kill: [false], Survivor: [true], Mixed: [false, true] })[kind]
+      .map((warmServer, index) => ({ id: prefix + index, warmServer }));
+    const entries = [...group(planned, 'id:'), ...group(derived, 'extra:')];
+    const selected = sampleWarmVerdicts(entries, Number(budget));
+    assert.equal(selected.length, Math.min(Number(budget), entries.length));
+    assert.equal(new Set(selected).size, selected.length);
+    assert.ok(selected.every(id => entries.some(entry => entry.id === id)));
+    const servers = entries.filter(entry => entry.warmServer).map(entry => entry.id);
+    assert.deepEqual(selected.slice(0, servers.length), servers.slice(0, Number(budget)));
+  });
+}

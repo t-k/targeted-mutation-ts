@@ -1033,11 +1033,7 @@ test('b renders only the size', async ({ page }) => {
   });
 });
 
-// The webServer caches each rendered page by URL from the baseline on, while still evaluating the edit on every
-// request (for a header the test does not read). The warm session therefore sees the edit evaluated, the original page
-// served, and a clean control run: the boundary edit survives there. A fresh webServer renders the page with the edit
-// active and kills it, so the warm survivor is marked and `--verify-trials` re-runs it first.
-test('Playwright marks warm survivors on server-side edits and --verify-trials confirms them on a fresh webServer', () => {
+function runCachedServerFixture(comparison, cacheAll, check) {
   assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
   const root = mkdtempSync(join(tmpdir(), 'tmt-playwright-server-cache-'));
   try {
@@ -1058,7 +1054,7 @@ export default defineConfig({
   webServer: { command: 'node server.mjs', url: baseURL, reuseExistingServer: false },
 });
 `);
-    writeFileSync(join(root, 'src/badge.ts'), 'export const freeShipping = (yen: number) => yen >= 5000;\n');
+    writeFileSync(join(root, 'src/badge.ts'), `export const freeShipping = (yen: number) => yen ${comparison};\n`);
     writeFileSync(join(root, 'server.mjs'), `
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -1073,7 +1069,7 @@ const pages = new Map();
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const free = freeShipping(Number(url.searchParams.get('yen') ?? 0));
-  if (!pages.has(req.url)) pages.set(req.url, '<!doctype html><div id="badge">' + (free ? 'FREE' : 'PAID') + '</div>');
+  if (!pages.has(req.url) || (!${cacheAll} && url.searchParams.get('yen') !== '5000')) pages.set(req.url, '<!doctype html><div id="badge">' + (free ? 'FREE' : 'PAID') + '</div>');
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-free': String(free) }).end(pages.get(req.url));
 });
 
@@ -1092,6 +1088,18 @@ test('free shipping starts at 5000 yen', async ({ page }) => {
     const analyze = (...extra) => JSON.parse(exec(process.execPath, [
       'bin/tmt.mjs', 'analyze', root, 'src/badge.ts', '--runner', 'playwright', ...extra,
     ]));
+    check(analyze);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// The webServer caches each rendered page by URL from the baseline on, while still evaluating the edit on every
+// request (for a header the test does not read). The warm session therefore sees the edit evaluated, the original page
+// served, and a clean control run: the boundary edit survives there. A fresh webServer renders the page with the edit
+// active and kills it, so the warm survivor is marked and `--verify-trials` re-runs it first.
+test('Playwright marks warm survivors on server-side edits and --verify-trials confirms them on a fresh webServer', () => {
+  runCachedServerFixture('>= 5000', true, analyze => {
     const boundaryOf = report => report.mutants.find(m => m.rule === 'comparison-boundary/v1');
 
     const warm = analyze();
@@ -1105,9 +1113,22 @@ test('free shipping starts at 5000 yen', async ({ page }) => {
     assert.equal(freshBoundary.warmServer, undefined);
     assert.equal(verified.trials.verified.sampled, 1);
     assert.deepEqual(verified.trials.verified.mismatches.map(m => [m.worker, m.fresh]), [['survived', 'killed']]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  });
+});
+
+test('Playwright verifies a derived warm server survivor before a planned warm kill', () => {
+  // Only the 5000 response is cached. The boundary edit changes 4999 and dies in the warm pass.
+  // The tightening changes 5000 and is only caught by a fresh server.
+  runCachedServerFixture('> 4999', false, analyze => {
+    const report = analyze('--displace-thresholds', '--verify-trials', '1');
+    assert.equal(report.operatorExecution, 'session');
+    const selected = report.mutants.filter(m => m.rule === 'comparison-boundary/v1' || m.rule === 'comparison-tighten/v1');
+    assert.deepEqual(selected.map(m => [m.rule, m.status]).sort(), [
+      ['comparison-boundary/v1', 'killed'], ['comparison-tighten/v1', 'killed'],
+    ], JSON.stringify(report.mutants));
+    assert.equal(report.trials.verified.sampled, 1);
+    assert.deepEqual(report.trials.verified.mismatches.map(m => [m.id, m.worker, m.fresh]), [['extra:0', 'survived', 'killed']]);
+  });
 });
 
 test('Playwright retries an unconfirmed timeout on checkpoint resume', () => {
@@ -1150,4 +1171,69 @@ test('Playwright retries an unconfirmed timeout on checkpoint resume', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Playwright gives same-document nested beforeAll hits to the following test', () => {
+  runBeforeAllFixture({ 'reuse.spec.ts': `
+import { expect, test, type Page } from '@playwright/test';
+let page: Page;
+test.beforeAll(async ({ browser }) => {
+  page = await browser.newPage();
+  await page.goto('/?fn=size&n=2');
+});
+test('outer reads only the size', async () => {
+  await expect(page.locator('#out')).toHaveText('S');
+});
+test.describe('inner', () => {
+  test.beforeAll(async () => {
+    await page.evaluate(async () => {
+      const { label } = await import('/label.js');
+      document.getElementById('out').textContent = label(10);
+    });
+  });
+  test('inner sees the label', async () => {
+    await expect(page.locator('#out')).not.toBeEmpty();
+  });
+});
+test.afterAll(async () => { await page.close(); });
+` }, report => {
+    assert.equal(report.operatorExecution, 'session');
+    const edit = report.mutants.find(m => m.location.line === 2 && m.rule === 'comparison-boundary/v1');
+    assert.equal(edit?.status, 'survived', JSON.stringify(edit));
+    const gap = report.diagnostics.find(g => g.site === edit.site);
+    assert.equal(gap?.kind, 'ASSERTION GAP', JSON.stringify(report.diagnostics));
+    for (const hits of [edit.reachedTests, gap.tests]) {
+      assert.equal(hits?.length, 1, JSON.stringify(edit));
+      assert.match(hits[0].name, /inner sees the label/);
+    }
+  });
+});
+
+test('Playwright discards same-document afterAll hits before the next spec', () => {
+  runBeforeAllFixture({
+    'a.spec.ts': `
+import { expect, test, type Page } from '@playwright/test';
+let page: Page;
+test.beforeAll(async ({ browser }) => {
+  const context = await browser.newContext();
+  page = await context.newPage();
+  await page.goto('/?fn=size&n=2');
+});
+test('first only reads the size', async () => {
+  await expect(page.locator('#out')).toHaveText('S');
+});
+test.afterAll(async () => {
+  await page.evaluate(async () => (await import('/label.js')).label(10));
+});
+`,
+    'b.spec.ts': `
+import { test } from '@playwright/test';
+test('second does not use the old page', async () => {});
+`,
+  }, report => {
+    assert.equal(report.operatorExecution, 'session');
+    const edits = report.mutants.filter(m => m.location.line === 2);
+    assert.ok(edits.length > 0);
+    assert.ok(edits.every(m => m.status === 'unreached'), JSON.stringify(edits));
+  });
 });
