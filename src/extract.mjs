@@ -70,9 +70,12 @@ export function extractFallback(input, options = {}) {
     encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024, killSignal: 'SIGKILL',
   });
   if (child.error || child.status !== 0) {
-    const reason = child.error?.message ?? (child.signal ? `signal ${child.signal}` : `status ${child.status}`);
     const stderr = child.stderr?.trim();
-    const cause = child.error ?? (stderr ? new Error(stderr.slice(0, 1024)) : undefined);
+    // A child that rejects a startup option can close stdin before the parent finishes writing the source.
+    const transport = child.error?.code === 'EPIPE' && stderr && child.status !== 0 ? undefined : child.error;
+    const exit = child.signal ? `signal ${child.signal}` : child.status === null ? 'unknown exit status' : `status ${child.status}`;
+    const reason = transport?.message ?? exit;
+    const cause = transport ?? (stderr ? new Error(stderr.slice(0, 1024), { cause: child.error }) : undefined);
     throw new Error(`The isolated parser failed with ${reason}`, { cause });
   }
   try {
