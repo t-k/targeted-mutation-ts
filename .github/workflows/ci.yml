@@ -60,6 +60,8 @@ jobs:
 
       - run: npm ci
 
+      - run: npm run typecheck
+
       - run: npm test
 
       - name: Pack and test the installed packages
@@ -154,6 +156,8 @@ jobs:
 
       - name: Pack main package and test portable Windows runtime
         run: |
+          npm run build:ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/pack-runtime.mjs --only main
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/test-package.mjs --portable
@@ -193,6 +197,8 @@ jobs:
 
       - name: Build and exercise the local native runtime
         run: |
+          npm run build:ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:native
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:lean

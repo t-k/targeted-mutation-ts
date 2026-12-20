@@ -400,6 +400,7 @@ test('self-dogfooding: CLI --runner node analyzes TMT src/source-text.mjs with u
     '--lines', 'src/source-text.mjs:7',
     '--concurrency', '2',
     '--copy-exclude-gitignore',
+    '--copy-include', 'src/source-text.mjs',
     '--copy-exclude', 'proof',
     '--copy-exclude', 'fixtures',
     '.', 'src/source-text.mjs',
