@@ -1089,13 +1089,16 @@ async function runSession() {
     }
   };
 
-  await decideList(pending, (mutant, result) => record({ id: mutant.id, ...result }));
+  const emitPlanned = (mutant, result) => record({ id: mutant.id, ...result });
+  const emitDerived = (mutant, result) => record({ extra: mutant.index, ...result });
+  // Without sampling, stream completed edits while the parent plans the threshold shifts.
+  if (!verifyTrials) await decideList(pending, emitPlanned);
 
+  const extraItems = [];
   if (awaitsExtras) {
     const extrasWaitStartedAt = Date.now();
     const rawExtras = await waitExtrasFromParent();
     grantDeadline(Date.now() - extrasWaitStartedAt);
-    const extraItems = [];
     for (const [index, extra] of rawExtras.entries()) {
       const active = shiftSwitches.get(`${extra.file}:${extra.at}`);
       const plan = active === undefined ? null : indexed.planMutant(active);
@@ -1106,8 +1109,13 @@ async function runSession() {
     if (extraItems.length) {
       // Derived edits arrive after the estimate was made; each gets the same share as a planned edit.
       grantDeadline(2 * runTimeout * extraItems.length);
-      await decideList(extraItems, (mutant, result) => record({ extra: mutant.index, ...result }));
+      if (!verifyTrials) await decideList(extraItems, emitDerived);
     }
+  }
+  if (verifyTrials) {
+    // A derived server survivor has the same priority as one planned before the baseline.
+    await decideList([...pending, ...extraItems], (mutant, result) =>
+      (mutant.index === undefined ? emitPlanned : emitDerived)(mutant, result));
   }
 
   const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;

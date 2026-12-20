@@ -429,6 +429,22 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
         }
       }, { auto: true, box: true }],
 
+      // A nested beforeAll can use a document that still names the preceding test. Playwright runs
+      // all-hooks-included fixtures for each suite hook, including afterAll after the last test's teardown.
+      _tmtManualHooks: [async ({}, use, testInfo) => {
+        if (activeTestSlot) return use();
+        const spec = readTrialSpec();
+        for (const ctx of openManualContexts) {
+          for (const page of ctx.pages()) await syncPageFrames(page, spec, testInfo.testId);
+        }
+        try {
+          await use();
+        } finally {
+          // Publish hook observations while the router can still identify the test owning this hook.
+          for (const ctx of openManualContexts) await flushContextFrames(ctx);
+        }
+      }, { auto: 'all-hooks-included', box: true }],
+
       browser: [async ({ browser }, use) => {
         if (!browser) {
           await use(browser);
@@ -441,7 +457,8 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
                 const ctx = await target.newContext(...args);
                 const cur = activeTestSlot;
                 const initSpec = cur?.spec ?? readTrialSpec();
-                await instrumentContext(ctx, initSpec, cur?.testId, cur?.bucket);
+                // Manual contexts can outlive their creating test. A new document inherits the live slot on flush.
+                await instrumentContext(ctx, initSpec);
                 openManualContexts.add(ctx);
                 const origClose = ctx.close.bind(ctx);
                 ctx.close = async (...closeArgs) => {
@@ -458,7 +475,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
                 const ctx = page.context();
                 const cur = activeTestSlot;
                 const initSpec = cur?.spec ?? readTrialSpec();
-                await instrumentContext(ctx, initSpec, cur?.testId, cur?.bucket);
+                await instrumentContext(ctx, initSpec);
                 wrapPageLifecycle(page);
                 openManualContexts.add(ctx);
                 const origClose = ctx.close.bind(ctx);
