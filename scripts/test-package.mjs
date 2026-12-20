@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -89,7 +88,8 @@ try {
   assert.deepEqual(manifest.dependencies, { typescript: '>=5.9.3 <7' });
   assert.deepEqual(manifest.bundleDependencies, ['typescript']);
   const bundledCompiler = join(installed, 'node_modules/typescript');
-  const compilerVersion = dir => createRequire(join(dir, 'package.json'))('typescript/package.json').version;
+  // Use a fresh module cache after each install, including when the version changes at the same path.
+  const compilerVersion = dir => run(process.execPath, ['-p', "require('typescript/package.json').version"], { cwd: dir }).trim();
   assert.equal(compilerVersion(installed), '6.0.3');
   assert.equal(manifest.private, undefined);
   assert.equal(manifest.license, 'Apache-2.0');
@@ -288,7 +288,7 @@ registerHooks({ load(url, context, next) {
   const dependency = join(cwd, 'node_modules/uses-ts');
   mkdirSync(join(cwd, 'uses-ts'));
   writeFileSync(join(cwd, 'uses-ts/package.json'),
-    JSON.stringify({ name: 'uses-ts', version: '1.0.0', dependencies: { typescript: '^6.0.3' } }));
+    JSON.stringify({ name: 'uses-ts', version: '1.0.0', dependencies: { typescript: '6.0.3' } }));
   run(npm, ['pack', './uses-ts', '--silent']);
   const checkVersions = (version, other) => {
     assert.equal(compilerVersion(cwd), version);
@@ -297,7 +297,7 @@ registerHooks({ load(url, context, next) {
     assert.equal(compilerVersion(dependency), other);
     assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
   };
-  install('typescript@7.0.2', './uses-ts-1.0.0.tgz');
+  install('--save-exact', 'typescript@7.0.2', './uses-ts-1.0.0.tgz');
   checkVersions('7.0.2', '6.0.3');
   const manifestPath = join(cwd, 'package.json');
   const withOverrides = overrides => {
@@ -322,7 +322,7 @@ registerHooks({ load(url, context, next) {
   // Install the CLI after TypeScript, as an existing project would. Adding a renamed dependency can otherwise replace .bin/tsc.
   run(npm, ['uninstall', 'targeted-mutation', '--no-audit', '--no-fund']);
   withOverrides({});
-  install('typescript@7.1.2');
+  install('--save-exact', 'typescript@7.1.2');
   assert.equal(tsc('--version'), 'Version 7.1.2');
   install('./main-runtime.tgz');
   setOptions({ target: 'es2026', module: 'esnext', lib: ['esnext'] });

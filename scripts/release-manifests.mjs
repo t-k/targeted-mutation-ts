@@ -5,6 +5,7 @@ export function mainManifest(root) {
   const { private: _private, scripts: _scripts, devDependencies: _development, overrides: _overrides, ...published } = root;
   return {
     ...published,
+    bundleDependencies: ['typescript'],
     optionalDependencies: Object.fromEntries(supportedTargets.map(target => {
       const [platform, arch] = target.split('-');
       return [platformPackage(platform, arch), root.version];

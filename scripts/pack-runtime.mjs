@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -43,6 +44,9 @@ function packMain() {
   staged(staging => {
     const manifest = mainManifest(root);
     run(process.execPath, ['scripts/build-typescript-syntax.mjs', join(staging, syntax)]);
+    // Keep the compiler that produced the syntax parser private to the tool, even under a project-wide TypeScript override.
+    const compiler = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
+    cpSync(compiler, join(staging, 'node_modules/typescript'), { recursive: true });
     for (const file of manifest.files) {
       if (file === syntax) continue;
       const target = join(staging, file);
