@@ -1,5 +1,13 @@
-// TypeScript 7.1 permits attributes on ambient modules. Distinct attribute sets give the same module pattern separate bindings.
-export const ambientAttributes = Symbol('ambientAttributes');
+// Keep the phase and attributes on their declarations so binding checks and change detection can distinguish them.
+export const declarationModifier = Symbol('declarationModifier');
+const original = Symbol('original');
+
+// A subsequent TSX or assignment repair must be able to parse the original declarations again.
+export const unmaskedText = tree => tree[original] ?? tree.text;
+
+export function isImportSource(ts, node) {
+  return ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword && node.name.text === 'source';
+}
 
 function readAttributes(scanner, kind) {
   if (scanner.scan() !== kind.OpenBraceToken) return;
@@ -14,12 +22,11 @@ function readAttributes(scanner, kind) {
     if (token === kind.CommaToken) token = scanner.scan();
     else if (token !== kind.CloseBraceToken) return;
   }
-  return [...entries].sort(([a], [b]) => a < b ? -1 : 1);
+  return [...entries.keys()].sort().map(key => [key, entries.get(key)]);
 }
 
-// Reparse only the two declaration forms the JavaScript compiler predates. Start from declaration nodes so comments,
-// strings and JSX text cannot trigger a repair. Blanking keeps line breaks and UTF-16 positions intact. Callers still
-// compute byte offsets and emit edits from the original input.
+// Restrict recovery to declaration nodes so comments, strings and JSX text cannot trigger a rewrite.
+// Blanking preserves line breaks and UTF-16 positions. Callers compute byte offsets and emit edits from the original input.
 export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
   const read = text => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, parents, scriptKind);
   const tree = read(source);
@@ -28,8 +35,9 @@ export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
     ts.isImportDeclaration(node) && node.importClause?.name?.text === 'source' && node.moduleSpecifier.text === 'from' && ts.isIdentifier(node.moduleSpecifier))) return tree;
 
   const kind = ts.SyntaxKind;
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, source);
-  const attributes = new Map();
+  let scanError;
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, source, () => { scanError = true; });
+  const modifiers = new Map();
   const pieces = [];
   let last = 0;
   function blank(start, end) {
@@ -37,7 +45,9 @@ export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
     last = end;
   }
 
-  for (const statement of tree.statements) {
+  for (const node of tree.statements) {
+    // Without a semicolon, TypeScript 6 can parse the next declaration as the body of the preceding 'with'.
+    const statement = ts.isWithStatement(node) && node.getStart(tree) < last ? node.statement : node;
     if (ts.isImportEqualsDeclaration(statement) || ts.isImportDeclaration(statement)) {
       // Only a single default binding can follow the source phase modifier. In particular, leave "import source from" alone.
       scanner.setTextPos(statement.getStart(tree));
@@ -46,20 +56,27 @@ export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
       const end = scanner.getTextPos();
       const name = scanner.scan();
       if (name !== kind.Identifier && !(name > kind.LastReservedWord && name <= kind.LastKeyword)) continue;
-      if (scanner.scan() === kind.FromKeyword && scanner.scan() === kind.StringLiteral) blank(start, end);
+      if (scanner.scan() !== kind.FromKeyword || scanner.scan() !== kind.StringLiteral) continue;
+      modifiers.set(statement.getStart(tree), 'source');
+      blank(start, end);
     } else if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name) && !statement.body) {
       scanner.setTextPos(statement.name.end);
-      if (scanner.scan() !== kind.WithKeyword) continue;
+      scanError = false;
+      if (scanner.scan() !== kind.WithKeyword || scanner.getTokenText() !== 'with') continue;
       const start = scanner.getTokenStart();
       const entries = readAttributes(scanner, kind);
-      if (!entries) continue;
-      attributes.set(statement.name.end, entries);
+      if (scanError || !entries) continue;
+      if (entries.length) modifiers.set(statement.getStart(tree), entries);
       blank(start, scanner.getTextPos());
     }
   }
   if (!last) return tree;
   pieces.push(source.slice(last));
   const parsed = read(pieces.join(''));
-  if (attributes.size) parsed[ambientAttributes] = attributes;
+  parsed[original] = source;
+  for (const statement of parsed.statements) {
+    const modifier = modifiers.get(statement.getStart(parsed));
+    if (modifier) statement[declarationModifier] = modifier;
+  }
   return parsed;
 }

@@ -10,7 +10,7 @@ import { failedTests } from './vitest-reporter.mjs';
 import { selectScope } from './scope.mjs';
 import { byteOffsets } from './source-text.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
-import { parseSourceFile } from './typescript-source.mjs';
+import { declarationModifier, parseSourceFile } from './typescript-source.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 
 // With `--since REV`, the code as it was is an edit too: each change is put back alone and the suite runs
@@ -75,6 +75,7 @@ function code(ts, file, text) {
       return;
     }
     parts.push(node.kind);
+    if (node[declarationModifier]) parts.push(JSON.stringify(node[declarationModifier]));
     if (!children.length) parts.push(JSON.stringify(text.slice(node.getStart(tree), node.end)));
     else {
       parts.push('(');

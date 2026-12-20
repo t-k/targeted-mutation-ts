@@ -134,8 +134,8 @@ test('probe preflight reuses immutable syntax while rereading the package type',
     const result = next(location, context);
     if (location !== url.href) return result;
     return { ...result, source: String(result.source).replace(
-      '  const parsed = ts.createSourceFile',
-      "  globalThis[Symbol.for('tmt.probe-preflight-parses')]++;\n  const parsed = ts.createSourceFile",
+      '  const parsed = parseSourceFile',
+      "  globalThis[Symbol.for('tmt.probe-preflight-parses')]++;\n$&",
     ) };
   } });
   const { createProbePreloadCheck } = await import(url.href).finally(() => registration.deregister());

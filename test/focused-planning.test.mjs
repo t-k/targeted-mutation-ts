@@ -10,9 +10,8 @@ const hook = registerHooks({ load(url, context, next) {
   const result = next(url, context);
   if (url !== prototypeURL) return result;
   return { ...result, source: String(result.source).replace(
-    '  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);',
-    `  globalThis[Symbol.for('tmt-threshold-test-parse-count')]++;
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);`,
+    '  const tree = parseSourceFile(ts, file, source);',
+    "  globalThis[Symbol.for('tmt-threshold-test-parse-count')]++;\n$&",
   ) };
 } });
 const { planFocusedTrials } = await import('../src/analysis.mjs');

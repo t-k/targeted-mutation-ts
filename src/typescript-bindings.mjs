@@ -1,4 +1,4 @@
-import { ambientAttributes } from './typescript-source.mjs';
+import { declarationModifier } from './typescript-source.mjs';
 
 const conflicts = {
   Lexical: ['Lexical', 'Var', 'Function', 'Class', 'Enum', 'ConstEnum', 'Namespace', 'AmbientClass'],
@@ -207,7 +207,7 @@ export function createTypeScriptBindings(ts) {
         let scope = namespaces;
         let part = statement;
         while (part && isModuleDeclaration(part) && part.body) {
-          const key = JSON.stringify([part.name.kind, part.name.text, file[ambientAttributes]?.get(part.name.end)]);
+          const key = JSON.stringify([part.name.kind, part.name.text, part[declarationModifier]]);
           const previous = joinsNamespace ? scope.get(key) : undefined;
           const joined = previous ?? { namespaces: new Map(), exports: new Map() };
           if (joinsNamespace && !previous) scope.set(key, joined);

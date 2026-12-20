@@ -1,3 +1,5 @@
+import { isImportSource } from './typescript-source.mjs';
+
 export function createTypeScriptGrammar(ts, bindings) {
   const {
     NodeFlags, ScriptTarget, SyntaxKind, TokenFlags, canHaveModifiers, createScanner, forEachChild, getModifiers,
@@ -721,6 +723,9 @@ export function createTypeScriptGrammar(ts, bindings) {
       }
       if (isMetaProperty(node) && node.keywordToken === SyntaxKind.ImportKeyword) {
         if (!module && node.name.text === 'meta') report("'import.meta' is only valid in module code");
+        if (node.name.text === 'source' && (!isCallExpression(parent) || parent.expression !== node || parent.questionDotToken || parent.typeArguments)) {
+          report("'import.source' requires a direct call without type arguments");
+        }
         if (!['meta','source','defer'].includes(node.name.text)) {
           report("The only valid meta properties for 'import' are 'import.meta', 'import.source()', or 'import.defer()'");
         }
@@ -788,7 +793,7 @@ export function createTypeScriptGrammar(ts, bindings) {
       if (isVariableDeclarationList(node) && node.declarations.hasTrailingComma) {
         report(`Unexpected token '${tokenAt(node.getEnd())}' in binding pattern`);
       }
-      if (isCallExpression(node) && node.expression.kind === SyntaxKind.ImportKeyword) {
+      if (isCallExpression(node) && (node.expression.kind === SyntaxKind.ImportKeyword || isImportSource(ts, node.expression))) {
         if (!node.arguments.length) report("Unexpected token ')'");
         else if (isSpreadElement(node.arguments[0])) report("Unexpected token '...'");
         else if (node.arguments.length > 2) report(`Expected ')' after import(), but found '${tokenAt(node.arguments[2].getStart(file))}'`);

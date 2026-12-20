@@ -1,7 +1,7 @@
 import { byteOffsets, sourceDialect } from './source-text.mjs';
 import { createTypeScriptBindings } from './typescript-bindings.mjs';
 import { withTypeScriptSyntax } from './typescript-compiler.mjs';
-import { parseSourceFile } from './typescript-source.mjs';
+import { parseSourceFile, unmaskedText } from './typescript-source.mjs';
 import { createTypeScriptGrammar } from './typescript-grammar.mjs';
 
 const extractors = new WeakMap();
@@ -168,7 +168,7 @@ export function createTypeScriptExtractor(ts) {
     const identity = offset => offset;
     tree = repairJsxTags(source, tree, read);
     if (!tree.parseDiagnostics.length) return { tree, originalOffset: identity };
-    const patched = tree.text;
+    const patched = unmaskedText(tree);
     const offsets = locateArrowRepairs(tree, patched);
     if (!offsets.length) return { tree, originalOffset: identity };
 
@@ -208,7 +208,7 @@ export function createTypeScriptExtractor(ts) {
     }
     if (!edits.length) return result;
     edits.sort((a, b) => a[0] - b[0]);
-    const repair = insertSyntax(tree.text, edits);
+    const repair = insertSyntax(unmaskedText(tree), edits);
     const repaired = read(repair.text);
     const confirmed = new Set();
     pending.push(repaired);
@@ -231,7 +231,7 @@ export function createTypeScriptExtractor(ts) {
     const tree = read(source);
     let result = { tree, originalOffset: offset => offset };
     if (!tree.parseDiagnostics.length) return result;
-    if (scriptKind === ScriptKind.TSX) result = repairTsx(tree.text, tree, read);
+    if (scriptKind === ScriptKind.TSX) result = repairTsx(source, tree, read);
     return repairAssertedAssignments(result, read);
   }
 
