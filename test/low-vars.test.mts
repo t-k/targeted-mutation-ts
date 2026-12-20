@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { extract, extractFallback } from '../src/extract.mjs';
 
-function compare(source, path) {
+function compare(source, path?) {
   const result = extract(source, { requireNative: true });
   const reference = extractFallback(source);
   assert.equal(result.path, path ?? reference.path, source);

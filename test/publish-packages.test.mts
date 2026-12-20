@@ -29,7 +29,7 @@ if (command === 'publish') {
 process.exit(2);
 `;
 
-function release(state, args, { omit, environment = {} } = {}) {
+function release(state, args, { omit = undefined, environment = {} }: any = {}) {
   const scratch = mkdtempSync(join(tmpdir(), 'tmt-publish-'));
   try {
     const packages = join(scratch, 'packages');
@@ -54,7 +54,7 @@ function release(state, args, { omit, environment = {} } = {}) {
       env: { ...process.env, GITHUB_ACTIONS: '', ...environment, PATH: bin + delimiter + process.env.PATH,
         FAKE_NPM_STATE: join(scratch, 'state.json'), FAKE_NPM_LOG: log },
     });
-    const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+    const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     return { run, published: calls.filter(call => call[0] === 'publish'), calls, packages };
   } finally {
     rmSync(scratch, { recursive: true, force: true });

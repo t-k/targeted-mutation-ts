@@ -13,7 +13,7 @@ const cliPath = resolve('bin/tmt.mjs');
 
 function makeTempProject(files) {
   const dir = mkdtempSync(join(tmpdir(), 'tmt-dogfood-0106-'));
-  for (const [rel, content] of Object.entries(files)) {
+  for (const [rel, content] of Object.entries<any>(files)) {
     const abs = join(dir, rel);
     mkdirSync(join(abs, '..'), { recursive: true });
     writeFileSync(abs, content, 'utf8');
@@ -47,7 +47,7 @@ test('New 14: Vitest runner flushes partial JSON on back-to-back duplicate SIGTE
   });
   const ckptPath = join(dir, 'vitest-burst.jsonl');
   try {
-    const out = await new Promise((resolveDone, rejectDone) => {
+    const out: any = await new Promise((resolveDone, rejectDone) => {
       const child = spawn(process.execPath, [
         cliPath, 'analyze', dir, 'src/subject.ts',
         '--mutators', 'full', '--checkpoint', ckptPath, '--progress', '--format', 'json',
@@ -122,7 +122,7 @@ test('New 14: Vitest runner flushes partial JSON on duplicate SIGTERM burst duri
     ].join('\n'),
   });
   try {
-    const out = await new Promise((resolveDone, rejectDone) => {
+    const out: any = await new Promise((resolveDone, rejectDone) => {
       const child = spawn(process.execPath, [
         cliPath, 'analyze', dir, 'src/subject.ts',
         '--mutators', 'full',

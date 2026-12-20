@@ -9,7 +9,7 @@ const gap = (expression, line = 1) => ({
   comparison: { expression }, mutations: [{ rule: 'comparison-boundary/v1', original: '>', replacement: '>=' }],
 });
 const legacyId = (item, ordinal) => findingId({ ...item, comparison: undefined }, ordinal);
-const baseline = entries => ({
+const baseline = (entries): any => ({
   entries, ids: new Set(entries.map(e => e.id)), reasons: new Map(entries.map(e => [e.id, e.reason])),
 });
 
@@ -29,7 +29,7 @@ for (const row of rows) {
     const result = applyBaseline({ diagnostics: [diagnostic] }, old);
     assert.equal(result.suppressed.baseline, Number(matched));
     assert.equal(result.diagnostics.length, Number(!matched));
-    assert.equal(result.suppressed.migrated?.length ?? 0, Number(matched && identity === 'Legacy'));
+    assert.equal((result.suppressed as any).migrated?.length ?? 0, Number(matched && identity === 'Legacy'));
     const [written] = serializeBaseline([diagnostic], old.reasons, old.entries).findings;
     assert.equal(written.id, current);
     // A current reason is keyed directly by its ID. Historical migration additionally checks the stored metadata.

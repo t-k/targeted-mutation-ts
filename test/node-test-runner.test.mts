@@ -302,7 +302,7 @@ test('CLI validates --runner node flags and supports runner in project config', 
       [['analyze', dir, 'src/a.mjs', '--runner', 'node', '--witnesses'], /--witnesses runs its own Vitest source trials/],
       [['analyze', dir, '--runner', 'node', '--config', 'vitest.config.ts'], /--config does not apply to --runner node/],
       [['analyze', dir, '--runner', 'jest'], /Expected --runner vitest\|playwright\|node/],
-    ]) {
+    ] as [string[], RegExp][]) {
       const res = spawnSync(process.execPath, [bin, ...badArgs], { cwd: dir, encoding: 'utf8', timeout: 10_000 });
       assert.notEqual(res.status, 0, badArgs.join(' '));
       assert.match(res.stderr, expectedMessage, badArgs.join(' '));
@@ -360,7 +360,7 @@ describe('suite b', () => { registerBoundary(ok, 5, false); });
       runner: 'node', mutators: 'targeted', test: ['test/a.test.mjs', 'test/b.test.mjs'], checkpoint: ckptFile, timeout: 15,
     });
     assert.equal(second.evaluation, 'evaluated');
-    assert.equal(second.checkpoint.resumed, true);
+    assert.equal((second.checkpoint as any).resumed, true);
     assert.equal(second.mutants.length, first.mutants.length);
     for (let i = 0; i < first.mutants.length; i++) {
       assert.deepEqual(second.mutants[i].location, first.mutants[i].location);

@@ -15,7 +15,7 @@ const edited = (source, mutant) => {
   const input = Buffer.from(source);
   return Buffer.concat([input.subarray(0, mutant.source.edit[0]), Buffer.from(mutant.source.replacement), input.subarray(mutant.source.edit[1])]).toString();
 };
-const session = Symbol.for('targeted-mutation-ts/session');
+const session: any = Symbol.for('targeted-mutation-ts/session');
 
 function run(code, inputs, state = {}, recording = false) {
   const context = vm.createContext({ __stryker__: state, inputs, results: [] });
@@ -103,7 +103,7 @@ for (const [rule, form, baseOrReceiver, argKind] of rows) {
     const mutant = pickMutant(mutants);
     assert.ok(mutant, `expected mutant for ${rule}/${form}`);
     const original = run(source, inputs);
-    const state = {};
+    const state: any = {};
     // T1: switches off changes nothing.
     assert.deepEqual(run(output, inputs, state, true), original);
     // T2: active switch matches source rewrite (value and evaluation trace).
@@ -143,15 +143,15 @@ test('spread-property-drop skips unsafe shapes, handles -0/+0 and Proxy safely, 
   const { output, mutants } = render(negZero);
   const m = mutants.find(x => x.mutatorName === targetedRules.spreadDrop);
   assert.ok(m);
-  const state = {};
-  const ctx = vm.createContext({ __stryker__: state, [session]: { phase: 'baseline' } });
+  const state: any = {};
+  const ctx = vm.createContext({ __stryker__: state, [session]: { phase: 'baseline' } } as any);
   vm.runInContext(output + '\n__stryker__.currentTestId = "t0"; f({ z: -0 });', ctx);
   assert.deepEqual([...state.observed[m.id].tests.t0], [0, 1, 0]);
   // Evaluation order: base is copied before property values run.
   const order = 'const f = (b) => ({ ...b, a: (b.x = 99, 1) });';
   const renderedOrder = render(order);
   const stateOrder = {};
-  const ctx1 = vm.createContext({ __stryker__: stateOrder, [session]: { phase: 'baseline' } });
+  const ctx1 = vm.createContext({ __stryker__: stateOrder, [session]: { phase: 'baseline' } } as any);
   const res1 = vm.runInContext(renderedOrder.output + '\nconst obj = { x: 1 }; f(obj);', ctx1);
   assert.deepEqual({ ...res1 }, { x: 1, a: 1 });
   // Anonymous functions/classes whose `.name` is inferred from the property key are skipped.
@@ -167,16 +167,16 @@ test('spread-property-drop skips unsafe shapes, handles -0/+0 and Proxy safely, 
   const impure = 'let n = 0; const f = (b) => ({ ...b, x: (++n, 1) });';
   const rImp = render(impure);
   const mImp = rImp.mutants.find(x => x.mutatorName === targetedRules.spreadDrop);
-  const sImp = {};
+  const sImp: any = {};
   vm.runInContext(rImp.output + '\n__stryker__.currentTestId = "t0"; f({ x: 1 });',
-    vm.createContext({ __stryker__: sImp, [session]: { phase: 'baseline' } }));
+    vm.createContext({ __stryker__: sImp, [session]: { phase: 'baseline' } } as any));
   assert.deepEqual([...sImp.observed[mImp.id].tests.t0], [0, 0, 1]);
   const pureLit = 'const f = (b) => ({ ...b, x: 1 });';
   const rPure = render(pureLit);
   const mPure = rPure.mutants.find(x => x.mutatorName === targetedRules.spreadDrop);
-  const sPure = {};
+  const sPure: any = {};
   vm.runInContext(rPure.output + '\n__stryker__.currentTestId = "t0"; f({ x: 1 });',
-    vm.createContext({ __stryker__: sPure, [session]: { phase: 'baseline' } }));
+    vm.createContext({ __stryker__: sPure, [session]: { phase: 'baseline' } } as any));
   assert.deepEqual([...sPure.observed[mPure.id].tests.t0], [1, 0, 0]);
 });
 
@@ -195,7 +195,7 @@ function f() { return makeObj().startsWith(arg()); }
   const m = mutants.find(x => x.mutatorName === targetedRules.prefixSubstring);
   assert.ok(m);
   const runLog = (code, state = {}) => {
-    const ctx = vm.createContext({ __stryker__: state, [session]: { phase: 'baseline' } });
+    const ctx = vm.createContext({ __stryker__: state, [session]: { phase: 'baseline' } } as any);
     const val = vm.runInContext(code + '\n__stryker__.currentTestId = "t0"; f();', ctx);
     return [val, [...ctx.log]];
   };
@@ -207,7 +207,7 @@ function f() { return makeObj().startsWith(arg()); }
   // Custom `.call` on a method or non-callable `{ call }` object, and getter on `String.prototype.includes`.
   const customCallSrc = 'function f(o, p) { return o.startsWith(p); }';
   const renderedCustom = render(customCallSrc);
-  const ctxCustom = vm.createContext({ __stryker__: {}, [session]: { phase: 'baseline' } });
+  const ctxCustom = vm.createContext({ __stryker__: {}, [session]: { phase: 'baseline' } } as any);
   const customRes = vm.runInContext(renderedCustom.output + `
     var fn = function() { return 42; };
     fn.call = null;

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { extract, extractFallback } from '../src/extract.mjs';
 
-function compare(source, path) {
+function compare(source, path?) {
   const result = extract(source, { requireNative: true });
   const reference = extractFallback(source);
   if (path) assert.equal(result.path, path, source);

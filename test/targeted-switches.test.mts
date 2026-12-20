@@ -12,14 +12,14 @@ const edited = (source, mutant) => {
   const input = Buffer.from(source);
   return Buffer.concat([input.subarray(0, mutant.source.edit[0]), Buffer.from(mutant.source.replacement), input.subarray(mutant.source.edit[1])]).toString();
 };
-const session = Symbol.for('targeted-mutation-ts/session');
+const session: any = Symbol.for('targeted-mutation-ts/session');
 
 const sharedRunContext = vm.createContext({});
 
 // Runs `f` on each input as a test of its own and returns what it gave and which operands it evaluated, per input.
 // An error is named by its kind: its message quotes the source, which a probe replaces.
 // A result is named by the operand it is, so two runs can be compared without sharing objects.
-function run(code, inputs, state = {}, recording = false) {
+function run(code: any, inputs: any, state: any = {}, recording = false) {
   const results = [];
   sharedRunContext.__stryker__ = state;
   sharedRunContext.__tmtInputs = inputs;
@@ -75,7 +75,7 @@ for (const [operator, form, context, left, right, written] of rows) {
     assert.ok(mutant, `${form} is offered for ${expression}`);
     assert.equal(mutant.targeted.boolean, context === 'Condition');
     const original = run(source, inputs);
-    const state = {};
+    const state: any = {};
     // Recording leaves the program as it is.
     assert.deepEqual(run(output, inputs, state, true), original);
     const [agreed, differed] = state.observed[mutant.id].tests.t0;
@@ -131,7 +131,7 @@ test('generated programs: switches off change nothing, a switch is its source ed
     const inputs = Array.from({ length: 8 }, () => [0, 1, 2].map(() => pool[Math.floor(next() * pool.length)]));
     const { output, mutants } = render(source);
     const original = run(source, inputs);
-    const state = {};
+    const state: any = {};
     assert.deepEqual(run(output, inputs, state, true), original, `seed ${seed}: ${body}`);
     for (const mutant of mutants) {
       const rewritten = run(edited(source, mutant), inputs);
@@ -253,20 +253,20 @@ test('a probe keeps this, arguments and typed operands, counts hits like a switc
   const { output, mutants } = render(source, 'p.ts');
   const ts = loadTypeScript();
   const js = text => ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const call = (code, state, recording) => {
+  const call = (code: any, state: any, recording = false) => {
     const context = vm.createContext({ __stryker__: state });
     if (recording) context[session] = { phase: 'baseline' };
     vm.runInContext(js(code), context);
     return JSON.stringify([vm.runInContext('f(null)', context), vm.runInContext('f(0)', context)]);
   };
   assert.equal(call(source, {}), '[[7,false],[0,true]]');
-  const control = {};
+  const control: any = {};
   assert.equal(call(output, control), '[[7,false],[0,true]]');
   // Outside the baseline nothing is recorded, and coverage is counted as for any switch.
   assert.equal(control.observed, undefined);
   const fallback = mutants.find(mutant => mutant.mutatorName === targetedRules.fallback);
   assert.equal(control.mutantCoverage.static[fallback.id], 2);
-  const recorded = {};
+  const recorded: any = {};
   call(output, recorded, true);
   // Outside a test the observations are kept under an empty name.
   assert.deepEqual(JSON.parse(JSON.stringify(recorded.observed[fallback.id])), { tests: { '': [1, 1, 0] }, agree: ['null', '7'], differ: ['0'], typed: true });
@@ -290,14 +290,14 @@ test('beside a literal right side, agreement is whether the source edit gives th
         assert.ok(mutants.length >= 2, source);
         // Signed zeros are different values: `1 / (x ?? 0)` is not `1 / (x || 0)` for -0.
         if (operator === '??' && right === '0' && !condition) {
-          const zero = {};
+          const zero: any = {};
           run(output, [[-0]], zero, true);
           assert.deepEqual([...zero.observed[mutants.find(mutant => mutant.targeted.form === 'or').id].tests.t0], [0, 1, 0]);
         }
         const context = vm.createContext({});
         const inputs = lefts.map(left => [vm.runInContext(`(${left})`, context)]);
         const original = run(source, inputs);
-        const state = {};
+        const state: any = {};
         assert.deepEqual(run(output, inputs, state, true), original);
         for (const mutant of mutants) {
           assert.equal(mutant.targeted.pureRight, true);
@@ -322,7 +322,7 @@ test('beside a literal right side, agreement is whether the source edit gives th
 test('a boolean on the left counts as a value that has a falsy one for both fallback edits', () => {
   const source = prelude + 'function f(l) { return l || 7; }\n';
   const { output, mutants } = render(source);
-  const state = {};
+  const state: any = {};
   run(output, [[true]], state, true);
   assert.equal(state.observed[mutants.find(mutant => mutant.targeted.form === 'nullish').id].typed, true);
 });
@@ -343,7 +343,7 @@ test('a right side that throws is still an observation: an edit that would not h
   const source = prelude + "function f(l, r) { try { return l || r(); } catch (error) { return 'caught'; } }\n";
   const { output, mutants } = render(source);
   const fail = () => { throw new Error('required'); };
-  const state = {};
+  const state: any = {};
   assert.deepEqual(run(output, [['/etc/app.json', fail], ['', fail]], state, true), run(source, [['/etc/app.json', fail], ['', fail]]));
   const seen = form => JSON.parse(JSON.stringify(state.observed[mutants.find(mutant => mutant.targeted.form === form).id].tests));
   // `??` returns '' without calling; with the left side ignored the call is made in both tests; with the right
@@ -362,7 +362,7 @@ test('a written null or undefined on the left is found there, and the edits say 
     ["undefined != see('l', l)", 0, 'null', "see('l', l)"]]);
   const inputs = [[null], [undefined], [0]];
   const original = run(source, inputs);
-  const state = {};
+  const state: any = {};
   assert.deepEqual(run(output, inputs, state, true), original);
   for (const mutant of mutants) {
     const rewritten = run(edited(source, mutant), inputs);
@@ -419,7 +419,7 @@ for (const [operation, which, left, right, placement] of valueRows) {
     assert.ok(mutant?.targeted, `${which} edit of ${expression}: ${mutants.map(candidate => candidate.replacement).join(' | ')}`);
     const inputs = [[operands[left], operands[right]]];
     const original = run(source, inputs);
-    const state = {};
+    const state: any = {};
     assert.deepEqual(run(output, inputs, state, true), original);
     const rewritten = run(edited(source, mutant), inputs);
     assert.deepEqual(run(output, inputs, { activeMutant: mutant.id }), rewritten, `${mutant.original} -> ${mutant.replacement}`);
@@ -544,14 +544,14 @@ test('a sort without its comparison agrees exactly when numbers and text keep th
     assert.ok(mutant, method);
     const inputs = lists.map(list => [list]);
     const original = run(source, inputs);
-    const state = {};
+    const state: any = {};
     // Recording sorts a copy of its own and leaves the program's array to the program.
     assert.deepEqual(run(output, inputs, state, true), original);
     const rewritten = run(edited(source, mutant), inputs);
     assert.deepEqual(run(output, inputs, { activeMutant: mutant.id }), rewritten);
     const recorded = lists.map((_, index) => [...state.observed[mutant.id].tests['t' + index]].join(''));
     // 100: agrees, 010: differs, 001: cannot tell. Only a hole, an object or null keeps the probe from telling.
-    assert.deepEqual(recorded.map(code => code === '001'), lists.map(list => !Array.from(list, item => typeof item).every(type => type === 'number' || type === 'string') || list.includes(undefined)), method);
+    assert.deepEqual(recorded.map(code => code === '001'), lists.map(list => !Array.from(list, (item: any) => typeof item).every(type => type === 'number' || type === 'string') || list.includes(undefined)), method);
     for (const [index, code] of recorded.entries()) if (code !== '001') assert.equal(code === '100', rewritten[index] === original[index], `${method} of ${JSON.stringify(lists[index])}`);
     assert.deepEqual([recorded[0], recorded[1], recorded[5]], ['100', '010', '010']);
   }
@@ -561,7 +561,7 @@ test('a sort of a subclass with a sort of its own is not worked out', () => {
   const source = prelude + `class Scores extends Array { sort(compare = (a, b) => b - a) { return super.sort(compare); } }
 function f(l) { return JSON.stringify(Array.from(Scores.from(l).sort((a, b) => a - b))); }\n`;
   const { output, mutants } = render(source);
-  const state = {};
+  const state: any = {};
   assert.deepEqual(run(output, [[[1, 2]]], state, true), run(source, [[[1, 2]]]));
   const order = mutants.find(mutant => mutant.mutatorName === targetedRules.order && mutant.original.includes('Scores.from'));
   assert.deepEqual([...state.observed[order.id].tests.t0], [0, 0, 1]);
@@ -611,12 +611,12 @@ test('non-logical throws are recorded as unsure, string indexOf does not coerce 
 
   // Non-logical throws (e.g. null[0], 1n + 1) are unsure rather than differing.
   const throwing = render(prelude + 'function f(a, b) { return a[0]; }\n');
-  const throwState = {};
+  const throwState: any = {};
   assert.deepEqual(run(throwing.output, [[null]], throwState, true), run(prelude + 'function f(a, b) { return a[0]; }\n', [[null]]));
   assert.deepEqual([...throwState.observed[throwing.mutants[0].id].tests.t0], [0, 0, 1]);
 
   const arithThrow = render(prelude + 'function f(a, b) { return a + b; }\n');
-  const arithState = {};
+  const arithState: any = {};
   assert.deepEqual(run(arithThrow.output, [[1n, 1]], arithState, true), run(prelude + 'function f(a, b) { return a + b; }\n', [[1n, 1]]));
   assert.deepEqual([...arithState.observed[arithThrow.mutants[0].id].tests.t0], [0, 0, 1]);
 
@@ -686,14 +686,14 @@ test('non-logical throws are recorded as unsure, string indexOf does not coerce 
     const src = ctxKind === 'Condition' ? `function f(l, r) { if (${expr}) return 1; return 0; }\n` : `function f(l, r) { return ${expr}; }\n`;
     const rendered = render(src);
     assert.ok(rendered.mutants.length > 0, `${opKind} ${outcome} ${operandKind}`);
-    const argL = opKind === 'CopyArray' ? (operandKind === 'NonArrayIterable' ? new Set([1, 2]) : [1, 2])
+    const argL: any = opKind === 'CopyArray' ? (operandKind === 'NonArrayIterable' ? new Set([1, 2]) : [1, 2])
       : opKind === 'CopyObject' ? (operandKind === 'NullishOrClass' ? null : { a: 1 })
         : opKind === 'StringIndexOf' ? (outcome === 'Throws' ? null : 'aba')
           : opKind === 'SequenceIndex' ? (outcome === 'Throws' ? null : [1, 2])
             : opKind === 'Arithmetic' ? (outcome === 'Throws' ? 1n : operandKind === 'SideEffectObject' ? { valueOf() { return 2; } } : 2)
               : opKind === 'MathFunc' ? (outcome === 'Throws' ? 1n : operandKind === 'SideEffectObject' ? { valueOf() { return 2; } } : 2)
                 : (outcome === 'Throws' ? '' : 0);
-    const argR = opKind === 'Logical' ? (outcome === 'Throws' ? () => { throw new Error('boom'); } : () => 3)
+    const argR: any = opKind === 'Logical' ? (outcome === 'Throws' ? () => { throw new Error('boom'); } : () => 3)
       : opKind === 'StringIndexOf' ? (operandKind === 'SideEffectObject' ? { toString() { return 'a'; } } : 'a')
         : (operandKind === 'SideEffectObject' ? { valueOf() { return 3; } } : 3);
     const evalOne = (code, rec) => {
@@ -721,10 +721,10 @@ test('shared run VM context isolates session state across top-level VM throws an
   assert.throws(() => run("throw new SyntaxError('top-level-boom');\n" + output, [[1]], topThrowState, true), /top-level-boom/);
   assert.equal(sharedRunContext[session], undefined);
   assert.equal(sharedRunContext.__stryker__, undefined);
-  const recState = {};
+  const recState: any = {};
   assert.deepEqual(run(output, [[-1], [2]], recState, true), ['["string threw Error",[]]', '["number 2",[]]']);
   assert.ok(recState.observed !== undefined);
-  const nonRecState = {};
+  const nonRecState: any = {};
   assert.deepEqual(run(output, [[2], [0]], nonRecState, false), ['["number 2",[]]', '["boolean true",[]]']);
   assert.equal(nonRecState.observed, undefined);
 });

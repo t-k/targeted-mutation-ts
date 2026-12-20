@@ -71,7 +71,7 @@ function withVitestProject(modulesDir, files, action) {
         }
       }
     }
-    for (const [name, content] of Object.entries(files)) {
+    for (const [name, content] of Object.entries<any>(files)) {
       mkdirSync(join(root, name, '..'), { recursive: true });
       writeFileSync(join(root, name), content);
     }
@@ -186,7 +186,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       assert.equal(isolatedReport.operatorExecution, 'session');
       assert.equal(isolatedReport.trials.inWorker, 0);
 
-      const byKey = report => new Map(report.mutants.map(m => [`${m.location.file}:${m.edit}:${m.replacement}`, m]));
+      const byKey = (report): Map<string, any> => new Map(report.mutants.map(m => [`${m.location.file}:${m.edit}:${m.replacement}`, m]));
       const expected = byKey(isolatedReport);
       for (const [key, mutant] of byKey(sharedReport)) {
         assert.equal(mutant.status, expected.get(key)?.status, `verdict mismatch for ${key}`);
@@ -359,7 +359,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       });
       child.on('message', msg => messages.push(msg));
       try {
-        const boot = await nextMessage();
+        const boot: any = await nextMessage();
         messages.length = 0;
         assert.equal(boot.ready, true, JSON.stringify(boot));
         const rewriteTest = [
@@ -370,7 +370,7 @@ for (const { label, modulesDir } of activeModulesList()) {
         ].join('\n') + '\n';
         const multIndex = subjectContent.indexOf('cents * rate');
         child.send({ id: 1, testFile: 'test/fees.test.ts', rewriteContent: rewriteTest, collect: '.collect.jsonl' });
-        const origReply = await nextMessage();
+        const origReply: any = await nextMessage();
         messages.length = 0;
         assert.equal(origReply.collected.trim(), '600');
 
@@ -383,12 +383,12 @@ for (const { label, modulesDir } of activeModulesList()) {
           subjectDigest,
           trial: { edit: [multIndex, multIndex + 'cents * rate'.length], replacement: '(cents + rate)' },
         });
-        const editedReply = await nextMessage();
+        const editedReply: any = await nextMessage();
         messages.length = 0;
         assert.equal(editedReply.collected.trim(), '203');
 
         child.send({ id: 3, testFile: 'test/fees.test.ts', rewriteContent: rewriteTest, collect: '.collect.jsonl' });
-        const restoredReply = await nextMessage();
+        const restoredReply: any = await nextMessage();
         messages.length = 0;
         assert.equal(restoredReply.collected.trim(), '600');
       } finally {
@@ -461,7 +461,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       });
       const exited = new Promise(resolveExit => child.once('exit', resolveExit));
       try {
-        const boot = await new Promise((resolveMsg, rejectMsg) => {
+        const boot: any = await new Promise((resolveMsg, rejectMsg) => {
           const timer = setTimeout(() => rejectMsg(new Error('Timed out waiting for globalSetup boot reply')), 15_000);
           child.once('message', msg => { clearTimeout(timer); resolveMsg(msg); });
         });
@@ -645,7 +645,7 @@ test('standard-runner resolves legacy Vitest 4 runners as a file:// URL compatib
         () => {},
         (name, getter) => Object.defineProperty(exportsObj, name, { enumerable: true, configurable: true, get: getter }),
       );
-      return { RunnerClass: exportsObj.default, dynamicSpecifiers };
+      return { RunnerClass: (exportsObj as any).default, dynamicSpecifiers };
     };
 
     // Vitest 4 mode (`vitest.TestRunner` is undefined): must dynamically import a `file://` URL, never bare `vitest/runners`.

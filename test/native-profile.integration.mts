@@ -18,10 +18,10 @@ function matchingProfileTools(root) {
   const raw = join(root, 'probe.profraw');
   const data = join(root, 'probe.profdata');
   const settings = { input: 'int main(void) { return 0; }', encoding: 'utf8', timeout: 10_000 };
-  if (spawnSync(compiler, ['-fprofile-instr-generate', '-x', 'c', '-', '-o', probe], settings).status !== 0 ||
+  if (spawnSync(compiler, ['-fprofile-instr-generate', '-x', 'c', '-', '-o', probe], settings as any).status !== 0 ||
       spawnSync(probe, [], { env: { ...process.env, LLVM_PROFILE_FILE: raw }, timeout: 10_000 }).status !== 0 ||
       spawnSync(profiler, ['merge', '-o', data, raw], { timeout: 10_000 }).status !== 0 ||
-      spawnSync(compiler, [`-fprofile-instr-use=${data}`, '-x', 'c', '-', '-o', probe], settings).status !== 0) return null;
+      spawnSync(compiler, [`-fprofile-instr-use=${data}`, '-x', 'c', '-', '-o', probe], settings as any).status !== 0) return null;
   return { compiler, profiler };
 }
 

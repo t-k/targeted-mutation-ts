@@ -14,7 +14,7 @@ import { indexAgreement, indexCoverage } from '../src/standard-plan.mjs';
 import { fullBuiltinGap, targetedGap } from '../src/targeted-gaps.mjs';
 import { withCopy } from '../src/vitest.mjs';
 
-function evalInstrumented(sourceText, file, runFn, { phase = 'baseline', testId = 't1', activeMutant, shift = 0 } = {}) {
+function evalInstrumented(sourceText, file, runFn, { phase = 'baseline', testId = 't1', activeMutant = undefined, shift = 0 }: any = {}) {
   const rendered = renderBuiltinSwitches(Buffer.from(sourceText), file, () => true, {
     dialect: 'ts',
     targeted: true,
@@ -265,13 +265,13 @@ test('Vitest --mutators full shares execution across overlapping rules and diagn
     assert.equal(arithTargeted?.status, 'killed');
 
     // 2. Surviving OptionalChaining (`user?.bonus -> user.bonus`) gets an actionable INPUT GAP!
-    const optGap = report.diagnostics.find(g => g.rule === 'OptionalChaining');
+    const optGap: any = report.diagnostics.find(g => g.rule === 'OptionalChaining');
     assert.ok(optGap, 'expected OptionalChaining diagnostic in --mutators full');
     assert.equal(optGap.kind, 'INPUT GAP');
     assert.match(optGap.missing, /`user` is null or undefined/);
 
     // 3. Surviving relational complement (`base >= 10 -> base < 10`) gets an actionable ASSERTION GAP naming the test!
-    const compGap = report.diagnostics.find(g => g.rule === 'EqualityOperator' && g.mutations?.[0]?.replacement?.includes('<'));
+    const compGap: any = report.diagnostics.find(g => g.rule === 'EqualityOperator' && g.mutations?.[0]?.replacement?.includes('<'));
     assert.ok(compGap, 'expected EqualityOperator relational-complement diagnostic');
     assert.equal(compGap.kind, 'ASSERTION GAP');
     assert.ok(compGap.tests.some(t => t.name.includes('computes total with user bonus')));
@@ -649,7 +649,7 @@ test('Codex Round 2 regressions: `(a?.b).every(...)` overlap, `o.m<T>?.()`, lazy
     try {
       await assert.rejects(
         () => import(credWrapper),
-        err => {
+        (err: any) => {
           assert.match(err.message, /http:\/\/\[::1\]:3992/);
           assert.doesNotMatch(err.message, /supersecret|leak123|admin/);
           return true;

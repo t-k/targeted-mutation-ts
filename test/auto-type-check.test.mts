@@ -18,7 +18,7 @@ function withTempProject(files, action) {
     for (const [rel, content] of Object.entries(files)) {
       const full = join(dir, rel);
       mkdirSync(dirname(full), { recursive: true });
-      writeFileSync(full, content);
+      writeFileSync(full, content as any);
     }
     return action(dir);
   } finally {

@@ -89,7 +89,7 @@ test('a known result and an ignored edit remain present after the first trial is
     controller.abort('SIGTERM');
     return broken;
   });
-  prepared.trials.push({ ...trial(3), ignored: 'known equivalent' });
+  prepared.trials.push({ ...trial(3), ignored: 'known equivalent' } as any);
   const report = await completeAnalysis(prepared, row => row.site.id === '2' ? { status: 'killed', tests: [] } : undefined);
   assert.deepEqual(report.mutants.map(m => m.status), ['unevaluated', 'killed', 'ignored']);
 });

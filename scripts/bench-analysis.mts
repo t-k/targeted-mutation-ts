@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { arch, cpus, platform, release } from 'node:os';
 
-const modes = {
+interface BenchRun {
+  elapsedMs: number;
+  evidence: unknown;
+  tests: unknown;
+}
+
+const modes: Record<string, string[]> = {
   'full-scope / source replay': [],
   'full-scope / Lean replay': ['--deterministic'],
   'line-scope / source replay': ['--lines', 'src/eligibility.ts:1-1'],
@@ -10,8 +16,8 @@ const modes = {
 };
 const fixture = ['bin/tmt.mjs', 'analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--spec', 'spec.json'];
 const repetitions = 5;
-const results = Object.fromEntries(Object.keys(modes).map(mode => [mode, []]));
-let expected;
+const results: Record<string, BenchRun[]> = Object.fromEntries(Object.keys(modes).map(mode => [mode, []]));
+let expected: [unknown, unknown][] | undefined;
 for (let repeat = 0; repeat < repetitions; repeat++) {
   const entries = Object.entries(modes);
   if (repeat % 2) entries.reverse();
@@ -21,7 +27,7 @@ for (let repeat = 0; repeat < repetitions; repeat++) {
     const elapsedMs = performance.now() - start;
     assert.equal(run.status, 0, run.error?.message ?? run.stderr + run.stdout);
     const report = JSON.parse(run.stdout);
-    const outcome = report.mutants.map(trial => [trial.site, trial.status]);
+    const outcome: [unknown, unknown][] = report.mutants.map((trial: { site: unknown; status: unknown }) => [trial.site, trial.status]);
     if (!expected) expected = outcome;
     assert.deepEqual(outcome, expected);
     assert.equal(report.diagnostics[0]?.suggestedTest, 'expect(eligible(18)).toBe(true)');

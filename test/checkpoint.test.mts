@@ -87,13 +87,13 @@ describe('--checkpoint durable JSONL resume', () => {
       const ckpt = resolve(dir, 'run.jsonl');
       const first = await analyzeOperators(fixture, ['src/eligibility.ts'], { mutators: 'targeted', checkpoint: ckpt });
       assert.equal(first.evaluation, 'evaluated');
-      assert.equal(first.checkpoint.resumed, false);
-      assert.ok(first.checkpoint.recorded >= 1);
+      assert.equal((first.checkpoint as any).resumed, false);
+      assert.ok((first.checkpoint as any).recorded >= 1);
 
       const second = await analyzeOperators(fixture, ['src/eligibility.ts'], { mutators: 'targeted', checkpoint: ckpt });
       assert.equal(second.evaluation, 'evaluated');
-      assert.equal(second.checkpoint.resumed, true);
-      assert.ok(second.checkpoint.reused >= 1);
+      assert.equal((second.checkpoint as any).resumed, true);
+      assert.ok((second.checkpoint as any).reused >= 1);
       assert.equal(second.mutants.length, first.mutants.length);
     } finally {
       rmSync(dir, { recursive: true, force: true });

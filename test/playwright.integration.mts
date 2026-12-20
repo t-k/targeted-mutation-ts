@@ -820,7 +820,7 @@ test('checks rendered state', async ({ page }) => {
       : [];
 
     // 1. Interrupt after 1st mutant completes and verify checkpoint ALREADY has an outcome on disk before completion.
-    const interrupted = await new Promise((resolveDone, rejectDone) => {
+    const interrupted: any = await new Promise((resolveDone, rejectDone) => {
       const child = spawn(process.execPath, [
         'bin/tmt.mjs', 'analyze', root, 'src/widget.ts',
         '--runner', 'playwright', '--mutators', 'full',
@@ -922,7 +922,7 @@ const server = createServer((req, res) => {
 
 server.listen(Number(process.env.PORT), '127.0.0.1');
 `);
-    for (const [name, source] of Object.entries(specs)) writeFileSync(join(root, 'e2e', name), source);
+    for (const [name, source] of Object.entries<any>(specs)) writeFileSync(join(root, 'e2e', name), source);
 
     const report = JSON.parse(exec(process.execPath, [
       'bin/tmt.mjs', 'analyze', root, 'src/label.ts', '--runner', 'playwright', '--project', 'chromium',

@@ -82,7 +82,7 @@ test('Issue 1: PICT full-profile-targeted covers Session, List, and SourceRewrit
 
     // Collect targeted baseline gaps for LogicalAndSpread to assert full is a superset.
     const targetedRun = spawnSync(process.execPath, [
-      cli, 'analyze', projects.LogicalAndSpread, 'subject.ts', '--mutators', 'targeted', '--format', 'json',
+      cli, 'analyze', (projects as any).LogicalAndSpread, 'subject.ts', '--mutators', 'targeted', '--format', 'json',
     ], { encoding: 'utf8', timeout: 120_000 });
     assert.equal(targetedRun.status, 0, targetedRun.stderr + targetedRun.stdout);
     const targetedReport = JSON.parse(targetedRun.stdout);
@@ -245,7 +245,7 @@ test('Issue 2: PICT boolean-truth-context accurately classifies onlyTruthUsed fo
     ['import { type Boolean } from "./types";\nexport const f = (a: any, b: any) => Boolean(a || b);\n', true],
   ];
   for (const [src, expected] of reviewCases) {
-    const ms = collectMutations(src, 'review.ts', { targeted: true });
+    const ms = collectMutations(String(src), 'review.ts', { targeted: true });
     const right = ms.find(m => m.name === 'ignored-operand/v1' && m.targeted?.form === 'right');
     assert.ok(right, `Expected ignored-operand/v1 for: ${src}`);
     assert.equal(right.targeted.boolean, expected, `Unexpected boolean=${right.targeted.boolean} for: ${src}`);

@@ -22,7 +22,7 @@ function project(files) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-baseline-')));
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
-    writeFileSync(join(root, name), content);
+    writeFileSync(join(root, name), content as any);
   }
   return root;
 }
@@ -61,7 +61,7 @@ for (const { Selection, Source, Direction, Recorded } of table('baseline-partial
     // Every selection keeps existing entries on write; only a selection made for this run makes IDs ambiguous.
     // --config does not keep the entries a run does not see: a project that always passes it still prunes.
     assert.equal(partialRunSelection(values).length > 0, Selection !== 'None' && Selection !== 'SuiteConfig');
-    const selection = partialRunSelection(values, { exclude: configKeys, suite: true });
+    const selection = partialRunSelection(values, { exclude: configKeys as any, suite: true });
     const partial = Selection !== 'None' && Source === 'Cli';
     assert.equal(selection.length > 0, partial);
     // The recorded finding is the second comparison (`g`); this run sees only the first one (`f`), which takes
@@ -73,7 +73,7 @@ for (const { Selection, Source, Direction, Recorded } of table('baseline-partial
       const baseline = { ids: new Set(recorded.map(entry => entry.id)), reasons: new Map(), entries: recorded };
       const result = applyBaseline({ diagnostics: [gap(1)] }, baseline, { partialScope: selection.length > 0, readSource: () => twoComparisons });
       assert.equal(result.diagnostics.length, ambiguous ? 1 : 0);
-      assert.equal(result.suppressed.ambiguous?.length ?? 0, ambiguous ? 1 : 0);
+      assert.equal((result.suppressed as any).ambiguous?.length ?? 0, ambiguous ? 1 : 0);
     } else {
       const dir = mkdtempSync(join(tmpdir(), 'tmt-baseline-write-'));
       try {

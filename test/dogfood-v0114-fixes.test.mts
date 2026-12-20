@@ -222,7 +222,7 @@ test('scores', () => {
     const normalByKey = new Map(normal.mutants.map(m => [keyOf(m), m]));
     let common = 0;
     for (const am of audit.mutants) {
-      const nm = normalByKey.get(keyOf(am));
+      const nm: any = normalByKey.get(keyOf(am));
       if (!nm) continue;
       common++;
       assert.equal(am.id, nm.id, `expected matching ID for ${keyOf(am)}: audit=${am.id} vs normal=${nm.id}`);
@@ -276,7 +276,7 @@ test('O11: CLI help documents --checkpoint FILE as required argument', () => {
 });
 
 test('O16: CLI handles EPIPE cleanly without unhandled exception stack trace', async () => {
-  const code = await new Promise((resolveDone, rejectDone) => {
+  const code: any = await new Promise((resolveDone, rejectDone) => {
     const child = spawn(process.execPath, [CLI, '--help'], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', chunk => { stderr += chunk; });
@@ -349,7 +349,7 @@ test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity withou
       return { status: 'failed', witnessFile: 'e2e/w.spec.ts', tests: [baseTest, { id: 'w1', project: 'chromium', file: 'e2e/w.spec.ts', name: 'w', status: 'failed' }] };
     },
   };
-  const { diagnostics: out } = await attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants);
+  const { diagnostics: out } = await attachPlaywrightSpecWitnesses(prepared as any, diagnostics as any, allMutants as any);
   assert.equal(out.length, 2);
   assert.equal(out[0].requirement, 'Boundary at 10 must be covered');
   assert.equal(out[0].verification.rewriteWithWitness, 'failed');
@@ -361,7 +361,7 @@ test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity withou
     ...prepared,
     specification: { playwright: [prepared.specification.playwright[0]] },
   };
-  const { diagnostics: singleOut } = await attachPlaywrightSpecWitnesses(singleSpecPrepared, diagnostics, allMutants);
+  const { diagnostics: singleOut } = await attachPlaywrightSpecWitnesses(singleSpecPrepared as any, diagnostics as any, allMutants as any);
   assert.equal(singleOut[0].requirement, 'Boundary at 10 must be covered');
   assert.equal(singleOut[1].requirement, undefined);
 
@@ -375,7 +375,7 @@ test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity withou
       return prepared.attempt(args);
     },
   };
-  const { diagnostics: seededOut } = await attachPlaywrightSpecWitnesses(thresholdOnlySpec, [diagnostics[0]], allMutants);
+  const { diagnostics: seededOut } = await attachPlaywrightSpecWitnesses(thresholdOnlySpec as any, [diagnostics[0]] as any, allMutants as any);
   assert.equal(seededOut.length, 2);
   assert.equal(seededOut[0].requirement, undefined);
   assert.equal(seededOut[1].rule, 'comparison-threshold/v1');

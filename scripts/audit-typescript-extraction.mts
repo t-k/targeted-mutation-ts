@@ -13,11 +13,39 @@ if (!positionals.length && !values.synthetic) {
   throw new Error('Usage: audit-typescript-extraction [--logical] [--synthetic JSONL] [CHECKOUT...]');
 }
 
+interface AuditOptions {
+  file?: string;
+  logical?: boolean;
+}
+
+interface AuditInput {
+  source: string | Buffer;
+  options: AuditOptions;
+}
+
+interface AuditMismatch {
+  input: number;
+  file: string | null;
+  message: string;
+}
+
+interface AuditReport {
+  name: string;
+  files: number;
+  native: number;
+  invalidEncoding: number;
+  accepted: number;
+  diagnostic: number;
+  candidates: number;
+  sameOrderedMessages: number;
+  mismatches: AuditMismatch[];
+}
+
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const reports = [];
+const reports: AuditReport[] = [];
 let failures = 0;
-function audit(name, inputs) {
-  const report = { name, files: 0, native: 0, invalidEncoding: 0, accepted: 0, diagnostic: 0,
+function audit(name: string, inputs: AuditInput[]): void {
+  const report: AuditReport = { name, files: 0, native: 0, invalidEncoding: 0, accepted: 0, diagnostic: 0,
     candidates: 0, sameOrderedMessages: 0, mismatches: [] };
   for (const { source, options } of inputs) {
     report.files++;
@@ -52,7 +80,7 @@ function audit(name, inputs) {
             assert.ok(label.start >= 0 && label.start <= label.end && label.end <= size);
           }
         }
-        const messages = diagnostics => diagnostics.map(diagnostic => diagnostic.message);
+        const messages = (diagnostics: { message: string }[]) => diagnostics.map(diagnostic => diagnostic.message);
         if (JSON.stringify(messages(result.diagnostics)) === JSON.stringify(messages(reference.diagnostics))) {
           report.sameOrderedMessages++;
         }
@@ -62,7 +90,7 @@ function audit(name, inputs) {
       }
     } catch (error) {
       failures++;
-      report.mismatches.push({ input: report.files, file: options.file ?? null, message: error.message });
+      report.mismatches.push({ input: report.files, file: options.file ?? null, message: error instanceof Error ? error.message : String(error) });
     }
   }
   reports.push(report);

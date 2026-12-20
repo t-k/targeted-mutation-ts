@@ -34,7 +34,7 @@ for (const [rule, seed, scope] of rows) {
       : source.replace('createdAt: 10, updatedAt: 20', 'createdAt: 30, updatedAt: 20');
     const tree = parseSource(file, fixture(file));
     const seeds = parseSource(fileName, source);
-    const candidates = discoverWitnessRules(tree, [{ function: 'byCreated', before: 'createdAt', after: 'updatedAt' }])
+    const candidates = discoverWitnessRules(tree, [{ function: 'byCreated', before: 'createdAt', after: 'updatedAt' } as any])
       .filter(candidate => selected && candidate.name === (rule === 'Unicode' ? 'scalarCount' : 'byCreated'));
     const proposals = candidates.flatMap(candidate => witnessProposals(candidate, fixtureCalls(seeds, fileName, candidate, file)));
     assert.equal(proposals.length > 0, linked && selected);

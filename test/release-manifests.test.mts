@@ -28,8 +28,8 @@ test('the main manifest is public and depends on every platform package at its o
   assert.equal(main.peerDependencies, undefined);
   assert.ok(main.files.includes('LICENSE') && main.files.includes('NOTICE'));
   assert.equal(main.files.some(file => /tmt\.node|tmt-decide|evidence/.test(file)), false);
-  assert.match(main.repository.url, /^git\+https:\/\/github\.com\//);
-  assert.ok(main.description.length > 20);
+  assert.match((main.repository as { url: string }).url, /^git\+https:\/\/github\.com\//);
+  assert.ok(String(main.description).length > 20);
 });
 
 test('a platform manifest restricts installation to its OS, CPU and C library', () => {
@@ -89,7 +89,7 @@ test('an incomplete or inconsistent set is refused before anything is published'
   assert.throws(() => publishOrder([drifted, ...platforms()]), /tmt-linux-x64@.* does not match/);
 });
 
-function registry(published = [], failing) {
+function registry(published: any[] = [], failing?: any) {
   const calls = [];
   return { calls, published, hooks: {
     isPublished: manifest => published.includes(manifest.name),
@@ -105,7 +105,7 @@ const entries = () => publishOrder([mainManifest(root), ...platforms()]).map(man
 test('a first run publishes all six packages with the main package last', () => {
   const npm = registry();
   const log = [];
-  const done = publishAll(entries(), { ...npm.hooks, log: line => log.push(line) });
+  const done = publishAll(entries(), { ...npm.hooks, log: ((line: any) => { log.push(line); }) as any });
   assert.equal(npm.calls.length, 6);
   assert.equal(npm.calls.at(-1), 'targeted-mutation');
   assert.deepEqual(done, npm.calls.map(name => `${name}@${root.version}`));
@@ -118,7 +118,7 @@ test('a platform failure stops the run before the main package and a re-run fini
   assert.deepEqual(npm.published, ['@targeted-mutation/tmt-darwin-arm64', '@targeted-mutation/tmt-darwin-x64']);
   const retry = registry(npm.published);
   const log = [];
-  publishAll(entries(), { ...retry.hooks, log: line => log.push(line) });
+  publishAll(entries(), { ...retry.hooks, log: ((line: any) => { log.push(line); }) as any });
   assert.deepEqual(retry.calls, ['@targeted-mutation/tmt-linux-arm64', '@targeted-mutation/tmt-linux-x64', '@targeted-mutation/tmt-win32-x64', 'targeted-mutation']);
   assert.equal(log[0], `skip @targeted-mutation/tmt-darwin-arm64@${root.version}: already published`);
   const again = registry(retry.published);

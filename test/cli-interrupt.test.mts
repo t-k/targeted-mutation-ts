@@ -95,8 +95,8 @@ for (const [runner, phase, signal] of [['vitest', 'baseline', 'SIGTERM'], ['vite
     const serverPid = join(cwd, 'managed.pid');
     if (pw) {
       const probe = createServer();
-      await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
-      const { port } = probe.address();
+      await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve));
+      const { port } = probe.address() as any;
       await new Promise(resolve => probe.close(resolve));
       const webServer = { command: 'node server.mjs', url: 'http://127.0.0.1:' + port };
       writeFileSync(join(cwd, 'playwright.config.mjs'), 'export default ' + JSON.stringify({ timeout: 30000, webServer }) + ';\n');

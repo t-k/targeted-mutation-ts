@@ -49,7 +49,7 @@ test('New 1: subdir with colocated *.test.tsx or __tests__ defaults PROJECT to "
       {
         status: 'error',
         fileErrors: [{ file: 'tag-filter.test.tsx', message: "Cannot find package '@/paraglide/messages'" }],
-      },
+      } as any,
       'src/features/tags',
       [],
       dir,
@@ -214,7 +214,7 @@ test('Codex Round 1 regressions: Stryker/bare multiline compat, --list ignored c
       { project: '.', files: ['src/sub', '../package.json'] },
     );
     const hints = detectSubdirProjectBaselineHints(
-      { status: 'error', errors: ['Failed to resolve import "@/foo"'] },
+      { status: 'error', errors: ['Failed to resolve import "@/foo"'] } as any,
       'src/sub',
       ['!*.test.ts', '/abs/other.ts'],
       dir,

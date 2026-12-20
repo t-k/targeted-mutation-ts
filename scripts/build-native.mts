@@ -31,13 +31,13 @@ function windowsNodeSdk() {
 }
 
 if (windows && process.arch !== 'x64') throw new Error('The native Windows build requires x64 Node.js');
-const candidates = [
+const candidates: string[] = [
   process.env.TMT_NODE_INCLUDE,
   resolve(dirname(process.execPath), '../include/node'),
   '/opt/homebrew/include/node',
   '/usr/local/include/node',
   '/usr/include/node',
-].filter(Boolean);
+].filter((path): path is string => Boolean(path));
 const [headers, nodeLibrary] = windows ? windowsNodeSdk() : [candidates.find(path => existsSync(resolve(path, 'node_api.h')))];
 if (!headers || !existsSync(resolve(headers, 'node_api.h'))) {
   throw new Error('Set TMT_NODE_INCLUDE to the directory containing node_api.h');
@@ -47,7 +47,7 @@ if (windows && (!nodeLibrary || !existsSync(nodeLibrary))) {
 }
 mkdirSync(outputDirectory, { recursive: true });
 
-function nativeOptimizationFlags(compiler) {
+function nativeOptimizationFlags(compiler: string): string[] {
   if (!macOS && process.platform !== 'linux') return [];
   const flags = ['-fvisibility=hidden'];
   const scratch = mkdtempSync(resolve(outputDirectory, '.lto-'));
@@ -57,7 +57,7 @@ function nativeOptimizationFlags(compiler) {
       input: 'int tmt_lto_probe(void) { return 0; }',
       encoding: 'utf8',
     });
-    if (probe.error && probe.error.code !== 'EPIPE') throw probe.error;
+    if (probe.error && (probe.error as NodeJS.ErrnoException).code !== 'EPIPE') throw probe.error;
     if (!probe.error && probe.status === 0) flags.push('-flto');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -78,18 +78,18 @@ const args = [
     '-bundle', '-undefined', 'dynamic_lookup', '-Wl,-dead_strip',
     '-Wl,-exported_symbol,_napi_register_module_v1', '-Wl,-exported_symbol,_node_api_module_get_api_version_v1',
   ] : windows ? [
-    '--target=x86_64-pc-windows-msvc', '-shared', '-Wl,/Brepro', resolve(nodeLibrary),
+    '--target=x86_64-pc-windows-msvc', '-shared', '-Wl,/Brepro', resolve(nodeLibrary!),
   ] : ['-shared', '-Wl,--exclude-libs,ALL']),
   ...(values['low-only'] ? ['-DTMT_LOW_ONLY'] : []),
   '-I', resolve(headers), '-I', 'native/generated', '-I', 'native/runtime',
   'native/addon.c', 'native/parser.c', 'native/positions.c',
 ];
 
-function compile(input, target, flags = [], stdio = 'inherit') {
+function compile(input: string, target: string, flags: string[] = [], stdio: 'inherit' | 'pipe' = 'inherit') {
   return spawnSync(compiler, [...args, input, ...flags, '-o', target], { cwd: root, stdio });
 }
 
-function profileTool() {
+function profileTool(): string {
   if (process.env.TMT_LLVM_PROFDATA) return process.env.TMT_LLVM_PROFDATA;
   if (macOS) {
     const found = spawnSync('/usr/bin/xcrun', ['--find', 'llvm-profdata'], { encoding: 'utf8', timeout: 10_000 });
@@ -98,7 +98,7 @@ function profileTool() {
   return 'llvm-profdata';
 }
 
-function buildProfiled(input) {
+function buildProfiled(input: string): boolean {
   const tool = profileTool();
   const probe = spawnSync(tool, ['--version'], { stdio: 'ignore', timeout: 10_000 });
   if (probe.status !== 0) return false;

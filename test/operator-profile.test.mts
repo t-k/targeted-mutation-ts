@@ -13,7 +13,7 @@ const sessionReport = { schemaVersion: 1, runner: 'vitest', mutators: 'targeted'
   evaluation: 'evaluated', baseline: { status: 'passed', tests: 2 } };
 
 // The focused analysis is prepared while the session runs and completed with the session's verdicts.
-function runners(focused, session) {
+function runners(focused: any, session: any): any {
   const calls = [];
   const report = options => typeof focused === 'function' ? focused(options) : focused;
   const ended = value => value.evaluation === 'baseline_error' || value.evaluation === 'no_sites';
@@ -89,7 +89,7 @@ test('--audit and sessions that cannot start fall back to one source rewrite per
     prepareAnalysis: () => ({ report: focusedReport }),
     completeAnalysis: () => focusedReport,
     analyzeConventional: async () => sessionReport,
-  });
+  } as any);
   assert.deepEqual(pwFallbackCalls, [['pw-session'], ['analyze', 'targeted']]);
   assert.equal(pwReport.operatorExecution, 'source-rewrite');
 
@@ -115,7 +115,7 @@ test('--audit and sessions that cannot start fall back to one source rewrite per
     prepareAnalysis: () => ({ report: focusedReport }),
     completeAnalysis: () => focusedReport,
     analyzeConventional: async () => sessionReport,
-  });
+  } as any);
   assert.equal(unconfirmedReport.operatorExecution, 'source-rewrite');
   assert.equal(unconfirmedReport.sessionFallbackReason, 'no-runtime-switch-observations');
   assert.equal(unconfirmedReport.sourceApplication, 'unconfirmed');
@@ -139,7 +139,7 @@ test('--audit and sessions that cannot start fall back to one source rewrite per
     prepareAnalysis: () => ({ report: focusedReport }),
     completeAnalysis: () => focusedReport,
     analyzeConventional: async () => sessionReport,
-  });
+  } as any);
   assert.equal(confirmedFallback.operatorExecution, 'source-rewrite');
   assert.equal(confirmedFallback.sessionFallbackReason, 'no-runtime-switch-observations');
   assert.equal(confirmedFallback.sourceApplication, undefined);
@@ -164,7 +164,7 @@ test('--audit and sessions that cannot start fall back to one source rewrite per
     prepareAnalysis: () => ({ report: focusedReport }),
     completeAnalysis: () => focusedReport,
     analyzeConventional: async () => sessionReport,
-  });
+  } as any);
   assert.equal(mixedFilesReport.sourceApplication, 'unconfirmed');
   assert.equal(mixedFilesReport.evaluation, 'incomplete');
   assert.equal(mixedFilesReport.mutants.find(m => m.site === 'api1').status, 'killed');
@@ -202,7 +202,7 @@ test('--audit and sessions that cannot start fall back to one source rewrite per
     prepareAnalysis: () => ({ report: focusedReport }),
     completeAnalysis: () => focusedReport,
     analyzeConventional: async () => sessionReport,
-  });
+  } as any);
   assert.equal(verifiedWitnessReport.sourceApplication, 'unconfirmed');
   assert.equal(verifiedWitnessReport.evaluation, 'incomplete');
   assert.equal(verifiedWitnessReport.mutants.find(m => m.site === 's1').status, 'survived');
@@ -223,7 +223,7 @@ test('--audit and sessions that cannot start fall back to one source rewrite per
     prepareAnalysis: () => ({ report: focusedReport }),
     completeAnalysis: () => focusedReport,
     analyzeConventional: async () => sessionReport,
-  });
+  } as any);
   assert.equal(allTimeoutReport.sourceApplication, 'unconfirmed');
   assert.equal(allTimeoutReport.evaluation, 'incomplete');
   assert.equal(allTimeoutReport.mutants[0].status, 'timeout');
@@ -303,9 +303,9 @@ test('threshold and tightening trials go to the session as shifts of their compa
   const predicted = { ...threshold, replacement: '110', adjustment: 10 };
   const rewritten = { ...tighter, source: { edit: [0, 50], replacement: 'x' } };
   const unmoved = { ...threshold, replacement: '100', adjustment: 0 };
-  const prepared = { trials: [boundary, threshold, tighter, predicted, rewritten, unmoved, threshold], skips: new Set([3]) };
+  const prepared: any = { trials: [boundary, threshold, tighter, predicted, rewritten, unmoved, threshold], skips: new Set([3]) };
   assert.deepEqual(shiftTrials(prepared), [{ file: 'a.ts', at: 20, shift: 3 }, { file: 'a.ts', at: 40, shift: 1 }]);
-  assert.deepEqual(shiftTrials({ report: {} }), []);
+  assert.deepEqual(shiftTrials({ report: {} } as any), []);
 
   const killers = [{ id: 't', name: 'x', file: 'a.test.ts', project: '' }];
   const session = { ...sessionReport, mutators: 'targeted', mutants: [],

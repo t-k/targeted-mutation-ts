@@ -116,7 +116,7 @@ test('C13: a loop counter hidden by another declaration around the site gives no
     'case clause let': 'for (let i = 0; i < n; i++) { switch (k) { case 1: let i = -1; if (i < 0) x(); } }',
   };
   for (const [name, source] of Object.entries(hidden)) {
-    assert.equal(extractLoopCounterNonNegative(...site(source), 'i'), null, name);
+    assert.equal((extractLoopCounterNonNegative as any)(...site(source), 'i'), null, name);
   }
   const visible = {
     'plain body': 'for (let i = 0; i < n; i++) { if (i < 0) x(); }',
@@ -125,7 +125,7 @@ test('C13: a loop counter hidden by another declaration around the site gives no
     'arrow with another parameter': 'for (let i = 0; i < n; i++) { xs.map(j => i < 0); }',
   };
   for (const [name, source] of Object.entries(visible)) {
-    assert.deepEqual(extractLoopCounterNonNegative(...site(source), 'i'), { kind: 'nonNegative', min: 0 }, name);
+    assert.deepEqual((extractLoopCounterNonNegative as any)(...site(source), 'i'), { kind: 'nonNegative', min: 0 }, name);
   }
 });
 
@@ -139,7 +139,7 @@ function observe(source, prepare = '', detector = true) {
   const runIn = (code, state, recording) => {
     const context = vm.createContext({ __stryker__: state });
     if (detector) context.process = { getBuiltinModule: name => process.getBuiltinModule(name) };
-    if (recording) context[session] = { phase: 'baseline' };
+    if (recording) (context as any)[session] = { phase: 'baseline' };
     vm.runInContext(prepare, context);
     vm.runInContext(code, context);
     context.__stryker__.currentTestId = 't0';
@@ -149,7 +149,7 @@ function observe(source, prepare = '', detector = true) {
   const original = runIn(source, {}, false);
   assert.equal(runIn(output, state, true), original);
   const edited = runIn(output, { activeMutant: mutant.id }, false);
-  return { original, edited, recorded: [...state.observed[mutant.id].tests.t0] };
+  return { original, edited, recorded: [...(state as any).observed[mutant.id].tests.t0] };
 }
 
 const searchCases = readFileSync(new URL('../verification/pict/array-search-identity.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);

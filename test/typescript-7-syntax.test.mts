@@ -56,7 +56,7 @@ test('source imports bind only the default name and preserve the original runtim
   const prefix = 'import source /* 🚀 */ wasm from "./lib.wasm" with { type: "bytes" };\n';
   const source = prefix + 'export ' + compare + '\nexport { wasm };';
   assert.equal(full(source, { file: 'case.ts', mode: 'module' }).path, 'fallback');
-  const tree = parseSource('case.ts', source);
+  const tree: any = parseSource('case.ts', source);
   assert.deepEqual(tree.parseDiagnostics, []);
   assert.equal(tree.statements[0].importClause.name.parent, tree.statements[0].importClause);
   assert.equal(tree.statements[0].importClause.name.text, 'wasm');
@@ -188,7 +188,7 @@ test('phase changes are undoable while trivia inside imports and attribute order
 
 test('multiple source imports preserve each binding and the correct module name', () => {
   const source = 'import source a from "./a"\nimport source b from "./b"\nexport { a, b };\n' + compare;
-  const tree = parseSource('case.ts', source);
+  const tree: any = parseSource('case.ts', source);
   assert.deepEqual(tree.statements.slice(0, 2).map(n => [n.importClause.name.text, n.moduleSpecifier.text]), [['a', './a'], ['b', './b']]);
   assert.equal(full(source, { file: 'case.ts', mode: 'module' }).candidates.length, 1);
 });
@@ -280,7 +280,7 @@ test('recovery retains line terminators and UTF-16 positions for downstream tool
   for (const newline of ['\r', '\n', '\r\n', '\u2028', '\u2029']) {
     const prefix = 'declare module "*" with {' + newline + ' "🧵": "📦"' + newline + '} {}' + newline;
     const input = prefix + compare;
-    const tree = parseSource('file.ts', input);
+    const tree: any = parseSource('file.ts', input);
     assert.deepEqual(tree.parseDiagnostics, []);
     assert.equal(tree.text.length, input.length);
     assert.deepEqual(tree.getLineAndCharacterOfPosition(prefix.length), { line: 3, character: 0 });
@@ -307,8 +307,8 @@ test('a dynamic source import alone does not switch an implicit CommonJS file to
 
 test('only the source meta-property of import denotes a dynamic source import', () => {
   const ts = require('typescript');
-  for (const [source, expected] of [['import.source("pkg")', true], ['import.meta', false], ['new.target', false], ['other.source', false]]) {
-    const tree = parseSource('case.ts', source);
+  for (const [source, expected] of [['import.source("pkg")', true], ['import.meta', false], ['new.target', false], ['other.source', false]] as const) {
+    const tree: any = parseSource('case.ts', source);
     const node = tree.statements[0].expression;
     assert.equal(isImportSource(ts, ts.isCallExpression(node) ? node.expression : node), expected, source);
   }
@@ -330,10 +330,10 @@ test('source imports in ambient module blocks preserve their bindings and export
       const code = header + ' { import source ' + name + ' from\n"pkg"; import source other from "lib"; export { ' + name + ', other }; }';
       const options = { file: 'index.d.ts', mode: 'script' };
       for (const parser of [full, projected]) assert.equal(parser(code, options).path, 'fallback', code);
-      const body = parseSource('index.d.ts', code).statements[0].body;
+      const body = (parseSource('index.d.ts', code).statements[0] as any).body;
       assert.deepEqual(body.statements.slice(0, 2).map(n => n.importClause.name.text), [name, 'other']);
     }
   }
   const ambiguous = 'declare module "wrapper" { import source from from\n"pkg"; export { from }; }';
-  assert.equal(parseSource('index.d.ts', ambiguous).statements[0].body.statements[0].importClause.name.text, 'from');
+  assert.equal((parseSource('index.d.ts', ambiguous).statements[0] as any).body.statements[0].importClause.name.text, 'from');
 });

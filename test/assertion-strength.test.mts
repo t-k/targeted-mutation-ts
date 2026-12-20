@@ -55,7 +55,7 @@ test('a call is taken only from the tests a finding names, and is located in its
 test('a wrapped call gives its value on and writes down what a comparison can be written with', () => {
   const text = "const out = [];\nfunction pick(v) { return v; }\nout.push(pick(3), pick('a\"b'));\n";
   const start = text.indexOf("pick('a");
-  const rewritten = recordingCall(text, { start, end: start + "pick('a\"b')".length, text: "pick('a\"b')" }, 'k1');
+  const rewritten = recordingCall(text, { start, end: start + "pick('a\"b')".length, text: "pick('a\"b')" } as any, 'k1');
   assert.equal(loadTypeScript().createSourceFile('t.mjs', rewritten, 99, false).parseDiagnostics.length, 0);
   assert.match(rewritten, /out\.push\(pick\(3\), __tmtValue_k1\(pick\('a"b'\)\)\);/);
   const written = [];
@@ -116,7 +116,7 @@ test('a wrapped call gives its value on and writes down what a comparison can be
 async function project(files, action) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-assert-test-')));
   try {
-    for (const [name, content] of Object.entries(files)) {
+    for (const [name, content] of Object.entries<any>(files)) {
       mkdirSync(dirname(join(root, name)), { recursive: true });
       writeFileSync(join(root, name), content);
     }
@@ -159,13 +159,13 @@ test('a survivor whose test makes the telling call gets the value to compare wit
 test('the runs are shared and bounded: one for a call as it is, one more before its first suggestion, one per finding, and none where nothing can be compared', () => project({ 'subject.ts': subject, 'subject.test.ts': suite }, async root => {
   const seen = [];
   const values = { original: '"600"', edited: '"203"' };
-  const run = { sourceTrials: (_root, subjects, options) => settings => {
+  const run: any = { sourceTrials: (_root, subjects, options) => settings => {
     seen.push([options.test.join(), settings.trial ? settings.trial.replacement : 'as it is', /__tmtValue_\w+\(fee\(200, 3\)\)/.test(settings.witness.rewrite.content), settings.collect.startsWith('.tmt-values-')]);
     return { status: 'passed', collected: (settings.trial ? values.edited : values.original) + '\n' };
   } };
-  const gap = replacement => ({ kind: 'ASSERTION GAP', location: { file: 'subject.ts', line: 1, column: 1 }, tests: [{ file: 'subject.test.ts', name: 'charges' }],
+  const gap = (replacement): any => ({ kind: 'ASSERTION GAP', location: { file: 'subject.ts', line: 1, column: 1 }, tests: [{ file: 'subject.test.ts', name: 'charges' }],
     mutations: [{ edit: [52, 64], replacement, source: { edit: [52, 64], replacement: ` ${replacement} ` } }] });
-  const report = { diagnostics: [gap('(cents + rate)'), gap('(cents / rate)'), { kind: 'INPUT GAP', location: { file: 'subject.ts' }, mutations: [{}] },
+  const report: any = { diagnostics: [gap('(cents + rate)'), gap('(cents / rate)'), { kind: 'INPUT GAP', location: { file: 'subject.ts' }, mutations: [{}] },
     { ...gap('x'), tests: [{ file: 'subject.test.ts', name: 'sizes' }] }] };
   await strengthenAssertions(root, report, {}, run);
   // The second run as it is confirms the value before a suggestion and is shared by both findings (run side by side).
@@ -211,8 +211,8 @@ test('a result the test keeps is compared where it is kept, and the runs stop at
 }, async root => {
   let edits = 0;
   const values = { edited: '"3"' };
-  const run = { sourceTrials: () => settings => { if (settings.trial) edits++; return { status: 'passed', collected: (settings.trial ? values.edited : '"2"') + '\n' }; } };
-  const gap = () => ({ kind: 'ASSERTION GAP', location: { file: 'subject.ts' }, tests: [{ file: 'a.test.ts', name: 'ids' }, { file: 'b.test.ts', name: 'more' }],
+  const run: any = { sourceTrials: () => settings => { if (settings.trial) edits++; return { status: 'passed', collected: (settings.trial ? values.edited : '"2"') + '\n' }; } };
+  const gap = (): any => ({ kind: 'ASSERTION GAP', location: { file: 'subject.ts' }, tests: [{ file: 'a.test.ts', name: 'ids' }, { file: 'b.test.ts', name: 'more' }],
     mutations: [{ edit: [0, 1], replacement: 'x' }] });
   const kept = { diagnostics: [gap()] };
   await strengthenAssertions(root, kept, {}, run);
@@ -309,7 +309,7 @@ test('strengthenAssertions keeps deterministic budget order under reversed async
       return { status: 'passed', collected: '"[undefined]"\n' };
     },
   };
-  const report = {
+  const report: any = {
     diagnostics: Array.from({ length: 8 }, (_, index) => ({
       kind: 'ASSERTION GAP', location: { file: 'subject.ts' }, tests: [{ file: 'a.test.ts', name: 't' }],
       mutations: [{ edit: [0, 1], replacement: String(index) }],
@@ -429,10 +429,10 @@ it('checks only ok on summary', () => {
 });
 `,
 }, async root => {
-  const makeRun = (origVal, editVal) => ({
+  const makeRun = (origVal, editVal): any => ({
     sourceTrials: () => settings => ({ status: 'passed', collected: JSON.stringify(settings.trial ? editVal : origVal) + '\n' }),
   });
-  const makeGap = (testName) => ({
+  const makeGap = (testName): any => ({
     kind: 'ASSERTION GAP', location: { file: 'subject.ts', line: 2, column: 1 },
     tests: [{ file: 'subject.test.ts', name: testName }],
     mutations: [{ edit: [0, 1], replacement: 'x' }],
@@ -473,7 +473,7 @@ it('awaited without space', async () => {
   expect(await(checkout(200, 3))).toBeDefined();
 });
 `);
-  const awaitGap = {
+  const awaitGap: any = {
     diagnostics: [{
       kind: 'ASSERTION GAP', location: { file: 'subject.ts', line: 2, column: 1 },
       tests: [{ file: 'async.test.ts', name: 'awaited without space' }],

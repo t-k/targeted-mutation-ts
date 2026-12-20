@@ -23,7 +23,7 @@ const pictRows = readFileSync(new URL('../verification/pict/assertion-side-effec
 function withTempProject(files, action) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-side-effect-')));
   try {
-    for (const [rel, content] of Object.entries(files)) {
+    for (const [rel, content] of Object.entries<any>(files)) {
       const full = join(dir, rel);
       mkdirSync(dirname(full), { recursive: true });
       writeFileSync(full, content);
@@ -265,7 +265,7 @@ it('checks weakly', () => {
         return { status: 'passed', collected: (edited ? '"7"' : '"10"') + '\n' };
       },
     };
-    const report = {
+    const report: any = {
       diagnostics: [{
         kind: 'ASSERTION GAP',
         location: { file: 'subject.ts', line: 1, column: 1 },
@@ -273,7 +273,7 @@ it('checks weakly', () => {
         mutations: [{ edit: [38, 43], replacement: 'x + 2', source: { edit: [38, 43], replacement: 'x + 2' } }],
       }],
     };
-    await strengthenAssertions(root, report, {}, run);
+    await strengthenAssertions(root, report, {}, run as any);
     assert.equal(report.diagnostics[0].suggestedTest, 'expect(obj.out).toBe(10)');
     assert.ok(seen.every(src => src.includes('__tmtValue_')), 'Expected Pass 1 weakExpectations to resolve without Pass 2');
   });
@@ -351,7 +351,7 @@ it('t', () => {
         return { status: 'passed', collected: '"1"\n' };
       },
     };
-    const report = {
+    const report: any = {
       diagnostics: [{
         kind: 'ASSERTION GAP',
         location: { file: 'subject.ts', line: 1, column: 1 },
@@ -359,7 +359,7 @@ it('t', () => {
         mutations: [{ edit: [0, 1], replacement: 'x', source: { edit: [0, 1], replacement: 'x' } }],
       }],
     };
-    await strengthenAssertions(root, report, {}, run);
+    await strengthenAssertions(root, report, {}, run as any);
     assert.equal(pass1Runs, 3);
     assert.equal(pass2Runs, 1);
     assert.equal(report.diagnostics[0].suggestedTest, 'expect(called).toBe(2)');

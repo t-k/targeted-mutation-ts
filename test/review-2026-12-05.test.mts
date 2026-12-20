@@ -23,7 +23,7 @@ const table = name => {
 
 function project(files) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-')));
-  for (const [name, content] of Object.entries(files)) {
+  for (const [name, content] of Object.entries<any>(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), content);
   }
@@ -179,7 +179,7 @@ for (const row of table('baseline-partial-scope')) {
     const safe = Scope === 'Full' || recordedPlaces >= occurrences;
     assert.equal(result.diagnostics.length, safe ? 0 : 1);
     assert.equal(result.suppressed.baseline, safe ? 1 : 0);
-    assert.deepEqual(result.suppressed.ambiguous?.map(item => [item.file, item.line, item.baselineLine]),
+    assert.deepEqual((result.suppressed as any).ambiguous?.map(item => [item.file, item.line, item.baselineLine]),
       safe ? undefined : [['src/a.ts', seen.location.line, Line === 'Missing' ? undefined : 10]]);
   });
 }
@@ -376,13 +376,13 @@ test('a Playwright session with a managed-server breakdown does not end as compl
   const { formatSessionFailure } = await import('../src/cli-output.mjs');
   assert.deepEqual(playwrightSessionEndEvent([]), { complete: true });
   assert.deepEqual(playwrightSessionEndEvent([{ id: 'm1', outcome: { status: 'killed' } }]), { complete: true });
-  const end = playwrightSessionEndEvent([
+  const end: any = playwrightSessionEndEvent([
     { id: 'm1', outcome: { status: 'killed' } },
     { id: 'm2', outcome: { status: 'error', statusReason: 'Playwright webServer failed to start for isolated trial' } },
     { id: 'm3', outcome: { status: 'error', statusReason: 'later' } },
   ]);
   assert.deepEqual(end, { error: 'Playwright webServer failed to start for isolated trial', activeMutants: [{ id: 'm2' }] });
-  assert.equal(end.complete, undefined);
+  assert.equal((end as any).complete, undefined);
   assert.equal(playwrightSessionEndEvent([{ id: 'm4', outcome: { status: 'error' } }]).error,
     'Playwright runner broke down during an isolated trial');
   // The parent reads the last event: without `complete` the evaluation is incomplete and the reason is reported.
@@ -563,7 +563,7 @@ test('an entry found by migrating an older ID passes the same partial-run guard'
   const line = 'export const f = (age) => age >= 18;\n';
   const once = applyBaseline({ diagnostics: [gap(15)] }, legacy, { partialScope: true, readSource: () => line });
   assert.equal(once.diagnostics.length, 0);
-  assert.deepEqual(once.suppressed.migrated?.map(item => item.from), [findings[0].id]);
+  assert.deepEqual((once.suppressed as any).migrated?.map(item => item.from), [findings[0].id]);
   assert.equal(once.suppressed.ambiguous, undefined);
   const twice = applyBaseline({ diagnostics: [gap(15)] }, legacy, { partialScope: true, readSource: () => line + line });
   assert.deepEqual(twice.diagnostics.map(item => item.location.line), [15]);
@@ -572,7 +572,7 @@ test('an entry found by migrating an older ID passes the same partial-run guard'
   // A full run migrates it as before.
   const full = applyBaseline({ diagnostics: [gap(15)] }, legacy);
   assert.equal(full.diagnostics.length, 0);
-  assert.equal(full.suppressed.migrated.length, 1);
+  assert.equal((full.suppressed as any).migrated.length, 1);
   // The comparison is what is counted, not the looser expression a diagnostic may also carry.
   const both = gap(1, { expression: 'age' });
   const source = 'const a = (age) => age >= 18;\n';

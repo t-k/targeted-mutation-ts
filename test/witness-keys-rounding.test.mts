@@ -65,7 +65,7 @@ describe('composite-key and rounding-order witness rules', () => {
       assert.equal(report.evaluation, 'evaluated');
       const gap = report.diagnostics.find(d => d.rule === 'divide-before-multiply/v1');
       assert.ok(gap, 'expected confirmed divide-before-multiply/v1 witness');
-      assert.equal(gap.verification?.status, 'confirmed');
+      assert.equal((gap.verification as any)?.status, 'confirmed');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

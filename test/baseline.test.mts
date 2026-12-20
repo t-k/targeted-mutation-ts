@@ -150,14 +150,14 @@ describe('baseline v2 stable IDs and suppression', () => {
   it('serializes canonical paths and code for explicit and mutation-only findings', () => {
     const windows = { ...diagA, location: { file: 'src\\lib\\cart.ts' }, expression: ' count\t??\n10 ' };
     const posix = { ...diagA, location: { file: 'src/lib/cart.ts' } };
-    const original = { mutations: [{ original: 'a * b', rule: 'arithmetic-swap/v1', replacement: 'a + b' }] };
-    const edits = { mutations: [{ rule: 'first', replacement: 'a' }, { replacement: 'b' }] };
-    const findings = serializeBaseline([windows, original, edits, {}]).findings;
+    const original: any = { mutations: [{ original: 'a * b', rule: 'arithmetic-swap/v1', replacement: 'a + b' }] };
+    const edits: any = { mutations: [{ rule: 'first', replacement: 'a' }, { replacement: 'b' }] };
+    const findings = serializeBaseline([windows, original, edits, {} as any]).findings;
     assert.deepEqual(findings, [
       { id: findingId(posix), kind: diagA.kind, file: 'src/lib/cart.ts', rule: diagA.rule, code: 'count ?? 10', reason: '' },
       { id: findingId(original), kind: 'GAP', file: '', rule: 'arithmetic-swap/v1', code: 'a * b', replacement: 'a + b', reason: '' },
       { id: findingId(edits), kind: 'GAP', file: '', rule: 'first', code: 'first:a|:b', replacement: 'a', reason: '' },
-      { id: findingId({}), kind: 'GAP', file: '', rule: undefined, code: '', reason: '' },
+      { id: findingId({} as any), kind: 'GAP', file: '', rule: undefined, code: '', reason: '' },
     ]);
   });
 
@@ -166,7 +166,7 @@ describe('baseline v2 stable IDs and suppression', () => {
     const emptyId = { ...diagA, findingId: '' };
     const report = { diagnostics: [assigned, emptyId, diagAMoved, diagA] };
     const ids = [assigned.findingId, findingId(diagA, 0), findingId(diagA, 1), findingId(diagA, 2)];
-    for (const baseline of [undefined, new Set()]) {
+    for (const baseline of [undefined, new Set<string>()]) {
       const result = applyBaseline(report, baseline);
       assert.deepEqual(result, { diagnostics: report.diagnostics.map((finding, index) => ({ ...finding, findingId: ids[index] })) });
     }
@@ -243,7 +243,7 @@ describe('baseline v2 stable IDs and suppression', () => {
         reason: 'legacy debt',
       }],
     }));
-    const staleAttempt = applyBaseline({ diagnostics: [refundGap] }, legacyBaseline);
+    const staleAttempt: any = applyBaseline({ diagnostics: [refundGap] }, legacyBaseline);
     assert.equal(staleAttempt.diagnostics.length, 1);
     assert.equal(staleAttempt.suppressed.baseline, 0);
     assert.equal(staleAttempt.suppressed.mismatched?.length, 1);
@@ -252,7 +252,7 @@ describe('baseline v2 stable IDs and suppression', () => {
     assert.equal(staleAttempt.suppressed.mismatched[0].actualComparison, 'delayMinutes >= 30');
 
     // Legacy v2 baseline MUST still suppress the same comparison when moved, and report migration.
-    const migratedAttempt = applyBaseline({ diagnostics: [movedQuote] }, legacyBaseline);
+    const migratedAttempt: any = applyBaseline({ diagnostics: [movedQuote] }, legacyBaseline);
     assert.equal(migratedAttempt.diagnostics.length, 0);
     assert.equal(migratedAttempt.suppressed.baseline, 1);
     assert.equal(migratedAttempt.suppressed.migrated?.length, 1);
@@ -261,7 +261,7 @@ describe('baseline v2 stable IDs and suppression', () => {
     assert.equal(migratedAttempt.suppressed.reasons['tmt-8197955401add400'], 'legacy debt');
 
     // When both the newly inserted refundGap AND movedQuote survive, refundGap stays reported while movedQuote migrates cleanly.
-    const bothSurvive = applyBaseline({ diagnostics: [refundGap, movedQuote] }, legacyBaseline);
+    const bothSurvive: any = applyBaseline({ diagnostics: [refundGap, movedQuote] }, legacyBaseline);
     assert.equal(bothSurvive.diagnostics.length, 1);
     assert.equal(bothSurvive.diagnostics[0].comparison.expression, 'delayMinutes >= 30');
     assert.equal(bothSurvive.suppressed.baseline, 1);

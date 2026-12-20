@@ -68,7 +68,7 @@ describe('weakened-test detection (--since REV)', () => {
 
       const report = await analyzeOperators(dir, ['src/eligibility.ts'], { mutators: 'targeted' });
       assert.equal(report.evaluation, 'evaluated');
-      const withWeakened = await detectWeakenedTests(dir, report, { since: baseRev });
+      const withWeakened: any = await detectWeakenedTests(dir, report as any, { since: baseRev });
 
       assert.ok(withWeakened.weakened, 'expected weakened summary');
       assert.ok(withWeakened.weakened.count >= 1);
@@ -83,7 +83,7 @@ describe('weakened-test detection (--since REV)', () => {
     try {
       const baseRev = git(dir, ['rev-parse', 'HEAD']).trim();
       const fakeReport = { evaluation: 'evaluated', runner: 'vitest', mutants: [], diagnostics: [] };
-      const out = await detectWeakenedTests(dir, fakeReport, { since: baseRev });
+      const out: any = await detectWeakenedTests(dir, fakeReport as any, { since: baseRev });
       assert.equal(out, fakeReport);
     } finally {
       rmSync(dir, { recursive: true, force: true });

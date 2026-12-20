@@ -3,58 +3,108 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+interface BenchmarkInput {
+  file: string;
+  dialect: string;
+  mode: string;
+  lang: string;
+  buffer: Buffer;
+  text: string;
+}
+
+interface Candidate {
+  rule: string;
+  operator: string;
+  replacement: string;
+  edit: [number, number];
+  left: [number, number];
+  right: [number, number];
+}
+
+interface AstNode {
+  type?: string;
+  operator?: string;
+  start: number;
+  end: number;
+  left?: AstNode;
+  right?: AstNode;
+  [key: string]: unknown;
+}
+
+interface ParsedResult {
+  program: { body: unknown[] } & AstNode;
+  diagnostics?: { severity?: string }[];
+  errors?: { severity?: string }[];
+  dispose?: () => void;
+  visit?: (visitor: unknown) => void;
+}
+
+interface Engine {
+  parse?: (entry: BenchmarkInput) => number;
+  extract: (entry: BenchmarkInput) => Candidate[] | null;
+  native?: (entry: BenchmarkInput) => boolean;
+}
+
 const replacements = new Map([['<', '<='], ['<=', '<'], ['>', '>='], ['>=', '>']]);
 const file = fileURLToPath(import.meta.url);
 const rounds = 7;
 const names = ['tmt', 'yuku', 'swc-next', 'oxc', 'oxc-lazy'];
 const inputs = process.env.TMT_BENCH_INPUTS;
 const baseline = process.env.TMT_BENCH_BASELINE;
-const inputPath = name => resolve(inputs, `input-${name}.json`);
-const input = name => JSON.parse(readFileSync(inputPath(name), 'utf8')).map(({ source, ...options }) => {
+const inputPath = (name: string): string => resolve(inputs!, `input-${name}.json`);
+const input = (name: string): BenchmarkInput[] => JSON.parse(readFileSync(inputPath(name), 'utf8')).map(({ source, ...options }: { source: string; file: string; dialect: string; mode: string; lang: string }) => {
   const buffer = Buffer.from(source, 'base64');
   const text = buffer.toString();
   return { ...options, buffer, text };
 });
 
-async function load(name) {
+async function load(name: string): Promise<Engine> {
   if (name === 'tmt' || name === 'tmt-baseline') {
-    const { extract } = await import(name === 'tmt' ? '../src/extract.mjs' : pathToFileURL(resolve(baseline)));
-    const run = ({ buffer, file, dialect, mode }) => extract(buffer, { file, dialect, mode, requireNative: true });
+    const { extract } = await import(name === 'tmt' ? '../src/extract.mjs' : pathToFileURL(resolve(baseline!)).href);
+    const run = ({ buffer, file, dialect, mode }: BenchmarkInput) => extract(buffer, { file, dialect, mode, requireNative: true });
     return { extract: entry => {
       const result = run(entry);
       return result.path === 'diagnostic' ? null : result.candidates;
     }, native: entry => run(entry).path === 'fast' };
   }
   const { byteOffsets } = await import('../src/source-text.mjs');
-  let parse, visit;
+  let parse: (entry: BenchmarkInput) => ParsedResult;
+  let visit: ((result: ParsedResult, listener: (node: AstNode) => void) => void) | undefined;
   if (name === 'yuku') {
     const yuku = await import('yuku-parser');
-    parse = ({ text, file, lang, mode }) => yuku.parse(text, { path: file, lang, sourceType: mode,
-      preserveParens: true, semanticErrors: true });
+    parse = ({ text, file, lang, mode }) => yuku.parse(text, {
+      path: file,
+      lang: lang as import('yuku-parser').SourceLang,
+      sourceType: mode as import('yuku-parser').SourceType,
+      preserveParens: true,
+      semanticErrors: true,
+    }) as unknown as ParsedResult;
   } else if (name === 'swc-next') {
+    // @ts-expect-error Optional benchmark-only dependency may not be installed.
     const swc = await import('@swc-next/parser');
     parse = ({ text, lang, mode }) => swc.parseSync(text, { lang, sourceType: mode, preserveParens: true,
       semanticErrors: true, errorRecovery: true, comments: 'none' });
   } else {
+    // @ts-expect-error Optional benchmark-only dependency may not be installed.
     const oxc = await import('oxc-parser');
     if (name === 'oxc-lazy') assert.ok(oxc.rawTransferSupported(), 'Oxc lazy transfer is required');
     parse = ({ text, file, lang, mode }) => oxc.parseSync(file, text, { lang, sourceType: mode,
       preserveParens: true, showSemanticErrors: true, experimentalLazy: name === 'oxc-lazy' });
     const lazy = name === 'oxc-lazy';
     const Visitor = lazy ? oxc.experimentalGetLazyVisitor() : oxc.Visitor;
-    let binary;
-    const visitor = new Visitor({ BinaryExpression: node => binary(node) });
+    let binary: ((node: AstNode) => void) | undefined;
+    const visitor = new Visitor({ BinaryExpression: (node: AstNode) => binary!(node) });
     visit = (result, listener) => {
       binary = listener;
       try {
-        if (lazy) result.visit(visitor);
+        if (lazy) result.visit!(visitor);
         else visitor.visit(result.program);
       } finally {
         binary = undefined;
       }
     };
   }
-  const errors = parsed => (parsed.diagnostics ?? parsed.errors).some(diag => {
+  const errors = (parsed: ParsedResult) => (parsed.diagnostics ?? parsed.errors ?? []).some(diag => {
     const severity = diag.severity;
     return severity === undefined || severity === 'Error' || severity === 'error';
   });
@@ -74,18 +124,19 @@ async function load(name) {
     }
   } };
 
-  function extractAst(entry, result) {
+  function extractAst(entry: BenchmarkInput, result: ParsedResult): Candidate[] | null {
     if (errors(result)) return null;
     const { text, buffer } = entry;
-    let offsets;
-    const byte = at => {
+    let offsets: Uint32Array | null | undefined;
+    const byte = (at: number): number => {
       if (offsets === undefined) offsets = text.length === buffer.length ? null : byteOffsets(text);
-      return offsets === null ? at : offsets[at];
+      return offsets === null ? at : offsets![at];
     };
     const operators = /\s+|\/\/[^\r\n\u2028\u2029]*|\/\*[^]*?\*\/|<=|>=|<|>/gy;
-    const candidates = [];
-    function binary(node) {
+    const candidates: Candidate[] = [];
+    function binary(node: AstNode): void {
       const { operator, left, right } = node;
+      if (!operator || !left || !right) return;
       const replacement = replacements.get(operator);
       if (!replacement) return;
       operators.lastIndex = left.end;
@@ -104,14 +155,14 @@ async function load(name) {
     }
     if (visit) visit(result, binary);
     else {
-      const pending = [result.program];
+      const pending: AstNode[] = [result.program];
       while (pending.length) {
-        const node = pending.pop();
+        const node = pending.pop()!;
         if (node.type === 'BinaryExpression') binary(node);
         for (const child of Object.values(node)) {
           if (Array.isArray(child)) {
-            for (const item of child) if (item && typeof item.type === 'string') pending.push(item);
-          } else if (child && typeof child.type === 'string') pending.push(child);
+            for (const item of child) if (item && typeof (item as AstNode).type === 'string') pending.push(item as AstNode);
+          } else if (child && typeof (child as AstNode).type === 'string') pending.push(child as AstNode);
         }
       }
     }
@@ -119,7 +170,7 @@ async function load(name) {
   }
 }
 
-function time(run, selected, batches) {
+function time(run: (entry: BenchmarkInput) => number | Candidate[] | null, selected: BenchmarkInput[], batches: number) {
   const start = performance.now();
   let checksum = 0;
   for (let i = 0; i < batches; i++) for (const entry of selected) {
@@ -129,7 +180,7 @@ function time(run, selected, batches) {
   return { ms: (performance.now() - start) / batches, checksum };
 }
 
-const median = values => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
+const median = (values: number[]): number => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)];
 const [mode, first, second, third] = process.argv.slice(2);
 if (mode === 'cold') {
   const selected = input(first).filter((_, index) => second[index] === '1');
@@ -145,13 +196,13 @@ if (mode === 'cold') {
   }
   const { spawnSync } = await import('node:child_process');
   const { createHash } = await import('node:crypto');
-  const active = {};
+  const active: Record<string, Engine> = {};
   for (const name of ['tmt-baseline', ...names]) active[name] = await load(name);
   const results = [];
   for (const cohort of cohorts) {
     const entries = input(cohort);
-    const mismatches = Object.fromEntries(Object.keys(active).map(name => [name, []]));
-    const included = [];
+    const mismatches: Record<string, Record<string, unknown>[]> = Object.fromEntries(Object.keys(active).map(name => [name, []]));
+    const included: number[] = [];
     let candidates = 0;
     for (const entry of entries) {
       const expected = active.tmt.extract(entry);
@@ -164,11 +215,11 @@ if (mode === 'cold') {
           if (JSON.stringify(actual) === record) continue;
           mismatches[name].push({ file: entry.file, expected: expected?.length ?? 'diagnostic', actual: actual?.length ?? 'diagnostic' });
         } catch (e) {
-          mismatches[name].push({ file: entry.file, error: e.message.split('\n')[0].slice(0, 300) });
+          mismatches[name].push({ file: entry.file, error: (e instanceof Error ? e.message : String(e)).split('\n')[0].slice(0, 300) });
         }
         same = false;
       }
-      const matched = same && expected !== null && (!nativeOnly || active.tmt.native(entry));
+      const matched = same && expected !== null && (!nativeOnly || Boolean(active.tmt.native?.(entry)));
       included.push(Number(matched));
       if (matched) candidates += expected.length;
     }
@@ -176,7 +227,7 @@ if (mode === 'cold') {
     assert.ok(included.some(Boolean));
     if (!nativeOnly) assert.equal(included.filter(Boolean).length, entries.length, cohort);
     const selected = entries.filter((_, index) => included[index]);
-    const samples = Object.fromEntries(Object.keys(active).map(name => [name, { warm: [], cold: [], ast: [] }]));
+    const samples: Record<string, { warm: number[]; cold: number[]; ast: number[] }> = Object.fromEntries(Object.keys(active).map(name => [name, { warm: [], cold: [], ast: [] }]));
     const order = Object.keys(active);
     if (process.env.TMT_COMPARE_TRACE) console.error(cohort, { files: selected.length, candidates, examples: Object.fromEntries(Object.entries(mismatches).map(([n, a]) => [n, a.slice(0, 2)])) });
     for (const engine of Object.values(active)) time(engine.extract, selected, 1);

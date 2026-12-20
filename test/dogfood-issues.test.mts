@@ -145,7 +145,7 @@ describe('dogfood issues 001-007 and review regressions', () => {
       assert.equal(merged.values.timeout, '120');
       assert.deepEqual(merged.values['exclude-rule'], ['nullish-equality/v1']);
 
-      const validated = validateAndExpandInputs(dir, ['src/lib/a.ts'], { test: merged.values.test });
+      const validated = validateAndExpandInputs(dir, ['src/lib/a.ts'], { test: merged.values.test as any });
       assert.deepEqual(validated.tests, ['src/lib/a.test.ts']);
 
       const ignored = gitignoredCopyExclusions(dir);

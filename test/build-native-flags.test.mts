@@ -33,7 +33,7 @@ require('node:fs').writeFileSync(args[args.lastIndexOf('-o') + 1], 'compiled add
           TMT_ACCEPT_LTO: ltoAvailable ? 'yes' : 'no', MACOSX_DEPLOYMENT_TARGET: undefined },
       });
       assert.equal(child.status, 0, child.error?.message ?? child.stderr);
-      const invocations = readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+      const invocations = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
       assert.equal(invocations.length, 2);
       const [probe, selected] = invocations;
       const mode = process.platform === 'darwin' ? '-bundle' : '-shared';

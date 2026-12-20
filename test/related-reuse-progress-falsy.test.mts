@@ -173,7 +173,7 @@ test('Issue 1: SIGTERM during reused copy execution cleans up temporary director
     `;
     const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
     let tempPath = null;
-    await new Promise((resolveReady, rejectReady) => {
+    await new Promise<void>((resolveReady, rejectReady) => {
       let buf = '';
       child.stdout.on('data', chunk => {
         buf += chunk.toString('utf8');

@@ -111,15 +111,15 @@ test('explicit witness plan paths are kept as written on POSIX', () => {
 // C9: Vitest prints -0 as "-0", so a witness that tells -0 from 0 is kept and 0 is not taken for -0.
 test('the witness verdict tells -0 from 0 the way Vitest prints them', () => {
   const target = { project: '', file: 'test.ts', id: '1', name: 'seed', status: 'passed' };
-  const baseline = { status: 'passed', tests: [target] };
-  const fail = (actual, expected) => ({ status: 'failed', tests: [{ ...target, status: 'failed',
+  const baseline: any = { status: 'passed', tests: [target] };
+  const fail = (actual, expected): any => ({ status: 'failed', tests: [{ ...target, status: 'failed',
     assertions: [{ actual, expected, message: `marker: expected ${actual} to be ${expected}` }], failures: ['x'] }] });
-  assert.equal(isExpectedFailure(fail('0', '-0'), baseline, target, -0, 0, 'marker'), true);
-  assert.equal(isExpectedFailure(fail('-0', '0'), baseline, target, 0, -0, 'marker'), true);
-  assert.equal(isExpectedFailure(fail('0', '0'), baseline, target, 0, -0, 'marker'), false);
-  assert.equal(isExpectedFailure(fail(0, -0), baseline, target, -0, 0, 'marker'), true);
-  assert.equal(isExpectedFailure(fail('1', '0'), baseline, target, 0, 1, 'marker'), true);
-  assert.equal(isExpectedFailure(fail('true', 'false'), baseline, target, false, true, 'marker'), true);
+  assert.equal(isExpectedFailure(fail('0', '-0'), baseline, target as any, -0, 0, 'marker'), true);
+  assert.equal(isExpectedFailure(fail('-0', '0'), baseline, target as any, 0, -0, 'marker'), true);
+  assert.equal(isExpectedFailure(fail('0', '0'), baseline, target as any, 0, -0, 'marker'), false);
+  assert.equal(isExpectedFailure(fail(0, -0), baseline, target as any, -0, 0, 'marker'), true);
+  assert.equal(isExpectedFailure(fail('1', '0'), baseline, target as any, 0, 1, 'marker'), true);
+  assert.equal(isExpectedFailure(fail('true', 'false'), baseline, target as any, false, true, 'marker'), true);
 });
 
 // C23: a timed-out hook takes its descendants with it.

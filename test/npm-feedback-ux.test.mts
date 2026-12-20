@@ -93,7 +93,7 @@ test('Item 1: baseline_error emits actionable copyInclude hint when gitignore ex
     const aliasHints = detectGitignoreBaselineHints({
       status: 'error',
       fileErrors: [{ file: 'test/app.test.ts', message: 'Failed to resolve import "@/paraglide/messages" from "src/app.ts"' }],
-    }, ['src/paraglide']);
+    } as any, ['src/paraglide']);
     assert.equal(aliasHints.length, 1);
     assert.match(aliasHints[0], /src\/paraglide/);
     assert.match(aliasHints[0], /--copy-include src\/paraglide/);
@@ -221,7 +221,7 @@ test('Item 4: isolated fallback surfaces reasons in mutant.fallback, trials.fall
     ].join('\n') + '\n');
 
     const progressLines = [];
-    const sessionReport = await analyzeConventional(dir, ['src/check.ts'], {
+    const sessionReport: any = await analyzeConventional(dir, ['src/check.ts'], {
       mutators: 'targeted',
       'isolated-trials': true,
       progressIntervalMs: 10,
@@ -344,7 +344,7 @@ test('PICT matrix verification/pict/npm-feedback-ux.tsv covers all pairs and man
     for (const row of tableLines) {
       const [copyFilter, targetExclude, positionalRoot, baselineReason, fallbackReason] = row.split('\t');
 
-      const config = {};
+      const config: any = {};
       if (copyFilter === 'GitignoreOnly') config.copyExcludeGitignore = true;
       else if (copyFilter === 'GitignoreWithInclude') {
         config.copyExcludeGitignore = true;
@@ -386,7 +386,7 @@ test('PICT matrix verification/pict/npm-feedback-ux.tsv covers all pairs and man
         withCopy(dir, copyRoot => {
           assert.equal(existsSync(resolve(copyRoot, 'src/gen/keep/ok.ts')), copyFilter !== 'GitignoreOnly', row);
           assert.equal(existsSync(resolve(copyRoot, 'src/gen/drop/no.ts')), false, row);
-        }, { exclude: effectiveExclude, include: effectiveInclude });
+        }, { exclude: effectiveExclude as any, include: effectiveInclude as any });
       }
       if (positionalRoot !== 'ProjectSubDir' && positionalRoot !== 'OutsideFile' && merged.files.length) {
         const validated = validateAndExpandInputs(dir, merged.files, merged.values);
@@ -468,7 +468,7 @@ test('Codex Round 1 regressions: explicit DIR FILE compatibility, absolute symli
         'Failed to resolve import "#generated/sdk/client"',
         'Failed to resolve import "@/generated/keep/ok"',
       ],
-    }, ['src/generated'], ['src/generated/keep']);
+    } as any, ['src/generated'], ['src/generated/keep']);
     assert.equal(hints.length, 1);
     assert.match(hints[0], /#generated\/sdk\/client/);
     assert.match(hints[0], /--copy-include src\/generated/);
@@ -476,13 +476,13 @@ test('Codex Round 1 regressions: explicit DIR FILE compatibility, absolute symli
     const sameBasenameHints = detectGitignoreBaselineHints({
       status: 'error',
       errors: ['Failed to resolve import "./client"'],
-    }, ['src/generated'], ['src/generated/keep/client.ts']);
+    } as any, ['src/generated'], ['src/generated/keep/client.ts']);
     assert.equal(sameBasenameHints.length, 0);
 
     const nodeAbsHints = detectGitignoreBaselineHints({
       status: 'error',
       errors: ["Cannot find module '/tmp/tmt-xyz/project/src/generated/sdk/client.js'"],
-    }, ['src/generated'], ['src/generated/keep/client.ts']);
+    } as any, ['src/generated'], ['src/generated/keep/client.ts']);
     assert.equal(nodeAbsHints.length, 1);
     assert.match(nodeAbsHints[0], /src\/generated/);
 

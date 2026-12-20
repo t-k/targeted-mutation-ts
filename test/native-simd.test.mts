@@ -85,11 +85,11 @@ writeFileSync(args[args.lastIndexOf('-o') + 1], source ?? 'probe');
     const changed = original.replace(anchor, anchor + '\n      value = value || fuel == 3U;');
     assert.notEqual(changed, original);
     for (const [source, expected] of [[original, /Custard\.simd\.c$/], [changed, /\/Custard(\.cold)?\.c$/]]) {
-      writeFileSync(file, source);
+      writeFileSync(file, source as any);
       const build = spawnSync(process.execPath, [script], { cwd: scratch, encoding: 'utf8', timeout: 10_000,
         env: { ...process.env, CC: compiler } });
       assert.equal(build.status, 0, build.error?.message ?? build.stderr);
-      assert.match(readFileSync(join(scratch, 'build/tmt.node'), 'utf8'), expected);
+      assert.match(readFileSync(join(scratch, 'build/tmt.node'), 'utf8'), expected as RegExp);
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

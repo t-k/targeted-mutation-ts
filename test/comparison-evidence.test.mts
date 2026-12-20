@@ -38,7 +38,7 @@ for (const row of rows) {
     const integration = save('integration.json', observed, evidence === 'Changed');
     const reports = place === 'Before' ? [integration, prior] : place === 'After' ? [prior, integration] : [prior];
     const current = place === 'Current' ? observed : { mutants: [boundary], diagnostics: [], evaluation: 'evaluated' };
-    const merged = carryPriorSurvivors(current, loadPriorSurvivorsFromReports(reports, { root }));
+    const merged = carryPriorSurvivors(current as any, loadPriorSurvivorsFromReports(reports, { root }));
     const wanted = kind === 'Input' && evidence === 'Both' ? ['sibling'] : ['shift', 'sibling'];
     assert.deepEqual(merged.mutants.filter(m => m.status === 'survived').map(m => m.id), wanted);
     assert.deepEqual(merged.diagnostics.flatMap(g => g.mutations.map(m => m.id)), wanted);
@@ -88,9 +88,9 @@ test('boundary evidence requires a completed comparison trial and usable observa
     [null, {}, 1],
   ]) {
     writeFileSync(integration, JSON.stringify({ evaluation: 'evaluated', mutants: [mutant], capabilities }));
-    const merged = carryPriorSurvivors(final, loadPriorSurvivorsFromReports([unit, integration]));
+    const merged = carryPriorSurvivors(final as any, loadPriorSurvivorsFromReports([unit, integration]));
     assert.equal(merged.diagnostics.length, remaining);
-    assert.equal(merged.mutants.length, 1 + remaining);
+    assert.equal(merged.mutants.length, 1 + (remaining as number));
   }
   const rows = [{ operands: [9, 10] }, { operands: [10, 10] }];
   for (const [rule, complete] of [[boundary.rule, false], [shift.rule, true]]) {
@@ -122,8 +122,8 @@ for (const row of readFileSync(new URL('../verification/pict/merged-comparison.t
     const reports = first === 'Unit' ? [unit, integration] : [integration, unit];
     const current = { evaluation: 'evaluated', diagnostics: [], mutants: [evidence === 'Current' ? pinned :
       target === 'Boundary' && killed === 'No' ? { ...boundary, status: 'unreached' } : boundary] };
-    const killedKeys = new Set(killed === 'Yes' ? priorKilledKeysForMutant(asserted) : []);
-    const merged = carryPriorSurvivors(current, loadPriorSurvivorsFromReports([...reports, ...reports], { root }), { killedKeys });
+    const killedKeys = new Set(killed === 'Yes' ? priorKilledKeysForMutant(asserted as any) : []);
+    const merged = carryPriorSurvivors(current as any, loadPriorSurvivorsFromReports([...reports, ...reports], { root }), { killedKeys });
     const expected = digest === 'Current' ? killed === 'No' ? ['ASSERTION GAP'] : []
       : evidence === 'Current' || (target !== 'Boundary' && killed === 'Yes') ? [] : ['INPUT GAP'];
     assert.deepEqual(merged.diagnostics.map(g => g.kind), expected);

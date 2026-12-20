@@ -68,7 +68,7 @@ test('Vitest live checkpoint persists settled warm kills before isolated fallbac
   const ckptPath = join(root, 'live-ckpt.jsonl');
   try {
     // 1. Start CLI with --progress and --checkpoint; inspect checkpoint at isolated progress event, then send SIGINT.
-    const interrupted = await new Promise((resolveRun, rejectRun) => {
+    const interrupted: any = await new Promise((resolveRun, rejectRun) => {
       const child = spawn(process.execPath, [
         'bin/tmt.mjs', 'analyze', root, 'src/subject.ts',
         '--mutators', 'full',
@@ -165,7 +165,7 @@ test('Vitest live checkpoint respects --verify-trials so sampled warm verdicts r
   const ckptPath = join(root, 'verify-ckpt.jsonl');
   try {
     // Request --verify-trials 10 so every warm settled verdict is sampled for fresh verification.
-    const interrupted = await new Promise((resolveRun, rejectRun) => {
+    const interrupted: any = await new Promise((resolveRun, rejectRun) => {
       const child = spawn(process.execPath, [
         'bin/tmt.mjs', 'analyze', root, 'src/subject.ts',
         '--mutators', 'full',

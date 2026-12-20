@@ -7,10 +7,10 @@ import { extname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
-const git = (root, args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+const git = (root: string, args: string[]): string => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 const repetitions = 9;
 
-async function firstExtraction(entry, root) {
+async function firstExtraction(entry: string, root: string) {
   const inputs = git(root, ['ls-files', '-z']).split('\0').filter(file =>
     ['.ts', '.tsx'].includes(extname(file)) && !file.endsWith('.d.ts') && existsSync(resolve(root, file)),
   ).map(file => ({ file, source: readFileSync(resolve(root, file)) }));
@@ -22,7 +22,7 @@ async function firstExtraction(entry, root) {
     enablePreparedTypeScript?.();
   }
   const { extract } = await import(entryURL.href);
-  const results = inputs.map(({ file, source }) => extract(source, { file, requireNative: true }));
+  const results: { path: string; candidates: unknown[] }[] = inputs.map(({ file, source }) => extract(source, { file, requireNative: true }));
   const elapsedMs = performance.now() - start;
   const shapes = results.map(({ path, candidates }) => ({ diagnostic: path === 'diagnostic', candidates }));
   return {
@@ -34,7 +34,7 @@ async function firstExtraction(entry, root) {
 
 const [first, ...arguments_] = process.argv.slice(2);
 if (first === '--worker') {
-  console.log(JSON.stringify(await firstExtraction(...arguments_)));
+  console.log(JSON.stringify(await firstExtraction(arguments_[0], arguments_[1])));
 } else {
   const { positionals: [baseline, ...checkouts], values } = parseArgs({
     allowPositionals: true, options: { current: { type: 'string' } },
@@ -44,8 +44,8 @@ if (first === '--worker') {
   const files = [];
   for (const path of checkouts) {
     const root = resolve(path);
-    const samplesMs = [[], []];
-    let expected;
+    const samplesMs: [number[], number[]] = [[], []];
+    let expected: Record<string, unknown> | undefined;
     for (let round = 0; round < repetitions; round++) {
       for (const index of [round % 2, 1 - (round % 2)]) {
         const output = execFileSync(process.execPath, ['--max-old-space-size=1024', import.meta.filename,

@@ -176,12 +176,12 @@ test('without changes of code nothing runs, a failing suite is a baseline error,
 
 test('undone changes join the report of the profile beside them', () => {
   const report = { evaluation: 'no_sites', mutants: [], diagnostics: [] };
-  const undone = { evaluation: 'evaluated', since: 'abc', mutants: [{ rule: 'change-undone/v1' }], diagnostics: [{ kind: 'UNTESTED CHANGE' }] };
+  const undone: any = { evaluation: 'evaluated', since: 'abc', mutants: [{ rule: 'change-undone/v1' }], diagnostics: [{ kind: 'UNTESTED CHANGE' }] };
   assert.deepEqual(withUndoneChanges(report, undone), { evaluation: 'evaluated', changesSince: 'abc', mutants: undone.mutants, diagnostics: undone.diagnostics });
   assert.equal(withUndoneChanges({ ...report, evaluation: 'incomplete' }, undone).evaluation, 'incomplete');
   assert.equal(withUndoneChanges({ ...report, evaluation: 'evaluated' }, { ...undone, evaluation: 'incomplete' }).evaluation, 'incomplete');
-  assert.deepEqual(withUndoneChanges(report, { evaluation: 'no_sites', since: 'abc', mutants: [], diagnostics: [] }), { ...report, changesSince: 'abc' });
-  assert.equal(withUndoneChanges(report, { evaluation: 'baseline_error', baseline: { status: 'failed' } }).baseline.status, 'failed');
+  assert.deepEqual(withUndoneChanges(report, { evaluation: 'no_sites', since: 'abc', mutants: [], diagnostics: [] } as any), { ...report, changesSince: 'abc' });
+  assert.equal((withUndoneChanges(report, { evaluation: 'baseline_error', baseline: { status: 'failed' } } as any) as any).baseline.status, 'failed');
   const failed = { evaluation: 'baseline_error', mutants: [], diagnostics: [] };
   assert.equal(withUndoneChanges(failed, undone), failed);
 });

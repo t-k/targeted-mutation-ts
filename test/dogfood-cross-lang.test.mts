@@ -94,13 +94,13 @@ describe('Cross-language dogfooding improvements', () => {
           witnessLhs,
           sourceText,
           location: { file: 'src/http.ts', line: 2, column: 20 },
-        });
+        } as any);
 
         const expectMatch =
-          ['boundary', 'threshold', 'margin'].includes(ruleKey) &&
+          ['boundary', 'threshold', 'margin'].includes(ruleKey as any) &&
           rhsValue === 200 &&
-          witnessLhs >= 100 && witnessLhs < 200 &&
-          (['res_status', 'resp_statusCode', 'statusCode_ident'].includes(lhsKey) ||
+          (witnessLhs as number) >= 100 && (witnessLhs as number) < 200 &&
+          (['res_status', 'resp_statusCode', 'statusCode_ident'].includes(lhsKey as any) ||
             (lhsKey === 'bare_status' && httpCtx === 'sibling_300'));
 
         if (expectMatch) {

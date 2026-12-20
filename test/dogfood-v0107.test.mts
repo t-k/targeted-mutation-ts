@@ -270,7 +270,7 @@ test('New 17: PICT matrix covers all timeoutSource x limit x testDetail x phaseD
 
   for (const row of rows) {
     const trialMs = 120_000;
-    const timing = {};
+    const timing: any = {};
     if (row.timeoutSource !== 'omitted') timing.timeoutSource = row.timeoutSource;
 
     if (row.timeoutSource === 'global') {

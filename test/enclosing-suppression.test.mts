@@ -70,11 +70,11 @@ describe('enclosing-site duplicate suppression', () => {
       leftSpan: [51, 69],
       mutations: [{ rule: 'ignored-operand/v1', replacement: '((tier === "student"), tier === "senior")' }],
     };
-    const mutants = [
+    const mutants: any[] = [
       { id: 'drop-left', site: 'drop-left', location: parenOuter.location, rule: 'ignored-operand/v1', status: 'survived', original: '(tier === "student") || tier === "senior"', replacement: '((tier === "student"), tier === "senior")' },
       { id: 'eq-student', site: 'eq-student', location: parenInner.location, rule: 'equality-constant/v1', status: 'survived', original: 'tier === "student"', replacement: '(tier, "student", false)' },
     ];
-    const out1 = suppressEnclosingDiagnostics([parenInner, parenOuter], mutants);
+    const out1 = suppressEnclosingDiagnostics([parenInner, parenOuter] as any, mutants);
     assert.deepEqual(out1.map(d => d.site), ['eq-student']);
     assert.equal(mutants[0].coveredBy?.site, 'eq-student');
     assert.equal(mutants[0].coveredBy?.rule, 'equality-constant/v1');
@@ -103,7 +103,7 @@ describe('enclosing-site duplicate suppression', () => {
       leftSpan: [50, 66],
       mutations: [{ rule: 'ignored-operand/v1', replacement: '(x === 1 === flag, rhs)' }],
     };
-    assert.equal(suppressEnclosingDiagnostics([nestedInner, nestedOuter]).length, 2);
+    assert.equal(suppressEnclosingDiagnostics([nestedInner, nestedOuter] as any).length, 2);
 
     // 3. `flag || tier === "senior"`: right-only equality (58..75) does not match leftSpan [50, 54] -> must NOT suppress!
     const rightInner = {
@@ -122,7 +122,7 @@ describe('enclosing-site duplicate suppression', () => {
       leftSpan: [50, 54],
       mutations: [{ rule: 'ignored-operand/v1', replacement: '(flag, tier === "senior")' }],
     };
-    assert.equal(suppressEnclosingDiagnostics([rightInner, rightOuter]).length, 2);
+    assert.equal(suppressEnclosingDiagnostics([rightInner, rightOuter] as any).length, 2);
 
     // 4. Verify prepareBuiltinSwitches attaches byte leftSpan for parenthesized left operand.
     const src = 'export const f = (tier: string) => (tier === "student") || tier === "senior";\n';

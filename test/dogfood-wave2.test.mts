@@ -91,7 +91,7 @@ test('W2-1 (OB-202, OB-203): const lookup table gets likely-equivalent hint, non
   assert.ok(fallback);
   assert.equal(fallback.ignored, undefined, 'const lookup table must NOT be silently ignored (prototype chain caveat)');
   assert.equal(fallback.targeted.equivalenceHint, 'likely-equivalent');
-  assert.match(fallback.targeted.equivalenceReason, /LOAN_LIMITS/);
+  assert.match(String(fallback.targeted.equivalenceReason), /LOAN_LIMITS/);
 
   const roundCeil = muts.find(m => m.name === 'rounding-swap/v1' && m.targeted?.form === 'ceil');
   assert.ok(roundCeil);

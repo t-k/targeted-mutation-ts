@@ -133,8 +133,8 @@ function buildPictFixture({ GapKind, HasEquivHint, Runner }) {
 test('PICT matrix: explain & emit-todos across all 15 combinations', () => {
   const rows = loadPictRows(PICT_PATH);
   assert.equal(rows.length, 15);
-  for (const row of rows) {
-    const { report, mutantId, findingId: fId } = buildPictFixture(row);
+  for (const row of rows as any[]) {
+    const { report, mutantId, findingId: fId }: any = buildPictFixture(row);
 
     // 1. Verify renderTodos for every runner & gap kind.
     const todos = renderTodos(report);
@@ -477,7 +477,7 @@ test('dogfood follow-up fixes: empty stdin explain, gap tally parity, zero-diff 
       statusReason: 'provably non-negative',
     }],
   };
-  const warnings = collectReportUnusedTmtIgnores([['src/fees.ts', autoSrc]], autoReport);
+  const warnings = collectReportUnusedTmtIgnores([['src/fees.ts', autoSrc]], autoReport as any);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /Redundant tmt:ignore\[rounding-swap:floor\].*already auto-suppressed/);
   assert.doesNotMatch(warnings[0], /available on line/);
@@ -515,7 +515,7 @@ test('explain reads chunked async stdin pipe without EAGAIN', async () => {
     diagnostics: [],
   });
   const half = Math.floor(payload.length / 2);
-  const out = await new Promise((resolveOut, rejectOut) => {
+  const out: any = await new Promise((resolveOut, rejectOut) => {
     const child = spawn(process.execPath, [BIN, 'explain', 'pipe-id-1'], { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';

@@ -176,7 +176,7 @@ for (const runtime of ['CommonJS', 'ResetESM']) {
             [{ id: site, left: [op - 2, op - 1], right: [op + 3, op + 4], edit: [op, op + 2], operator: '>=', replacement: '>' }],
             preload, new Set(['a', 'b'])));
         }
-        writeProbe('subject.mjs', esm, 'a');
+        (writeProbe as any)('subject.mjs', esm, 'a');
         if (mixed) writeProbe('other.cjs', cjs, 'b', binding);
         const result = runVitest(workspace, temp, { trace, probePreload, product: true });
         assert.equal(result.status, 'passed', JSON.stringify(result.tests ?? result));

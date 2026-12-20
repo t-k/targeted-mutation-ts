@@ -28,7 +28,7 @@ test('source-rewrite hookAfterFailedRuns counts failures and warns once', () => 
     wrapped({ trial: { site: { id: 'm1' } } });
     wrapped({ trial: { site: { id: 'm2' } } });
 
-    const report = { schemaVersion: 1, mutants: [] };
+    const report: any = { schemaVersion: 1, mutants: [] };
     applyAfterFailedTrialTotals(report, options);
     assert.equal(report.trials?.afterFailedTrialRuns, 2);
     assert.equal(report.trials?.afterFailedTrialFailures, 2);
@@ -53,7 +53,7 @@ test('source-rewrite hookAfterFailedRunsAsync counts failures and warns once', a
     await wrapped({ trial: { site: { id: 'm1' } } });
     await wrapped({ trial: { site: { id: 'm2' } } });
 
-    const report = { schemaVersion: 1, mutants: [] };
+    const report: any = { schemaVersion: 1, mutants: [] };
     applyAfterFailedTrialTotals(report, options);
     assert.equal(report.trials?.afterFailedTrialRuns, 2);
     assert.equal(report.trials?.afterFailedTrialFailures, 2);
@@ -147,8 +147,8 @@ test('analyzeOperators leaves unsettled comparison trials unevaluated when sessi
       subjects: [{ file: 'src/check.mjs', input: Buffer.from(src), sites: [site] }],
     };
 
-    const report = await analyzeOperators(dir, ['src/check.mjs'], { runner: 'vitest', mutators: 'targeted' }, {
-      prepareAnalysis: () => prepared,
+    const report: any = await analyzeOperators(dir, ['src/check.mjs'], { runner: 'vitest', mutators: 'targeted' }, ({
+      prepareAnalysis: () => prepared as any,
       completeAnalysis,
       analyzeConventional: async () => ({
         schemaVersion: 1,
@@ -163,7 +163,7 @@ test('analyzeOperators leaves unsettled comparison trials unevaluated when sessi
         mutants: [],
         diagnostics: [],
       }),
-    });
+    } as any));
 
     assert.equal(attemptCalls, 0, 'must not launch fresh source-rewrite trials after teardown overrun');
     assert.equal(report.evaluation, 'incomplete');
@@ -258,8 +258,8 @@ test('analyzeOperators merges session and focused source-rewrite hook counts', a
       observation: { rows: [], loaded: true, complete: true },
     };
 
-    const report = await analyzeOperators(dir, ['src/check.mjs'], options, {
-      prepareAnalysis: (_p, _f, prepOpts) => ({
+    const report: any = await analyzeOperators(dir, ['src/check.mjs'], options, ({
+      prepareAnalysis: (_p, _f, prepOpts): any => ({
         root: dir,
         report: { schemaVersion: 1, runner: 'vitest', extraction: [], mutants: [], diagnostics: [], evaluation: 'evaluated', instrumented: { stable: true }, baseline: { status: 'passed', tests: 1 } },
         options: prepOpts,
@@ -283,7 +283,7 @@ test('analyzeOperators merges session and focused source-rewrite hook counts', a
         mutants: [],
         diagnostics: [],
       }),
-    });
+    } as any));
 
     assert.equal(report.trials?.afterFailedTrialRuns, 3);
     assert.equal(report.trials?.afterFailedTrialFailures, 2);

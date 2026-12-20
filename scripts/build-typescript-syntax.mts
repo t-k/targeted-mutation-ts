@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { bundle } from '@pulsec/bundler';
+import type * as TS from 'typescript';
 import { createTypeScriptExtractor } from '../src/typescript-extraction.mjs';
 
 const require = createRequire(import.meta.url);
@@ -13,27 +14,29 @@ const source = readFileSync(sourcePath, 'utf8');
 assert.equal(createHash('sha256').update(source).digest('hex'),
   '569177652966bd528c319171c7dd22860dbf72bde116cbc4f644f1d02bb12e39',
   'The upstream TypeScript compiler changed. Audit the syntax projection for the new compiler before rebuilding.');
-const ts = require('typescript');
+const ts: typeof TS = require('typescript');
 const tree = ts.createSourceFile(sourcePath, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
-const wrapper = tree.statements[1].expression.expression.expression;
-assert.ok(ts.isArrowFunction(wrapper) && ts.isBlock(wrapper.body));
-const statements = wrapper.body.statements;
-const text = node => node.getText(tree);
-const exportsEnd = statements.findIndex(statement => text(statement) === 'module.exports = __toCommonJS(typescript_exports);');
+const wrapper = (tree.statements[1] as TS.ExpressionStatement).expression as TS.CallExpression;
+const wrapperFn = ((wrapper.expression as TS.ParenthesizedExpression).expression) as TS.ArrowFunction;
+assert.ok(ts.isArrowFunction(wrapperFn) && ts.isBlock(wrapperFn.body));
+const statements = wrapperFn.body.statements;
+const text = (node: TS.Node): string => node.getText(tree);
+const exportsEnd = statements.findIndex((statement: TS.Statement) => text(statement) === 'module.exports = __toCommonJS(typescript_exports);');
 const syntaxEnd = source.indexOf('// src/compiler/commandLineParser.ts');
-const allocator = statements.find(statement => text(statement) === 'setObjectAllocator(getServicesObjectAllocator());');
+const allocator = statements.find((statement: TS.Statement) => text(statement) === 'setObjectAllocator(getServicesObjectAllocator());');
 assert.ok(exportsEnd > 0 && syntaxEnd > 0 && allocator);
 
-function compilerExports() {
+function compilerExports(): string[] {
   const names = new Set(['version']);
   for (const file of ['extraction', 'grammar', 'bindings']) {
     const code = readFileSync(new URL(`../src/typescript-${file}.mjs`, import.meta.url), 'utf8');
     const module = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
-    const factory = module.statements.find(statement => ts.isFunctionDeclaration(statement) && /^createTypeScript/.test(statement.name?.text));
-    assert.ok(factory);
-    const [declaration] = factory.body.statements[0].declarationList.declarations;
-    assert.equal(declaration.initializer.text, 'ts');
-    for (const element of declaration.name.elements) {
+    const factory = module.statements.find((statement): statement is TS.FunctionDeclaration => ts.isFunctionDeclaration(statement) && /^createTypeScript/.test(statement.name?.text ?? ''));
+    assert.ok(factory && factory.body);
+    const firstStmt = factory.body.statements[0] as TS.VariableStatement;
+    const [declaration] = firstStmt.declarationList.declarations;
+    assert.equal((declaration.initializer as TS.Identifier).text, 'ts');
+    for (const element of (declaration.name as TS.ObjectBindingPattern).elements) {
       const name = element.propertyName ?? element.name;
       assert.ok(ts.isIdentifier(name) && Object.hasOwn(ts, name.text));
       names.add(name.text);
@@ -52,11 +55,15 @@ function compilerExports() {
 }
 
 const names = compilerExports();
-const declarations = new Map();
-const retained = new Set([allocator]);
-function declare(name, statement) {
-  if (!declarations.has(name)) declarations.set(name, []);
-  declarations.get(name).push(statement);
+const declarations = new Map<string, TS.Statement[]>();
+const retained = new Set<TS.Statement>([allocator]);
+function declare(name: string, statement: TS.Statement): void {
+  let list = declarations.get(name);
+  if (!list) {
+    list = [];
+    declarations.set(name, list);
+  }
+  list.push(statement);
 }
 for (const [index, statement] of statements.entries()) {
   if (ts.isVariableStatement(statement)) {
@@ -71,10 +78,10 @@ for (const [index, statement] of statements.entries()) {
   }
 }
 
-function retain(name) {
+function retain(name: string): void {
   for (const statement of declarations.get(name) ?? []) retained.add(statement);
 }
-function visit(node, parent, callback) {
+function visit(node: TS.Node, parent: TS.Node | undefined, callback: (node: TS.Node, parent: TS.Node | undefined) => void): void {
   callback(node, parent);
   ts.forEachChild(node, child => { visit(child, node, callback); });
 }
@@ -86,23 +93,24 @@ for (const name of names) {
 // top-level names too, so shadowing can only retain extra declarations.
 for (const statement of retained) visit(statement, undefined, (node, parent) => {
   if (!ts.isIdentifier(node)) return;
-  const propertyName = parent?.name === node && (ts.isPropertyAccessExpression(parent) ||
+  const propertyName = parent && (ts.isPropertyAccessExpression(parent) ||
     ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent) ||
-    ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent));
+    ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent)) && parent.name === node;
   if (!propertyName) retain(node.text);
 });
 
-const diagnosticKeys = new Set();
+const diagnosticKeys = new Set<string>();
 let dynamicDiagnostics = false;
 for (const statement of retained) visit(statement, undefined, (node, parent) => {
   if (!ts.isIdentifier(node) || node.text !== 'Diagnostics') return;
-  if (ts.isPropertyAccessExpression(parent) && parent.expression === node) diagnosticKeys.add(parent.name.text);
-  else if (!ts.isVariableDeclaration(parent) || parent.name !== node) dynamicDiagnostics = true;
+  if (parent && ts.isPropertyAccessExpression(parent) && parent.expression === node) diagnosticKeys.add(parent.name.text);
+  else if (!parent || !ts.isVariableDeclaration(parent) || parent.name !== node) dynamicDiagnostics = true;
 });
-function emit(statement) {
-  const diagnostic = statement.declarationList?.declarations[0];
-  if (dynamicDiagnostics || diagnostic?.name.text !== 'Diagnostics') return text(statement);
-  const entries = diagnostic.initializer.properties.filter(entry => diagnosticKeys.has(entry.name.text));
+function emit(statement: TS.Statement): string {
+  const diagnostic = ts.isVariableStatement(statement) ? statement.declarationList.declarations[0] : undefined;
+  if (dynamicDiagnostics || !diagnostic || !ts.isIdentifier(diagnostic.name) || diagnostic.name.text !== 'Diagnostics') return text(statement);
+  const initializer = diagnostic.initializer as TS.ObjectLiteralExpression;
+  const entries = initializer.properties.filter(entry => entry.name && ts.isIdentifier(entry.name) && diagnosticKeys.has(entry.name.text));
   assert.equal(entries.length, diagnosticKeys.size);
   return `var Diagnostics = {\n${entries.map(text).join(',\n')}\n};`;
 }

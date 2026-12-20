@@ -11,7 +11,7 @@ import { targetedGap } from '../src/targeted-gaps.mjs';
 function analyzeProject(files, ...args) {
   const root = mkdtempSync(join(tmpdir(), 'tmt-targeted-test-'));
   try {
-    for (const [name, content] of Object.entries(files)) writeFileSync(join(root, name), content);
+    for (const [name, content] of Object.entries<any>(files)) writeFileSync(join(root, name), content);
     const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--mutators', 'targeted', '--format', 'json', ...args],
       { encoding: 'utf8', timeout: 60_000 });
     assert.equal(readFileSync(join(root, 'subject.ts'), 'utf8'), files['subject.ts']);
@@ -158,7 +158,7 @@ test('without a session the targeted edits are plain source edits beside the com
   try {
     writeFileSync(join(root, 'subject.ts'), 'export const f = (a?: number, b = 1) => (a ?? b) >= 2;\n');
     const { subjects } = collectComparisons(root, ['subject.ts'], { mutators: 'targeted' });
-    assert.deepEqual(subjects[0].sites.map(site => [site.rule, (site.source?.replacement ?? site.replacement).trim(), site.unobserved === true]), [
+    assert.deepEqual(subjects[0].sites.map(site => [site.rule, ((site as any).source?.replacement ?? site.replacement).trim(), site.unobserved === true]), [
       ['ignored-operand/v1', '(a, b)', true], ['ignored-operand/v1', '(a ?? (b, undefined))', true], ['nullish-fallback/v1', '(a || b)', true],
       ['comparison-boundary/v1', '>', false]]);
   } finally {

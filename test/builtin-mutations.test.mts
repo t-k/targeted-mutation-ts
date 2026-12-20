@@ -12,7 +12,7 @@ async function referenceMutants(file, input) {
   const starts = [0];
   for (const newline of content.matchAll(/\r\n|[\n\r\u2028\u2029]/g)) starts.push(newline.index + newline[0].length);
   const bytes = byteOffsets(content);
-  const instrumented = await new Instrumenter(quietLogger).instrument([{ name: file, content, mutate: true }], {
+  const instrumented = await new Instrumenter(quietLogger as any).instrument([{ name: file, content, mutate: true }], {
     excludedMutations: [], ignorers: [], plugins: null,
   });
   return instrumented.mutants.map(mutant => {
@@ -203,7 +203,7 @@ test('sequence-end/v1 marks scripts/release-manifests.mts main[0] reads after ma
   assert.equal(ends.length, 6);
   for (const mutant of ends) {
     assert.equal(mutant.targeted?.equivalenceHint, 'likely-equivalent');
-    assert.match(mutant.targeted?.equivalenceReason ?? '', /main\.length === 1/);
+    assert.match((mutant.targeted?.equivalenceReason as any) ?? '', /main\.length === 1/);
   }
 });
 

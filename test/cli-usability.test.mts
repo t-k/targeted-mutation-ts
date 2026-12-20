@@ -122,7 +122,7 @@ test('--concurrency and --isolated-trials are checked before anything runs', () 
 function scratchProject(files, run) {
   const project = mkdtempSync(join(tmpdir(), 'tmt-cli-project-'));
   try {
-    for (const [name, content] of Object.entries(files)) writeFileSync(join(project, name), content);
+    for (const [name, content] of Object.entries<any>(files)) writeFileSync(join(project, name), content);
     return run(project);
   } finally {
     rmSync(project, { recursive: true, force: true });

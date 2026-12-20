@@ -26,7 +26,7 @@ function plainImports(source) {
 function compareLineBreak(source) {
   const options = { file: 'assertion.ts', logical: true };
   const actual = extract(source, { ...options, requireNative: true });
-  const invalid = ts.createSourceFile('assertion.ts', source, ts.ScriptTarget.Latest).parseDiagnostics.length > 0;
+  const invalid = (ts.createSourceFile('assertion.ts', source, ts.ScriptTarget.Latest) as any).parseDiagnostics.length > 0;
   const reference = extractYuku(plainImports(source), options);
   assert.equal(reference.path === 'diagnostic', invalid, plainImports(source));
   if (invalid) {

@@ -94,7 +94,7 @@ test('the in-worker plan gives each test file its own hits, tests and activation
   const timing = { tests: { a1: 5, a2: 7, b1: 40 }, collection: { '["","/w/a.test.ts"]': 100, '["","/w/b.test.ts"]': 10 } };
   const plans = planInThread(records, tests, pending, '/w', timing);
   // Without timing every entry costs nothing and keeps its place.
-  assert.ok(Object.values(planInThread(records, tests, pending, '/w')).flat().every(plan => plan.cost === 0));
+  assert.ok((Object.values(planInThread(records, tests, pending, '/w')) as any[]).flat().every((plan: any) => plan.cost === 0));
   assert.deepEqual(plans, {
     '["","/w/a.test.ts"]': [
       { id: 'm', hits: 3, hitLimit: 700, static: false, cost: 112, tests: ['a1', 'a2'] },
@@ -117,7 +117,7 @@ test('shares cut every test file across the lanes and keep each planned entry on
   for (const count of [1, 2, 3, 4, 10, 40]) {
     const shares = sharePlans(plans, count);
     assert.equal(shares.length, Math.min(count, 7));
-    const seen = shares.flatMap(share => Object.entries(share).flatMap(([module, list]) => list.map(plan => `${module}:${plan.id}`)));
+    const seen = shares.flatMap(share => Object.entries(share).flatMap(([module, list]: [string, any]) => list.map((plan: any) => `${module}:${plan.id}`)));
     assert.deepEqual(seen.sort(), ['a:0', 'a:1', 'a:2', 'a:3', 'a:4', 'a:5', 'a:6', 'b:7', 'b:8', 'c:9']);
     // The longest file is spread evenly; a file with a single entry stays in the first lane.
     const perLane = shares.map(share => share.a?.length ?? 0);

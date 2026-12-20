@@ -20,14 +20,14 @@ assert.deepEqual(gap.verification, {
 writeFileSync(resolve(output, 'diagnosis.json'), JSON.stringify(result, null, 2) + '\n');
 
 for (const variant of ['existing', 'with-boundary']) {
-  withCopy(fixture, root => {
+  withCopy(fixture, (root: string) => {
     if (variant === 'with-boundary') cpSync(resolve(root, 'witness/boundary.ts'), resolve(root, 'test/boundary.test.ts'));
     const run = spawnSync(process.execPath, [stryker, 'run'], { cwd: root, encoding: 'utf8', env: { ...process.env, CI: 'true' }, timeout: 120_000 });
     writeFileSync(resolve(output, `stryker-${variant}.log`), run.stdout + run.stderr);
     assert.equal(run.status, 0, run.error?.message ?? run.stderr + run.stdout);
     const report = resolve(root, 'reports/mutation/mutation.json');
     cpSync(report, resolve(output, `stryker-${variant}.json`));
-    const mutants = Object.values(JSON.parse(readFileSync(report, 'utf8')).files).flatMap(file => file.mutants);
+    const mutants = (Object.values(JSON.parse(readFileSync(report, 'utf8')).files) as { mutants: { status: string }[] }[]).flatMap(file => file.mutants);
     assert.ok(mutants.length > 0 && mutants.every(mutant => mutant.status === 'Killed'));
     console.log(`${variant}: ${mutants.length}/${mutants.length} standard mutants killed`);
   });

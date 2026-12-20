@@ -210,7 +210,7 @@ for (const [signal, expectedCode] of [['SIGINT', 130], ['SIGTERM', 143]]) {
       `;
       const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
       let tempPath = null;
-      await new Promise((resolveReady, rejectReady) => {
+      await new Promise<void>((resolveReady, rejectReady) => {
         let buf = '';
         child.stdout.on('data', chunk => {
           buf += chunk.toString('utf8');
@@ -223,7 +223,7 @@ for (const [signal, expectedCode] of [['SIGINT', 130], ['SIGTERM', 143]]) {
         child.once('exit', code => rejectReady(new Error(`Exited early with ${code}`)));
       });
       assert.ok(tempPath && existsSync(tempPath), `Expected temp dir ${tempPath} to exist before ${signal}`);
-      child.kill(signal);
+      child.kill(signal as any);
       const exitCode = await new Promise(resolveExit => child.once('exit', code => resolveExit(code)));
       assert.equal(exitCode, expectedCode);
       assert.equal(existsSync(tempPath), false, `Expected temp dir ${tempPath} to be cleaned up after ${signal}`);
@@ -415,7 +415,7 @@ test('Review fix: async withCopy stops spawned child group immediately on SIGTER
     const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
     let tempPath = null;
     let subPid = null;
-    await new Promise((resolveReady, rejectReady) => {
+    await new Promise<void>((resolveReady, rejectReady) => {
       let buf = '';
       child.stdout.on('data', chunk => {
         buf += chunk.toString('utf8');
@@ -432,7 +432,7 @@ test('Review fix: async withCopy stops spawned child group immediately on SIGTER
     child.kill('SIGTERM');
     const exit = await new Promise(resolveExit => child.once('exit', (code, sig) => resolveExit({ code, sig })));
     assert.ok(Date.now() - started < 5_000, 'Must terminate promptly without waiting for child timeout');
-    assert.equal(exit.code, 143);
+    assert.equal((exit as any).code, 143);
     assert.equal(existsSync(tempPath), false);
     // Verify grandchild process was also stopped (allow brief OS teardown / reaping after SIGKILL).
     let alive = true;

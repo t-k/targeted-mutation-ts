@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
@@ -22,12 +22,12 @@ const npm = windows ? 'npm.cmd' : 'npm';
 const combinations = readFileSync(new URL('../verification/pict/runtime-dependencies.tsv', import.meta.url), 'utf8')
   .trim().split(/\r?\n/).slice(1).map(row => row.split('\t'));
 
-function invoke(command, args, options) {
+function invoke(command: string, args: string[], options?: Partial<SpawnSyncOptionsWithStringEncoding>): SpawnSyncReturns<string> {
   const shell = windows && command.endsWith('.cmd');
   return spawnSync(command, args, { cwd, encoding: 'utf8', timeout: 240_000, shell, ...options });
 }
 
-function run(command, args, options) {
+function run(command: string, args: string[], options?: Partial<SpawnSyncOptionsWithStringEncoding>): string {
   const result = invoke(command, args, options);
   assert.equal(result.status, 0, result.error?.message ?? result.stderr + result.stdout);
   return result.stdout;
@@ -36,15 +36,15 @@ function run(command, args, options) {
 try {
   cpSync(fixture, join(cwd, 'fixture'), { recursive: true });
   cpSync(tarball, join(cwd, 'main-runtime.tgz'));
-  const project = { name: 'tmt-pack-test', version: '1.0.0', private: true };
+  const project: { name: string; version: string; private: boolean; overrides?: Record<string, string> } = { name: 'tmt-pack-test', version: '1.0.0', private: true };
   if (!portable) {
-    cpSync(platformTarball, join(cwd, 'native-runtime.tgz'));
+    cpSync(platformTarball!, join(cwd, 'native-runtime.tgz'));
     // Point npm at the staged archive while leaving the native dependency transitive.
     project.overrides = { [platformName]: 'file:./native-runtime.tgz' };
   }
   writeFileSync(join(cwd, 'package.json'), JSON.stringify(project));
   const platformPackage = join(cwd, 'node_modules', platformName);
-  const install = (...packages) => {
+  const install = (...packages: string[]) => {
     run(npm, ['install', ...packages, '--no-audit', '--no-fund']);
     if (portable && existsSync(platformPackage)) rmSync(platformPackage, { recursive: true, force: true });
   };
@@ -54,8 +54,8 @@ try {
   const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
   let platformManifest = null;
   if (!portable) {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'));
-    if (windows) env.PATH = join(process.env.SystemRoot, 'System32');
+    const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== 'path'));
+    if (windows) env.PATH = join(process.env.SystemRoot!, 'System32');
     // Unload the addon before moving or removing its directory on Windows.
     const exports = JSON.parse(run(process.execPath, ['--eval',
       'console.log(JSON.stringify(Object.keys(require(process.argv[1]))))', join(platformPackage, 'tmt.node')], { env }));
@@ -64,8 +64,8 @@ try {
     assert.equal(run(join(platformPackage, decision), [], { input: '[]', env }).trim(), '[]');
     const home = homedir();
     const repoRoot = resolve('.');
-    const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pathVariants = value => {
+    const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pathVariants = (value: string) => {
       const slash = value.replaceAll('\\', '/');
       return slash === value ? [value] : [value, slash];
     };
@@ -89,7 +89,7 @@ try {
   assert.deepEqual(manifest.bundleDependencies, ['typescript']);
   const bundledCompiler = join(installed, 'node_modules/typescript');
   // Use a fresh module cache after each install, including when the version changes at the same path.
-  const compilerVersion = dir => run(process.execPath, ['-p', "require('typescript/package.json').version"], { cwd: dir }).trim();
+  const compilerVersion = (dir: string) => run(process.execPath, ['-p', "require('typescript/package.json').version"], { cwd: dir }).trim();
   assert.equal(compilerVersion(installed), '6.0.3');
   assert.equal(manifest.private, undefined);
   assert.equal(manifest.license, 'Apache-2.0');
@@ -137,12 +137,12 @@ registerHooks({ load(url, context, next) {
   assert.equal(broad.fallback, 'typescript');
   if (!portable) assert.equal(broad.metrics.astNodes, 0);
   else assert.equal(broad.reason, 'native-unavailable');
-  assert.deepEqual(broad.candidates.map(candidate => candidate.operator), ['<']);
+  assert.deepEqual(broad.candidates.map((candidate: { operator: string }) => candidate.operator), ['<']);
   writeFileSync(join(cwd, 'module.ts'), 'import { limit } from "./settings"; export function ready(n: number): boolean { return n < limit; }');
   const module = JSON.parse(run(process.execPath, [entry, 'extract', 'module.ts']));
   assert.equal(module.path, portable ? 'fallback' : 'fast');
   if (portable) assert.equal(module.reason, 'native-unavailable');
-  assert.deepEqual(module.candidates.map(candidate => candidate.operator), ['<']);
+  assert.deepEqual(module.candidates.map((candidate: { operator: string }) => candidate.operator), ['<']);
   const condition = 'for (let i = 0; i < values.length; i++) {}';
   writeFileSync(join(cwd, 'control.ts'), condition);
   const nativeControl = JSON.parse(run(process.execPath, [entry, 'extract', 'control.ts']));
@@ -150,16 +150,16 @@ registerHooks({ load(url, context, next) {
   writeFileSync(join(cwd, 'ambient.ts'), 'declare const values: Array<number>;\n' + condition);
   const nativeScript = JSON.parse(run(process.execPath, [entry, 'extract', 'ambient.ts', '--mode', 'script']));
   assert.equal(nativeScript.path, portable ? 'fallback' : 'fast');
-  assert.deepEqual(nativeScript.candidates.map(candidate => candidate.operator), ['<']);
+  assert.deepEqual(nativeScript.candidates.map((candidate: { operator: string }) => candidate.operator), ['<']);
   writeFileSync(join(cwd, 'compatibility.ts'), 'namespace Model { export type Value = number; }\n' + condition);
   const compatibilityControl = JSON.parse(run(process.execPath, [entry, 'extract', 'compatibility.ts', '--mode', 'script']));
   assert.equal(compatibilityControl.fallback, 'typescript');
-  assert.deepEqual(nativeControl.candidates.map(candidate => candidate.operator), ['<']);
-  assert.deepEqual(compatibilityControl.candidates.map(candidate => candidate.operator), ['<']);
+  assert.deepEqual(nativeControl.candidates.map((candidate: { operator: string }) => candidate.operator), ['<']);
+  assert.deepEqual(compatibilityControl.candidates.map((candidate: { operator: string }) => candidate.operator), ['<']);
   writeFileSync(join(cwd, 'fixture/src/strict.ts'), 'export const positive = (count: number) => count > 0;');
   writeFileSync(join(cwd, 'fixture/test/strict.test.ts'), "import { expect, it } from 'vitest'; import { positive } from '../src/strict'; it('checks two', () => expect(positive(2)).toBe(true));");
   cpSync(resolve('fixtures/witnesses'), join(cwd, 'witnesses'), { recursive: true });
-  const profiles = {
+  const profiles: Record<string, string[]> = {
     Targeted: ['fixture', 'src/eligibility.ts', '--test', 'test/eligibility.test.ts', '--spec', 'spec.json', '--deterministic', '--audit'],
     Full: ['fixture', 'src/eligibility.ts', '--mutators', 'full', '--test', 'test/eligibility.test.ts'],
     Witnesses: ['witnesses', 'src/queries.ts', '--witnesses', '--test', 'test/queries.test.ts', '--lines', 'src/queries.ts:5-5'],
@@ -170,14 +170,14 @@ registerHooks({ load(url, context, next) {
   assert.equal(existsSync(join(cwd, 'node_modules/@stryker-mutator')), false);
   const builtIn = JSON.parse(run(process.execPath, [entry, 'analyze', 'fixture', 'src/eligibility.ts', '--mutators', 'full', '--test', 'test/eligibility.test.ts']));
   assert.deepEqual([builtIn.evaluation, builtIn.operatorExecution], ['evaluated', 'session']);
-  assert.ok(builtIn.mutants.some(mutant => mutant.mutatorName === 'ArrowFunction' && mutant.status === 'killed'));
-  assert.ok(builtIn.mutants.some(mutant => mutant.mutatorName === 'EqualityOperator' && mutant.replacement === 'age < 18' && mutant.status === 'killed'));
-  assert.ok(builtIn.mutants.some(mutant => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
+  assert.ok(builtIn.mutants.some((mutant: { mutatorName?: string; status: string }) => mutant.mutatorName === 'ArrowFunction' && mutant.status === 'killed'));
+  assert.ok(builtIn.mutants.some((mutant: { mutatorName?: string; replacement?: string; status: string }) => mutant.mutatorName === 'EqualityOperator' && mutant.replacement === 'age < 18' && mutant.status === 'killed'));
+  assert.ok(builtIn.mutants.some((mutant: { rule?: string; status: string }) => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
   // The default targeted profile runs from the installed files too, with --suggest-assertions.
   const targeted = JSON.parse(run(process.execPath, [entry, 'analyze', 'fixture', 'src/eligibility.ts', '--suggest-assertions',
     '--test', 'test/eligibility.test.ts']));
   assert.deepEqual([targeted.evaluation, targeted.operatorExecution, targeted.mutators], ['evaluated', 'session', 'targeted']);
-  assert.ok(targeted.mutants.some(mutant => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
+  assert.ok(targeted.mutants.some((mutant: { rule?: string; status: string }) => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
   const vitest = join(cwd, 'node_modules/vitest');
   const hiddenVitest = join(cwd, 'hidden-vitest');
   const hiddenPlatform = join(cwd, 'hidden-platform');
@@ -206,18 +206,18 @@ registerHooks({ load(url, context, next) {
       assert.equal(report.mutants[0].audit.status, 'agreed');
       assert.equal(report.mutants[0].evidence, nativeState === 'Present' ? 'predicted' : 'reexecuted');
     } else if (profile === 'Witnesses') {
-      assert.ok(report.diagnostics.some(gap => gap.rule === 'first-to-last-index/v1' && gap.verification.status === 'confirmed'));
+      assert.ok(report.diagnostics.some((gap: { rule?: string; verification?: { status: string } }) => gap.rule === 'first-to-last-index/v1' && gap.verification?.status === 'confirmed'));
     } else {
-      assert.ok(report.mutants.some(mutant => mutant.mutatorName === 'ArrowFunction' && mutant.status === 'killed'));
+      assert.ok(report.mutants.some((mutant: { mutatorName?: string; status: string }) => mutant.mutatorName === 'ArrowFunction' && mutant.status === 'killed'));
     }
   }
   const ordered = JSON.parse(run(process.execPath, [entry, 'analyze', 'witnesses', 'src/text-order.ts',
     '--witnesses', '--test', 'test/text-order.test.ts', '--spec', 'order-spec.json']));
-  assert.ok(ordered.diagnostics.some(gap => gap.rule === 'substitute-sort-key/v1' && gap.verification.status === 'confirmed'));
+  assert.ok(ordered.diagnostics.some((gap: { rule?: string; verification?: { status: string } }) => gap.rule === 'substitute-sort-key/v1' && gap.verification?.status === 'confirmed'));
   const discovered = JSON.parse(run(process.execPath, [entry, 'analyze', 'witnesses', 'src/contracts.ts',
     '--witnesses', '--test', 'test/contracts.test.ts']));
-  assert.ok(discovered.diagnostics.some(gap => gap.rule === 'paired-source/v1' && gap.verification.status === 'confirmed'));
-  assert.ok(discovered.diagnostics.some(gap => gap.borrowedFrom?.method === 'get' && gap.verification.status === 'confirmed'));
+  assert.ok(discovered.diagnostics.some((gap: { rule?: string; verification?: { status: string } }) => gap.rule === 'paired-source/v1' && gap.verification?.status === 'confirmed'));
+  assert.ok(discovered.diagnostics.some((gap: { borrowedFrom?: { method: string }; verification?: { status: string } }) => gap.borrowedFrom?.method === 'get' && gap.verification?.status === 'confirmed'));
   if (!portable) {
     const wrongArch = process.arch === 'arm64' ? 'x64' : 'arm64';
     const mismatch = mkdtempSync(join(cwd, 'mismatch-'));
@@ -234,7 +234,7 @@ registerHooks({ load(url, context, next) {
       const portableExtract = JSON.parse(run(process.execPath, [entry, 'extract', 'module.ts']));
       assert.equal(portableExtract.path, 'fallback');
       assert.equal(portableExtract.reason, 'native-unavailable');
-      assert.deepEqual(portableExtract.candidates.map(candidate => candidate.operator), ['<']);
+      assert.deepEqual(portableExtract.candidates.map((candidate: { operator: string }) => candidate.operator), ['<']);
       const portableAnalyze = JSON.parse(run(process.execPath, [entry, 'analyze', ...profiles.Targeted]));
       assert.equal(portableAnalyze.evaluation, 'evaluated');
       assert.equal(portableAnalyze.extraction[0].path, 'fallback');
@@ -243,7 +243,7 @@ registerHooks({ load(url, context, next) {
     }
   }
   // Also exercise the unbundled checkout path with the oldest supported compiler and no matching projection.
-  const withoutBundle = check => {
+  const withoutBundle = (check: () => void) => {
     const hidden = join(cwd, 'hidden-compiler');
     renameSync(bundledCompiler, hidden);
     try {
@@ -258,7 +258,7 @@ registerHooks({ load(url, context, next) {
   withoutBundle(() => {
     const older = JSON.parse(run(process.execPath, [entry, 'extract', 'broad.ts']));
     assert.equal(older.fallback, 'typescript');
-    assert.deepEqual(older.candidates.map(candidate => candidate.operator), ['<']);
+    assert.deepEqual(older.candidates.map((candidate: { operator: string }) => candidate.operator), ['<']);
     const olderAnalysis = JSON.parse(run(process.execPath, [entry, 'analyze', ...profiles.Targeted]));
     assert.equal(olderAnalysis.mutants[0].evidence, portable ? 'reexecuted' : 'predicted');
     assert.equal(olderAnalysis.mutants[0].audit.status, 'agreed');
@@ -274,23 +274,23 @@ registerHooks({ load(url, context, next) {
   assert.equal(vitest5Audit.mutants[0].audit.status, 'agreed');
 
   // Real TypeScript 7 consumers keep their own tsc, including when every ordinary TypeScript dependency is overridden.
-  const tsc = (...args) => run(join('node_modules/.bin', `tsc${binSuffix}`), args).trim();
+  const tsc = (...args: string[]) => run(join('node_modules/.bin', `tsc${binSuffix}`), args).trim();
   const typed = join(cwd, 'typed');
   mkdirSync(join(typed, 'src'), { recursive: true });
   writeFileSync(join(typed, 'package.json'), JSON.stringify({ type: 'module' }));
   writeFileSync(join(typed, 'src/target.ts'), "export function pick(x: string | null) { return x === null ? 'empty' : x; }\n");
-  const setOptions = compilerOptions => writeFileSync(join(typed, 'tsconfig.json'), JSON.stringify({ compilerOptions: { noEmit: true, ...compilerOptions } }));
+  const setOptions = (compilerOptions: Record<string, unknown>) => writeFileSync(join(typed, 'tsconfig.json'), JSON.stringify({ compilerOptions: { noEmit: true, ...compilerOptions } }));
   setOptions({ strict: true, target: 'esnext', module: 'nodenext' });
-  const nullishEdits = (...flags) => {
+  const nullishEdits = (...flags: string[]) => {
     const report = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--list', '--format', 'json', ...flags]));
-    return report.mutants.filter(mutant => mutant.rule === 'nullish-equality/v1').length;
+    return report.mutants.filter((mutant: { rule?: string }) => mutant.rule === 'nullish-equality/v1').length;
   };
   const dependency = join(cwd, 'node_modules/uses-ts');
   mkdirSync(join(cwd, 'uses-ts'));
   writeFileSync(join(cwd, 'uses-ts/package.json'),
     JSON.stringify({ name: 'uses-ts', version: '1.0.0', dependencies: { typescript: '6.0.3' } }));
   run(npm, ['pack', './uses-ts', '--silent']);
-  const checkVersions = (version, other) => {
+  const checkVersions = (version: string, other: string) => {
     assert.equal(compilerVersion(cwd), version);
     assert.equal(tsc('--version'), `Version ${version}`);
     assert.equal(compilerVersion(installed), '6.0.3');
@@ -300,7 +300,7 @@ registerHooks({ load(url, context, next) {
   install('--save-exact', 'typescript@7.0.2', './uses-ts-1.0.0.tgz');
   checkVersions('7.0.2', '6.0.3');
   const manifestPath = join(cwd, 'package.json');
-  const withOverrides = overrides => {
+  const withOverrides = (overrides: Record<string, unknown>) => {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     writeFileSync(manifestPath, JSON.stringify({ ...manifest, overrides: { ...project.overrides, ...overrides } }));
     install();
@@ -342,8 +342,8 @@ registerHooks({ load(url, context, next) {
   ].join('\n'));
   tsc('-p', 'typed');
   const listed = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/source.ts', '--list', '--format', 'json']));
-  assert.ok(listed.mutants.some(m => m.rule === 'comparison-boundary/v1'));
-  assert.ok(listed.mutants.every(m => m.rule !== 'nullish-equality/v1'));
+  assert.ok(listed.mutants.some((m: { rule?: string }) => m.rule === 'comparison-boundary/v1'));
+  assert.ok(listed.mutants.every((m: { rule?: string }) => m.rule !== 'nullish-equality/v1'));
   const format = JSON.parse(run(process.execPath, [entry, 'extract', 'typed/src/formats.d.ts', '--mode', 'script']));
   assert.notEqual(format.path, 'diagnostic');
   writeFileSync(join(typed, 'target.test.mjs'), [
@@ -354,8 +354,8 @@ registerHooks({ load(url, context, next) {
   ].join('\n'));
   const trial = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--runner', 'node', '--test', 'target.test.mjs']));
   assert.equal(trial.evaluation, 'evaluated');
-  assert.ok(trial.mutants.some(m => m.rule === 'equality-constant/v1' && m.status === 'killed'));
-  assert.ok(trial.mutants.every(m => m.rule !== 'nullish-equality/v1'));
+  assert.ok(trial.mutants.some((m: { rule?: string; status: string }) => m.rule === 'equality-constant/v1' && m.status === 'killed'));
+  assert.ok(trial.mutants.every((m: { rule?: string }) => m.rule !== 'nullish-equality/v1'));
 
   // Node 24.5 enabled unflagged WebAssembly source imports. Older runtimes still check the syntax and mutation list above.
   const [major, minor] = process.versions.node.split('.').map(Number);
@@ -376,7 +376,7 @@ registerHooks({ load(url, context, next) {
     ].join('\n'));
     const imports = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/source.ts', '--runner', 'node', '--test', 'source.test.mjs']));
     assert.equal(imports.evaluation, 'evaluated');
-    assert.ok(imports.mutants.some(m => m.rule === 'comparison-boundary/v1' && m.status === 'killed'));
+    assert.ok(imports.mutants.some((m: { rule?: string; status: string }) => m.rule === 'comparison-boundary/v1' && m.status === 'killed'));
   }
 
   console.log(portable

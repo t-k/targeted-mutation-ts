@@ -110,7 +110,7 @@ test('a copy directory inside the project is refused before anything is copied',
 // Two-stage runs -------------------------------------------------------------------------------------------------
 
 const at = (line, start) => ({ file: 'src/limit.ts', line, column: start + 1, start, end: start + 1 });
-const edit = (id, line, start, status, extra = {}) => ({
+const edit = (id, line, start, status, extra = {}): any => ({
   id, site: `site-${line}`, location: at(line, start), rule: 'comparison-boundary/v1', original: '<', replacement: '<=',
   edit: [start, start + 1], status, evidence: 'reexecuted', ...extra,
 });
@@ -140,7 +140,7 @@ test('stage two: a survivor is carried beside an edit of the same place that the
   });
   const prior = loadPriorSurvivorsFromReports([path], { root });
   // The second stage never calls the function: the boundary kill is reused and no threshold is synthesized.
-  const current = {
+  const current: any = {
     runner: 'vitest', evaluation: 'evaluated',
     mutants: [edit('boundary', 1, 10, 'killed', { evidence: 'prior-report' })], diagnostics: [],
   };
@@ -157,7 +157,7 @@ test('stage two: a place this stage decided an edit at keeps only this stage\'s 
   });
   const prior = loadPriorSurvivorsFromReports([path], { root });
   for (const status of ['killed', 'survived', 'timeout']) {
-    const current = {
+    const current: any = {
       runner: 'vitest', evaluation: 'evaluated',
       mutants: [edit('boundary', 1, 10, 'killed', { evidence: 'prior-report' }), threshold('other', 1, 10, status, { replacement: '11' })],
       diagnostics: [],
@@ -172,7 +172,7 @@ test('stage two: an edit of a rule this run excludes is not carried', () => temp
     diagnostics: [gapAt(1, 10), gapAt(1, 10, 'comparison-threshold/v1')],
   });
   const prior = loadPriorSurvivorsFromReports([path], { root });
-  const current = { runner: 'vitest', evaluation: 'evaluated', mutants: [edit('boundary', 1, 10, 'unreached')], diagnostics: [] };
+  const current: any = { runner: 'vitest', evaluation: 'evaluated', mutants: [edit('boundary', 1, 10, 'unreached')], diagnostics: [] };
   const merged = carryPriorSurvivors(current, prior, { excludeRules: ['comparison-threshold/v1'] });
   assert.deepEqual(merged.mutants.map(mutant => [mutant.id, mutant.status]), [['boundary', 'survived']]);
   assert.deepEqual(merged.diagnostics.map(gap => gap.rule), ['comparison-boundary/v1']);
@@ -186,7 +186,7 @@ test('stage two: a carried gap and a gap of this stage on the same code get dist
   const firstStageGap = annotateFindingIds([gapAt(1, 10)])[0];
   const path = stageOne(root, { mutants: [edit('a', 1, 10, 'survived')], diagnostics: [firstStageGap] });
   const prior = loadPriorSurvivorsFromReports([path], { root });
-  const current = {
+  const current: any = {
     runner: 'vitest', evaluation: 'evaluated',
     mutants: [edit('a', 1, 10, 'unreached'), edit('b', 2, 50, 'survived')], diagnostics: [gapAt(2, 50)],
   };
@@ -273,7 +273,7 @@ test('stage two: carried gaps take their place in source order among this stage\
   });
   const prior = loadPriorSurvivorsFromReports([path], { root });
   const inOther = (file, start) => ({ ...gapAt(1, start), location: { ...at(1, start), file } });
-  const current = {
+  const current: any = {
     runner: 'vitest', evaluation: 'evaluated',
     mutants: [edit('a', 1, 10, 'unreached'), edit('b', 2, 50, 'survived'), edit('c', 3, 90, 'unreached')],
     diagnostics: [inOther('src/before.ts', 500), gapAt(2, 50), inOther('src/zz.ts', 0), { kind: 'NOTE' }],
@@ -322,7 +322,7 @@ for (const [boundary, priorOnly, excludedRule, otherGap] of mixedRows) {
       DecidedKilled: edit('boundary', 1, 10, 'killed'),
       DecidedSurvived: edit('boundary', 1, 10, 'survived'),
     }[boundary];
-    const current = {
+    const current: any = {
       runner: 'vitest', evaluation: 'evaluated',
       mutants: [now, ...(otherGap === 'SameCodeElsewhere' ? [edit('elsewhere', 2, 50, 'survived')] : [])],
       diagnostics: [
@@ -364,7 +364,7 @@ test('stage three: a kill reused from one report is not replaced by another repo
   });
   const prior = loadPriorSurvivorsFromReports([unit], { root });
   // The integration report killed the boundary edit; this third run reuses that kill and reaches nothing here.
-  const current = {
+  const current: any = {
     runner: 'vitest', evaluation: 'evaluated',
     mutants: [edit('boundary', 1, 10, 'killed', { evidence: 'prior-report', tests: [{ name: 'integration' }] })], diagnostics: [],
   };
@@ -444,7 +444,7 @@ test('stage three: another report\'s kill of an edit this run never planned stan
   const prior = loadPriorSurvivorsFromReports([unit], { root });
   // The integration report killed the threshold edit; this run plans only the boundary edit and does not reach it.
   const killedKeys = new Map(priorKilledKeysForMutantOf(threshold('threshold', 1, 10, 'killed')).map(key => [key, { source: 'integration.json' }]));
-  const current = { runner: 'vitest', evaluation: 'evaluated', mutants: [edit('boundary', 1, 10, 'unreached')], diagnostics: [] };
+  const current: any = { runner: 'vitest', evaluation: 'evaluated', mutants: [edit('boundary', 1, 10, 'unreached')], diagnostics: [] };
   const merged = carryPriorSurvivors(current, prior, { killedKeys });
   assert.deepEqual(merged.mutants.map(mutant => [mutant.id, mutant.status]), [['boundary', 'survived']]);
   assert.deepEqual(merged.diagnostics.map(gap => gap.rule), ['comparison-boundary/v1']);
@@ -497,7 +497,7 @@ test('a trial copy leaves out git worktrees nested in the project, and keeps sub
   const copied = (options = {}) => {
     const copy = createCopy(project, options);
     try {
-      const at = copy.root ?? copy.workspace;
+      const at = copy.root ?? (copy as any).workspace;
       return Object.fromEntries(['src/a.mjs', '.claude/worktrees/feature/src/a.mjs', '.claude/worktrees/feature', 'wt/windows/src/a.mjs', 'vendor/lib/index.mjs', 'notes/readme.md', 'mention/readme.md', 'below/readme.md']
         .map(file => [file, existsSync(join(at, file))]));
     } finally {
@@ -597,7 +597,7 @@ test('the hook wrappers run the command only after a run with an edit in place t
     const options = { 'after-failed-trial': `echo "$TMT_FAILED_TRIAL_REASON $TMT_MUTANT_ID $SLOT" >> ${JSON.stringify(seen)}` };
     const lines = () => (existsSync(seen) ? readFileSync(seen, 'utf8').trim().split('\n') : []);
     const trial = { site: { id: 'm1' } };
-    const sync = hookAfterFailedRuns(settings => ({ status: settings.status }), project, options);
+    const sync = hookAfterFailedRuns((settings: any) => ({ status: settings.status }), project, options);
     sync({ status: 'failed', isBaseline: true });
     sync({ status: 'passed', trial });
     assert.deepEqual(lines(), []);
@@ -606,7 +606,7 @@ test('the hook wrappers run the command only after a run with an edit in place t
     sync({ status: 'failed', witness: {} });
     assert.deepEqual(lines().map(line => line.trim()), ['killed m1', 'timeout m1', 'killed']);
     rmSync(seen);
-    const parallel = hookAfterFailedRunsAsync(async settings => ({ status: settings.status, copyEnv: { SLOT: settings.slot } }), project, options);
+    const parallel = hookAfterFailedRunsAsync(async (settings: any) => ({ status: settings.status, copyEnv: { SLOT: settings.slot } }), project, options);
     await parallel({ status: 'failed', isBaseline: true, slot: 'b' });
     await parallel({ status: 'passed', trial, slot: 'p' });
     assert.deepEqual(lines(), []);
@@ -631,7 +631,7 @@ test('file and test patterns do not reach into a nested git worktree, and work t
     put('checkouts/feature/src/a.mjs', 'export const a = n => n > 2;\n');
     put('checkouts/feature/src/a.test.mjs', '');
     const expanded = options => validateAndExpandInputs(project, ['**/src/a.mjs'], { test: ['**/*.test.mjs'], ...options });
-    const plain = expanded({});
+    const plain: any = expanded({});
     assert.deepEqual(plain.files.map(file => file.replaceAll('\\', '/')), ['src/a.mjs']);
     assert.deepEqual((plain.options?.test ?? plain.test ?? plain.tests).map(file => file.replaceAll('\\', '/')), ['src/a.test.mjs']);
     const asked = expanded({ 'copy-include': ['checkouts/feature'] });

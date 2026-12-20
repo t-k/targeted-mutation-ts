@@ -6,7 +6,7 @@ import { attachPlaywrightSpecWitnesses } from '../src/operator-analysis.mjs';
 // carries the operator as `logicalOperator` together with `leftSpan`, and the session mutant has no `operator`
 // field. A `specification.playwright` entry written for the source-rewrite rule `jsx-disabled-drop-left/v1`
 // must still attach its witness to that gap.
-function leftDropFixture() {
+function leftDropFixture(): any {
   const location = { file: 'src/save.tsx', line: 2, column: 53, start: 115, end: 131 };
   const allMutants = [
     { id: 'left', site: 'left', rule: 'ignored-operand/v1', location, edit: [115, 131], original: 'saving || !valid',
@@ -23,7 +23,7 @@ function leftDropFixture() {
   const trials = [];
   const baseTest = { id: 't1', project: 'chromium', file: 'e2e/app.spec.ts', name: 'base', status: 'passed' };
   const witnessTest = status => ({ id: 'w1', project: 'chromium', file: 'e2e/w.spec.ts', name: 'w', status });
-  const prepared = {
+  const prepared: any = {
     specification: { playwright: [{
       file: 'src/save.tsx', rule: 'jsx-disabled-drop-left/v1', operator: '||',
       requirement: 'A valid form cannot be submitted again while its first request is pending.',

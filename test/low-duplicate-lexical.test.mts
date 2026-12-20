@@ -49,7 +49,7 @@ test('the normal addon reports a complete diagnostic without parser dependencies
     for (const path of ['build/tmt.node', 'src/extract.mjs', 'src/runtime-binaries.mjs', 'src/source-text.mjs', 'src/typescript-extraction.mjs', 'src/typescript-bindings.mjs', 'src/typescript-grammar.mjs']) {
       copyFileSync(new URL(`../${path}`, import.meta.url), join(root, path));
     }
-    const { extract: isolatedExtract } = await import(pathToFileURL(join(root, 'src/extract.mjs')));
+    const { extract: isolatedExtract } = await import(pathToFileURL(join(root, 'src/extract.mjs')).href);
     const source = '/* 🌊 */ const path = x < y; let path;';
     const result = isolatedExtract(source, { requireNative: true });
     assert.equal(result.reason, 'duplicate-lexical');

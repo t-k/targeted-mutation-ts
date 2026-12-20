@@ -14,7 +14,7 @@ function makeFixture(files) {
   for (const [rel, content] of Object.entries(files)) {
     const full = join(dir, rel);
     mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, content, 'utf8');
+    writeFileSync(full, content as any, 'utf8');
   }
   return dir;
 }

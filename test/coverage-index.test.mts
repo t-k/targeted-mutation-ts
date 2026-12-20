@@ -29,11 +29,11 @@ for (const [activation, inventory, recordsShape, replay] of rows) {
     const staticHit = activation === 'Static' || activation === 'Both';
     const testId = inventory === 'Known' ? 'first-file' : 'missing-test';
     const tests = new Map([['first-file', {}], ['another-file', {}], ['neglected', {}]]);
-    const records = [{ coverage: {
+    const records: any[] = [{ coverage: {
       static: staticHit ? { other: 4, [id]: 2 } : { other: 4 },
       perTest: { [testId]: runtime ? { other: 1, [id]: 3 } : { other: 1 }, neglected: { [id]: 0 } },
     } }];
-    if (recordsShape === 'Multiple') records.push({}, { coverage: {
+    if (recordsShape === 'Multiple') records.push({} as any, { coverage: {
       static: staticHit ? { [id]: 1 } : undefined,
       perTest: {
         'another-file': runtime ? { [id]: 2, other: 1 } : { other: 1 },
@@ -59,7 +59,7 @@ for (const [activation, inventory, recordsShape, replay] of rows) {
 
 test('the shipped coverage lookup retains its single-ID entry point', async () => {
   const { coveredTests } = await import('../src/standard-plan.mjs');
-  const records = [{ coverage: { perTest: { b: { 20: 3 }, a: { 20: 1 } }, static: { 20: 1 } } }];
+  const records: any[] = [{ coverage: { perTest: { b: { 20: 3 }, a: { 20: 1 } }, static: { 20: 1 } } }];
   const tests = new Map([['a', {}], ['b', {}]]);
   assert.deepEqual(coveredTests(20, records, tests), scanCoverage(20, records, tests));
   assert.deepEqual([...coveredTests('20', records, tests).covered], ['b', 'a']);

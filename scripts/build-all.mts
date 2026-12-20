@@ -13,17 +13,24 @@ const defaultTasks = [
   resolve(root, 'scripts/build-lean.mts'),
 ];
 
-function runScript(scriptPath) {
+interface ScriptResult {
+  scriptPath: string;
+  code: number;
+  stdout: Buffer;
+  stderr: Buffer;
+}
+
+function runScript(scriptPath: string): Promise<ScriptResult> {
   return new Promise((resolveTask, rejectTask) => {
-    const stdoutChunks = [];
-    const stderrChunks = [];
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
     const child = spawn(process.execPath, [scriptPath], {
       cwd: root,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: process.env,
     });
-    child.stdout.on('data', chunk => stdoutChunks.push(chunk));
-    child.stderr.on('data', chunk => stderrChunks.push(chunk));
+    child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
     child.on('error', rejectTask);
     child.on('close', (code, signal) => {
       resolveTask({
@@ -36,7 +43,7 @@ function runScript(scriptPath) {
   });
 }
 
-function flushResults(results) {
+function flushResults(results: ScriptResult[]): number {
   for (const result of results) {
     if (result.stdout.length) process.stdout.write(result.stdout);
     if (result.stderr.length) process.stderr.write(result.stderr);

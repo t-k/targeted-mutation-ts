@@ -95,7 +95,7 @@ describe('Wave 3: findingId in human reports, explain location lookup, checkpoin
     // Ambiguous location lists matching rules and findingIds.
     assert.throws(
       () => resolveExplainTarget(report, 'src/refund.js:2:16'),
-      err => /Multiple entries at src\/refund\.js:2:16/.test(err.message) && /comparison-threshold\/v1/.test(err.message) && /tmt-[0-9a-f]{16}/.test(err.message),
+      (err: any) => /Multiple entries at src\/refund\.js:2:16/.test(err.message) && /comparison-threshold\/v1/.test(err.message) && /tmt-[0-9a-f]{16}/.test(err.message),
     );
   });
 

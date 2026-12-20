@@ -33,8 +33,8 @@ for (const row of rows) {
       'export const rows = []; export function loaded() {} export function compare(id, op, replacement, a, b) { rows.push([id, op, a, b]); return a >= b }');
     const prelude = binding ? "import * as probe from './.tmt-probe/probe-runtime.mjs';\n" : '';
     writeFileSync(join(root, file), prelude + instrument(root, file, source, sites, binding));
-    const { f } = await import(pathToFileURL(join(root, file)));
-    const runtime = await import(pathToFileURL(join(root, '.tmt-probe/probe-runtime.mjs')));
+    const { f } = await import(pathToFileURL(join(root, file)).href);
+    const runtime = await import(pathToFileURL(join(root, '.tmt-probe/probe-runtime.mjs')).href);
     for (let i = 1; i <= (input === 'Equal' ? 1 : 32); i++) {
       const x = 18 + { Below: -i, Equal: 0, Above: i }[input];
       assert.equal(f(x), x >= 18);
@@ -102,7 +102,7 @@ test('unconfirmed Playwright timeouts are retried while confirmed files stay cac
     analyze(project, files, { checkpointStore }) {
       const mutants = ['a', 'b', 'b'].map((file, i) => {
         const mutant = { site: String(i), location: { file }, rule: 'rule', edit: [i, i + 1], replacement: 'x' };
-        const cached = checkpointStore.get(checkpointKeyForTrial(mutant));
+        const cached = checkpointStore.get(checkpointKeyForTrial(mutant as any));
         if (cached) return { ...mutant, ...cached, [checkpointRestoredSymbol]: true };
         calls.push(i);
         return { ...mutant, status: i === 1 ? 'killed' : 'timeout' };
@@ -111,7 +111,7 @@ test('unconfirmed Playwright timeouts are retried while confirmed files stay cac
     },
   };
   for (let i = 0; i < 2; i++) {
-    const report = await analyzeOperators(root, [], options, run);
+    const report = await analyzeOperators(root, [], options, run as any);
     assert.equal(report.evaluation, 'incomplete');
     assert.equal(report.sourceApplication, 'unconfirmed');
     assert.deepEqual(report.mutants.map(m => m.status), ['timeout', 'killed', 'timeout']);

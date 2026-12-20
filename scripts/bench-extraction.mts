@@ -10,16 +10,25 @@ import * as current from '../src/extract.mjs';
 const { positionals: [baselineFile, corpusPath], values } = parseArgs({ allowPositionals: true,
   options: { prefix: { type: 'string', default: '' }, 'source-only': { type: 'boolean' }, 'token-subset': { type: 'boolean' } } });
 if (!baselineFile || !corpusPath) throw new Error('Usage: bench-extraction [--prefix PATH] [--source-only] [--token-subset] BASELINE_MODULE GIT_CHECKOUT');
-const baseline = await import(pathToFileURL(resolve(baselineFile)));
+interface ExtractorModule {
+  extract(source: Buffer, options: { file: string; requireNative?: boolean }): {
+    path: string;
+    reason?: string;
+    fallback?: string;
+    candidates: unknown[];
+  };
+}
+
+const baseline = await import(pathToFileURL(resolve(baselineFile)).href) as ExtractorModule;
 const root = resolve(corpusPath);
-const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+const git = (...args: string[]): string => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
 const revision = git('rev-parse', 'HEAD').trim();
 const files = git('ls-files', '-z').split('\0')
   .filter(file => file.startsWith(values.prefix) && ['.ts', '.tsx'].includes(extname(file)) &&
     !file.endsWith('.d.ts') && (!values['source-only'] || !/(?:^|\/)__tests[^/]*\/|\.(?:test|spec)\.tsx?$/.test(file)) &&
     existsSync(resolve(root, file)))
   .map(file => ({ file, source: readFileSync(resolve(root, file)) }));
-const resultShape = ({ path, candidates }) => ({ diagnostic: path === 'diagnostic', candidates });
+const resultShape = ({ path, candidates }: { path: string; candidates: unknown[] }) => ({ diagnostic: path === 'diagnostic', candidates });
 const tokenSubset = values['token-subset'] ? files.filter(({ file, source }) => baseline.extract(source, { file }).fallback === 'tokens') : [];
 const inputs = [
   { name: 'repository', revision, files },
@@ -45,7 +54,7 @@ for (const input of inputs) {
   let compatibilityCandidates = 0;
   for (const { file, source } of input.files) {
     const original = baseline.extract(source, { file, requireNative: true });
-    const optimized = current.extract(source, { file, requireNative: true });
+    const optimized = current.extract(source, { file, requireNative: true }) as { path: string; reason?: string; candidates: unknown[] };
     assert.deepEqual(resultShape(original), resultShape(optimized), file);
     if (optimized.path === 'fast') {
       fast++;
@@ -61,7 +70,7 @@ for (const input of inputs) {
     }
   }
 
-  function batch(implementation) {
+  function batch(implementation: ExtractorModule): number {
     let candidates = 0;
     for (let repeat = 0; repeat < turns; repeat++) {
       for (const { file, source } of input.files) candidates += implementation.extract(source, { file }).candidates.length;
@@ -70,18 +79,18 @@ for (const input of inputs) {
   }
 
   batch(baseline);
-  batch(current);
-  const summaries = [[], []];
+  batch(current as unknown as ExtractorModule);
+  const summaries: [number[], number[]] = [[], []];
   for (let round = 0; round < repetitions; round++) {
     for (const index of round % 2 === 0 ? [0, 1] : [1, 0]) {
       globalThis.gc?.();
       const start = performance.now();
-      batch([baseline, current][index]);
+      batch([baseline, current as unknown as ExtractorModule][index]);
       summaries[index].push((performance.now() - start) / turns);
     }
   }
 
-  const stats = samples => {
+  const stats = (samples: number[]) => {
     const sorted = samples.toSorted((a, b) => a - b);
     return { medianMs: sorted[4], p25Ms: sorted[2], p75Ms: sorted[6] };
   };

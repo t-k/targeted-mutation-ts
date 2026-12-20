@@ -93,13 +93,13 @@ const requests = rows.map(([opName, slack, rhsKind]) => {
   }[slack];
   return { operator: op, pairs };
 });
-const checked = checkedMarginGaps(requests);
+const checked = checkedMarginGaps(requests as any);
 
 for (const [index, [opName, slack, rhsKind]] of rows.entries()) {
   test(`PICT margin: ${opName} / ${slack} / ${rhsKind}`, () => {
     const { operator: op, pairs } = requests[index];
     const expected = oracleMargin(pairs, op);
-    assert.deepEqual(marginGap(pairs, op), expected);
+    assert.deepEqual(marginGap(pairs as any, op), expected);
     assert.ok(checked, 'Lean did not return the complete margin batch');
     assert.deepEqual(checked[index], expected);
 
@@ -111,7 +111,7 @@ for (const [index, [opName, slack, rhsKind]] of rows.entries()) {
       const trace = [{ loaded: ['s0'] }, ...pairs.map(([l, r]) => ({
         site: 's0', operator: op, identity: passing, operands: [l, r], result: evalOp(op, l, r),
       }))];
-      const planned = planFocusedTrials([{ file: 'f.ts', input, sites: [site] }], trace, { tests: [passing] }, {}, false);
+      const planned = planFocusedTrials([{ file: 'f.ts', input, sites: [site] }], trace as any, { tests: [passing] }, {}, false);
       const marginTrial = planned.find(t => t.rule === 'comparison-margin/v1');
       const thresholdTrial = planned.find(t => t.rule === 'comparison-threshold/v1');
       if (rhsKind === 'Constant') {
@@ -144,7 +144,7 @@ test('Lean replay accepts shift operators only for safe integer pairs that agree
 
 test('marginGap falls back to the opposite safe direction when the preferred shift overflows safe integers', () => {
   const M = Number.MIN_SAFE_INTEGER;
-  const pairs = [[M + 2, M], [M + 3, M + 1]];
+  const pairs: [number, number][] = [[M + 2, M], [M + 3, M + 1]];
   // -1 overflows `M + (-1)`, but +1 is safe and agrees on both pairs (diffs are +2, +2 -> feasible safe interval [0, 2]).
   const expected = { interval: [0, 2], alternate: 1, witness: 0, expected: true, mutant: false };
   assert.deepEqual(marginGap(pairs, '>='), expected);
@@ -161,7 +161,7 @@ test('bounded margins match exhaustive shift enumeration', () => {
     const diff = Number(difference);
     const min = domain === 'Nonnegative' ? 0 : -2;
     const max = domain === 'Nonpositive' ? 0 : 2;
-    const pairs = [[10 + diff, 10]];
+    const pairs: [number, number][] = [[10 + diff, 10]];
     const candidates = Array.from({ length: max - min + 1 }, (_, index) => min + index);
     const feasible = candidates.filter(shift => evalOp(operator, diff, shift) === evalOp(operator, diff, 0));
     const preferred = operator === '>' || operator === '<=' ? 1 : -1;
@@ -176,12 +176,12 @@ test('bounded margins match exhaustive shift enumeration', () => {
     expected.push(gap);
     return { pairs, operator, min, max };
   });
-  assert.deepEqual(checkedMarginGaps(requests), expected);
+  assert.deepEqual(checkedMarginGaps(requests as any), expected);
 });
 
 test('rejects malformed margin pairs and domains that exclude zero', () => {
   const valid = { pairs: [[3, 1]], min: -3, max: 3 };
-  const requests = [
+  const requests: any[] = [
     { ...valid, operator: '==' },
     { ...valid, min: 1 },
     { ...valid, pairs: [[0, 3]], max: -1 },
@@ -202,7 +202,7 @@ test('rejects malformed margin pairs and domains that exclude zero', () => {
 test('checked margins keep the closest differences and independent safe RHS bounds', () => {
   const min = Number.MIN_SAFE_INTEGER;
   const max = Number.MAX_SAFE_INTEGER;
-  const requests = [
+  const requests: any[] = [
     { pairs: [[8, 10], [9, 10], [13, 10], [12, 10], [14, 10]] },
     { pairs: [[6, 10], [11, 10], [min + 5, min]] },
     { pairs: [[9, 10], [15, 10], [max - 5, max]], operator: '<=' },
@@ -216,7 +216,7 @@ test('checked margins keep the closest differences and independent safe RHS boun
     { interval: [min + 1, 1], alternate: -1, witness: -1, expected: false, mutant: true },
     { interval: [-1, max - 1], alternate: 1, witness: 1, expected: false, mutant: true },
   ];
-  assert.deepEqual(checkedMarginGaps(requests), expected);
+  assert.deepEqual(checkedMarginGaps(requests as any), expected);
   assert.deepEqual(requests.map(({ pairs, operator }) => marginGap(pairs, operator)), expected);
 });
 

@@ -41,7 +41,7 @@ for (const [name, form] of [
     ['age: number, { extra }?', false], ['age: number, extra??', false],
   ]) {
     test(`Pulse ${name} parameters: ${parameter}`, () => {
-      const source = form(parameter);
+      const source = (form as any)(parameter);
       const result = extract(source, options);
       const reference = extractFallback(source, options);
       assert.deepEqual(result.candidates, reference.candidates);

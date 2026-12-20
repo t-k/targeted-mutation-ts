@@ -77,15 +77,15 @@ describe('impossible-value filtering (reachability)', () => {
         for (let limit = start; limit <= mask + 2; limit++) {
           let expectedNext = null;
           for (let v = start; v <= limit; v++) {
-            if (isReachable(v, c)) { expectedNext = v; break; }
+            if (isReachable(v, c as any)) { expectedNext = v; break; }
           }
-          assert.equal(nextReachableAtOrAbove(start, limit, c), expectedNext);
+          assert.equal(nextReachableAtOrAbove(start, limit, c as any), expectedNext);
 
           let expectedPrev = null;
           for (let v = limit; v >= start; v--) {
-            if (isReachable(v, c)) { expectedPrev = v; break; }
+            if (isReachable(v, c as any)) { expectedPrev = v; break; }
           }
-          assert.equal(prevReachableAtOrBelow(limit, start, c), expectedPrev);
+          assert.equal(prevReachableAtOrBelow(limit, start, c as any), expectedPrev);
         }
       }
     }

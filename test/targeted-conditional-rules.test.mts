@@ -15,7 +15,7 @@ const edited = (source, mutant) => {
   const input = Buffer.from(source);
   return Buffer.concat([input.subarray(0, mutant.source.edit[0]), Buffer.from(mutant.source.replacement), input.subarray(mutant.source.edit[1])]).toString();
 };
-const session = Symbol.for('targeted-mutation-ts/session');
+const session: any = Symbol.for('targeted-mutation-ts/session');
 
 function run(code, inputs, state = {}, recording = false) {
   const context = vm.createContext({ __stryker__: state, inputsJson: JSON.stringify(inputs), results: [] });
@@ -99,7 +99,7 @@ for (const [rule, form, inputCase] of rows) {
     const mutant = pickMutant(mutants);
     assert.ok(mutant, `expected mutant for ${rule}/${form}`);
     const original = run(source, inputs);
-    const state = {};
+    const state: any = {};
     assert.deepEqual(run(output, inputs, state, true), original);
     const rewritten = run(edited(source, mutant), inputs);
     assert.deepEqual(run(output, inputs, { activeMutant: mutant.id }), rewritten);
@@ -224,16 +224,16 @@ function getB() { log.push('b'); return { get y() { log.push('getB'); return 2; 
 function f() { return { ...getA(), ...getB() }; }
 `;
   const rMerge = render(mergeSrc);
-  const ctxM = vm.createContext({ __stryker__: {}, [session]: { phase: 'baseline' } });
+  const ctxM = vm.createContext({ __stryker__: {}, [session]: { phase: 'baseline' } } as any);
   vm.runInContext(rMerge.output + '\n__stryker__.currentTestId = "t0"; f();', ctxM);
   assert.deepEqual([...ctxM.log], ['a', 'getA', 'b', 'getB']);
 
   const symSrc = 'function f(a, b) { return { ...a, ...b }; }';
   const rSym = render(symSrc);
   const mSym = rSym.mutants.find(m => m.mutatorName === targetedRules.mergePrecedence);
-  const stSym = {};
+  const stSym: any = {};
   vm.runInContext(rSym.output + '\nvar s = Symbol("k"); __stryker__.currentTestId = "t0"; f({ [s]: 1 }, { [s]: 2 });',
-    vm.createContext({ __stryker__: stSym, [session]: { phase: 'baseline' } }));
+    vm.createContext({ __stryker__: stSym, [session]: { phase: 'baseline' } } as any));
   assert.deepEqual([...stSym.observed[mSym.id].tests.t0], [0, 1, 0]);
 
   // 2. Clamp preserves `this === Math`, inner arithmetic mutations (`x + 1`), and doesn't touch outer Math getter on dropOuter.
@@ -246,9 +246,9 @@ function f() { return { ...getA(), ...getB() }; }
   const qSrc = 'function f(arr) { return arr.every((v, i) => { if (i === 1) arr.length = 1; return v > 0; }); }';
   const rQ = render(qSrc);
   const mQ = rQ.mutants.find(m => m.mutatorName === targetedRules.quantifierSwap);
-  const stQ = {};
+  const stQ: any = {};
   vm.runInContext(rQ.output + '\n__stryker__.currentTestId = "t0"; f([1, -1]);',
-    vm.createContext({ __stryker__: stQ, [session]: { phase: 'baseline' } }));
+    vm.createContext({ __stryker__: stQ, [session]: { phase: 'baseline' } } as any));
   assert.deepEqual([...stQ.observed[mQ.id].tests.t0], [0, 0, 1]);
 
   // 4. Literal-set-prune avoids Array.prototype.slice/filter, skips `undefined` identifier, and skips SameValueZero duplicates.
@@ -266,7 +266,7 @@ function f() { return { ...getA(), ...getB() }; }
   const rRe = render(reSrc);
   const mRe = rRe.mutants.find(m => m.mutatorName === targetedRules.regexAnchor);
   const stRe = {};
-  const ctxRe = vm.createContext({ __stryker__: stRe, [session]: { phase: 'baseline' }, process });
+  const ctxRe = vm.createContext({ __stryker__: stRe, [session]: { phase: 'baseline' }, process } as any);
   const lastMatch = vm.runInContext('var OrigRegExp = RegExp; globalThis.RegExp = function() { throw new Error("boom"); };\n' + rRe.output + '\n__stryker__.currentTestId = "t0"; f("xab"); OrigRegExp.lastMatch;', ctxRe);
   assert.equal(lastMatch, 'b');
 
@@ -277,9 +277,9 @@ function f() { return { ...getA(), ...getB() }; }
   const qPushSrc = 'function f(a) { return a.every((a.push(-1), x => x > 0)); }';
   const rQPush = render(qPushSrc);
   const mQPush = rQPush.mutants.find(m => m.mutatorName === targetedRules.quantifierSwap);
-  const stQPush = {};
+  const stQPush: any = {};
   vm.runInContext(rQPush.output + '\n__stryker__.currentTestId = "t0"; f([1]);',
-    vm.createContext({ __stryker__: stQPush, [session]: { phase: 'baseline' } }));
+    vm.createContext({ __stryker__: stQPush, [session]: { phase: 'baseline' } } as any));
   assert.deepEqual([...stQPush.observed[mQPush.id].tests.t0], [0, 0, 1]);
 
   // 8. `globalThis.RegExp = undefined` does not break arithmetic or regex probes, and Array.prototype[0] readonly does not break literal-set-prune.

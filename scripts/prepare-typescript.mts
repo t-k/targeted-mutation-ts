@@ -13,8 +13,8 @@ const { positionals: [destination, bytecode], values } = parseArgs({ allowPositi
 const fixtures = fileURLToPath(new URL('../fixtures/', import.meta.url));
 const require = createRequire(import.meta.url);
 
-function train(root, bytecode) {
-  const selected = enableCompileCache({ directory: bytecode, portable: true, readOnly: false });
+function train(root: string, bytecode: string): void {
+  const selected = enableCompileCache({ directory: bytecode, portable: true, readOnly: false } as Parameters<typeof enableCompileCache>[0]);
   if (selected.status !== constants.compileCacheStatus.ENABLED) {
     throw new Error(selected.message ?? 'Cannot isolate the TypeScript build-time compile cache');
   }
@@ -30,7 +30,7 @@ function train(root, bytecode) {
   flushCompileCache();
 }
 
-function prepare(output) {
+function prepare(output: string): void {
   const scratch = mkdtempSync(join(tmpdir(), 'tmt-typescript-cache-'));
   try {
     // Node's portable cache keys include the module path relative to the cache directory.

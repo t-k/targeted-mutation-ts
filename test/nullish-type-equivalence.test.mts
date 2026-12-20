@@ -273,7 +273,7 @@ test('strictNullChecks default follows the project TypeScript version when stric
           version: versionMap[tsVer],
         }));
       }
-      const compilerOptions = { target: 'ES2022', module: 'ESNext', noEmit: true };
+      const compilerOptions: any = { target: 'ES2022', module: 'ESNext', noEmit: true };
       if (strictOpt !== 'omitted') compilerOptions.strict = strictOpt === 'true';
       if (sncOpt !== 'omitted') compilerOptions.strictNullChecks = sncOpt === 'true';
       writeFileSync(resolve(sub, 'tsconfig.json'), JSON.stringify({

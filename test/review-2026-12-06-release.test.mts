@@ -20,7 +20,7 @@ const table = name => {
 function writeFiles(root, files) {
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
-    writeFileSync(join(root, name), content);
+    writeFileSync(join(root, name), content as any);
   }
 }
 

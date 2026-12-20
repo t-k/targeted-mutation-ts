@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
@@ -15,14 +15,14 @@ const output = resolve('build/packages');
 const syntax = 'build/typescript-syntax/';
 mkdirSync(output, { recursive: true });
 
-function run(command, args, options = {}) {
+function run(command: string, args: string[], options: Partial<SpawnSyncOptionsWithStringEncoding> = {}): string {
   const shell = process.platform === 'win32' && command.endsWith('.cmd');
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120_000, shell, ...options });
   if (result.status !== 0) throw new Error(`${command} ${args.join(' ')}: ${result.error?.message ?? result.stderr + result.stdout}`);
   return result.stdout;
 }
 
-function pack(staging, manifest) {
+function pack(staging: string, manifest: Record<string, unknown>): void {
   writeFileSync(join(staging, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const filename = run(npm, ['pack', '--ignore-scripts', '--silent'], { cwd: staging }).trim();
@@ -31,7 +31,7 @@ function pack(staging, manifest) {
   console.log(archive);
 }
 
-function staged(build) {
+function staged(build: (staging: string) => void): void {
   const staging = mkdtempSync(join(resolve('build'), '.tmt-pack-'));
   try {
     build(staging);
@@ -58,7 +58,7 @@ function packMain() {
 }
 
 // The Lean toolchain ships the licenses of the libraries linked into the decision executable.
-function leanLicenses(target) {
+function leanLicenses(target: string): void {
   const elan = resolve(homedir(), '.elan/bin', process.platform === 'win32' ? 'lake.exe' : 'lake');
   const lake = process.env.LAKE ?? (existsSync(elan) ? elan : 'lake');
   const prefix = run(lake, ['env', 'lean', '--print-prefix'], { cwd: resolve('proof/lean') }).trim();

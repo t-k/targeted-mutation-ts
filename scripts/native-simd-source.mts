@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-export function simdSource(root, original, scratch, scalar) {
+export function simdSource(root: string, original: string, scratch: string, scalar?: boolean): string {
   if (scalar || !['arm64', 'x64'].includes(process.arch) || !['darwin', 'linux'].includes(process.platform) ||
       !existsSync(resolve(root, original))) return original;
-  const loops = [
+  const loops: readonly [string, string, string, string | null][] = [
     ['line_comment', 'cf6e07f63ffcc5d57ae9e50d9b68929ce6b9abee12c1d8ce0c30df4174ce353f',
       'bool value = TmtPulseParser_line_break(input, at);', '13, 10'],
     // A terminator is a byte pair, and line breaks matter only until the first one.
@@ -50,7 +50,7 @@ export function simdSource(root, original, scratch, scalar) {
 // only where the syntax occurs.
 const rare = ['angle_assertion_head', 'local_enum_declaration', 'local_enum_start', 'enum_body_tokens'];
 
-export function coldSource(root, original, scratch) {
+export function coldSource(root: string, original: string, scratch: string): string {
   if (!existsSync(resolve(root, original))) return original;
   let source = readFileSync(resolve(root, original), 'utf8');
   let marked = 0;

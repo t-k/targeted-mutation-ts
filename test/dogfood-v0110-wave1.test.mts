@@ -13,7 +13,7 @@ import { renderMarkdown, renderText } from '../src/cli-output.mjs';
 
 function makeTempProject(files) {
   const dir = mkdtempSync(join(tmpdir(), 'tmt-w1-'));
-  for (const [rel, content] of Object.entries(files)) {
+  for (const [rel, content] of Object.entries<any>(files)) {
     const full = join(dir, rel);
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, content, 'utf8');
@@ -46,7 +46,7 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
       const map = loadKilledMutantsFromReports([priorPath], { root: dir });
       assert.ok(map.size > 0);
       // Session-side EqualityOperator carries full expression as `original` and `operatorSwap: [46, '<=']`.
-      const sessionMutant = {
+      const sessionMutant: any = {
         location: { file: 'src/catalog.ts', line: 1, column: 45, start: 44, end: 49 },
         mutatorName: 'EqualityOperator',
         original: 'a < b',
@@ -57,7 +57,7 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
       assert.ok(matchPriorKilled(map, sessionMutant), 'session EqualityOperator must match focused boundary prior kill');
 
       // Focused-side trial object without `original` (only `operator`) must also match.
-      const focusedTrialCandidate = {
+      const focusedTrialCandidate: any = {
         location: { file: 'src/catalog.ts', line: 1, column: 47, start: 46, end: 47 },
         rule: 'comparison-boundary/v1',
         operator: '<',
@@ -147,12 +147,12 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
       const subjects = [{ file: 'src/refund.js', input: srcBuf }];
 
       // Normal run: prior-killed threshold is filtered out before submitting to session.
-      const filtered = shiftTrials({ trials: [trial], subjects, options: { skipKilledMap } });
+      const filtered = shiftTrials({ trials: [trial as any], subjects, options: { skipKilledMap } });
       assert.equal(filtered.length, 0);
 
       // With --audit-ignores on an ignored trial: must NOT be filtered out by prior/checkpoint.
       const auditedIgnore = shiftTrials({
-        trials: [{ ...trial, ignored: 'reason' }],
+        trials: [{ ...trial, ignored: 'reason' } as any],
         subjects,
         options: { skipKilledMap, 'audit-ignores': true },
       });
@@ -160,7 +160,7 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
 
       // With --audit: must NOT be filtered out by prior/checkpoint.
       const auditedReplay = shiftTrials({
-        trials: [trial],
+        trials: [trial as any],
         subjects,
         options: { skipKilledMap, audit: true },
       });
@@ -171,14 +171,14 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
   });
 
   it('does not let prior-report or checkpoint-restored kills confirm other unconfirmed survivors in the same file', () => {
-    const baseMutantA = {
+    const baseMutantA: any = {
       id: 'a',
       site: 'a',
       location: { file: 'src/catalog.ts', line: 19, column: 10 },
       status: 'killed',
       evidence: 'prior-report',
     };
-    const baseMutantB = {
+    const baseMutantB: any = {
       id: 'b',
       site: 'b',
       location: { file: 'src/catalog.ts', line: 50, column: 10 },
@@ -199,7 +199,7 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
     assert.equal(r1.diagnostics.length, 0);
 
     // Case 2: A is restored from checkpoint (with original evidence: 'reexecuted'), B is unconfirmed survivor -> B still unevaluated!
-    const ckptMutantA = {
+    const ckptMutantA: any = {
       id: 'a',
       site: 'a',
       location: { file: 'src/catalog.ts', line: 19, column: 10 },
@@ -268,7 +268,7 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
         baseline: { status: 'passed', tests: [] },
         traced: null,
         trace: [],
-        trials: [trial],
+        trials: [trial as any],
         skips: new Set([0]), // predicted by --deterministic
         subjects: [{ file: 'src/a.js', input: srcBuf }],
       });
@@ -325,7 +325,7 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
         prepareAnalysis: (await import('../src/analysis.mjs')).prepareAnalysis,
         prepareAnalysisFromTrace: (await import('../src/analysis.mjs')).prepareAnalysisFromTrace,
         completeAnalysis,
-        analyzeConventional: (await import('../src/conventional.mjs')).analyzeConventional,
+        analyzeConventional: (await import('../src/conventional.mjs')).analyzeConventional as any,
       });
       assert.equal(report.evaluation, 'evaluated');
       assert.equal(report.mutants.length, 1);

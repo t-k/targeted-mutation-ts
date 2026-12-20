@@ -51,7 +51,7 @@ for (const [mode, selectedKiller, deleted] of [
     put('bar.test.mjs', suite('bar', 'current', 'none'));
     const start = source.indexOf('>=');
     const mutant = { status: 'survived', id: 'one', site: 'one', location: { file: 'limit.mjs' }, edit: [start, start + 2], replacement: '>' };
-    const result = await detectWeakenedTests(root, { runner: 'vitest', evaluation: 'evaluated', mutants: [mutant] }, {
+    const result = await detectWeakenedTests(root, { runner: 'vitest', evaluation: 'evaluated', mutants: [mutant as any] } as any, {
       test: ['foo.test.mjs', 'bar.test.mjs'], testProjects: ['a', 'b'],
       testSpecs: [{ project: 'a', file: 'foo.test.mjs' }, { project: 'b', file: 'bar.test.mjs' }],
       since, 'isolated-trials': mode === 'isolated',

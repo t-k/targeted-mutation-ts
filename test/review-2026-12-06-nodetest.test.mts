@@ -16,7 +16,7 @@ const table = name => {
 
 function project(files) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-nodetest-')));
-  for (const [name, content] of Object.entries(files)) {
+  for (const [name, content] of Object.entries<any>(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), content);
   }
@@ -196,8 +196,8 @@ async function suggest(recordings) {
       const value = settings.trial ? recordings.edited : recordings.original[Math.min(asItIs++, recordings.original.length - 1)];
       return { status: 'passed', collected: `${JSON.stringify(value)}\n` };
     } };
-    const report = { diagnostics: [feeGap()] };
-    await strengthenAssertions(root, report, {}, run);
+    const report: any = { diagnostics: [feeGap()] };
+    await strengthenAssertions(root, report, {}, run as any);
     return { suggestedTest: report.diagnostics[0].suggestedTest, runs };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -261,8 +261,8 @@ async function suggestFromEndState(recordings) {
       const value = settings.trial ? recordings.edited : recordings.original[Math.min(asItIs++, recordings.original.length - 1)];
       return { status: 'passed', collected: `${JSON.stringify({ dirty: { k: 'val', v: value } })}\n` };
     } };
-    const report = { diagnostics: [storeGap()] };
-    await strengthenAssertions(root, report, {}, run);
+    const report: any = { diagnostics: [storeGap()] };
+    await strengthenAssertions(root, report, {}, run as any);
     return { suggestedTest: report.diagnostics[0].suggestedTest, kind: report.diagnostics[0].strengthens?.kind, runs };
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -436,7 +436,7 @@ test('node runner: a run with an unrecorded Worker does not claim reachability f
       '',
     ].join('\n'),
   });
-  for (const [env, reachability] of [['env: {}, ', false], ['', true]]) {
+  for (const [env, reachability] of [['env: {}, ', false], ['', true]] as const) {
     const root = project(files(env));
     try {
       assert.equal(analyze(root, 'test/carrier.test.mjs').capabilities.reachability, reachability, env);

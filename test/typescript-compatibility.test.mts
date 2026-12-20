@@ -339,7 +339,7 @@ test('a line break before the angle bracket after an import type makes it a comp
       const plain = source.replace('import("pkg")', 'IMPORT_PKG___');
       const result = extractTypeScript(source, options);
       const reference = extractYuku(plain, options);
-      const invalid = ts.createSourceFile('import-types.ts', source, ts.ScriptTarget.Latest).parseDiagnostics.length > 0;
+      const invalid = (ts.createSourceFile('import-types.ts', source, ts.ScriptTarget.Latest) as any).parseDiagnostics.length > 0;
       assert.equal(result.path === 'diagnostic', invalid, JSON.stringify(source));
       assert.equal(result.path, reference.path, JSON.stringify(source));
       assert.deepEqual(result.candidates, reference.candidates, JSON.stringify(source));

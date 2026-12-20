@@ -98,7 +98,7 @@ test('pure-JS comparison switches record browser-safe safe-integer pairs and bou
     ],
   }];
   const baseline = { status: 'passed', tests: [...tests.values()] };
-  const planned = planFocusedTrials(subjects, trace.rows, baseline, {}, false);
+  const planned = planFocusedTrials(subjects as any, trace.rows, baseline, {}, false);
   const thresholdTrial = planned.find(t => t.rule === 'comparison-threshold/v1');
   const marginTrial = planned.find(t => t.rule === 'comparison-margin/v1');
   assert.ok(thresholdTrial, 'expected comparison-threshold/v1 trial even after loop overflow');
@@ -373,13 +373,13 @@ test('Round 1 review regressions: per-test control check, isolated inventory/hit
     leakedHeader = req.headers['x-tmt-token'] ?? null;
     res.writeHead(200).end('target');
   });
-  await new Promise(r => targetSrv.listen(0, '127.0.0.1', r));
-  const targetUrl = `http://127.0.0.1:${targetSrv.address().port}/capture`;
+  await new Promise<void>(r => targetSrv.listen(0, '127.0.0.1', r));
+  const targetUrl = `http://127.0.0.1:${(targetSrv.address() as any).port}/capture`;
   const redirectSrv = createServer((_req, res) => {
     res.writeHead(302, { Location: targetUrl }).end();
   });
-  await new Promise(r => redirectSrv.listen(0, '127.0.0.1', r));
-  const redirectOrigin = `http://127.0.0.1:${redirectSrv.address().port}`;
+  await new Promise<void>(r => redirectSrv.listen(0, '127.0.0.1', r));
+  const redirectOrigin = `http://127.0.0.1:${(redirectSrv.address() as any).port}`;
   try {
     const harvestRes = await harvestOrigins([redirectOrigin], 'secret-token-value');
     assert.equal(harvestRes.serverCooperating, false);
@@ -504,11 +504,11 @@ test('Round 2 review regressions: BigInt-free extrema, boot-time comparisons, mu
   const nonCoopSrv = createServer((_req, res) => {
     res.writeHead(404).end('plain static server');
   });
-  await new Promise(r => coopSrv.listen(0, '127.0.0.1', r));
-  await new Promise(r => nonCoopSrv.listen(0, '127.0.0.1', r));
+  await new Promise<void>(r => coopSrv.listen(0, '127.0.0.1', r));
+  await new Promise<void>(r => nonCoopSrv.listen(0, '127.0.0.1', r));
   try {
-    const o1 = `http://127.0.0.1:${coopSrv.address().port}`;
-    const o2 = `http://127.0.0.1:${nonCoopSrv.address().port}`;
+    const o1 = `http://127.0.0.1:${(coopSrv.address() as any).port}`;
+    const o2 = `http://127.0.0.1:${(nonCoopSrv.address() as any).port}`;
     const multiHarvest = await harvestOrigins([o1, o2], 'tok');
     assert.equal(multiHarvest.serverCooperating, false, 'mixed Node + non-Node origins must report serverCooperating: false');
 

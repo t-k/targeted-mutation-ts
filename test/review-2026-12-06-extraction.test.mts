@@ -25,12 +25,12 @@ for (const [label, source, line, column] of [
   test(`operand scope accepts ${label} as the right operand`, () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-review-a1-')));
     try {
-      writeFileSync(join(root, 'age.ts'), source);
+      writeFileSync(join(root, 'age.ts'), source as any);
       const run = lines => collectComparisons(root, ['age.ts'], { lines })
         .subjects.flatMap(subject => subject.sites.map(site => [site.operator, site.location.line, site.location.column]));
       assert.deepEqual(run(undefined), [['<', line, column]]);
       // The last line of the right operand selects the comparison.
-      const last = source.trimEnd().split('\n').length;
+      const last = String(source).trimEnd().split('\n').length;
       assert.deepEqual(run([`age.ts:${last}`]), [['<', line, column]]);
     } finally {
       rmSync(root, { recursive: true, force: true });

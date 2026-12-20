@@ -3,14 +3,12 @@
   "compilerOptions": {
     "noEmit": true,
     "rootDir": ".",
-    "rootDirs": [".", "ts"],
+    "rootDirs": ["ts", "."],
     "allowImportingTsExtensions": true,
     "erasableSyntaxOnly": true,
     "strict": false
   },
   "include": [
-    "ts/**/*.mts",
-    "ts/**/*.d.ts",
     "scripts/**/*.mts",
     "test/**/*.mts",
     "verification/**/*.mts",

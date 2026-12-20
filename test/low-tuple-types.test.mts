@@ -4,7 +4,7 @@ import test from 'node:test';
 import { extract, extractFallback } from '../src/extract.mjs';
 import { extractYuku } from './support/yuku-extraction.mts';
 
-function compare(source, path) {
+function compare(source, path?) {
   const actual = extract(source, { requireNative: true });
   const reference = (actual.path === 'fast' ? extractYuku : extractFallback)(source);
   if (path) assert.equal(actual.path, path, source);

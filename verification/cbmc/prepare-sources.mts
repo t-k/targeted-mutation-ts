@@ -19,7 +19,7 @@ const PATCHED = ['line_comment', 'block_comment', 'string_end'];
 const COLD = ['angle_assertion_head', 'local_enum_declaration', 'local_enum_start', 'enum_body_tokens'];
 const GUARD = '#if defined(__aarch64__) || (defined(__x86_64__) && defined(__SSE2__))\n';
 
-function fail(message) {
+function fail(message: string): never {
   console.error(`prepare-sources: ${message}`);
   process.exit(1);
 }
@@ -51,7 +51,7 @@ if (markers !== COLD.length) fail(`expected ${COLD.length} cold markers, found $
 undone = undone.split(marker).join('\n');
 if (undone !== source) fail('the transformation changed code outside the known fast-path blocks and cold markers');
 
-function definition(text, name) {
+function definition(text: string, name: string): string {
   const start = text.indexOf(`\nTmtPulseParser_cursor\nTmtPulseParser_${name}(`);
   const end = text.indexOf('\n}\n', start);
   if (start < 0 || end < 0) fail(`cannot find the definition of TmtPulseParser_${name}`);

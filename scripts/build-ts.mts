@@ -15,15 +15,22 @@ if (noEmit || forceTsc) {
   const ts7Dir = dirname(require.resolve('typescript-7/package.json'));
   const tsc = resolve(ts7Dir, 'bin/tsc');
   const tscArgs = extraArgs.filter(arg => arg !== '--tsc');
-  const result = spawnSync(process.execPath, [tsc, '-p', resolve(root, 'tsconfig.json'), ...tscArgs], {
-    cwd: root,
-    stdio: 'inherit',
-    env: process.env,
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    process.exitCode = result.status ?? 1;
-  } else if (!noEmit && process.platform !== 'win32') {
+  const configs = noEmit && !tscArgs.some(arg => arg === '-p' || arg === '--project')
+    ? ['tsconfig.json', 'tsconfig.scripts.json', 'tsconfig.all.json']
+    : ['tsconfig.json'];
+  for (const config of configs) {
+    const result = spawnSync(process.execPath, [tsc, '-p', resolve(root, config), ...tscArgs], {
+      cwd: root,
+      stdio: 'inherit',
+      env: process.env,
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      process.exitCode = result.status ?? 1;
+      break;
+    }
+  }
+  if (!process.exitCode && !noEmit && process.platform !== 'win32') {
     const binEntry = resolve(root, 'bin/tmt.mjs');
     if (existsSync(binEntry)) chmodSync(binEntry, 0o755);
   }

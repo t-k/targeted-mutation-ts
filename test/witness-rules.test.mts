@@ -68,12 +68,12 @@ for (const [edits, full, witness] of matrix('witness-contract')) {
 
 test('requires one failure from the tagged distinguishing assertion', () => {
   const target = { project: '', file: 'test.ts', id: '1', name: 'seed', status: 'passed' };
-  const baseline = { status: 'passed', tests: [target] };
+  const baseline: any = { status: 'passed', tests: [target] };
   const fail = assertions => ({ status: 'failed', tests: [{ ...target, status: 'failed', assertions, failures: assertions.map(error => error.message) }] });
   const marker = { actual: '1', expected: '0', message: 'marker: expected 1 to be 0' };
-  assert.equal(isExpectedFailure(fail([marker]), baseline, target, 0, 1, 'marker'), true);
-  assert.equal(isExpectedFailure(fail([{ ...marker, message: 'expected 1 to be 0' }]), baseline, target, 0, 1, 'marker'), false);
-  assert.equal(isExpectedFailure(fail([marker, marker]), baseline, target, 0, 1, 'marker'), false);
+  assert.equal(isExpectedFailure(fail([marker]) as any, baseline, target as any, 0, 1, 'marker'), true);
+  assert.equal(isExpectedFailure(fail([{ ...marker, message: 'expected 1 to be 0' }]) as any, baseline, target as any, 0, 1, 'marker'), false);
+  assert.equal(isExpectedFailure(fail([marker, marker]) as any, baseline, target as any, 0, 1, 'marker'), false);
 });
 
 test('one literal change crosses the threshold in a bounded integer grid', () => {
@@ -86,7 +86,7 @@ test('one literal change crosses the threshold in a bounded integer grid', () =>
       for (const { path, next, original, mutant } of proposals) {
         assert.deepEqual(path, [1]);
         assert.equal(original, a < limit);
-        assert.equal(mutant, next < limit);
+        assert.equal(mutant, (next as number) < limit);
         assert.notEqual(original, mutant);
       }
     }

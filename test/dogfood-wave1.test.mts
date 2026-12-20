@@ -149,14 +149,14 @@ test('W1-2 (OB-05): full-mode baseline note() does not inflate hits on nested sw
 
 test('W1-2 (OB-06): unstable statusReason distinguishes 0 hits from test-inventory mismatch and workerStops includes file:line', () => {
   const expected = new Map([['t1', { id: 't1', name: 'test 1', file: 'test/a.test.ts', project: '' }]]);
-  const zeroHits = assessTrial(
+  const zeroHits = (assessTrial as any)(
     { snapshot: { tests: [{ id: 't1', name: 'test 1', file: 'test/a.test.ts', project: '', status: 'passed' }], reason: 'passed', errors: [] }, records: [] },
     expected,
   );
   assert.equal(zeroHits.status, 'unstable');
   assert.match(zeroHits.statusReason, /not reached when re-run|0 hits|did not reach/i);
 
-  const missingTest = assessTrial(
+  const missingTest = (assessTrial as any)(
     { snapshot: { tests: [], reason: 'passed', errors: [] }, records: [{ hits: 2 }] },
     expected,
   );
@@ -166,7 +166,7 @@ test('W1-2 (OB-06): unstable statusReason distinguishes 0 hits from test-invento
   const pwZero = assessIsolatedPlaywrightPass({
     isoPass: { status: 'passed', totalHits: 0, tests: [{ id: 'p1', status: 'passed' }] },
     plan: { hitLimit: 1000 },
-    passedTests: new Set(['p1']),
+    passedTests: new Set(['p1']) as any,
     expectedTestIds: ['p1'],
   });
   assert.equal(pwZero.status, 'unstable');
@@ -423,7 +423,7 @@ test('W1-4 (OB-12): default renderText hides diagnosed/baseline-suppressed survi
     ],
   };
   const base = serializeBaseline([rawReport.diagnostics[2]]);
-  const filtered = applyBaseline(rawReport, parseBaselineWithReasons(JSON.stringify(base)));
+  const filtered = applyBaseline(rawReport as any, parseBaselineWithReasons(JSON.stringify(base)));
 
   const text = renderText(filtered);
   // Diagnosed survivors (m1, m2) and baseline-suppressed survivor (m3) must NOT be listed as top `survived` lines in default text!
@@ -595,7 +595,7 @@ test('Codex 6.2 Sol Round 1 regressions: getter/Proxy on false || o.x, private f
     mutants: [{ id: 'nf1', site: 'nf1', status: 'survived', location: oldDiag.location, rule: oldDiag.rule, edit: [10, 18], replacement: '(a ?? b())' }],
     diagnostics: [{ ...oldDiag, kind: 'INPUT GAP', uncertain: true }],
   };
-  const suppressed = applyBaseline(newReport, legacyBaseline);
+  const suppressed = applyBaseline(newReport as any, legacyBaseline);
   assert.equal(suppressed.diagnostics.length, 0, 'legacy ASSERTION GAP baseline ID must still suppress reclassified nullish-fallback INPUT GAP');
   assert.equal(suppressed.suppressed.baseline, 1);
 

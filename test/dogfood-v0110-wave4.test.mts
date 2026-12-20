@@ -157,11 +157,11 @@ describe('Wave 4: --markdown-summary, --sample-prior-killed, and Playwright loca
       mutators: 'targeted',
       skipKilledMap,
       'sample-prior-killed': 1,
-    }, {
-      prepareAnalysisFromTrace: (_project, _files, options) => ({
+    }, ({
+      prepareAnalysisFromTrace: (_project, _files, options): any => ({
         options,
         subjects: [{ file, input: Buffer.from(src) }],
-        trials: [trial],
+        trials: [trial as any],
         skips: new Set(),
         baseline: { status: 'passed', tests: [{ id: 't1', status: 'passed' }] },
         report: {
@@ -176,7 +176,7 @@ describe('Wave 4: --markdown-summary, --sample-prior-killed, and Playwright loca
       }),
       analyzePlaywrightSession: async (_project, _files, options) => {
         const sampledPriorKeys = new Set([`${file}:swap:${opPos}:>=`]);
-        options.onBaselineRecorded?.({
+        (options as any).onBaselineRecorded?.({
           baseline: { status: 'passed', tests: [{ id: 't1', status: 'passed' }] },
           comparisonRecords: [],
           sampledPriorKeys,
@@ -203,7 +203,7 @@ describe('Wave 4: --markdown-summary, --sample-prior-killed, and Playwright loca
           trials: { inWorker: 1, isolated: 0 },
         };
       },
-    });
+    } as any));
 
     const boundary = report.mutants.find(m => m.rule === 'comparison-boundary/v1');
     assert.ok(boundary, 'expected comparison-boundary/v1 mutant');

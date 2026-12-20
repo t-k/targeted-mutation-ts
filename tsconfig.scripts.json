@@ -3,8 +3,9 @@
   "compilerOptions": {
     "noEmit": true,
     "rootDir": ".",
-    "rootDirs": [".", "ts"],
+    "rootDirs": ["ts", "."],
     "allowImportingTsExtensions": true,
+    "allowJs": true,
     "erasableSyntaxOnly": true,
     "strict": true
   },

@@ -66,7 +66,7 @@ test('implicit package detection distinguishes erased declarations and runtime E
       ['for await (const item of values) console.log(item < bound);', false],
       ['const require = console; console.log(1 < 2);', false],
       ['async function tick() { await Promise.resolve(); } module.exports = 1 < 2;', true],
-    ]) assert.equal(needsProbePreload(root, path, Buffer.from(source)), preload, source);
+    ]) assert.equal(needsProbePreload(root, path as any, Buffer.from(source as string)), preload, String(source));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

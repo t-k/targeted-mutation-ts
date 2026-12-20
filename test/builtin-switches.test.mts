@@ -33,7 +33,7 @@ test('the fixture exercises every placement and runs to completion', () => {
 test('with every switch off the program behaves exactly as the original', () => {
   const state = {};
   assert.deepEqual(evaluate(output, state), original);
-  const covered = Object.keys(state.mutantCoverage.static);
+  const covered = Object.keys((state as any).mutantCoverage.static);
   assert.ok(covered.length > mutants.length / 2, `${covered.length} of ${mutants.length} covered`);
   assert.equal(new Set(mutants.map(mutant => mutant.id)).size, mutants.length);
 });
@@ -274,13 +274,13 @@ test('a shift switch compares against the right side moved by the active amount,
   };
   const edits = [[shifts[0], 3, 'n >= 100', 'n >= 103'], [shifts[0], -40, 'n >= 100', 'n >= 60'],
     [shifts[1], -1, 'n < limit.size - 1', 'n < ((limit.size - 1) - 1)'], [shifts[2], 1, 'n > 0', 'n > 1']];
-  for (const [mutant, shift, original, edited] of edits) {
+  for (const [mutant, shift, original, edited] of edits as any[]) {
     for (const args of [[100, { size: 102 }], [102, { size: 104 }], [103, { size: 105 }], [60, { size: 62 }], [1, { size: 3 }], [0, { size: 1 }]]) {
-      const expected = evaluate({}, source.replace(original, edited), ...args);
-      assert.deepEqual(evaluate({ activeMutant: mutant.id, shift }, output, ...args), expected, `${edited} ${JSON.stringify(args)}`);
+      const expected = evaluate({}, source.replace(original, edited), ...(args as [any]));
+      assert.deepEqual(evaluate({ activeMutant: mutant.id, shift }, output, ...(args as [any])), expected, `${edited} ${JSON.stringify(args)}`);
       // Off, or active without a shift, the comparison is the original one.
-      assert.deepEqual(evaluate({}, output, ...args), evaluate({}, source, ...args));
-      assert.deepEqual(evaluate({ activeMutant: mutant.id }, output, ...args), evaluate({}, source, ...args));
+      assert.deepEqual(evaluate({}, output, ...args), evaluate({}, source, ...(args as [any])));
+      assert.deepEqual(evaluate({ activeMutant: mutant.id }, output, ...(args as [any])), evaluate({}, source, ...(args as [any])));
     }
   }
 });

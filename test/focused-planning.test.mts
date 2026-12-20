@@ -47,7 +47,7 @@ for (const [text, sites, trace] of matrix) {
       const eligible = trace !== 'LoadedOnly' && !(trace === 'Invalid' && index === 0);
       assert.equal(trial.observation.complete, eligible);
       assert.equal(trial.observation.loaded, true);
-      assert.deepEqual(trial.observation.rows, rows.filter(row => row.site === trial.site.id));
+      assert.deepEqual((trial.observation as any).rows, rows.filter((row: any) => row.site === trial.site.id));
       const thresholdTrial = planned.find(entry => entry.site.id === trial.site.id &&
         (trial.site.operator === '>=' ? entry.rule === 'comparison-boundary/v1'
           : entry.rule === 'comparison-threshold/v1' || entry.rule === 'comparison-tighten/v1'));
@@ -71,11 +71,11 @@ test('threshold metadata stays scoped to its source and baseline', () => {
   }));
   const boundary = trials => trials.filter(trial => trial.rule === 'comparison-boundary/v1');
   globalThis[parseCounter] = 0;
-  const accepted = boundary(planFocusedTrials(subjects, trace, { tests: [passing] }, {}, false));
+  const accepted = boundary(planFocusedTrials(subjects, trace as any, { tests: [passing] }, {}, false));
   assert.deepEqual(accepted.map(trial => trial.threshold?.meta.threshold), [10, 20]);
   assert.equal(globalThis[parseCounter], 2);
 
-  const unknown = boundary(planFocusedTrials(subjects, trace, { tests: [second] }, {}, false));
+  const unknown = boundary(planFocusedTrials(subjects, trace as any, { tests: [second] }, {}, false));
   assert.deepEqual(unknown.map(trial => trial.threshold), [null, null]);
   assert.equal(globalThis[parseCounter], 2);
 });
@@ -96,7 +96,7 @@ test('keeps non-literal constant-RHS threshold shift even when integer-adjacent 
   };
   const passing = { project: '', file: 'test/nonlit.test.ts', id: 't1', name: 'runs', status: 'passed' };
   const trace = [{ site: site.id, operator: '>=', identity: passing, operands: [9, 10], result: false }];
-  const trials = planFocusedTrials([{ file: 'src/nonlit.ts', input: source, sites: [site] }], trace, { tests: [passing] }, {}, false);
+  const trials = planFocusedTrials([{ file: 'src/nonlit.ts', input: source, sites: [site as any] }], trace as any, { tests: [passing] }, {}, false);
   const boundaryTrial = trials.find(trial => trial.rule === 'comparison-boundary/v1');
   const thresholdTrial = trials.find(trial => trial.rule === 'comparison-threshold/v1');
   assert.equal(boundaryTrial.equivalentOnSafeIntegers, undefined);

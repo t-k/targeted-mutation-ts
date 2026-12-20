@@ -8,12 +8,12 @@ import { createCopy, resetLargeCopyWarnings, withCopy } from '../src/vitest.mjs'
 function captureStderr(fn) {
   let output = '';
   const originalWrite = process.stderr.write;
-  process.stderr.write = (chunk, encoding, callback) => {
-    output += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString(typeof encoding === 'string' ? encoding : 'utf8');
+  process.stderr.write = ((chunk: any, encoding: any, callback: any) => {
+    output += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString((typeof encoding === 'string' ? encoding : 'utf8') as BufferEncoding);
     if (typeof encoding === 'function') encoding();
     else if (typeof callback === 'function') callback();
     return true;
-  };
+  }) as any;
   try {
     fn();
   } finally {
@@ -320,12 +320,12 @@ test('large copy warning emits only once to stderr across multiple concurrent-st
 
     let stderr = '';
     const originalWrite = process.stderr.write;
-    process.stderr.write = (chunk, encoding, callback) => {
-      stderr += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString(typeof encoding === 'string' ? encoding : 'utf8');
+    process.stderr.write = ((chunk: any, encoding: any, callback: any) => {
+      stderr += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString((typeof encoding === 'string' ? encoding : 'utf8') as BufferEncoding);
       if (typeof encoding === 'function') encoding();
       else if (typeof callback === 'function') callback();
       return true;
-    };
+    }) as any;
     try {
       await Promise.all(Array.from({ length: 4 }, () =>
         withCopy(project, async () => {

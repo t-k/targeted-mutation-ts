@@ -165,7 +165,7 @@ test('B5: deadline extension file reads cumulative grants and treats malformed c
 
 function fakeTimers() {
   let now = 0;
-  const pending = new Set();
+  const pending = new Set<any>();
   return {
     setTimer(fn, ms) { const timer = { at: now + ms, fn }; pending.add(timer); return timer; },
     clearTimer(timer) { pending.delete(timer); },
@@ -310,7 +310,7 @@ test('B6: terminateRecordedPids verifies process identity on win32 too', async (
 
 test('B6: readProcessStartSignature asks PowerShell for the creation time on win32 and ps elsewhere', () => {
   const calls = [];
-  const spawn = (command, args) => {
+  const spawn: any = (command, args) => {
     calls.push([command, args]);
     return { status: 0, stdout: ' 2026-12-06T01:02:03.4567890Z\r\n' };
   };
@@ -319,7 +319,7 @@ test('B6: readProcessStartSignature asks PowerShell for the creation time on win
   assert.ok(calls[0][1].join(' ').includes('4242'));
   assert.equal(readProcessStartSignature(4242, { platform: 'darwin', spawn }), '2026-12-06T01:02:03.4567890Z');
   assert.equal(calls[1][0], '/bin/ps');
-  assert.equal(readProcessStartSignature(4242, { platform: 'win32', spawn: () => ({ status: 1, stdout: '' }) }), null);
+  assert.equal(readProcessStartSignature(4242, { platform: 'win32', spawn: (() => ({ status: 1, stdout: '' })) as any }), null);
   assert.equal(readProcessStartSignature(4242, { platform: 'win32', spawn: () => { throw new Error('missing'); } }), null);
   assert.equal(readProcessStartSignature(1, { platform: 'win32', spawn }), null);
 });
@@ -406,9 +406,9 @@ test('C4: harvestOrigins accepts a self-signed loopback HTTPS origin and keeps v
     res.writeHead(200, { 'content-type': 'application/json', 'x-tmt-harvested': '1' })
       .end(JSON.stringify({ ok: true, snapshot: { hitCount: 3 } }));
   });
-  await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
+  await new Promise<void>(resolveListen => server.listen(0, '127.0.0.1', resolveListen));
   try {
-    const origin = `https://127.0.0.1:${server.address().port}`;
+    const origin = `https://127.0.0.1:${(server.address() as any).port}`;
     const harvested = await harvestOrigins([origin], 'secret-token');
     assert.equal(harvested.serverCooperating, true);
     assert.deepEqual(harvested.snapshots, [{ hitCount: 3 }]);

@@ -67,7 +67,7 @@ export async function simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavi
     const passedTests = new Map([['pw-1', test1]]);
 
     // Execute instrumented code in simulated server/browser realms.
-    function evalInRealm({ phase, currentTestId, activeMutant, shift = 0, callArgs }) {
+    function evalInRealm({ phase, currentTestId, activeMutant = undefined, shift = 0, callArgs }: { phase: any; currentTestId: any; activeMutant?: any; shift?: number; callArgs: any }) {
       const ctx = vm.createContext({
         exports: {},
         [Symbol.for('targeted-mutation-ts/session')]: { phase },
@@ -159,10 +159,10 @@ export async function simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavi
     });
     const indexed = indexPlaywrightBaseline(records, passedTests, prepProbe.subjects ?? []);
     // Build independent switch coverage per comparison key (`${file}:${at}`) from `__tmtCover` hits, matching session behavior.
-    const shiftSwitchesByKey = new Map(
-      prepared.filter(m => m.parametric).map(m => [`${m.parametric.file}:${m.parametric.at}`, m.id]),
+    const shiftSwitchesByKey = new Map<string, string>(
+      prepared.filter((m: any) => m.parametric).map((m: any): [string, string] => [`${m.parametric.file}:${m.parametric.at}`, m.id]),
     );
-    const deterministicCoverageByKey = {};
+    const deterministicCoverageByKey: Record<string, Record<string, number>> = {};
     for (const [cmpKey, switchId] of shiftSwitchesByKey) {
       const mPlan = indexed.planMutant(switchId);
       const perKey = {};

@@ -21,7 +21,7 @@ function runVitestAnalysis(files, extraArgs = []) {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'sc-eqv', type: 'module' }));
     symlinkSync(repoNodeModules, join(dir, 'node_modules'), 'junction');
     for (const [relPath, content] of Object.entries(files)) {
-      writeFileSync(join(dir, relPath), content);
+      writeFileSync(join(dir, relPath), content as any);
     }
     const run = spawnSync(process.execPath, [
       cli, 'analyze', dir, 'src/util/databaseId.ts', '--no-type-check', '--concurrency', '1', '--format', 'json', ...extraArgs,
@@ -429,7 +429,7 @@ test('Issue 3 review regressions: intervening reassignment, undeclared identifie
   try {
     globalThis.__stryker__ = { currentTestId: 't2' };
     globalThis[sessionSym] = { phase: 'baseline' };
-    globalThis.Boolean = x => x;
+    globalThis.Boolean = (x => x) as any;
     const r2Fns = new Function(r2Rendered.output)();
     assert.equal(r2Fns.obj.flag(0), true);
     assert.equal(methodGetterHits, 0, 'Object method name must not treat global `flag` getter as local');

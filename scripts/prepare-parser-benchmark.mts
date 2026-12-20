@@ -3,9 +3,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 
+import type * as TS from 'typescript';
+
 const require = createRequire(import.meta.url);
-const ts = require('typescript');
-const shards = [
+const ts: typeof TS = require('typescript');
+const shards: readonly [string, string, string[]][] = [
   ['hono', '75ff8e3ea18485589816881c6278bc9783e56602', ['src', 'adapters']],
   ['eslint', 'ac3a60dffc29d8d4d5031621bc062e77f891532a', ['bin', 'conf', 'lib', 'messages', 'packages']],
   ['astro', 'c302892e4a2434fb4d8e66702576f5406e63d986', ['packages/astro/src']],
@@ -21,11 +23,11 @@ if (!checkouts || !output) throw new Error('Usage: node scripts/prepare-parser-b
 
 for (const [name, revision, paths] of shards) {
   const checkout = resolve(checkouts, name);
-  const git = (args, input) => execFileSync('git', ['--no-replace-objects', '-C', checkout, ...args], {
+  const git = (args: string[], input?: string): Buffer => execFileSync('git', ['--no-replace-objects', '-C', checkout, ...args], {
     input, maxBuffer: commandLimit, timeout: 30_000,
     env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
   });
-  const blobs = [];
+  const blobs: { file: string; object: string; length: number }[] = [];
   let bytes = 0;
   for (const entry of git(['ls-tree', '-lrz', revision, '--', ...paths]).toString().split('\0')) {
     if (!entry) continue;

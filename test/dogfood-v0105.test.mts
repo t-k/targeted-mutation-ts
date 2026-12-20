@@ -14,7 +14,7 @@ const cliPath = resolve(import.meta.dirname, '../bin/tmt.mjs');
 
 function makeTempProject(files) {
   const dir = mkdtempSync(join(tmpdir(), 'tmt-v0105-'));
-  for (const [rel, content] of Object.entries(files)) {
+  for (const [rel, content] of Object.entries<any>(files)) {
     const full = join(dir, rel);
     mkdirSync(join(full, '..'), { recursive: true });
     writeFileSync(full, content, 'utf8');
@@ -128,7 +128,7 @@ test('New 10: SIGTERM flushes partial JSON report with interrupted: true and une
     ].join('\n'),
   });
   try {
-    const out = await new Promise((resolveDone, rejectDone) => {
+    const out: any = await new Promise((resolveDone, rejectDone) => {
       const child = spawn(process.execPath, [
         cliPath, 'analyze', dir, 'src/calc.mjs',
         '--runner', 'node', '--concurrency', '1', '--test', 'test/calc.test.mjs',
@@ -187,7 +187,7 @@ test('New 11: Playwright timeout statusReason includes phase timing breakdown an
   });
   assert.equal(noStart, 'Playwright timed out after 60s (tests: 60.0s, no test started)');
 
-  const startupErr = classifyIsolatedStartupFailure({
+  const startupErr: any = classifyIsolatedStartupFailure({
     plan: { serverStatic: false },
     started: { errors: ['Server failed to bind'] },
     startupHitCount: 0,
@@ -279,7 +279,7 @@ test('New 12: --audit-ignores evaluates ignored mutants, preserves status: ignor
           rule: 'comparison-boundary/v1',
           original: '>=',
           replacement: '>',
-          location: { file: 'src/a.ts', line: 2 },
+          location: { file: 'src/a.ts', line: 2 } as any,
           [tmtIgnoreLineSymbol]: 1,
         }],
       },
@@ -394,7 +394,7 @@ test('Codex review regressions: prototype safety, runner section tests vs top-le
         rule: 'comparison-boundary/v1',
         original: '>=',
         replacement: '>',
-        location: { file: 'src/a.ts', line: 2 },
+        location: { file: 'src/a.ts', line: 2 } as any,
       }],
     },
   );

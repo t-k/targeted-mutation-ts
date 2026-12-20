@@ -23,8 +23,8 @@ for (const row of rows) {
         }] }],
       };
     }
-    const baseline = classifyPlaywright(report('Passed'), 0);
-    const run = classifyPlaywright(report(outcome, expected === 'Missing'), outcome === 'Passed' || outcome === 'Flaky' ? 0 : 1);
+    const baseline = classifyPlaywright(report('Passed') as any, 0);
+    const run = classifyPlaywright(report(outcome, expected === 'Missing') as any, outcome === 'Passed' || outcome === 'Flaky' ? 0 : 1);
     const result = verdict(run, baseline);
     const ground = { Passed: 'survived', Failed: 'killed', TimedOut: 'timeout', Flaky: 'unstable', SetupError: 'error' }[outcome];
     assert.equal(result, expected === 'Missing' && ['survived', 'killed'].includes(ground) ? (projects.length === 1 ? 'error' : 'unstable') :
@@ -46,7 +46,7 @@ test('a Playwright project with no managed web server fails rather than survivin
     writeFileSync(join(root, 'e2e', 'trivial.spec.ts'), "import { test } from '@playwright/test'; test('passes', () => {});");
     const result = withCopy(root, (workspace, temp) => runPlaywright(workspace, temp));
     assert.equal(result.status, 'error');
-    assert.match(result.output, /requires a managed webServer/);
+    assert.match(String(result.output), /requires a managed webServer/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

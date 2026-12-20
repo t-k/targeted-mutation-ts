@@ -56,7 +56,7 @@ test('inputs outside the Low* grammar receive complete extraction', () => {
     ['const x = 2 < 3; const y = obj <number>().count > 5;', 'ts', 2],
   ]) {
     const result = extract(src, { dialect, ...fast });
-    assert.equal(result.path, path, src);
+    assert.equal(result.path, path, String(src));
     assert.deepEqual(result.candidates, extractFallback(src, { dialect }).candidates);
     assert.equal(result.candidates.length, count);
   }

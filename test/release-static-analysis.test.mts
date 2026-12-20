@@ -20,7 +20,7 @@ function boundary(source) {
   assert.equal(sites.length, 1, source);
   const identity = { id: 't', file: 'test.ts', project: '', status: 'passed' };
   const observations = [{ loaded: ['site'] }, { site: 'site', operator: '>=', identity, operands: [2, -1], result: true }];
-  const trials = planFocusedTrials([{ file, input, sites }], observations, { tests: [identity] }, {}, false);
+  const trials = planFocusedTrials([{ file, input, sites }], observations as any, { tests: [identity] }, {}, false);
   return trials.find(t => t.rule === 'comparison-boundary/v1');
 }
 

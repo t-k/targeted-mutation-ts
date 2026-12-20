@@ -48,7 +48,7 @@ for (const row of rows) {
       Empty: [],
       Invalid: [threshold, '4'],
     }[observation];
-    assert.deepEqual(thresholdGap(threshold, observations, min, max), oracle(threshold, observations, min, max));
+    assert.deepEqual(thresholdGap(threshold, observations as any, min, max), oracle(threshold, observations, min, max));
   });
 }
 
@@ -83,7 +83,7 @@ test('rejects unsupported operators, invalid bounds, and out-of-domain observati
     { ...valid, observations: [0, -4] },
     { ...valid, observations: [0, 4] },
   ];
-  for (const { threshold, observations, min, max, operator } of requests) {
+  for (const { threshold, observations, min, max, operator } of requests as any[]) {
     assert.equal(thresholdGap(threshold, observations, min, max, operator), null);
   }
   assert.deepEqual(checkedThresholdGaps(requests), requests.map(() => null));
@@ -111,12 +111,12 @@ test('compiled threshold gaps match the exhaustive oracle in one batch', () => {
 test('compiled threshold gaps preserve safe endpoints and reject invalid domains', () => {
   const low = Number.MIN_SAFE_INTEGER;
   const high = Number.MAX_SAFE_INTEGER;
-  const requests = [
+  const requests: any[] = [
     [low, [high], low, high], [high, [low], low, high], [low, [low], low, low],
     [1, [1], 2, 3], [0, [1.5], 0, 2], [0, [0], low - 1, high],
   ];
   assert.deepEqual(checkedThresholdGaps(requests.map(([threshold, observations, min, max]) =>
-    ({ threshold, observations, min, max }))), requests.map(args => thresholdGap(...args)));
+    ({ threshold, observations, min, max }))), requests.map(args => (thresholdGap as any)(...args)));
 });
 
 test('all four comparison operators match exhaustive enumeration in both JS and compiled Lean', () => {
@@ -171,7 +171,7 @@ test('PICT threshold-operators matrix covers every required seed and matches pla
       site: 's0', operator: op, identity: passing, operands: [l, r],
       result: typeof l === 'number' && typeof r === 'number' ? evalOp(op, l, r) : false,
     }))];
-    const planned = planFocusedTrials([{ file: 'f.ts', input, sites: [site] }], trace, { tests: [passing] }, {}, false);
+    const planned = planFocusedTrials([{ file: 'f.ts', input, sites: [site] }], trace as any, { tests: [passing] }, {}, false);
     const thresholdTrial = planned.find(t => t.rule === 'comparison-threshold/v1');
     const boundaryTrial = planned.find(t => t.rule === 'comparison-boundary/v1');
     if (obsKind === 'Empty' || obsKind === 'Invalid' || obsKind === 'Tight' || rhsKind === 'Varying') {

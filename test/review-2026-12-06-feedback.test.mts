@@ -453,8 +453,8 @@ test('stage two: an edit the first stage reached but did not detect stays a gap 
     ],
     diagnostics: [],
   };
-  const merged = carryPriorSurvivors(current, prior);
-  const byId = new Map(merged.mutants.map(mutant => [mutant.id, mutant]));
+  const merged = carryPriorSurvivors(current as any, prior);
+  const byId = new Map<any, any>(merged.mutants.map(mutant => [mutant.id, mutant]));
   assert.equal(byId.get('a').status, 'survived');
   assert.equal(byId.get('a').evidence, 'prior-report');
   assert.deepEqual(byId.get('a').priorSurvived, { source: path });
@@ -481,7 +481,7 @@ test('stage two: survivors are not carried from a report whose source has change
   const prior = loadPriorSurvivorsFromReports([path], { root });
   assert.equal(prior.size, 0);
   const current = { runner: 'vitest', evaluation: 'evaluated', mutants: [edit('a', 1, 10, 'unreached')], diagnostics: [] };
-  assert.deepEqual(carryPriorSurvivors(current, prior), current);
+  assert.deepEqual(carryPriorSurvivors(current as any, prior), current);
 }));
 
 test('stage two e2e: the second report is the final verdict per edit across both Vitest configurations', () => temporaryProject(root => {
@@ -556,7 +556,7 @@ for (const [currentKind, priorKind, sourceKind, extraKind] of priorSurvivorRows)
       mutants: [edit('a', 1, 10, currentStatus, currentKind === 'PriorKilledSkip' ? { evidence: 'prior-report' } : {})],
       diagnostics: currentKind === 'Survived' ? [gapAt(1, 10)] : [],
     };
-    const merged = carryPriorSurvivors(current, loadPriorSurvivorsFromReports([path], { root }));
+    const merged = carryPriorSurvivors(current as any, loadPriorSurvivorsFromReports([path], { root }));
     const carried = currentKind === 'Unreached' && priorKind === 'Survived' && sourceKind === 'Unchanged';
     if (!carried) {
       assert.deepEqual(merged, current);
@@ -678,7 +678,7 @@ test('a slow globalSetup teardown releases its fixed port before the next Vitest
   const { createServer } = await import('node:net');
   const port = await new Promise(resolvePort => {
     const probe = createServer();
-    probe.listen(0, '127.0.0.1', () => { const { port: free } = probe.address(); probe.close(() => resolvePort(free)); });
+    probe.listen(0, '127.0.0.1', () => { const { port: free } = probe.address() as any; probe.close(() => resolvePort(free)); });
   });
   temporaryProject(root => {
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'slow-teardown', type: 'module' }));

@@ -194,7 +194,7 @@ test('analyzeOperators preserves timeout statusReason from Vitest session into f
       };
     },
   };
-  const out = await analyzeOperators('.', ['src/binsearch.mjs'], { mutators: 'targeted' }, fakeRun);
+  const out = await analyzeOperators('.', ['src/binsearch.mjs'], { mutators: 'targeted' }, fakeRun as any);
   assert.equal(capturedVerdict.status, 'timeout');
   assert.equal(capturedVerdict.statusReason, 'Mutation hit limit reached');
   assert.equal(out.mutants[0].statusReason, 'Mutation hit limit reached');

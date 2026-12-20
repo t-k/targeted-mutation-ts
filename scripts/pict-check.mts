@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 
 const [model, seeds, table] = process.argv.slice(2);
 if (!table) throw new Error('Usage: pict-check MODEL SEEDS TABLE');
-const read = path => readFileSync(path, 'utf8').trim().split(/\r?\n/);
+const read = (path: string): string[] => readFileSync(path, 'utf8').trim().split(/\r?\n/);
 const [header, ...rows] = read(table);
 const [seedHeader, ...required] = read(seeds);
 assert.equal(header, seedHeader);
@@ -17,8 +17,8 @@ assert.equal(header, fullHeader);
 const allowed = new Set(full);
 for (const row of rows) assert.ok(allowed.has(row), `Invalid case: ${row}`);
 
-function pairs(tableRows) {
-  const result = new Set();
+function pairs(tableRows: string[]): Set<string> {
+  const result = new Set<string>();
   for (const row of tableRows) {
     const values = row.split('\t');
     for (let a = 0; a < values.length; a++) {

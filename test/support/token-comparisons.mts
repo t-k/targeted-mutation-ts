@@ -1,6 +1,6 @@
 const replacements = new Map([['<', '<='], ['<=', '<'], ['>', '>='], ['>=', '>']]);
 
-function ambientTypeEnd(kind, tokens, kinds) {
+function ambientTypeEnd(kind: (i: number) => number, tokens: any, kinds: any): number {
   if (kind(0) !== kinds.Declare || kind(1) !== kinds.Const || kind(2) !== kinds.Identifier ||
       kind(3) !== kinds.Colon || kind(4) !== kinds.Identifier || kind(5) !== kinds.LessThan) return -1;
   const type = new Set([kinds.Identifier, kinds.String, kinds.Number, kinds.Boolean, kinds.Any,
@@ -17,11 +17,11 @@ function ambientTypeEnd(kind, tokens, kinds) {
   return statement.includes(kind(after)) && tokens.newlineBefore(after) ? end : -1;
 }
 
-export function tokenComparisons(tokens, kinds, bytes, first) {
-  const kind = i => i >= 0 && i < tokens.length ? tokens.kind(i) : -1;
-  const identifier = k => k === kinds.Identifier || k === kinds.This;
-  const atom = k => identifier(k) || k === kinds.NumericLiteral;
-  const result = [];
+export function tokenComparisons(tokens: any, kinds: any, bytes: (index: number) => number, first: number): any[] | null {
+  const kind = (i: number): number => i >= 0 && i < tokens.length ? tokens.kind(i) : -1;
+  const identifier = (k: number): boolean => k === kinds.Identifier || k === kinds.This;
+  const atom = (k: number): boolean => identifier(k) || k === kinds.NumericLiteral;
+  const result: any[] = [];
   // The caller has validated the whole file. Every relational token must still be classified.
   for (let i = first; i < tokens.length; i++) {
     const operatorKind = kind(i);
@@ -55,7 +55,7 @@ export function tokenComparisons(tokens, kinds, bytes, first) {
     if (!direct && !forGuard) return null;
     const operator = tokens.text(i);
     if (!replacements.has(operator)) return null;
-    const span = (start, end) => [bytes(tokens.start(start)), bytes(tokens.end(end))];
+    const span = (start: number, end: number): [number, number] => [bytes(tokens.start(start)), bytes(tokens.end(end))];
     result.push({ rule: 'comparison-boundary/v1', operator, replacement: replacements.get(operator),
       edit: span(i, i), left: span(left, i - 1), right: span(i + 1, right) });
   }

@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const out = resolve(root, process.argv[2] ?? 'build/verify-c/pal');
 
-// [anchor, text inserted at the start of the anchor (or `null`), text inserted at its end (or `null`)]
-const insertions = [
+// [anchor, text inserted at the start of the anchor (or `null`), text inserted at its end (or `null`), optional replacement]
+const insertions: readonly [string, string | null, string | null, string?][] = [
   ['#include "parser.h"\n', null, '#include "pal.h"\n'],
   // The callee is F*-verified (proof/fstar/TmtPulseScan.fst); its contract is stated in include/parser.h.
   ['static bool unicode_line_separator(const uint8_t *source, uint32_t limit, uint32_t offset)',

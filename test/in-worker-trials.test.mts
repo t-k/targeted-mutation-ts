@@ -8,7 +8,7 @@ import test from 'node:test';
 function temporaryProject(files, action) {
   const root = mkdtempSync(join(tmpdir(), 'tmt-in-worker-test-'));
   try {
-    for (const [name, content] of Object.entries(files)) {
+    for (const [name, content] of Object.entries<any>(files)) {
       mkdirSync(join(root, name, '..'), { recursive: true });
       writeFileSync(join(root, name), content);
     }
@@ -27,7 +27,7 @@ function analyze(root, ...args) {
   return JSON.parse(run.stdout);
 }
 
-const verdicts = report => new Map(report.mutants.map(mutant => [`${mutant.location.file}:${mutant.edit}:${mutant.replacement}`, mutant]));
+const verdicts = (report): Map<string, any> => new Map(report.mutants.map(mutant => [`${mutant.location.file}:${mutant.edit}:${mutant.replacement}`, mutant]));
 const find = (report, file, original, replacement) => report.mutants.find(mutant =>
   mutant.location.file === file && mutant.original === original && mutant.replacement === replacement);
 

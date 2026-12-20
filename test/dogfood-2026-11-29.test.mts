@@ -30,7 +30,7 @@ function makeTempVitestProject(files) {
   for (const [rel, content] of Object.entries(files)) {
     const full = resolve(dir, rel);
     mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, content, 'utf8');
+    writeFileSync(full, content as any, 'utf8');
   }
   symlinkSync(resolve(repoRoot, 'node_modules'), resolve(dir, 'node_modules'), 'dir');
   return dir;

@@ -58,7 +58,7 @@ for (const [abort, limitText, itemsText, skipMode] of abortCases) {
     const finished = [];
     if (abort === 'BeforeStart') controller.abort('SIGTERM');
     const skip = skipMode === 'Provided' ? (item, index) => ({ skipped: index }) : undefined;
-    const results = await inParallel(items, limit, async item => {
+    const results = await inParallel(items, limit, async (item): Promise<any> => {
       assert.equal(controller.signal.aborted, false, `item ${item} started after the abort`);
       started.push(item);
       await pause(item === 0 ? 1 : 20);

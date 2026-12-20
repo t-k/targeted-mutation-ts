@@ -225,7 +225,7 @@ test('a kill that the current tests also make under the same selection is not we
   const report = await analyzeOperators(root, ['src/eligibility.ts'], { mutators: 'targeted', test: ['test/smoke.test.ts'] });
   assert.equal(report.evaluation, 'evaluated');
   assert.ok(report.mutants.some(mutant => mutant.status === 'survived'));
-  const result = await detectWeakenedTests(root, report, { since: base });
+  const result: any = await detectWeakenedTests(root, report as any, { since: base });
   assert.equal(result.weakened, undefined, JSON.stringify(result.weakened));
   assert.ok(!result.mutants.some(mutant => mutant.weakened));
 }));
@@ -259,7 +259,7 @@ test('a weakened test is found when its spec belongs to two Vitest projects and 
   const report = await analyzeOperators(root, ['src/eligibility.ts'], selection);
   assert.equal(report.evaluation, 'evaluated');
   assert.ok(report.mutants.some(mutant => mutant.status === 'survived'));
-  const result = await detectWeakenedTests(root, report, { ...selection, since: base });
+  const result: any = await detectWeakenedTests(root, report as any, { ...selection, since: base });
   assert.ok(result.weakened?.count >= 1, JSON.stringify(result.weakened));
   assert.ok(result.mutants.some(mutant => mutant.weakened));
 }));
@@ -284,7 +284,7 @@ test('a test file deleted since the revision is reported as weakened, and the co
   assert.equal(report.evaluation, 'evaluated');
   assert.ok(report.mutants.some(mutant => mutant.status === 'survived'));
   for (const isolated of [true, false]) {
-    const result = await detectWeakenedTests(root, report, { since: base, 'isolated-trials': isolated });
+    const result: any = await detectWeakenedTests(root, report as any, { since: base, 'isolated-trials': isolated });
     assert.ok(result.weakened?.count >= 1, `isolated=${isolated} ${JSON.stringify(result.weakened)}`);
   }
 }));
