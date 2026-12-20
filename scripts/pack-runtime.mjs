@@ -25,7 +25,7 @@ function run(command, args, options = {}) {
 function pack(staging, manifest) {
   writeFileSync(join(staging, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const [{ filename }] = JSON.parse(run(npm, ['pack', '--ignore-scripts', '--json'], { cwd: staging }));
+  const filename = run(npm, ['pack', '--ignore-scripts', '--silent'], { cwd: staging }).trim();
   const archive = join(output, filename);
   renameSync(join(staging, filename), archive);
   console.log(archive);

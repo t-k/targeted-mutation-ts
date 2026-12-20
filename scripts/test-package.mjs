@@ -224,7 +224,7 @@ registerHooks({ load(url, context, next) {
     writeFileSync(join(mismatch, 'package.json'), JSON.stringify({
       name: 'tmt-platform-mismatch', version: '1.0.0', os: platformManifest.os, cpu: [wrongArch],
     }));
-    const [{ filename }] = JSON.parse(run(npm, ['pack', '--ignore-scripts', '--json'], { cwd: mismatch }));
+    const filename = run(npm, ['pack', '--ignore-scripts', '--silent'], { cwd: mismatch }).trim();
     const denied = invoke(npm, ['install', `file:${relative(cwd, join(mismatch, filename))}`, '--no-audit', '--no-fund']);
     assert.notEqual(denied.status, 0);
     assert.match(denied.stderr, /EBADPLATFORM/);
