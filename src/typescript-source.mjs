@@ -12,14 +12,16 @@ export function isImportSource(ts, node) {
 function readAttributes(scanner, kind) {
   if (scanner.scan() !== kind.OpenBraceToken) return;
   const entries = new Map();
-  for (let key = scanner.scan(); key !== kind.CloseBraceToken; key = scanner.scan()) {
+  let key = scanner.scan();
+  while (key !== kind.CloseBraceToken) {
     if (key !== kind.StringLiteral && !scanner.isIdentifier() && !scanner.isReservedWord()) return;
     const name = scanner.getTokenValue();
     if (entries.has(name) || scanner.scan() !== kind.ColonToken || scanner.scan() !== kind.StringLiteral) return;
     entries.set(name, scanner.getTokenValue());
-    const separator = scanner.scan();
-    if (separator === kind.CloseBraceToken) break;
-    if (separator !== kind.CommaToken) return;
+    // Ambient attributes follow type member syntax, including automatic semicolon insertion.
+    key = scanner.scan();
+    if (key === kind.CommaToken || key === kind.SemicolonToken) key = scanner.scan();
+    else if (key !== kind.CloseBraceToken && !scanner.hasPrecedingLineBreak()) return;
   }
   return [...entries.keys()].sort().map(key => [key, entries.get(key)]);
 }

@@ -1,4 +1,4 @@
-import { isImportSource } from './typescript-source.mjs';
+import { declarationModifier, isImportSource } from './typescript-source.mjs';
 
 export function createTypeScriptGrammar(ts, bindings) {
   const {
@@ -535,6 +535,9 @@ export function createTypeScriptGrammar(ts, bindings) {
         add('A type-only import can specify a default import or named bindings, but not both');
       }
       if (node.kind === SyntaxKind.ImportAttributes && parent && (isImportDeclaration(parent) || isExportDeclaration(parent))) {
+        if (parent[declarationModifier] === 'source' && node.token === SyntaxKind.AssertKeyword) {
+          add("Source imports use 'with' instead of 'assert' for import attributes");
+        }
         const seen = new Set();
         for (const { name } of node.elements) {
           if (seen.has(name.text)) add(`Duplicate import attribute key '${name.text}'`, name);
