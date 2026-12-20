@@ -1,5 +1,5 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { clampTimerMs } from './timer-limit.mjs';
+import { clampTimerMs, HOOK_ESCALATION_MS, HOOK_SUPERVISOR_GRACE_MS, hookTimeoutMs } from './timer-limit.mjs';
 
 // A session's overall time limit is estimated before the session starts. Work that only the session can measure
 // (managed server restarts, `--after-failed-trial` hooks) and trials it adds later (derived edits, verification
@@ -77,6 +77,13 @@ export function armExtendableDeadline({ limitMs, extensionFile, onExpire, setTim
 // the per-trial `--timeout`, which bounds the fresh run that replaces a stuck worker anyway.
 export function inWorkerWatchdogLimit(baselineMs, runTimeoutMs) {
   return Math.min(15_000 + 3 * Math.max(0, Number(baselineMs) || 0), runTimeoutMs);
+}
+
+// A silent reset gets the time needed for its own timeout and bounded teardown. A new control
+// gets the regular trial limit, measured from the start of that control.
+export function workerWatchdogExpired({ at, hook }, now, trialLimit, runTimeoutMs) {
+  const limit = hook ? hookTimeoutMs(runTimeoutMs) + HOOK_SUPERVISOR_GRACE_MS + HOOK_ESCALATION_MS : trialLimit;
+  return now - at > limit;
 }
 
 // The share of the overall Vitest session limit for one edit: its trial and the control run that follows it inside a

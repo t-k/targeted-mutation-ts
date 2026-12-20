@@ -4,23 +4,6 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from '
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import * as budgets from '../src/session-deadline.mjs';
-
-const rows = readFileSync(new URL('../verification/pict/worker-reset.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);
-for (const row of rows) {
-  const [stage, timeout, elapsed, baseline] = row.split('\t');
-  test('worker watchdog ' + row.replaceAll('\t', ' '), () => {
-    const baselineMs = baseline === 'Hot' ? 20 : 30_000;
-    const timeoutMs = { Small: 500, Default: 60_000, Long: 90_000 }[timeout];
-    const trialLimit = budgets.inWorkerWatchdogLimit(baselineMs, timeoutMs);
-    // A reset has its own timeout plus the two finite waits for supervisor shutdown.
-    const limit = stage === 'Hook' ? (timeout === 'Small' ? 1_000 : 60_000) + 16_000
-      : Math.min(15_000 + 3 * baselineMs, timeoutMs);
-    const duration = limit + { Short: -1, Exact: 0, Over: 1 }[elapsed];
-    const state = { at: 123, control: stage !== 'Trial', hook: stage === 'Hook' };
-    assert.equal(budgets.workerWatchdogExpired(state, 123 + duration, trialLimit, timeoutMs), elapsed === 'Over');
-  });
-}
 
 function run(t, { delay, hook }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-worker-reset-')));

@@ -1,6 +1,6 @@
-import { spawnSync } from 'node:child_process';
 import { appendFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import * as vitestApi from 'vitest';
 
@@ -116,21 +116,21 @@ export default class StandardMutationRunner extends VitestTestRunner {
           // From here on a silent worker is a failed control, not a mutation that never returns.
           if (state.afterFailedTrial && (trial.failed.length || trial.timeout || trial.unhandled || trial.errors.length)) {
             const hookReason = trial.timeout ? 'timeout' : trial.failed.length ? 'failed' : 'error';
-            const hookTimeout = Math.max(1_000, Math.min(Number(state.runTimeout) || 60_000, 60_000));
-            const hookRes = spawnSync(state.afterFailedTrial, {
-              shell: true,
-              cwd: state.originalRoot || state.workspace || process.cwd(),
-              timeout: hookTimeout,
-              encoding: 'utf8',
-              env: {
-                ...process.env,
-                TMT_FAILED_TRIAL_REASON: hookReason,
-                TMT_MUTANT_ID: String(plan.id ?? ''),
-                TMT_WORKSPACE: String(state.workspace ?? ''),
-                TMT_ORIGINAL: String(state.originalRoot ?? ''),
-              },
+            emit({ hook: plan.id });
+            const started = performance.now();
+            // This runner is copied to the project. The helper and its supervisor stay in tmt's package.
+            const { runAfterFailedTrialHookAsync } = await import(/* @vite-ignore */ state.hookRunner);
+            const result = await runAfterFailedTrialHookAsync(state.afterFailedTrial, {
+              cwd: state.originalRoot || state.workspace,
+              timeoutMs: state.runTimeout,
+              reason: hookReason,
+              mutantId: plan.id,
+              workspace: state.workspace,
+              originalRoot: state.originalRoot,
             });
-            if (hookRes.status !== 0 || hookRes.error) {
+            const failed = result.status !== 0 || Boolean(result.error);
+            emit({ hookEnd: plan.id, hookMs: performance.now() - started, failedHook: failed });
+            if (failed) {
               emit({
                 stop: plan.id,
                 reason: 'control',

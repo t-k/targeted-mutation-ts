@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
+import { HOOK_ESCALATION_MS, HOOK_SUPERVISOR_GRACE_MS, hookTimeoutMs } from './timer-limit.mjs';
 
 const hookSupervisor = fileURLToPath(new URL('./hook-process.mjs', import.meta.url));
 
@@ -465,7 +466,7 @@ export function sampleSettled(ids, count) {
 function hookCommand(command, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000, signal, env = {} } = {}) {
   if (typeof command !== 'string' || !command.trim()) return { skip: { ran: false } };
   if (signal?.aborted) return { skip: { ran: false, skipped: 'aborted' } };
-  const effectiveTimeout = Math.max(1_000, Math.min(Number(timeoutMs) || 60_000, 60_000));
+  const effectiveTimeout = hookTimeoutMs(timeoutMs);
   const options = {
     cwd: cwd || originalRoot || workspace || process.cwd(),
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -484,7 +485,7 @@ function hookCommand(command, { cwd, reason = 'failed', mutantId = '', workspace
   // The supervisor owns the POSIX hook group. Only the supervisor writes the outcome to fd 3.
   return {
     file: process.execPath, args: [hookSupervisor, String(effectiveTimeout), command],
-    options: { ...options, stdio: [...options.stdio, 'pipe'] }, effectiveTimeout, deadline: effectiveTimeout + 10_000,
+    options: { ...options, stdio: [...options.stdio, 'pipe'] }, effectiveTimeout, deadline: effectiveTimeout + HOOK_SUPERVISOR_GRACE_MS,
   };
 }
 
@@ -525,7 +526,7 @@ export async function runAfterFailedTrialHookAsync(command, settings) {
   const task = hookCommand(command, settings);
   if (task.skip) return task.skip;
   const signal = settings?.signal;
-  return new Promise(resolve => {
+  const result = await new Promise(resolve => {
     const child = spawn(task.file, task.args, task.options);
     let error;
     let stderr = Buffer.alloc(0);
@@ -537,7 +538,7 @@ export async function runAfterFailedTrialHookAsync(command, settings) {
       stopped = true;
       child.kill(signal?.reason === 'SIGINT' ? 'SIGINT' : 'SIGTERM');
       // The POSIX supervisor retries its group cleanup for up to five seconds.
-      escalation = setTimeout(() => child.kill('SIGKILL'), 6_000);
+      escalation = setTimeout(() => child.kill('SIGKILL'), HOOK_ESCALATION_MS);
     };
     const deadline = setTimeout(() => {
       error = new Error('The hook supervisor did not finish in time');
@@ -554,11 +555,12 @@ export async function runAfterFailedTrialHookAsync(command, settings) {
       clearTimeout(deadline);
       clearTimeout(escalation);
       signal?.removeEventListener('abort', stop);
-      resolve(hookOutcome(task, { status, error, stderr: stderr.toString(), output: { 3: outcome } }));
+      resolve({ status, error, stderr: stderr.toString(), output: { 3: outcome } });
     });
     signal?.addEventListener('abort', stop, { once: true });
     if (signal?.aborted) stop();
   });
+  return hookOutcome(task, result);
 }
 
 const afterFailedTrialTrackerSymbol = Symbol.for('targeted-mutation-ts/after-failed-trial-tracker');

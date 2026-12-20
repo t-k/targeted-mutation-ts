@@ -3,8 +3,8 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHook, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
-import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs } from './session-deadline.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
+import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
@@ -141,7 +141,7 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
       events: lane.events,
       runnerEntry,
       deadline,
-      ...(afterFailedTrial ? { afterFailedTrial, originalRoot, workspace, runTimeout } : {}),
+      ...(afterFailedTrial ? { afterFailedTrial, originalRoot, workspace, runTimeout, hookRunner: new URL('./standard-plan.mjs', import.meta.url).href } : {}),
     });
     const chosen = lane.specs.filter(spec => remaining[JSON.stringify([spec.project.name, spec.moduleId])]);
     if (!chosen.length) break;
@@ -160,6 +160,9 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
         if (event.start !== undefined) {
           started.set(event.module, { id: event.start, at: Date.now() });
           activeInWorker.set(activeKey, { id: event.start });
+        } else if (event.hook !== undefined) {
+          // Losing a worker after its tests returned makes the control inconclusive.
+          started.set(event.module, { id: event.hook, at: Date.now(), control: true, hook: true });
         } else if (event.control !== undefined) {
           started.set(event.module, { id: event.control, at: Date.now(), control: true });
           activeInWorker.set(activeKey, { id: event.control });
@@ -170,7 +173,7 @@ async function runInThread(lane, plans, limit, deadline, onEvent, onTick) {
       }
       onTick?.();
       if (ended) break;
-      stuck = [...started].find(([, { at }]) => Date.now() - at > limit);
+      stuck = [...started].find(([, entry]) => workerWatchdogExpired(entry, Date.now(), limit, runTimeout));
       if (!stuck) await Promise.race([running, new Promise(resolvePoll => setTimeout(resolvePoll, 50))]);
     }
     clearLaneActive(lane);
@@ -559,12 +562,21 @@ try {
             flushProgress();
           };
         }
+        // Count resets at completion, even if the round loses its verdicts or needs a fresh run.
+        const onWorkerEvent = event => {
+          if (event.hookEnd !== undefined) {
+            grantDeadline(event.hookMs);
+            totals.afterFailedTrialRuns = (totals.afterFailedTrialRuns ?? 0) + 1;
+            if (event.failedHook) totals.afterFailedTrialFailures = (totals.afterFailedTrialFailures ?? 0) + 1;
+          }
+          onTrialEvent?.(event);
+        };
         // The first lane starts alone with a deadline. Most plans end within it. What is left is timed by then, and a
         // further lane, which costs a Vitest instance, its transforms and an environment per test file, opens for
         // every six seconds of measured work in the longest test file.
         const inLanes = async step => {
           if (!lanes.length) lanes.push(await openLane(0));
-          const events = await runInThread(lanes[0], step, limit, Date.now() + 2_000, onTrialEvent, onProgressTick);
+          const events = await runInThread(lanes[0], step, limit, Date.now() + 2_000, onWorkerEvent, onProgressTick);
           for (const ev of events) tryStreamSettled(ev);
           // Each further round takes what is left: entries the deadline cut off, and test files that start again
           // in a new worker after a control run differed.
@@ -584,7 +596,7 @@ try {
               (_, index) => openLane(lanes.length + index).catch(() => null)));
             lanes.push(...opened.filter(Boolean));
             const shares = sharePlans(left, Math.min(wanted, lanes.length));
-            const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, limit, undefined, onTrialEvent, onProgressTick)))).flat();
+            const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, limit, undefined, onWorkerEvent, onProgressTick)))).flat();
             if (!answered.some(event => event.id !== undefined || event.stop !== undefined)) break;
             events.push(...answered);
             for (const ev of answered) tryStreamSettled(ev);
@@ -604,10 +616,6 @@ try {
         stopDetails = workerStopDetails(decisive, allEvents);
         for (const event of allEvents) {
           if (event.stop === undefined) continue;
-          if (event.detail === 'after-failed-trial-error') {
-            totals.afterFailedTrialRuns = (totals.afterFailedTrialRuns ?? 0) + 1;
-            totals.afterFailedTrialFailures = (totals.afterFailedTrialFailures ?? 0) + 1;
-          }
           totals.stopEvents.push({
             module: event.module,
             stop: event.stop,
@@ -751,7 +759,7 @@ try {
             }
             if (afterFailedTrial && assessed?.status && assessed.status !== 'survived') {
               const hookStartedAt = Date.now();
-              const hookRes = runAfterFailedTrialHook(afterFailedTrial, {
+              const hookRes = await runAfterFailedTrialHookAsync(afterFailedTrial, {
                 cwd: originalRoot || workspace,
                 reason: assessed.status,
                 mutantId: id,
