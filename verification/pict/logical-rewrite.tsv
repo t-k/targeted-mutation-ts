@@ -1,0 +1,15 @@
+Op	Shape	Trivia
+Nullish	Left	Space
+And	Left	Space
+And	Mixed	Line
+Or	Left	Line
+Nullish	RightGroup	Comment
+Or	Mixed	Space
+Or	LeftGroup	Comment
+Nullish	LeftGroup	Space
+Or	RightGroup	Space
+And	LeftGroup	Line
+And	Mixed	Comment
+And	RightGroup	Line
+Nullish	LeftGroup	Line
+Nullish	Left	Comment

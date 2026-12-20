@@ -1,0 +1,4 @@
+Op: Nullish, And, Or
+Shape: Left, RightGroup, LeftGroup, Mixed
+Trivia: Space, Line, Comment
+IF [Op]="Nullish" THEN [Shape]<>"Mixed";
