@@ -288,7 +288,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     let extrasError = null;
     let checkpointError = null;
     if (awaitsExtras) {
-      Promise.resolve(options.extras).then(list => list ?? [], () => []).then(list => {
+      void Promise.resolve(options.extras).then(list => list ?? [], () => []).then(list => {
         if (finished || sessionAbort.signal.aborted) return;
         try {
           writeFileSync(extras + '.part', JSON.stringify(list));

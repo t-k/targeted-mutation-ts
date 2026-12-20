@@ -121,7 +121,7 @@ async function cleanupResources() {
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.once(sig, () => {
-    cleanupResources().finally(() => process.exit(124));
+    void cleanupResources().catch(() => {}).finally(() => process.exit(124));
   });
 }
 

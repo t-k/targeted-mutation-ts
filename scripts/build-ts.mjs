@@ -1,26 +1,60 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compile } from 'pulsec';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const require = createRequire(import.meta.url);
-const ts7Dir = dirname(require.resolve('typescript-7/package.json'));
-const tsc = resolve(ts7Dir, 'bin/tsc');
 const extraArgs = process.argv.slice(2);
 const noEmit = extraArgs.includes('--noEmit');
+const forceTsc = extraArgs.includes('--tsc');
 
-const result = spawnSync(process.execPath, [tsc, '-p', resolve(root, 'tsconfig.json'), ...extraArgs], {
-  cwd: root,
-  stdio: 'inherit',
-  env: process.env,
-});
-
-if (result.error) throw result.error;
-if (result.status !== 0) {
-  process.exitCode = result.status ?? 1;
-} else if (!noEmit && process.platform !== 'win32') {
-  const binEntry = resolve(root, 'bin/tmt.mjs');
-  if (existsSync(binEntry)) chmodSync(binEntry, 0o755);
+if (noEmit || forceTsc) {
+  const require = createRequire(import.meta.url);
+  const ts7Dir = dirname(require.resolve('typescript-7/package.json'));
+  const tsc = resolve(ts7Dir, 'bin/tsc');
+  const tscArgs = extraArgs.filter(arg => arg !== '--tsc');
+  const result = spawnSync(process.execPath, [tsc, '-p', resolve(root, 'tsconfig.json'), ...tscArgs], {
+    cwd: root,
+    stdio: 'inherit',
+    env: process.env,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    process.exitCode = result.status ?? 1;
+  } else if (!noEmit && process.platform !== 'win32') {
+    const binEntry = resolve(root, 'bin/tmt.mjs');
+    if (existsSync(binEntry)) chmodSync(binEntry, 0o755);
+  }
+} else {
+  const groups = [
+    { srcDir: resolve(root, 'ts/bin'), outDir: resolve(root, 'bin') },
+    { srcDir: resolve(root, 'ts/src'), outDir: resolve(root, 'src') },
+  ];
+  let failed = false;
+  for (const { srcDir, outDir } of groups) {
+    mkdirSync(outDir, { recursive: true });
+    for (const entry of readdirSync(srcDir).sort()) {
+      if (!entry.endsWith('.mts')) continue;
+      const srcPath = join(srcDir, entry);
+      const outPath = join(outDir, entry.slice(0, -4) + '.mjs');
+      const source = readFileSync(srcPath, 'utf8');
+      const result = compile(source, { file: srcPath, target: 'esnext', module: 'preserve' });
+      if (result.code === null) {
+        failed = true;
+        for (const diag of result.diagnostics ?? []) {
+          process.stderr.write(`${srcPath}: ${diag.message ?? JSON.stringify(diag)}\n`);
+        }
+        continue;
+      }
+      writeFileSync(outPath, result.code, 'utf8');
+    }
+  }
+  if (failed) {
+    process.exitCode = 1;
+  } else if (process.platform !== 'win32') {
+    const binEntry = resolve(root, 'bin/tmt.mjs');
+    if (existsSync(binEntry)) chmodSync(binEntry, 0o755);
+  }
 }

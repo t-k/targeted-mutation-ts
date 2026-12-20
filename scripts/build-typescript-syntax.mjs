@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { transform } from 'esbuild';
+import { bundle } from '@pulsec/bundler';
 import { createTypeScriptExtractor } from '../src/typescript-extraction.mjs';
 
 const require = createRequire(import.meta.url);
@@ -110,14 +110,27 @@ const projected = '"use strict";\n' + [...retained].sort((left, right) => left.p
   `\nexport {${names.join(', ')}};`;
 const originalNotice = source.slice(0, source.indexOf('var ts = {};')).trimEnd();
 const notice = `${originalNotice}\n/* Modified by Targeted Mutation TS to retain the TypeScript syntax parser. */`;
-const { code } = await transform(projected, {
-  format: 'cjs', platform: 'node', target: 'node24', minify: true, legalComments: 'none', banner: notice,
-});
 
 const output = resolve(process.argv[2] ?? 'build/typescript-syntax');
 mkdirSync(output, { recursive: true });
 const scratch = mkdtempSync(join(output, '.syntax-'));
 try {
+  const entry = join(scratch, 'typescript-syntax.mjs');
+  writeFileSync(entry, projected);
+  const bundled = bundle({
+    entry,
+    cwd: scratch,
+    format: 'cjs',
+    treeshake: true,
+    minify: true,
+    sourcemap: false,
+    resolveNodeModules: false,
+  });
+  const chunk = bundled?.chunks?.[0];
+  if (!chunk?.code) {
+    throw new Error(`@pulsec/bundler failed to bundle typescript-syntax.cjs: ${JSON.stringify(bundled)}`);
+  }
+  const code = `${notice}\n${chunk.code}\n`;
   const name = 'typescript-syntax.cjs';
   const pending = join(scratch, name);
   writeFileSync(pending, code);

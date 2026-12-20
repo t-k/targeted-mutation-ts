@@ -5,6 +5,8 @@ import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.m
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
+import { candidateKey } from './candidate-key.mjs';
+export { candidateKey };
 
 export interface ShardSpec {
   index: number;
@@ -60,15 +62,6 @@ export function selectShard<T>(items: T[], shard?: ShardSpec, strategy: 'slice' 
       selectedCandidates: selected.length,
     },
   };
-}
-
-export function candidateKey(candidate: any): string {
-  const file = String(candidate.location?.file ?? '');
-  const start = candidate.location?.start ?? candidate.edit?.[0] ?? 0;
-  const end = candidate.location?.end ?? candidate.edit?.[1] ?? 0;
-  const rule = String(candidate.rule ?? candidate.mutatorName ?? '');
-  const replacement = String(candidate.replacement ?? '');
-  return `${file}:${start}:${end}:${rule}:${replacement}`;
 }
 
 // Code-unit order, so every machine of a CI matrix assigns the same candidates to a shard whatever its locale.

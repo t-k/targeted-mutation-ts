@@ -11,7 +11,7 @@ import { readProcessStartSignature } from './playwright-bridge.mjs';
 import { extract } from './extract.mjs';
 import { selectScope } from './scope.mjs';
 import { warnAfterFailedTrialFailureOnce } from './standard-plan.mjs';
-import { candidateKey } from './shard.mjs';
+import { candidateKey } from './candidate-key.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { armExtendableDeadline, DEADLINE_EXTENSION_ENV } from './session-deadline.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
