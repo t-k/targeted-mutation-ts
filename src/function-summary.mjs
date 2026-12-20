@@ -22,13 +22,40 @@ function functionName(ts, node, tree) {
   if (ts.isFunctionDeclaration(node)) return node.name ? node.name.text : 'default';
   if (!ts.isFunctionExpression(node) && !ts.isArrowFunction(node)) return undefined;
   if (ts.isFunctionExpression(node) && node.name) return node.name.text;
-  let parent = node.parent;
-  while (parent && (ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression?.(parent))) parent = parent.parent;
-  if (!parent) return null;
+  let value = node;
+  for (;;) {
+    const parent = value.parent;
+    if (!parent) return null;
+    if (ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isSatisfiesExpression(parent)) {
+      value = parent;
+      continue;
+    }
+    // A component is the first argument. A comparator or an arbitrary callback is not the component.
+    if (ts.isCallExpression(parent) && parent.arguments[0] === value) {
+      const callee = parent.expression;
+      const wrapper = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === 'React'
+        ? callee.name : callee;
+      if (ts.isIdentifier(wrapper) && (wrapper.text === 'memo' || wrapper.text === 'forwardRef')) {
+        value = parent;
+        continue;
+      }
+    }
+    break;
+  }
+  const parent = value.parent;
   if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name.text;
   if (ts.isPropertyAssignment(parent)) return nameOf(parent.name);
   if (ts.isPropertyDeclaration(parent)) return withClass(parent, nameOf(parent.name));
   if (ts.isExportAssignment(parent)) return 'default';
+  if (ts.isBinaryExpression(parent) && parent.right === value && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    let target = parent.left;
+    const path = [];
+    while (ts.isPropertyAccessExpression(target)) {
+      path.unshift(target.name.text);
+      target = target.expression;
+    }
+    if (ts.isIdentifier(target)) return [target.text, ...path].join('.');
+  }
   return null;
 }
 

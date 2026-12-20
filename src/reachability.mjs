@@ -33,9 +33,8 @@ const constructedSizes = new Map([
 const arrayFactories = { Object: ['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertySymbols'], Array: ['from', 'of'], Reflect: ['ownKeys'] };
 
 // Whether `receiver.<property>` reads the size of a built-in value written in place. The name alone proves nothing:
-// any object of the program's own may have a `length` or `size` that is negative. Globals are taken unshadowed, as
-// `Math` is below.
-function builtinSizeReceiver(receiver, property, ts) {
+// any object of the program's own may have a `length` or `size` that is negative.
+function builtinSizeReceiver(receiver, property, ts, isGlobal) {
   receiver = stripParens(receiver, ts);
   if (!receiver) return false;
   if (ts.isStringLiteral(receiver) || ts.isNoSubstitutionTemplateLiteral(receiver) || ts.isTemplateExpression(receiver) ||
@@ -43,14 +42,16 @@ function builtinSizeReceiver(receiver, property, ts) {
     return property === 'length';
   }
   if (ts.isNewExpression(receiver) && ts.isIdentifier(receiver.expression)) {
-    return constructedSizes.get(receiver.expression.text)?.includes(property) ?? false;
+    const name = receiver.expression.text;
+    return !!constructedSizes.get(name)?.includes(property) && isGlobal(name);
   }
   if (ts.isCallExpression(receiver) && !ts.isOptionalChain(receiver) && property === 'length') {
     const callee = receiver.expression;
-    if (ts.isIdentifier(callee)) return callee.text === 'String';
+    if (ts.isIdentifier(callee)) return callee.text === 'String' && isGlobal('String');
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && ts.isIdentifier(callee.name)) {
       // Own entries only: `constructor.from(x)` must not find `Object.prototype.constructor` in the table.
-      return Object.hasOwn(arrayFactories, callee.expression.text) && arrayFactories[callee.expression.text].includes(callee.name.text);
+      const name = callee.expression.text;
+      return Object.hasOwn(arrayFactories, name) && arrayFactories[name].includes(callee.name.text) && isGlobal(name);
     }
   }
   return false;
@@ -62,16 +63,16 @@ function hasSizeName(node, ts) {
   return Boolean(node) && ts.isPropertyAccessExpression(node) && sizeNames.includes(node.name.text);
 }
 
-function isNonNegativeExpr(node, ts) {
+function isNonNegativeExpr(node, ts, isGlobal = () => true) {
   node = stripParens(node, ts);
   if (!node) return false;
   if (ts.isPropertyAccessExpression(node) && !ts.isOptionalChain(node) && sizeNames.includes(node.name.text)) {
-    return builtinSizeReceiver(node.expression, node.name.text, ts);
+    return builtinSizeReceiver(node.expression, node.name.text, ts, isGlobal);
   }
   if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Math' &&
       node.expression.name.text === 'abs') {
-    return true;
+    return isGlobal('Math');
   }
   return false;
 }
@@ -310,8 +311,37 @@ export function classifyRoundingEquivalenceText(exprText, ts = loadTypeScript())
   return classifyRoundingEquivalence(sf.statements[0].expression, ts);
 }
 
+// Bind the file lazily, only when a constraint relies on a built-in name. A parsed LHS alone has no enclosing scope.
+export function subjectReachability(file, input, ts = loadTypeScript()) {
+  let tree;
+  const written = new Set();
+  function isGlobal(name, position) {
+    if (!tree) {
+      tree = parseSourceFile(ts, file, input.toString('utf8'));
+      if (tree.parseDiagnostics.length) return false;
+      ts.bindSourceFile(tree, {});
+      function writes(node) {
+        if (ts.isIdentifier(node) && ts.isAssignmentTarget(node)) written.add(node.text);
+        ts.forEachChild(node, writes);
+      }
+      writes(tree);
+    }
+    if (tree.parseDiagnostics.length || written.has(name)) return false;
+    for (let scope = ts.getTokenAtPosition(tree, position); scope; scope = scope.parent) {
+      if (ts.isWithStatement(scope)) return false;
+      if ((ts.isFunctionExpression(scope) || ts.isClassExpression(scope)) && scope.name?.text === name) return false;
+      const local = scope.locals?.get(name);
+      if (!local) continue;
+      if (local.flags & (ts.SymbolFlags.Value | ts.SymbolFlags.ExportValue)) return false;
+      if (local.flags & ts.SymbolFlags.Alias && local.declarations.some(d => !ts.isTypeOnlyImportOrExportDeclaration(d))) return false;
+    }
+    return true;
+  }
+  return (lhs, position) => extractReachability(lhs, ts, name => isGlobal(name, position));
+}
+
 // Extract a sound integer reachability constraint from the outer operator of a comparison's LHS.
-export function extractReachability(lhsText, ts = loadTypeScript()) {
+export function extractReachability(lhsText, ts = loadTypeScript(), isGlobal) {
   if (typeof lhsText !== 'string' || !lhsText.trim()) return null;
   const wrapped = `(${lhsText});`;
   const sf = ts.createSourceFile('lhs.ts', wrapped, ts.ScriptTarget.Latest, true);
@@ -321,7 +351,7 @@ export function extractReachability(lhsText, ts = loadTypeScript()) {
   const node = stripParens(sf.statements[0].expression, ts);
   if (!node) return null;
 
-  if (isNonNegativeExpr(node, ts)) {
+  if (isNonNegativeExpr(node, ts, isGlobal)) {
     return { kind: 'nonNegative', min: 0 };
   }
 
@@ -331,7 +361,7 @@ export function extractReachability(lhsText, ts = loadTypeScript()) {
     const rightLit = intLiteral(node.right, ts);
 
     if (op === ts.SyntaxKind.PercentToken && rightLit !== undefined && rightLit > 0) {
-      const nonNeg = isNonNegativeExpr(node.left, ts);
+      const nonNeg = isNonNegativeExpr(node.left, ts, isGlobal);
       return { kind: 'remainder', divisor: rightLit, min: nonNeg ? 0 : -(rightLit - 1), max: rightLit - 1 };
     }
 

@@ -5,7 +5,7 @@ import { dirname, relative, resolve, sep } from 'node:path';
 import { byteLocations, byteOffsets, extract, sourceDialect } from './extract.mjs';
 import { callableComparisonSites, isZeroDiffBoundaryEquivalent, synthesizeExampleCall } from './prototype.mjs';
 import { marginGaps, thresholdGaps } from './threshold.mjs';
-import { extractLoopCounterNonNegative, extractReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
+import { extractLoopCounterNonNegative, subjectReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
@@ -463,6 +463,7 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
   const observations = indexObservations(trace, baseline);
   for (const subject of subjects) {
     const lookupThreshold = thresholdLookup(subject);
+    const lookupReachability = subjectReachability(subject.file, subject.input);
     for (const site of subject.sites) {
       const observation = matchObservations(site, observations);
       const tightened = tightenComparison(subject.input, site, observation, displaceThresholds);
@@ -470,10 +471,8 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
       const constant = constantThreshold(site, observation, callable);
       const margin = variableMargin(site, observation, constant);
       const lhsText = site.left ? subject.input.subarray(...site.left).toString('utf8') : '';
-      const charOffset = site.location?.start !== undefined
-        ? subject.input.subarray(0, site.location.start).toString('utf8').length
-        : 0;
-      const reachability = extractReachability(lhsText) ??
+      const charOffset = subject.input.subarray(0, site.location?.start ?? site.edit[0]).toString('utf8').length;
+      const reachability = lookupReachability(lhsText, charOffset) ??
         extractLoopCounterNonNegative(subject.input.toString('utf8'), charOffset, lhsText);
       if (constant) {
         constant.reachability = reachability;
