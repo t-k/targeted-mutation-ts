@@ -240,7 +240,8 @@ export const testFilters = (root, tests = []) => [...new Set(tests.map(file => r
 // Exact anchored filters match only the resolved workspace paths (preventing suffix matches like
 // `nested/e2e/foo.spec.ts` and leading-dash filenames like `-foo.spec.ts` from being parsed as CLI flags).
 export const exactTestFilters = (root, tests = []) => [...new Set(tests.map(file => inside(root, file).replaceAll('\\', '/')))]
-  .map(file => `^${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+  // Playwright treats bare patterns as case-insensitive. Explicit RegExp syntax preserves case.
+  .map(file => new RegExp(`^${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).toString());
 
 export function buildPlaywrightTestArgs({ wrapper, timeout = 60_000, outputDir, projects = [], filters = [] }) {
   return [

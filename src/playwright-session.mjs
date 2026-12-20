@@ -93,10 +93,6 @@ function formatTestName(testCase) {
   return titles.join(' > ') || testCase.title || '';
 }
 
-function escapeLocationPattern(relFile) {
-  return String(relFile).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function recordManagedPid(kind, pid) {
   if (!pidsFile || !Number.isInteger(pid) || pid <= 1) return;
   try {
@@ -951,9 +947,7 @@ async function runSession() {
           continue;
         }
         const activeId = mutant.active ?? mutant.id;
-        const targetLocations = [...new Set(
-          plan.orderedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean).map(escapeLocationPattern),
-        )];
+        const targetLocations = exactTestFilters(workspace, plan.orderedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean));
 
         warmAttempted.add(mutant.id);
         const trialPass = await executePass({
@@ -986,9 +980,7 @@ async function runSession() {
 
         const ranIds = trialPass.tests.map(t => t.id).filter(id => passedTests.has(id));
         const executedTestIds = ranIds.length ? ranIds : plan.orderedTestIds;
-        const controlLocations = [...new Set(
-          executedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean).map(escapeLocationPattern),
-        )];
+        const controlLocations = exactTestFilters(workspace, executedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean));
 
         const controlPass = await executePass({
           phase: 'control',
