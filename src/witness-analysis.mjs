@@ -64,6 +64,7 @@ function attemptInCopy(root, options, snapshots, edits, append, capture) {
     }
     if (append) appendFileSync(inside(workspace, append.file), append.source);
     const result = await runVitestAsync(workspace, temp, { product: true, config: options.config, testFiles: options.test,
+      testSpecs: options.testSpecs, testProjects: options.testProjects,
       ...(options.timeout ? { timeout: options.timeout * 1000 } : {}), ...(options.signal ? { signal: options.signal } : {}) });
     if (capture && result.status === 'passed') {
       for (const file of new Set(result.tests.map(test => test.file))) {

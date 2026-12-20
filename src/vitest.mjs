@@ -9,6 +9,7 @@ import { expandWorkerEnv } from './worker-env.mjs';
 const reporter = fileURLToPath(new URL('./vitest-reporter.mjs', import.meta.url));
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
 const relatedWorker = fileURLToPath(new URL('./vitest-related-worker.mjs', import.meta.url));
+const specWorker = fileURLToPath(new URL('./vitest-spec-worker.mjs', import.meta.url));
 const toolDependencies = [
   { name: 'vitest', bin: 'vitest.mjs', command: 'vitest' },
   { name: '@playwright/test', bin: 'cli.js', command: 'playwright' },
@@ -885,8 +886,18 @@ export function classifyVitestSessionSupport(version, projectConfigs = [], { all
   return { supported: true, supportsIds, reason: null };
 }
 
+// Filtering project names and filenames separately can run their entire Cartesian product.
+export function selectVitestSpecs(workspace, specs, selected) {
+  if (!selected?.length) return specs;
+  const key = (project, file) => JSON.stringify([project ?? '', inside(workspace, file)]);
+  const missing = new Set(selected.map(({ project, file }) => key(project, file)));
+  const chosen = specs.filter(spec => missing.delete(key(spec.project.name, spec.moduleId)));
+  if (missing.size) throw new Error(`Vitest test selection mismatch (missing: ${[...missing].join(', ')})`);
+  return chosen;
+}
+
 // How one Vitest run is started, shared by the blocking and the concurrent form.
-function vitestCommand(root, temp, { trace, config, testFiles = [], testProjects = [], product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1 } = {}) {
+function vitestCommand(root, temp, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1 } = {}) {
   const manifestPath = runnerPackage(root, 'vitest');
   const vitest = resolve(dirname(manifestPath), 'vitest.mjs');
   const vitestVersion = vitestVersionString(manifestPath);
@@ -903,12 +914,16 @@ function vitestCommand(root, temp, { trace, config, testFiles = [], testProjects
     ? [`--maxWorkers=${workers}`, '--maxConcurrency=1']
     : ['--maxWorkers=1', '--maxConcurrency=1', '--no-file-parallelism'];
   const cacheArgs = vitestCacheCliArgs(vitestVersion, fsModuleCacheDir);
-  return { report, testsToRun, product, timeout, args: [
-    supervisor, resolve(temp, 'vitest.pid'), String(timeout),
-    vitest, 'run', ...workerArgs, ...cacheArgs,
-    ...configuration, ...projectArgs, ...(product ? ['--reporter', reporter] : ['--reporter=json', '--outputFile', report]),
-    ...cliTestsToRun,
-  ], options: {
+  let runner;
+  if (product && testSpecs?.length) {
+    const input = resolve(temp, 'vitest-specs.json');
+    writeFileSync(input, JSON.stringify({ workspace: root, config, testSpecs, workers }));
+    runner = [specWorker, input];
+  } else {
+    runner = [vitest, 'run', ...workerArgs, ...cacheArgs, ...configuration, ...projectArgs,
+      ...(product ? ['--reporter', reporter] : ['--reporter=json', '--outputFile', report]), ...cliTestsToRun];
+  }
+  return { report, testsToRun, product, timeout, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
     cwd: root,
     env: {
       ...process.env, ...copyEnvironment(temp), CI: 'true', VITE_CACHE_DIR: cache,

@@ -124,11 +124,19 @@ export async function detectWeakenedTests(project, report, options = {}) {
   // Only test files that actually changed since `revision` can catch a mutant that survived the current suite.
   // When `--test` is omitted, try narrowing to `oldTests` first (falling back to the full suite if Vitest
   // rejects any changed file as uncollected, e.g. a Playwright spec outside Vitest's include globs).
-  const candidateTestFiles = options.test?.length ? options.test : oldTests.map(entry => entry.file);
+  const selected = options.testSpecs?.length ? options.testSpecs : undefined;
+  const explicit = options.test?.length || selected;
+  const candidateTestFiles = selected ? [...new Set(selected.map(spec => spec.file))]
+    : options.test?.length ? options.test : oldTests.map(entry => entry.file);
   let activeTestFiles = candidateTestFiles;
   // One project selection for the old-test baseline, each replay and the current-test control, warm or fresh: a
   // spec that two Vitest projects include would otherwise run under both in one of them and not in the other.
   const testProjects = weakenedTestProjects(options);
+  const specsFor = files => {
+    if (!selected) return undefined;
+    const allowed = new Set(files.map(file => resolve(root, file)));
+    return selected.filter(spec => allowed.has(resolve(root, spec.file)));
+  };
 
   const runWithOldTests = async (mutant, testFilesOverride = activeTestFiles, { old = true } = {}) => {
     if (options.signal?.aborted) return { status: 'error', tests: [], errors: ['aborted'] };
@@ -151,6 +159,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
         config: options.config,
         testFiles: testFilesOverride,
         testProjects,
+        testSpecs: specsFor(testFilesOverride),
         signal: options.signal,
         ...(options.timeout ? { timeout: options.timeout * 1000 } : {}),
       });
@@ -273,7 +282,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
       },
       async runWarm(payload) {
         const id = nextId++;
-        await sendIpc({ id, testFiles: activeTestFiles, ...payload });
+        await sendIpc({ id, testFiles: activeTestFiles, testSpecs: selected, ...payload });
         const res = await waitMessage(m => m && m.id === id, timeoutMs);
         if (res.broken || res.error) throw new Error(res.error || 'warm session broken');
         return res.result;
@@ -305,7 +314,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
             return false;
           }
           let oldBaseline = await worker.runWarm({});
-          if ((oldBaseline.status === 'error' || oldBaseline.status === 'timeout') && !options.test?.length && activeTestFiles?.length) {
+          if ((oldBaseline.status === 'error' || oldBaseline.status === 'timeout') && !explicit && activeTestFiles?.length) {
             activeTestFiles = undefined;
             oldBaseline = await worker.runWarm({});
           }
@@ -376,7 +385,7 @@ export async function detectWeakenedTests(project, report, options = {}) {
   if (!handledWarm && !options.signal?.aborted) {
     // Verify old tests compile and pass on the current production code before attributing weakened tests.
     let oldBaseline = await runWithOldTests(null, activeTestFiles);
-    if ((oldBaseline.status === 'error' || oldBaseline.status === 'timeout') && !options.test?.length && activeTestFiles?.length) {
+    if ((oldBaseline.status === 'error' || oldBaseline.status === 'timeout') && !explicit && activeTestFiles?.length) {
       activeTestFiles = undefined;
       oldBaseline = await runWithOldTests(null, undefined);
     }

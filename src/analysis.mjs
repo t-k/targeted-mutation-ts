@@ -268,7 +268,8 @@ export function sourceTrials(root, subjects, options) {
         timeout: ((settings?.isBaseline ? (options['baseline-timeout'] ?? options.timeout) : options.timeout) ?? 60) * 1000,
       })
       : (workspace, temp, settings) => runVitest(workspace, temp, {
-        ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, ...(options.timeout ? { timeout: options.timeout * 1000 } : {}) });
+        ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs,
+        ...(options.timeout ? { timeout: options.timeout * 1000 } : {}) });
   return settings => makeAttempt(root, subjects, runner, options['copy-exclude'], new Map(), settings, options['copy-include']);
 }
 
@@ -281,7 +282,8 @@ export function sourceTrialsAsync(root, subjects, options) {
       ...(options.signal ? { signal: options.signal } : {}),
     })
     : (workspace, temp, settings) => runVitestAsync(workspace, temp, {
-      ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, ...(options.timeout ? { timeout: options.timeout * 1000 } : {}),
+      ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs,
+      ...(options.timeout ? { timeout: options.timeout * 1000 } : {}),
       ...(options.signal ? { signal: options.signal } : {}) });
   // After an abort a trial neither copies the project nor starts the runner.
   return settings => options.signal?.aborted ? Promise.resolve({ status: 'error', tests: [], output: 'aborted' }) : withCopy(root, async (workspace, temp) => {
@@ -1556,6 +1558,7 @@ export function prepareAnalysis(project, files, options) {
     config: options.config,
     testFiles: options.test,
     testProjects: options.testProjects,
+    testSpecs: options.testSpecs,
     timeout: (settings?.isBaseline ? baselineTimeoutSeconds : (options.timeout ?? 60)) * 1000,
     ...(settings?.isBaseline && baselineWorkers > 1 ? { workers: baselineWorkers } : {}),
   });

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHook, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
 import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs } from './session-deadline.mjs';
-import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
+import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
 try { enableCompileCache?.(); } catch { /* The cache is an optimisation only. */ }
@@ -95,9 +95,7 @@ function follow(path) {
 }
 
 function filterSelectedSpecs(allSpecs) {
-  if (!selectedSpecs?.length) return allSpecs;
-  const allowed = new Set(selectedSpecs.map(({ project, file }) => JSON.stringify([project ?? '', file])));
-  return allSpecs.filter(spec => allowed.has(JSON.stringify([spec.project.name ?? '', inside(workspace, spec.moduleId)])));
+  return selectVitestSpecs(workspace, allSpecs, selectedSpecs);
 }
 
 // A lane is one Vitest instance with its own worker. The first lane also runs the baseline and the isolated trials.

@@ -9,6 +9,7 @@ import {
   disableProjectFsModuleCache,
   inside,
   invalidateVitestSessionModules,
+  selectVitestSpecs,
   vitestDisableFsCachePlugin,
   vitestServerCacheOptions,
 } from './vitest.mjs';
@@ -121,7 +122,7 @@ try {
     if (!reqMsg || typeof reqMsg !== 'object') return;
     if (reqMsg.close) { doneResolve(); return; }
     queue = queue.then(async () => {
-      const { id, testFiles, file, edit, replacement } = reqMsg;
+      const { id, testFiles, testSpecs, file, edit, replacement } = reqMsg;
       if (broken) {
         reply({ id, error: 'Warm session is dirty after a prior restore failure', broken: true });
         return;
@@ -144,7 +145,12 @@ try {
         clearWarmVitestState(vitest);
         lastSnapshot = null;
         const filters = Array.isArray(testFiles) && testFiles.length ? testFiles : undefined;
-        await vitest.start(filters);
+        if (testSpecs?.length) {
+          const specs = await vitest.globTestSpecifications(filters);
+          await vitest.runTestSpecifications(selectVitestSpecs(workspace, specs, testSpecs));
+        } else {
+          await vitest.start(filters);
+        }
         runResult = classifyWarmRun(workspace, lastSnapshot, testFiles);
       } catch (error) {
         runError = error?.message ?? String(error);
