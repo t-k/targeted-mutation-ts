@@ -14,7 +14,7 @@ function readAttributes(scanner, kind) {
   const entries = new Map();
   let token = scanner.scan();
   while (token !== kind.CloseBraceToken) {
-    if (token !== kind.StringLiteral && token !== kind.Identifier && !(token >= kind.FirstKeyword && token <= kind.LastKeyword)) return;
+    if (token !== kind.StringLiteral && !scanner.isIdentifier() && !scanner.isReservedWord()) return;
     const key = scanner.getTokenValue();
     if (entries.has(key) || scanner.scan() !== kind.ColonToken || scanner.scan() !== kind.StringLiteral) return;
     entries.set(key, scanner.getTokenValue());
@@ -31,8 +31,8 @@ export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
   const read = text => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, parents, scriptKind);
   const tree = read(source);
   // In 'import source from from\n"x"', automatic semicolon insertion lets older parsers accept the second 'from' as a module specifier.
-  if (!tree.parseDiagnostics.length && !tree.statements.some(node =>
-    ts.isImportDeclaration(node) && node.importClause?.name?.text === 'source' && node.moduleSpecifier.text === 'from' && ts.isIdentifier(node.moduleSpecifier))) return tree;
+  const ambiguous = node => ts.isImportDeclaration(node) && node.importClause?.name?.text === 'source' && ts.isIdentifier(node.moduleSpecifier);
+  if (!tree.parseDiagnostics.length && !tree.statements.some(ambiguous)) return tree;
 
   const kind = ts.SyntaxKind;
   let scanError;
@@ -51,18 +51,21 @@ export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
     if (ts.isImportEqualsDeclaration(statement) || ts.isImportDeclaration(statement)) {
       // Only a single default binding can follow the source phase modifier. In particular, leave "import source from" alone.
       scanner.setTextPos(statement.getStart(tree));
-      if (scanner.scan() !== kind.ImportKeyword || scanner.scan() !== kind.Identifier || scanner.getTokenText() !== 'source') continue;
+      if (scanner.scan() !== kind.ImportKeyword) continue;
+      scanner.scan();
+      if (scanner.getTokenText() !== 'source') continue;
       const start = scanner.getTokenStart();
       const end = scanner.getTextPos();
-      const name = scanner.scan();
-      if (name !== kind.Identifier && !(name > kind.LastReservedWord && name <= kind.LastKeyword)) continue;
+      scanner.scan();
+      if (!scanner.isIdentifier()) continue;
       if (scanner.scan() !== kind.FromKeyword || scanner.scan() !== kind.StringLiteral) continue;
       modifiers.set(statement.getStart(tree), 'source');
       blank(start, end);
     } else if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name) && !statement.body) {
       scanner.setTextPos(statement.name.end);
       scanError = false;
-      if (scanner.scan() !== kind.WithKeyword || scanner.getTokenText() !== 'with') continue;
+      scanner.scan();
+      if (scanner.getTokenText() !== 'with') continue;
       const start = scanner.getTokenStart();
       const entries = readAttributes(scanner, kind);
       if (scanError || !entries) continue;
