@@ -424,7 +424,7 @@ function ${see}(i, l, r, r2, g) {
       return sa + (v.length > 40 ? '..."' : '"');
     }
     return t === 'number' ? (v === 0 && 1 / v < 0 ? '-0' : '' + v) : t === 'boolean' ? '' + v : t === 'bigint' ? v + 'n'
-      : scope.Array.isArray(v) ? 'array of ' + v.length : t;
+      : typeof isProxy === 'function' && !isProxy(v) && scope.Array.isArray(v) ? 'array of ' + v.length : t;
   }
   if (ns.activeMutant !== void 0) for (k = 0; k < edits.length; k++) if (edits[k][0] === ns.activeMutant) form = edits[k][1];
   if (form !== void 0) {
@@ -441,7 +441,7 @@ function ${see}(i, l, r, r2, g) {
   // No method of the program's strings is called here: they may have been replaced.
   var findPreAlt = op === 'find' ? 'findLast' : op === 'findLast' ? 'find' : op === 'findIndex' ? 'findLastIndex' : op === 'findLastIndex' ? 'findIndex' : void 0;
   var findPreOk = false, findPreLen = -1;
-  if (findPreAlt !== void 0 && l != null && (!isProxy || !isProxy(l)) && scope.Array.isArray(l)) {
+  if (findPreAlt !== void 0 && l != null && typeof isProxy === 'function' && !isProxy(l) && scope.Array.isArray(l)) {
     try {
       var findOrig = safeProtoMethod(scope.Array.prototype, op), findAlt = safeProtoMethod(scope.Array.prototype, findPreAlt);
       if (scope.Object.getPrototypeOf(l) === scope.Array.prototype && findOrig && findAlt && findOrig === arrMethods[op] &&
