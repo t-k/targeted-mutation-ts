@@ -1,0 +1,5 @@
+API: sync, async
+Command: none, success, failure
+Aborted: yes, no
+Copy: default, override
+Reason: killed, timeout, error

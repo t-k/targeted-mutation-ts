@@ -1,0 +1,11 @@
+API	Command	Aborted	Copy	Reason
+async	failure	no	override	timeout
+async	success	no	default	killed
+async	failure	yes	default	error
+sync	failure	no	default	killed
+sync	none	yes	default	killed
+sync	none	no	override	error
+sync	success	yes	override	error
+async	none	yes	default	timeout
+sync	failure	no	override	killed
+sync	success	no	default	timeout
