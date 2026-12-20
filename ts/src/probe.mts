@@ -1,3 +1,4 @@
+import type * as TS from 'typescript';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, relative, resolve, sep } from 'node:path';
@@ -46,43 +47,43 @@ const probeEntry = 'probe-runtime.mjs';
 
 const commonJsWrapperNames = new Set(['require', 'module', 'exports', '__dirname', '__filename']);
 
-function hasWrapperBinding(ts: any, name: any): boolean {
+function hasWrapperBinding(ts: typeof TS, name: TS.BindingName): boolean {
   if (ts.isIdentifier(name)) return commonJsWrapperNames.has(name.text);
-  return name.elements.some((element: any) => ts.isBindingElement(element) && hasWrapperBinding(ts, element.name));
+  return name.elements.some((element) => ts.isBindingElement(element) && hasWrapperBinding(ts, element.name));
 }
 
-function ambient(ts: any, node: any): boolean {
-  return node.modifiers?.some((modifier: any) => modifier.kind === ts.SyntaxKind.DeclareKeyword);
+function ambient(ts: typeof TS, node: TS.Node): boolean {
+  return Boolean(ts.canHaveModifiers(node) && ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword));
 }
 
-function readRuntimeModuleSyntax(ts: any, file: string, source: Buffer): boolean {
-  const parsed = (parseSourceFile as any)(ts, file, source.toString(), false);
-  if (parsed.statements.some((statement: any) => {
+function readRuntimeModuleSyntax(ts: typeof TS, file: string, source: Buffer): boolean {
+  const parsed: TS.SourceFile = parseSourceFile(ts, file, source.toString(), false);
+  if (parsed.statements.some((statement) => {
     if (ambient(ts, statement)) return false;
     if (ts.isImportDeclaration(statement)) return !statement.importClause?.isTypeOnly;
     if (ts.isExportDeclaration(statement)) return !statement.isTypeOnly;
     if (ts.isExportAssignment(statement)) return !statement.isExportEquals;
     if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) return false;
-    if (statement.modifiers?.some((modifier: any) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return true;
+    if (ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return true;
     if (ts.isClassDeclaration(statement) && statement.name && hasWrapperBinding(ts, statement.name)) return true;
-    return ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.BlockScoped) &&
-      statement.declarationList.declarations.some((declaration: any) => hasWrapperBinding(ts, declaration.name));
+    return ts.isVariableStatement(statement) && Boolean(statement.declarationList.flags & ts.NodeFlags.BlockScoped) &&
+      statement.declarationList.declarations.some((declaration) => hasWrapperBinding(ts, declaration.name));
   })) return true;
 
-  const pending: Array<[any, boolean]> = [[parsed, true]];
+  const pending: Array<[TS.Node, boolean]> = [[parsed, true]];
   while (pending.length) {
     const [node, topLevel] = pending.pop()!;
     if (ambient(ts, node) || ts.isTypeNode(node)) continue;
     if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword && node.name.text === 'meta') return true;
-    if (topLevel && (ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier))) return true;
+    if (topLevel && (ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && Boolean(node.awaitModifier)))) return true;
     const childTopLevel = topLevel && !ts.isFunctionLike(node) && !ts.isClassLike(node);
-    ts.forEachChild(node, (child: any) => { pending.push([child, childTopLevel]); });
+    ts.forEachChild(node, (child) => { pending.push([child, childTopLevel]); });
   }
   return false;
 }
 
 function hasRuntimeModuleSyntax(file: string, source: Buffer): boolean {
-  return withTypeScriptSyntax((ts: any) => readRuntimeModuleSyntax(ts, file, source));
+  return withTypeScriptSyntax((ts: typeof TS) => readRuntimeModuleSyntax(ts, file, source));
 }
 
 function probePreload(root: string, file: string, hasModuleSyntax: () => boolean): boolean {

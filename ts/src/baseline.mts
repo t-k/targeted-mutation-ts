@@ -3,13 +3,114 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
+import type { ByteSpan, DiagnosticRecord, MutantRecord, PriorKilledEntry, SourceLocation } from './types.mjs';
+
+interface TsCommentRange {
+  pos: number;
+  end: number;
+  kind: number;
+}
+
+interface TsNodeLike {
+  pos: number;
+  end: number;
+  expression?: unknown;
+  getStart(sf: TsNodeLike): number;
+  getChildren?(sf: TsNodeLike): TsNodeLike[];
+}
+
+interface TsApi<N extends TsNodeLike = TsNodeLike> {
+  SyntaxKind: {
+    SingleLineCommentTrivia: number;
+    MultiLineCommentTrivia: number;
+  };
+  isJsxText(node: N): boolean;
+  isJsxExpression(node: N): boolean;
+  forEachChild(node: N, cb: (child: N) => void): void;
+  getLeadingCommentRanges(text: string, pos: number): TsCommentRange[] | undefined;
+  getTrailingCommentRanges(text: string, pos: number): TsCommentRange[] | undefined;
+}
+
+interface IgnoreMatchContext {
+  form?: string;
+  replacement?: unknown;
+  column?: number;
+  columns?: number[];
+  offset?: number;
+  spanStart?: number;
+  offsets?: number[];
+  bareOnly?: boolean;
+  rule?: string;
+  [key: string]: unknown;
+}
+
+interface BaselineEntry {
+  id: string;
+  kind: string;
+  file: string;
+  line?: number;
+  rule?: string;
+  code: string;
+  comparison?: string;
+  replacement?: string;
+  reason: string;
+}
+
+interface BaselineDiagnostic extends DiagnosticRecord {
+  findingId?: string;
+  site?: string;
+  expression?: string;
+  comparison?: { expression?: string; [key: string]: unknown };
+  uncertain?: boolean;
+  priorSurvived?: { source?: string };
+}
+
+export const tmtIgnoreLineSymbol = Symbol.for('targeted-mutation-ts/tmt-ignore-line');
+export const baselineSuppressedSymbol = Symbol.for('targeted-mutation-ts/baseline-suppressed');
+
+interface BaselineMutant extends Partial<MutantRecord> {
+  site?: string;
+  operator?: string;
+  operatorSwap?: [number, string];
+  auditStatus?: string;
+  integerBoundaryPinned?: boolean;
+  tests?: unknown[];
+  priorSurvived?: { source?: string };
+  [tmtIgnoreLineSymbol]?: string | number;
+}
+
+interface BaselineReport {
+  evaluation?: string;
+  capabilities?: { thresholdSynthesis?: boolean; [key: string]: unknown };
+  mutants?: BaselineMutant[];
+  diagnostics?: BaselineDiagnostic[];
+  extraction?: Array<{ file?: string; path?: string; sha256?: string; digest?: string; [key: string]: unknown }>;
+  sourceDigests?: Record<string, unknown>;
+  suppressed?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+interface PriorSurvivorEntry {
+  source?: string;
+  mutants: BaselineMutant[];
+  diagnostics: BaselineDiagnostic[];
+  entries?: PriorSurvivorEntry[];
+  sources?: Map<object, string>;
+}
+
+interface ParsedBaseline {
+  ids: Set<string>;
+  reasons: Map<string, string>;
+  entries: BaselineEntry[];
+}
+
+interface AnnotatedBaselineDiagnostic extends BaselineDiagnostic {
+  findingId: string;
+}
 
 const BASELINE_VERSION = 2;
 const TMT_IGNORE_RE = /^\s*tmt:ignore(?:\[([^\]]+)\])?(?:\s+(.*))?$/i;
 const TMT_IGNORE_RULE_SPEC_RE = /^([^@:]+?)(?:@([1-9]\d*))?(?::(.+))?$/;
-
-export const tmtIgnoreLineSymbol = Symbol.for('targeted-mutation-ts/tmt-ignore-line');
-export const baselineSuppressedSymbol = Symbol.for('targeted-mutation-ts/baseline-suppressed');
 
 function computeLineStarts(text: string): number[] {
   const starts = [0];
@@ -63,15 +164,15 @@ export function parseTmtIgnoreRuleSpec(raw: unknown): TmtIgnoreRuleSpec | null {
 // fine-grained `rule@col` / `rule:mutation` selectors, JSX `{/* tmt:ignore[...] */}`,
 // and inline expression-preceding `/* tmt:ignore[...] */ expr` comments using the TypeScript AST
 // so occurrences inside strings, template literals, or regex literals are ignored accurately.
-export function tmtIgnoreDirectives(text: string, ts: any = loadTypeScript(), file = 'source.tsx'): Map<number, TmtIgnoreDirective[]> {
+export function tmtIgnoreDirectives<N extends TsNodeLike = TsNodeLike>(text: string, ts: TsApi<N> = loadTypeScript(), file = 'source.tsx'): Map<number, TmtIgnoreDirective[]> {
   const ignored = new Map<number, TmtIgnoreDirective[]>();
   if (!/tmt:ignore/i.test(text)) return ignored;
 
   const starts = computeLineStarts(text);
-  const sf = (parseSourceFile as any)(ts, file, text);
+  const sf = parseSourceFile(ts, file, text) as N;
   const seenRanges = new Set<string>();
   const jsxTextRanges: Array<[number, number]> = [];
-  (function collectJsxText(node: any) {
+  (function collectJsxText(node: N) {
     if (ts.isJsxText(node)) {
       jsxTextRanges.push([node.pos, node.end]);
       return;
@@ -79,10 +180,10 @@ export function tmtIgnoreDirectives(text: string, ts: any = loadTypeScript(), fi
     ts.forEachChild(node, collectJsxText);
   })(sf);
 
-  const isInsideJsxText = (range: any): boolean =>
+  const isInsideJsxText = (range: TsCommentRange): boolean =>
     jsxTextRanges.some(([start, end]) => range.pos >= start && range.end <= end);
 
-  const handleRange = (range: any): void => {
+  const handleRange = (range: TsCommentRange): void => {
     const key = `${range.pos}:${range.end}`;
     if (seenRanges.has(key)) return;
     seenRanges.add(key);
@@ -135,14 +236,14 @@ export function tmtIgnoreDirectives(text: string, ts: any = loadTypeScript(), fi
 
   // Walk all tokens via getChildren(sf) as well as AST nodes so comments inside JSX `{/* ... */}`
   // expressions and trailing comments after punctuation tokens are never missed.
-  (function walk(node: any): void {
+  (function walk(node: N): void {
     inspectPosition(node.pos);
     inspectPosition(node.end);
     if (ts.isJsxExpression(node) && !node.expression) {
       const openBraceEnd = node.getStart(sf) + 1;
       if (openBraceEnd < node.end) inspectPosition(openBraceEnd);
     }
-    const children = node.getChildren?.(sf);
+    const children = node.getChildren?.(sf) as N[] | undefined;
     if (children?.length) {
       for (const child of children) walk(child);
     } else {
@@ -153,9 +254,9 @@ export function tmtIgnoreDirectives(text: string, ts: any = loadTypeScript(), fi
   return ignored;
 }
 
-let lineCandidateProvider: ((text: string, file: string, line: number) => any[]) | null = null;
+let lineCandidateProvider: ((text: string, file: string, line: number) => IgnoreMatchContext[]) | null = null;
 
-export function registerLineCandidateProvider(provider: ((text: string, file: string, line: number) => any[]) | null): void {
+export function registerLineCandidateProvider(provider: ((text: string, file: string, line: number) => IgnoreMatchContext[]) | null): void {
   lineCandidateProvider = typeof provider === 'function' ? provider : null;
 }
 
@@ -192,7 +293,7 @@ function suggestKnownRule(unknownRaw: unknown, knownRules: Iterable<string> | nu
   return best;
 }
 
-function matchesMutationToken(base: string, want: string, context: Record<string, any>): boolean {
+function matchesMutationToken(base: string, want: string, context: IgnoreMatchContext): boolean {
   const form = typeof context.form === 'string' ? context.form.toLowerCase() : '';
   if (form && form === want) return true;
   if (form && want.startsWith('math.') && form === want.slice(5)) return true;
@@ -218,7 +319,7 @@ function matchesMutationToken(base: string, want: string, context: Record<string
   return false;
 }
 
-function matchesRuleSpec(spec: TmtIgnoreRuleSpec, full: string, base: string, context: Record<string, any>): boolean {
+function matchesRuleSpec(spec: TmtIgnoreRuleSpec, full: string, base: string, context: IgnoreMatchContext): boolean {
   const ruleMatches = spec.rule === 'all' || spec.rule === full || (Boolean(base) && spec.rule === base);
   if (!ruleMatches) return false;
   if (spec.column !== null) {
@@ -232,7 +333,7 @@ function matchesRuleSpec(spec: TmtIgnoreRuleSpec, full: string, base: string, co
   return true;
 }
 
-export function formatExactIgnoreSelector(candidatesOnLine: any[], target: any): string | null {
+export function formatExactIgnoreSelector(candidatesOnLine: IgnoreMatchContext[], target: IgnoreMatchContext): string | null {
   const full = String(target.rule ?? '').toLowerCase();
   const base = full.replace(/\/v\d+$/, '');
   const col = target.column;
@@ -265,7 +366,7 @@ export function formatExactIgnoreSelector(candidatesOnLine: any[], target: any):
   return null;
 }
 
-export function matchTmtIgnoreDetail(directives: Map<number, TmtIgnoreDirective[]> | null | undefined, line: number, ruleName: unknown, context: Record<string, any> = {}): { reason: string; sourceLine: number; key: string } | undefined {
+export function matchTmtIgnoreDetail(directives: Map<number, TmtIgnoreDirective[]> | null | undefined, line: number, ruleName: unknown, context: IgnoreMatchContext = {}): { reason: string; sourceLine: number; key: string } | undefined {
   const list = directives?.get?.(line);
   if (!list?.length) return undefined;
   const full = String(ruleName ?? '').toLowerCase();
@@ -291,7 +392,7 @@ export function matchTmtIgnoreDetail(directives: Map<number, TmtIgnoreDirective[
   return undefined;
 }
 
-export function matchTmtIgnore(directives: Map<number, TmtIgnoreDirective[]> | null | undefined, line: number, ruleName: unknown, context: Record<string, any> = {}): string | undefined {
+export function matchTmtIgnore(directives: Map<number, TmtIgnoreDirective[]> | null | undefined, line: number, ruleName: unknown, context: IgnoreMatchContext = {}): string | undefined {
   return matchTmtIgnoreDetail(directives, line, ruleName, context)?.reason;
 }
 
@@ -304,9 +405,9 @@ const RUNTIME_SYNTHESIZED_RULES = new Set([
   'comparison-tighten/v1',
 ]);
 
-export function collectReportUnusedTmtIgnores(fileTexts: Array<[string, string]>, report: any, { isListed = false, knownRules = null, partialScope = false }: { isListed?: boolean; knownRules?: Set<string> | null; partialScope?: boolean } = {}): string[] {
+export function collectReportUnusedTmtIgnores(fileTexts: Array<[string, string]>, report: BaselineReport, { isListed = false, knownRules = null, partialScope = false }: { isListed?: boolean; knownRules?: Set<string> | null; partialScope?: boolean } = {}): string[] {
   const warnings: string[] = [];
-  const ignoredByFile = new Map<string, any[]>();
+  const ignoredByFile = new Map<string, BaselineMutant[]>();
   const matchedSourceLinesByFile = new Map<string, Set<string | number>>();
   let hasTrackedLines = false;
   for (const mutant of report?.mutants ?? []) {
@@ -319,7 +420,7 @@ export function collectReportUnusedTmtIgnores(fileTexts: Array<[string, string]>
       ignoredByFile.set(file, list);
     }
     list.push(mutant);
-    const trackedKey = mutant[tmtIgnoreLineSymbol];
+    const trackedKey = mutant[tmtIgnoreLineSymbol] as string | number | undefined;
     if (trackedKey !== undefined) {
       hasTrackedLines = true;
       let set = matchedSourceLinesByFile.get(file);
@@ -381,10 +482,10 @@ export function collectReportUnusedTmtIgnores(fileTexts: Array<[string, string]>
           if (lineCandidateProvider) {
             try {
               const candidates = lineCandidateProvider(text, file, targetLine + 1) ?? [];
-              const autoIgnoredLineMutants = (report?.mutants ?? []).filter((m: any) =>
+              const autoIgnoredLineMutants = (report?.mutants ?? []).filter((m) =>
                 m.location?.file === file && m.location?.line === targetLine + 1 &&
                 m.status === 'ignored' && m[tmtIgnoreLineSymbol] === undefined);
-              const isAutoIgnoredCandidate = (c: any): boolean => autoIgnoredLineMutants.some((m: any) => {
+              const isAutoIgnoredCandidate = (c: IgnoreMatchContext): boolean => autoIgnoredLineMutants.some((m) => {
                 const mRule = String(m.rule ?? m.mutatorName ?? '').toLowerCase();
                 const cRule = String(c.rule ?? '').toLowerCase();
                 const ruleMatch = mRule === cRule || mRule.replace(/\/v\d+$/, '') === cRule.replace(/\/v\d+$/, '');
@@ -444,7 +545,7 @@ export function collectUnusedTmtIgnores(directives: Map<number, TmtIgnoreDirecti
   return warnings;
 }
 
-export function tmtIgnoreLines(text: string, ts: any = loadTypeScript(), file = 'source.tsx'): Map<number, string> {
+export function tmtIgnoreLines(text: string, ts: TsApi = loadTypeScript(), file = 'source.tsx'): Map<number, string> {
   const directives = tmtIgnoreDirectives(text, ts, file);
   const lines = new Map<number, string>();
   for (const [line, list] of directives) {
@@ -493,17 +594,17 @@ export function normalizeComparisonExpression(value: unknown): string {
   return out;
 }
 
-function normalizeCodeSnippet(diagnostic: any): string {
+function normalizeCodeSnippet(diagnostic: BaselineDiagnostic): string {
   const raw = diagnostic.expression ??
     diagnostic.mutations?.[0]?.original ??
     (diagnostic.mutations?.length
-      ? diagnostic.mutations.map((m: any) => `${m.rule ?? ''}:${m.replacement ?? ''}`).join('|')
+      ? diagnostic.mutations.map((m) => `${m.rule ?? ''}:${m.replacement ?? ''}`).join('|')
       : diagnostic.rule ?? '');
   return String(raw).replace(/\s+/g, ' ').trim();
 }
 
 // Legacy finding key without comparison expression (used for guarded v2 baseline migration).
-function legacyFindingKeyBase(diagnostic: any): string {
+function legacyFindingKeyBase(diagnostic: BaselineDiagnostic): string {
   const kind = String(diagnostic.kind ?? 'GAP');
   const file = normalizePosixPath(diagnostic.location?.file);
   const rule = String(diagnostic.rule ?? diagnostic.mutations?.[0]?.rule ?? '');
@@ -519,7 +620,7 @@ function findingIdFromBase(base: string, occurrence = 0): string {
 // Stable finding key without line numbers so findings survive edits and line moves.
 // Comparison diagnostics include the normalized comparison expression so distinct comparisons
 // in the same file never collide on bare operator/threshold tokens.
-export function findingKeyBase(diagnostic: any): string {
+export function findingKeyBase(diagnostic: BaselineDiagnostic): string {
   const kind = String(diagnostic.kind ?? 'GAP');
   const file = normalizePosixPath(diagnostic.location?.file);
   const rule = String(diagnostic.rule ?? diagnostic.mutations?.[0]?.rule ?? '');
@@ -530,17 +631,17 @@ export function findingKeyBase(diagnostic: any): string {
     : JSON.stringify([kind, file, rule, code]);
 }
 
-export function findingId(diagnostic: any, occurrence = 0): string {
+export function findingId(diagnostic: BaselineDiagnostic, occurrence = 0): string {
   return findingIdFromBase(findingKeyBase(diagnostic), occurrence);
 }
 
 // Assign deterministic stable IDs to diagnostics, preserving any pre-assigned findingId
 // (so SARIF/JSONL output after baseline filtering never re-numbers remaining findings).
-export function annotateFindingIds(diagnostics: any[]): any[] {
+export function annotateFindingIds(diagnostics: BaselineDiagnostic[]): AnnotatedBaselineDiagnostic[] {
   const counts = new Map<string, number>();
   return (diagnostics ?? []).map(diagnostic => {
     if (typeof diagnostic?.findingId === 'string' && diagnostic.findingId.length > 0) {
-      return diagnostic;
+      return diagnostic as AnnotatedBaselineDiagnostic;
     }
     const base = findingKeyBase(diagnostic);
     const occurrence = counts.get(base) ?? 0;
@@ -550,12 +651,12 @@ export function annotateFindingIds(diagnostics: any[]): any[] {
   });
 }
 
-function baselineEntryHasMetadata(entry: any): boolean {
+function baselineEntryHasMetadata(entry: BaselineEntry | null | undefined): boolean {
   if (!entry || typeof entry !== 'object') return false;
   return Boolean(entry.file || entry.rule || entry.comparison || entry.code || entry.replacement);
 }
 
-function legacyComparisonBase(entry: any): string | null {
+function legacyComparisonBase(entry: BaselineEntry | null | undefined): string | null {
   if (!entry || typeof entry !== 'object' || !entry.comparison) return null;
   return JSON.stringify([
     String(entry.kind ?? 'GAP'),
@@ -567,8 +668,8 @@ function legacyComparisonBase(entry: any): string | null {
 
 // Old IDs omitted the comparison. After a partial write, their ordinal can exceed the number of retained entries.
 // Never migrate by expression alone. Verify the historical ID, then look up compatible entries in baseline order.
-function legacyComparisonLookup(entries: any[]): (diagnostic: any, consumed: Set<string>) => any {
-  const groups = new Map<string, Map<string, any>>();
+function legacyComparisonLookup(entries: BaselineEntry[]): (diagnostic: BaselineDiagnostic, consumed: Set<string>) => BaselineEntry | undefined {
+  const groups = new Map<string, Map<string, BaselineEntry>>();
   const sizes = new Map<string, number>();
   const occurrences = new Map<string, number>();
   for (const entry of entries) {
@@ -582,19 +683,19 @@ function legacyComparisonLookup(entries: any[]): (diagnostic: any, consumed: Set
     if (!groups.has(base)) groups.set(base, new Map());
     groups.get(base)!.set(entry.id, entry);
   }
-  const legacy = new Set<any>();
+  const legacy = new Set<BaselineEntry>();
   // Historical ordinals were not stored. Share an extra search budget across unresolved groups to bound work.
   for (const [base, pending] of groups) {
     const maxOccurrence = Math.max(65, sizes.get(base)!) + Math.floor(8192 / groups.size);
     for (let occ = 0; occ <= maxOccurrence && pending.size; occ++) {
       const id = findingIdFromBase(base, occ);
       if (pending.has(id)) {
-        legacy.add(pending.get(id));
+        legacy.add(pending.get(id)!);
         pending.delete(id);
       }
     }
   }
-  const index = new Map<string, { items: Array<{ entry: any; order: number }>; start: number }>();
+  const index = new Map<string, { items: Array<{ entry: BaselineEntry; order: number }>; start: number }>();
   const keyOf = (file: unknown, expression: unknown): string => JSON.stringify([normalizePosixPath(file), normalizeComparisonExpression(expression)]);
   for (const [order, entry] of entries.entries()) {
     if (!legacy.has(entry)) continue;
@@ -605,10 +706,10 @@ function legacyComparisonLookup(entries: any[]): (diagnostic: any, consumed: Set
   return (diagnostic, consumed) => {
     if (!index.size) return;
     const file = diagnostic.location?.file;
-    let first: { entry: any; order: number } | undefined;
+    let first: { entry: BaselineEntry; order: number } | undefined;
     // An older entry can omit the file. Preserve the order between that bucket and the file-specific one.
     for (const path of file ? [file, ''] : ['']) {
-      const bucket = index.get(keyOf(path, diagnostic.comparison.expression));
+      const bucket = index.get(keyOf(path, diagnostic.comparison?.expression));
       if (!bucket) continue;
       const { items } = bucket;
       while (bucket.start < items.length && consumed.has(items[bucket.start].entry.id)) bucket.start++;
@@ -626,7 +727,7 @@ function legacyComparisonLookup(entries: any[]): (diagnostic: any, consumed: Set
   };
 }
 
-function baselineEntryMatchesDiagnostic(entry: any, diagnostic: any, options: { allowNullishKindMigration?: boolean } = {}): boolean {
+function baselineEntryMatchesDiagnostic(entry: BaselineEntry, diagnostic: BaselineDiagnostic, options: { allowNullishKindMigration?: boolean } = {}): boolean {
   const { allowNullishKindMigration = false } = options;
   if (!baselineEntryHasMetadata(entry)) return true;
   const diagFile = normalizePosixPath(diagnostic.location?.file);
@@ -661,10 +762,10 @@ function baselineEntryMatchesDiagnostic(entry: any, diagnostic: any, options: { 
   return true;
 }
 
-export function serializeBaseline(diagnostics: any[], existingReasons: Map<string, string> = new Map(), existingEntries: any[] = []) {
+export function serializeBaseline(diagnostics: BaselineDiagnostic[], existingReasons: Map<string, string> = new Map(), existingEntries: BaselineEntry[] = []): { version: number; findings: BaselineEntry[] } {
   const annotated = annotateFindingIds(diagnostics);
   const legacyNullishCounts = new Map<string, number>();
-  const entriesById = new Map<string, any>(existingEntries.map(e => [e.id, e]));
+  const entriesById = new Map<string, BaselineEntry>(existingEntries.map(e => [e.id, e]));
   const findLegacy = legacyComparisonLookup(existingEntries);
   const consumedLegacyReasonIds = new Set<string>();
   return {
@@ -702,28 +803,29 @@ export function serializeBaseline(diagnostics: any[], existingReasons: Map<strin
   };
 }
 
-export function parseBaselineWithReasons(text: string, label = 'baseline'): { ids: Set<string>; reasons: Map<string, string>; entries: any[] } {
-  let data: any;
+export function parseBaselineWithReasons(text: string, label = 'baseline'): ParsedBaseline {
+  let data: unknown;
   try {
     data = JSON.parse(text);
-  } catch (error: any) {
-    throw new Error(`Invalid baseline JSON in ${label}: ${error.message}`);
+  } catch (error: unknown) {
+    throw new Error(`Invalid baseline JSON in ${label}: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (Array.isArray(data)) {
-    if (!data.every(entry => typeof entry === 'string')) {
+    if (!data.every((entry): entry is string => typeof entry === 'string')) {
       throw new Error(`Invalid legacy baseline array in ${label}`);
     }
-    const entries = [...new Set(data)].map(id => ({ id, kind: 'GAP', file: '', code: '', reason: '' }));
+    const entries: BaselineEntry[] = [...new Set(data)].map(id => ({ id, kind: 'GAP', file: '', code: '', reason: '' }));
     return { ids: new Set(data), reasons: new Map(), entries };
   }
-  if (!data || typeof data !== 'object' || data.version !== BASELINE_VERSION || !Array.isArray(data.findings)) {
+  const obj = data as { version?: unknown; findings?: unknown } | null;
+  if (!obj || typeof obj !== 'object' || obj.version !== BASELINE_VERSION || !Array.isArray(obj.findings)) {
     throw new Error(`Unsupported baseline format in ${label}: expected version ${BASELINE_VERSION}`);
   }
   const ids = new Set<string>();
   const reasons = new Map<string, string>();
-  const entries: any[] = [];
-  for (const entry of data.findings) {
-    const id = typeof entry === 'string' ? entry : entry?.id;
+  const entries: BaselineEntry[] = [];
+  for (const entry of obj.findings as Array<string | Record<string, unknown>>) {
+    const id = typeof entry === 'string' ? entry : (entry?.id as unknown);
     if (typeof id !== 'string' || !id.length) {
       throw new Error(`Invalid baseline entry in ${label}`);
     }
@@ -742,10 +844,10 @@ export function parseBaselineWithReasons(text: string, label = 'baseline'): { id
         ? { id, kind: 'GAP', file: '', code: '', reason: '' }
         : {
           id,
-          kind: entry.kind ?? 'GAP',
+          kind: typeof entry.kind === 'string' ? entry.kind : 'GAP',
           file: normalizePosixPath(entry.file),
-          ...(entry.line !== undefined ? { line: entry.line } : {}),
-          ...(entry.rule !== undefined ? { rule: entry.rule } : {}),
+          ...(typeof entry.line === 'number' ? { line: entry.line } : {}),
+          ...(typeof entry.rule === 'string' ? { rule: entry.rule } : {}),
           code: String(entry.code ?? ''),
           ...(entry.comparison !== undefined ? { comparison: String(entry.comparison) } : {}),
           ...(entry.replacement !== undefined ? { replacement: String(entry.replacement) } : {}),
@@ -765,7 +867,7 @@ export function loadBaseline(path: string): Set<string> {
   return parseBaseline(readFileSync(path, 'utf8'), path);
 }
 
-export function loadBaselineWithReasons(path: string): { ids: Set<string>; reasons: Map<string, string>; entries: any[] } {
+export function loadBaselineWithReasons(path: string): ParsedBaseline {
   return parseBaselineWithReasons(readFileSync(path, 'utf8'), path);
 }
 
@@ -779,7 +881,7 @@ const PARTIAL_RUN_OPTIONS = ['lines', 'since', 'shard', 'exclude-rule', 'test', 
 // at only some of the places a full run of the usual suite numbers, so its positions can differ in the same way.
 // It is left out where the question is which recorded entries to keep: a project that always passes `--config`
 // still drops the entries of gaps it has closed.
-export function partialRunSelection(values: Record<string, any>, { exclude = new Set<string>(), suite = false }: { exclude?: Set<string>; suite?: boolean } = {}): string[] {
+export function partialRunSelection(values: Record<string, unknown>, { exclude = new Set<string>(), suite = false }: { exclude?: Set<string>; suite?: boolean } = {}): string[] {
   return [...PARTIAL_RUN_OPTIONS, ...(suite ? ['config'] : [])].filter(key => {
     if (exclude.has(key)) return false;
     const value = values?.[key];
@@ -796,11 +898,11 @@ export interface WriteBaselineOptions {
   readSource?: (file: string) => string;
 }
 
-export function writeBaseline(path: string, diagnostics: any[], options: WriteBaselineOptions = {}): {
+export function writeBaseline(path: string, diagnostics: BaselineDiagnostic[], options: WriteBaselineOptions = {}): {
   version: number;
-  findings: any[];
+  findings: BaselineEntry[];
   preserved: boolean;
-  unrecorded?: any[];
+  unrecorded?: Array<{ id: string; file: string; line?: number; baselineLine?: number }>;
   stats: { total: number; added: number; kept: number; removed: number };
 } {
   const {
@@ -812,14 +914,14 @@ export function writeBaseline(path: string, diagnostics: any[], options: WriteBa
     ambiguousScope = false,
     readSource,
   } = options;
-  let existing: { ids: Set<string>; reasons: Map<string, string>; entries: any[] } | null = null;
+  let existing: ParsedBaseline | null = null;
   if (existsSync(path)) {
     const raw = readFileSync(path, 'utf8');
     if (raw.trim().length > 0) {
       existing = parseBaselineWithReasons(raw, path);
     }
   }
-  const existingReasons = existing?.reasons ?? new Map();
+  const existingReasons = existing?.reasons ?? new Map<string, string>();
   const existingEntries = existing?.entries ?? [];
 
   if (!replace && evaluation === 'no_sites' && existingEntries.length > 0) {
@@ -842,7 +944,7 @@ export function writeBaseline(path: string, diagnostics: any[], options: WriteBa
   // A finding that takes the ID of a recorded entry, in a run that cannot tell the occurrences of its code apart,
   // may be another finding than the one recorded. Writing it would drop the recorded one and leave the new one
   // unrecorded under a later full run, so every finding of such a key is left out and the recorded entries stay.
-  const unrecorded: any[] = [];
+  const unrecorded: Array<{ id: string; file: string; line?: number; baselineLine?: number }> = [];
   const ambiguousKeys = new Set<string>();
   if (!replace && ambiguousScope && existingEntries.length > 0) {
     const unambiguous = createPartialScopeGuard(existingEntries, readSource);
@@ -915,9 +1017,9 @@ export function writeBaseline(path: string, diagnostics: any[], options: WriteBa
   };
 }
 
-export function collectAuditedKilledTmtIgnores(fileTexts: Array<[string, string]>, report: any): string[] {
+export function collectAuditedKilledTmtIgnores(fileTexts: Array<[string, string]>, report: BaselineReport): string[] {
   const warnings: string[] = [];
-  const mutants: any[] = report?.mutants ?? [];
+  const mutants = report?.mutants ?? [];
   const auditedKilled = mutants.filter(m => m.status === 'ignored' && m.auditStatus === 'killed' && m[tmtIgnoreLineSymbol] !== undefined);
   if (!auditedKilled.length) return warnings;
 
@@ -927,7 +1029,7 @@ export function collectAuditedKilledTmtIgnores(fileTexts: Array<[string, string]
     directivesByFile.set(file, tmtIgnoreDirectives(text, ts, file));
   }
 
-  const grouped = new Map<string, any[]>();
+  const grouped = new Map<string, BaselineMutant[]>();
   for (const m of auditedKilled) {
     const file = m.location?.file ?? '';
     const trackedKey = m[tmtIgnoreLineSymbol];
@@ -964,7 +1066,7 @@ export function collectAuditedKilledTmtIgnores(fileTexts: Array<[string, string]
 
 export const sampledPriorKeysSymbol = Symbol('tmtSampledPriorKeys');
 
-export function priorKilledKeysForMutant(mutant: any): string[] {
+export function priorKilledKeysForMutant(mutant: BaselineMutant): string[] {
   const file = normalizePosixPath(mutant.location?.file ?? '');
   if (!file) return [];
   const rule = String(mutant.rule ?? mutant.mutatorName ?? '').toLowerCase();
@@ -989,12 +1091,12 @@ export function priorKilledKeysForMutant(mutant: any): string[] {
   return keys;
 }
 
-export function isSampledPriorMutant(sampledPriorKeys: Set<string> | null | undefined, mutant: any): boolean {
+export function isSampledPriorMutant(sampledPriorKeys: Set<string> | null | undefined, mutant: BaselineMutant | null | undefined): boolean {
   if (!sampledPriorKeys?.size || !mutant) return false;
   return priorKilledKeysForMutant(mutant).some(key => sampledPriorKeys.has(key));
 }
 
-export function priorProvenance(prior: any): { status: 'killed'; tests?: any[] } | undefined {
+export function priorProvenance(prior: PriorKilledEntry | null | undefined): { status: 'killed'; tests?: unknown[] } | undefined {
   if (!prior) return undefined;
   return {
     status: 'killed',
@@ -1023,11 +1125,11 @@ function* readPriorReports(paths: string[], root: string | null) {
     if (!existsSync(filePath)) {
       throw new Error(`Prior report file not found: ${filePath}`);
     }
-    let parsed: any;
+    let parsed: BaselineReport;
     try {
-      parsed = JSON.parse(readFileSync(filePath, 'utf8'));
-    } catch (err: any) {
-      throw new Error(`Invalid JSON in --skip-killed-from ${filePath}: ${err.message}`);
+      parsed = JSON.parse(readFileSync(filePath, 'utf8')) as BaselineReport;
+    } catch (err: unknown) {
+      throw new Error(`Invalid JSON in --skip-killed-from ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
     }
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.mutants)) {
       throw new Error(`Invalid report in --skip-killed-from ${filePath}: expected a JSON object with a "mutants" array`);
@@ -1054,14 +1156,14 @@ function* readPriorReports(paths: string[], root: string | null) {
   }
 }
 
-export function loadKilledMutantsFromReports(paths: string[] = [], { root = null }: { root?: string | null } = {}): Map<string, any> {
-  const map = new Map<string, any>();
+export function loadKilledMutantsFromReports(paths: string[] = [], { root = null }: { root?: string | null } = {}): Map<string, PriorKilledEntry> {
+  const map = new Map<string, PriorKilledEntry>();
   for (const { filePath, parsed, unchanged } of readPriorReports(paths, root)) {
-    for (const mutant of parsed.mutants) {
+    for (const mutant of parsed.mutants!) {
       if (mutant?.status !== 'killed') continue;
       const relFile = normalizePosixPath(mutant.location?.file ?? '');
       if (!unchanged(relFile)) continue;
-      const entry = {
+      const entry: PriorKilledEntry = {
         tests: Array.isArray(mutant.tests) ? mutant.tests : undefined,
         source: filePath,
       };
@@ -1074,13 +1176,13 @@ export function loadKilledMutantsFromReports(paths: string[] = [], { root = null
 }
 
 // The place an edit or a gap is made at: file and source range of the expression, shared by every edit there.
-function editPlaceKey(location: any): string | null {
+function editPlaceKey(location: Partial<SourceLocation> | undefined): string | null {
   const file = normalizePosixPath(location?.file ?? '');
-  if (!file || location.start === undefined || location.end === undefined) return null;
+  if (!file || location?.start === undefined || location?.end === undefined) return null;
   return `${file}:${location.start}:${location.end}`;
 }
 
-function recordsPinnedBoundary(report: any, mutant: any): boolean {
+function recordsPinnedBoundary(report: BaselineReport, mutant: BaselineMutant): boolean {
   return report.evaluation === 'evaluated' && report.capabilities?.thresholdSynthesis !== false &&
     mutant?.rule === 'comparison-boundary/v1' && mutant.integerBoundaryPinned === true &&
     (mutant.status === 'killed' || mutant.status === 'survived');
@@ -1088,18 +1190,18 @@ function recordsPinnedBoundary(report: any, mutant: any): boolean {
 
 // Only retire a synthesized edit when the earlier report identified it as a missing input. Observing
 // both outcomes cannot establish that any suite asserted the result or killed the edit.
-function withoutPinnedInputGaps(prior: any): any {
+function withoutPinnedInputGaps(prior: PriorSurvivorEntry): PriorSurvivorEntry {
   const retired = new Set<string>();
-  const diagnostics: any[] = [];
+  const diagnostics: BaselineDiagnostic[] = [];
   for (const gap of prior.diagnostics) {
     if (gap.kind !== 'INPUT GAP' || !gap.mutations?.length) {
       diagnostics.push(gap);
       continue;
     }
-    const mutations = gap.mutations.filter((edit: any) => {
+    const mutations = gap.mutations.filter((edit) => {
       const rule = edit.rule ?? gap.rule;
       if (rule !== 'comparison-threshold/v1' && rule !== 'comparison-margin/v1') return true;
-      for (const key of priorKilledKeysForMutant({ ...edit, rule, location: gap.location })) retired.add(key);
+      for (const key of priorKilledKeysForMutant({ ...edit, rule, location: gap.location as SourceLocation })) retired.add(key);
       return false;
     });
     if (mutations.length === gap.mutations.length) diagnostics.push(gap);
@@ -1107,20 +1209,20 @@ function withoutPinnedInputGaps(prior: any): any {
   }
   for (const gap of diagnostics) {
     for (const edit of gap.mutations ?? []) {
-      for (const key of priorKilledKeysForMutant({ ...edit, rule: edit.rule ?? gap.rule, location: gap.location })) retired.delete(key);
+      for (const key of priorKilledKeysForMutant({ ...edit, rule: edit.rule ?? gap.rule, location: gap.location as SourceLocation })) retired.delete(key);
     }
   }
-  const mutants = prior.mutants.filter((m: any) => !priorKilledKeysForMutant(m).some(key => retired.has(key)));
+  const mutants = prior.mutants.filter((m) => !priorKilledKeysForMutant(m).some(key => retired.has(key)));
   return { ...prior, mutants, diagnostics };
 }
 
 // Retire obsolete inputs within each suite before deduplicating edits. Another suite can
 // have assertion evidence for the same edit, or a different survivor at the same location.
-function mergePinnedSurvivors(entries: any[]): { mutants: any[]; diagnostics: any[]; sources: Map<any, string> } {
+function mergePinnedSurvivors(entries: PriorSurvivorEntry[]): PriorSurvivorEntry {
   const seen = new Set<string>();
-  const mutants: any[] = [];
-  const diagnostics: any[] = [];
-  const sources = new Map<any, string>();
+  const mutants: BaselineMutant[] = [];
+  const diagnostics: BaselineDiagnostic[] = [];
+  const sources = new Map<object, string>();
   for (const entry of entries) {
     const filtered = withoutPinnedInputGaps(entry);
     const fresh = new Set<string>();
@@ -1129,17 +1231,17 @@ function mergePinnedSurvivors(entries: any[]): { mutants: any[]; diagnostics: an
       if (keys.some(key => seen.has(key))) continue;
       for (const key of keys) fresh.add(key);
       mutants.push(mutant);
-      sources.set(mutant, entry.source);
+      sources.set(mutant, entry.source ?? '');
     }
     if (!fresh.size) continue;
     for (const gap of filtered.diagnostics) {
-      const edits = gap.mutations?.filter((edit: any) => !priorKilledKeysForMutant({
-        ...edit, rule: edit.rule ?? gap.rule, location: gap.location,
+      const edits = gap.mutations?.filter((edit) => !priorKilledKeysForMutant({
+        ...edit, rule: edit.rule ?? gap.rule, location: gap.location as SourceLocation,
       }).some(key => seen.has(key)));
-      if (gap.mutations?.length && !edits.length) continue;
-      const kept = edits?.length < gap.mutations?.length ? { ...gap, mutations: edits, rule: edits[0].rule ?? gap.rule } : gap;
+      if (gap.mutations?.length && !edits?.length) continue;
+      const kept = edits && gap.mutations && edits.length < gap.mutations.length ? { ...gap, mutations: edits, rule: edits[0].rule ?? gap.rule } : gap;
       diagnostics.push(kept);
-      sources.set(kept, entry.source);
+      sources.set(kept, entry.source ?? '');
     }
     for (const key of fresh) seen.add(key);
   }
@@ -1148,16 +1250,16 @@ function mergePinnedSurvivors(entries: any[]): { mutants: any[]; diagnostics: an
 
 // Survivors of the `--skip-killed-from` reports, by place: the edits that survived there and the gaps reported
 // for them. The first report with survivors at a place wins.
-export function loadPriorSurvivorsFromReports(paths: string[] = [], { root = null }: { root?: string | null } = {}): Map<string, any> {
-  const map = new Map<string, any>();
+export function loadPriorSurvivorsFromReports(paths: string[] = [], { root = null }: { root?: string | null } = {}): Map<string, PriorSurvivorEntry> {
+  const map = new Map<string, PriorSurvivorEntry>();
   const pinned = new Set<string>();
   for (const { filePath, parsed, unchanged } of readPriorReports(paths, root)) {
-    const found = new Map<string, { source: string; mutants: any[]; diagnostics: any[] }>();
-    for (const mutant of parsed.mutants) {
+    const found = new Map<string, { source: string; mutants: BaselineMutant[]; diagnostics: BaselineDiagnostic[] }>();
+    for (const mutant of parsed.mutants!) {
       const observed = recordsPinnedBoundary(parsed, mutant);
       if (mutant?.status !== 'survived' && !observed) continue;
       const key = editPlaceKey(mutant.location);
-      if (!key || !unchanged(normalizePosixPath(mutant.location.file))) continue;
+      if (!key || !unchanged(normalizePosixPath(mutant.location?.file))) continue;
       if (observed) pinned.add(key);
       if (mutant.status !== 'survived') continue;
       if (!found.has(key)) found.set(key, { source: filePath, mutants: [], diagnostics: [] });
@@ -1169,11 +1271,11 @@ export function loadPriorSurvivorsFromReports(paths: string[] = [], { root = nul
     }
     for (const [key, entry] of found) {
       if (!map.has(key)) map.set(key, { ...entry, entries: [] });
-      map.get(key).entries.push(entry);
+      map.get(key)!.entries!.push(entry);
     }
   }
   for (const key of pinned) {
-    if (map.has(key)) map.set(key, mergePinnedSurvivors(map.get(key).entries));
+    if (map.has(key)) map.set(key, mergePinnedSurvivors(map.get(key)!.entries ?? []));
   }
   return map;
 }
@@ -1183,22 +1285,22 @@ export function loadPriorSurvivorsFromReports(paths: string[] = [], { root = nul
 // survivors and gaps stand: no layer detects those edits. The result is the verdict per edit across both runs.
 // An edit whose kill is reused from the first stage is not a verdict of this stage, so a survivor beside it is
 // carried too. Edits and gaps of a rule in `excludeRules` (this run's `--exclude-rule`) are left out.
-export function carryPriorSurvivors(result: any, priorSurvivors: Map<string, any> | null | undefined, { excludeRules = [], killedKeys = null }: { excludeRules?: string[]; killedKeys?: Set<string> | Map<string, any> | null } = {}): any {
+export function carryPriorSurvivors<T extends BaselineReport>(result: T, priorSurvivors: Map<string, PriorSurvivorEntry> | null | undefined, { excludeRules = [], killedKeys = null }: { excludeRules?: string[]; killedKeys?: Set<string> | Map<string, unknown> | null } = {}): T {
   const excluded = new Set(excludeRules);
   // A report's edits carry `rule`; a gap names it itself or through its first edit.
-  const ruleOf = (entry: any) => entry.rule ?? entry.mutations?.[0]?.rule;
+  const ruleOf = (entry: BaselineMutant | BaselineDiagnostic) => entry.rule ?? (entry as BaselineDiagnostic).mutations?.[0]?.rule;
   // Before this merge, `prior-report` evidence marks only a kill reused from the first stage. An edit in a file this
   // stage's tests never load is `unevaluated`: no verdict of this stage either.
-  const undecidedHere = (mutant: any) => mutant.status === 'unreached' || mutant.status === 'unevaluated' || mutant.evidence === 'prior-report';
+  const undecidedHere = (mutant: BaselineMutant) => mutant.status === 'unreached' || mutant.status === 'unevaluated' || mutant.evidence === 'prior-report';
   if (!priorSurvivors?.size || !Array.isArray(result?.mutants)) return result;
-  const byPlace = new Map<string, any[]>();
+  const byPlace = new Map<string, BaselineMutant[]>();
   for (const mutant of result.mutants) {
     const key = editPlaceKey(mutant.location);
     if (!key) continue;
     if (!byPlace.has(key)) byPlace.set(key, []);
     byPlace.get(key)!.push(mutant);
   }
-  const carried = new Map<string, any>();
+  const carried = new Map<string, PriorSurvivorEntry>();
   for (const [key, mutants] of byPlace) {
     const prior = priorSurvivors.get(key);
     if (prior && mutants.every(undecidedHere)) {
@@ -1207,17 +1309,17 @@ export function carryPriorSurvivors(result: any, priorSurvivors: Map<string, any
     }
   }
   if (!carried.size) return result;
-  const fromPrior = (mutant: any, source: string) => {
+  const fromPrior = (mutant: BaselineMutant, source: string): BaselineMutant => {
     const { sourceVerdict, reachedTests, statusReason, ...rest } = mutant;
     return { ...rest, status: 'survived', evidence: 'prior-report', priorSurvived: { source } };
   };
-  const mutants: any[] = [];
-  const placed = new Set<any>();
+  const mutants: BaselineMutant[] = [];
+  const placed = new Set<BaselineMutant>();
   // Keys of the first-stage survivors that another report's kill overrides; their gaps are not carried either.
   const detected = new Set<string>();
   // `killedKeys` (the `--skip-killed-from` kills) also covers an edit this run never planned: one report's kill of
   // it stands against another report's survivor.
-  const killedElsewhere = (candidate: any): boolean => Boolean(killedKeys) && priorKilledKeysForMutant(candidate).some(key => killedKeys!.has(key));
+  const killedElsewhere = (candidate: BaselineMutant): boolean => Boolean(killedKeys) && priorKilledKeysForMutant(candidate).some(key => killedKeys!.has(key));
   for (const mutant of result.mutants) {
     const key = editPlaceKey(mutant.location);
     const prior = key ? carried.get(key) : undefined;
@@ -1226,37 +1328,39 @@ export function carryPriorSurvivors(result: any, priorSurvivors: Map<string, any
       continue;
     }
     const keys = new Set(priorKilledKeysForMutant(mutant));
-    const match = prior.mutants.find((candidate: any) => priorKilledKeysForMutant(candidate).some(k => keys.has(k)));
+    const match = prior.mutants.find((candidate) => priorKilledKeysForMutant(candidate).some(k => keys.has(k)));
     // A kill reused from another report stands: some suite detects that edit, whatever a third one let survive.
     const reusedKill = mutant.status === 'killed';
-    mutants.push(match && !reusedKill ? { ...fromPrior(mutant, prior.sources?.get(match) ?? prior.source), ...(match.tests ? { tests: match.tests } : {}) } : mutant);
+    mutants.push(match && !reusedKill ? { ...fromPrior(mutant, prior.sources?.get(match) ?? prior.source ?? ''), ...(match.tests ? { tests: match.tests } : {}) } : mutant);
     if (match) placed.add(match);
     if (match && reusedKill) for (const key of priorKilledKeysForMutant(match)) detected.add(key);
     // The first stage may have tried more edits at this place (thresholds it saw values for).
     if (mutant === byPlace.get(key!)!.at(-1)) {
       for (const candidate of prior.mutants) {
-        if (placed.has(candidate) || excluded.has(ruleOf(candidate))) continue;
+        const candidateRule = ruleOf(candidate);
+        if (placed.has(candidate) || (candidateRule && excluded.has(candidateRule))) continue;
         if (killedElsewhere(candidate)) {
           for (const key of priorKilledKeysForMutant(candidate)) detected.add(key);
           continue;
         }
-        mutants.push(fromPrior(candidate, prior.sources?.get(candidate) ?? prior.source));
+        mutants.push(fromPrior(candidate, prior.sources?.get(candidate) ?? prior.source ?? ''));
       }
     }
   }
-  const diagnostics: any[] = [...(result.diagnostics ?? [])];
+  const diagnostics: BaselineDiagnostic[] = [...(result.diagnostics ?? [])];
   for (const prior of carried.values()) {
     for (const gap of prior.diagnostics) {
-      if (excluded.has(ruleOf(gap))) continue;
-      const edits = (gap.mutations ?? []).map((mutation: any) => ({ ...mutation, location: gap.location }));
-      if (edits.length && edits.every((candidate: any) => priorKilledKeysForMutant(candidate).some(key => detected.has(key)))) continue;
+      const gapRule = ruleOf(gap);
+      if (gapRule && excluded.has(gapRule)) continue;
+      const edits = (gap.mutations ?? []).map((mutation) => ({ ...mutation, location: gap.location as SourceLocation }));
+      if (edits.length && edits.every((candidate) => priorKilledKeysForMutant(candidate).some(key => detected.has(key)))) continue;
       // The first report numbered its gaps among its own; here they are numbered again among both stages' gaps,
       // in source order, so two gaps on the same code never share a finding ID.
       const { findingId: _numberedInPriorReport, ...rest } = gap;
-      const carriedGap = { ...rest, priorSurvived: { source: prior.sources?.get(gap) ?? prior.source } };
-      const file = normalizePosixPath(gap.location.file);
-      const sameFile = (other: any) => normalizePosixPath(other.location?.file) === file;
-      const later = diagnostics.findIndex(other => sameFile(other) && other.location.start > gap.location.start);
+      const carriedGap: BaselineDiagnostic = { ...rest, priorSurvived: { source: prior.sources?.get(gap) ?? prior.source } };
+      const file = normalizePosixPath(gap.location?.file);
+      const sameFile = (other: BaselineDiagnostic) => normalizePosixPath(other.location?.file) === file;
+      const later = diagnostics.findIndex(other => sameFile(other) && (other.location?.start ?? 0) > (gap.location?.start ?? 0));
       const lastOfFile = diagnostics.findLastIndex(sameFile);
       diagnostics.splice(later >= 0 ? later : lastOfFile >= 0 ? lastOfFile + 1 : diagnostics.length, 0, carriedGap);
     }
@@ -1264,7 +1368,7 @@ export function carryPriorSurvivors(result: any, priorSurvivors: Map<string, any
   return { ...result, mutants, diagnostics };
 }
 
-export function matchPriorKilled(priorKilledMap: Map<string, any> | null | undefined, mutant: any): any {
+export function matchPriorKilled(priorKilledMap: Map<string, PriorKilledEntry> | null | undefined, mutant: BaselineMutant | null | undefined): PriorKilledEntry | null {
   if (!priorKilledMap || !priorKilledMap.size || !mutant) return null;
   for (const key of priorKilledKeysForMutant(mutant)) {
     const found = priorKilledMap.get(key);
@@ -1275,7 +1379,7 @@ export function matchPriorKilled(priorKilledMap: Map<string, any> | null | undef
 
 // Deterministically select `sampleCount` IDs from scoped prior-killed matches (`{ id, sortKey }`)
 // so the current runner re-evaluates those edits (bypassing both prior skip and checkpoint cache).
-export function selectSampledPriorIds(matchedEntries: Array<{ id: any; sortKey: any }>, sampleCount: number): Set<any> {
+export function selectSampledPriorIds<T>(matchedEntries: Array<{ id: T; sortKey: unknown }>, sampleCount: number): Set<T> {
   const count = Number(sampleCount ?? 0);
   if (!Array.isArray(matchedEntries) || !matchedEntries.length || !Number.isFinite(count) || count <= 0) {
     return new Set();
@@ -1286,12 +1390,12 @@ export function selectSampledPriorIds(matchedEntries: Array<{ id: any; sortKey: 
 
 // Deterministically drop `sampleCount` unique prior-killed entries from `priorKilledMap`
 // so the current runner independently re-evaluates a repeatable sample of unit-killed edits.
-export function samplePriorKilledMap(priorKilledMap: Map<string, any> | null | undefined, sampleCount: number): Map<string, any> | null | undefined {
+export function samplePriorKilledMap(priorKilledMap: Map<string, PriorKilledEntry> | null | undefined, sampleCount: number): Map<string, PriorKilledEntry> | null | undefined {
   const count = Number(sampleCount ?? 0);
   if (!priorKilledMap || !priorKilledMap.size || !Number.isFinite(count) || count <= 0) {
     return priorKilledMap;
   }
-  const entryCanonicalKey = new Map<any, string>();
+  const entryCanonicalKey = new Map<PriorKilledEntry, string>();
   for (const [key, entry] of priorKilledMap) {
     const prev = entryCanonicalKey.get(entry);
     if (prev === undefined || key < prev) entryCanonicalKey.set(entry, key);
@@ -1301,7 +1405,7 @@ export function samplePriorKilledMap(priorKilledMap: Map<string, any> | null | u
     .map(([entry]) => entry);
   if (count >= orderedEntries.length) return new Map();
   const dropped = new Set(orderedEntries.slice(0, count));
-  const out = new Map<string, any>();
+  const out = new Map<string, PriorKilledEntry>();
   for (const [key, entry] of priorKilledMap) {
     if (!dropped.has(entry)) out.set(key, entry);
   }
@@ -1309,7 +1413,7 @@ export function samplePriorKilledMap(priorKilledMap: Map<string, any> | null | u
 }
 
 // The key an entry was written under, rebuilt from what the baseline file keeps of it.
-function baselineEntryKeyBase(entry: any): string {
+function baselineEntryKeyBase(entry: BaselineEntry): string {
   const kind = String(entry.kind ?? 'GAP');
   const file = normalizePosixPath(entry.file);
   const rule = String(entry.rule ?? '');
@@ -1329,7 +1433,7 @@ function countOccurrences(text: string, snippet: string): number {
 // can be the one of a different, already recorded finding. Such a run may take an entry only when that cannot
 // matter: every place the code occurs in the file is recorded. The recorded line is no evidence either way, since
 // a new occurrence inserted above an old one takes over its line.
-function createPartialScopeGuard(baselineEntries: any[], readSource?: (file: string) => string): (entry: any, diagnostic: any) => boolean {
+function createPartialScopeGuard(baselineEntries: BaselineEntry[], readSource?: (file: string) => string): (entry: BaselineEntry | undefined, diagnostic: BaselineDiagnostic) => boolean {
   // Recorded places per key: several replacements at one place share a line and count once, and entries
   // without a line count as one place together.
   const recordedPlaces = new Map<string, Set<string | number>>();
@@ -1368,17 +1472,17 @@ function createPartialScopeGuard(baselineEntries: any[], readSource?: (file: str
   };
 }
 
-export function applyBaseline(report: any, baseline: any, { partialScope = false, readSource }: { partialScope?: boolean; readSource?: (file: string) => string } = {}): any {
+export function applyBaseline(report: BaselineReport, baseline: Set<string> | ParsedBaseline | null | undefined, { partialScope = false, readSource }: { partialScope?: boolean; readSource?: (file: string) => string } = {}): BaselineReport {
   const annotated = annotateFindingIds(report.diagnostics ?? []);
   const baselineIds: Set<string> | undefined = baseline instanceof Set ? baseline : baseline?.ids;
-  const baselineReasons: Map<string, string> | null = baseline instanceof Set ? null : baseline?.reasons;
-  const baselineEntries: any[] = baseline instanceof Set ? [] : (baseline?.entries ?? []);
+  const baselineReasons: Map<string, string> | null | undefined = baseline instanceof Set ? null : baseline?.reasons;
+  const baselineEntries: BaselineEntry[] = baseline instanceof Set ? [] : (baseline?.entries ?? []);
   if (!baselineIds || !baselineIds.size) {
     return { ...report, diagnostics: annotated };
   }
-  const entriesById = new Map<string, any>(baselineEntries.map(entry => [entry.id, entry]));
+  const entriesById = new Map<string, BaselineEntry>(baselineEntries.map(entry => [entry.id, entry]));
   const findLegacy = legacyComparisonLookup(baselineEntries);
-  const kept: any[] = [];
+  const kept: AnnotatedBaselineDiagnostic[] = [];
   const suppressedIds: string[] = [];
   const suppressedReasons: Record<string, string> = {};
   const suppressedSites = new Set<string>();
@@ -1386,9 +1490,9 @@ export function applyBaseline(report: any, baseline: any, { partialScope = false
   const legacyNullishCounts = new Map<string, number>();
   const legacyComparisonCounts = new Map<string, number>();
   const consumedIds = new Set<string>();
-  const migrated: any[] = [];
-  const mismatched: any[] = [];
-  const ambiguous: any[] = [];
+  const migrated: Array<{ from: string; to: string; file: string; comparison: string | undefined }> = [];
+  const mismatched: Array<{ id: string; findingId: string; file: string; expectedComparison?: string; actualComparison?: string }> = [];
+  const ambiguous: Array<{ id: string; file: string; line?: number; baselineLine?: number }> = [];
   const unambiguous = partialScope ? createPartialScopeGuard(baselineEntries, readSource) : () => true;
   for (const diagnostic of annotated) {
     let legacyNullishId: string | null = null;
@@ -1436,7 +1540,7 @@ export function applyBaseline(report: any, baseline: any, { partialScope = false
       if (legacyComparisonId && legacyComparisonId !== diagnostic.findingId && baselineIds.has(legacyComparisonId) && !consumedIds.has(legacyComparisonId)) {
         candidateLegacyIds.push(legacyComparisonId);
       }
-      let matchedLegacyEntry: any = null;
+      let matchedLegacyEntry: BaselineEntry | undefined;
       for (const candidateId of candidateLegacyIds) {
         const entry = entriesById.get(candidateId);
         if (entry && baselineEntryHasMetadata(entry) && baselineEntryMatchesDiagnostic(entry, diagnostic)) {
@@ -1451,7 +1555,7 @@ export function applyBaseline(report: any, baseline: any, { partialScope = false
           from: matchedLegacyEntry.id,
           to: diagnostic.findingId,
           file: normalizePosixPath(diagnostic.location?.file),
-          comparison: diagnostic.comparison.expression,
+          comparison: diagnostic.comparison?.expression,
         });
       } else if (candidateLegacyIds.length) {
         const entry = entriesById.get(candidateLegacyIds[0]);
@@ -1474,7 +1578,7 @@ export function applyBaseline(report: any, baseline: any, { partialScope = false
         id: matchedId,
         file: normalizePosixPath(diagnostic.location?.file),
         ...(diagnostic.location?.line !== undefined ? { line: diagnostic.location.line } : {}),
-        ...(entry.line !== undefined ? { baselineLine: entry.line } : {}),
+        ...(entry?.line !== undefined ? { baselineLine: entry.line } : {}),
       });
       if (migrated.at(-1)?.from === matchedId && migrated.at(-1)?.to === diagnostic.findingId) migrated.pop();
       matchedId = null;
@@ -1499,7 +1603,7 @@ export function applyBaseline(report: any, baseline: any, { partialScope = false
   }
   const keptSites = new Set(kept.map(d => d.site).filter(Boolean));
   const mutants = Array.isArray(report.mutants)
-    ? report.mutants.map((mutant: any) => {
+    ? report.mutants.map((mutant) => {
       const mid = mutant.id ?? mutant.site;
       const file = normalizePosixPath(mutant.location?.file);
       const editKey = Array.isArray(mutant.edit)

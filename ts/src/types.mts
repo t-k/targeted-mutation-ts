@@ -62,6 +62,15 @@ export interface ExtractionRecord {
   diagnostics?: unknown[];
   fallback?: unknown;
   ignored?: number;
+  sha256?: string;
+  digest?: string;
+  [key: string]: unknown;
+}
+
+export interface PriorKilledEntry {
+  tests?: unknown[];
+  source?: string;
+  [key: string]: unknown;
 }
 
 export interface ScopeSubject {

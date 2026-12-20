@@ -16,7 +16,7 @@ function canonicalRunnerPath(path: string): string {
     return resolved;
   }
 }
-const VitestTestRunner: any = vitestApi.TestRunner ?? (await import(
+const VitestTestRunner: any = (vitestApi as Record<string, any>).TestRunner ?? (await import(
   /* @vite-ignore */ pathToFileURL(canonicalRunnerPath(createRequire(import.meta.url).resolve('vitest/runners'))).href
 )).VitestTestRunner;
 

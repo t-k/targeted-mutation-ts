@@ -27,7 +27,7 @@ const writer = trace && createRequire(import.meta.url)('./trace-buffer.mjs').wor
   trace, (test: ProbeTest, finish: () => void) => test.context.onTestFinished(finish), process.env.TMT_TRACE_SYNC === '1');
 const active = process.env.TMT_ACTIVE_SITE;
 const workspace = safeCanonicalPath(process.env.TMT_WORKSPACE) ?? '';
-const getCurrentTest = vitestApi.TestRunner?.getCurrentTest ??
+const getCurrentTest = (vitestApi as Record<string, any>).TestRunner?.getCurrentTest ??
   createRequire(workspace ? resolve(workspace, 'package.json') : import.meta.url)('vitest/suite').getCurrentTest;
 const isSafeInteger = Number.isSafeInteger;
 

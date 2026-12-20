@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { TestCaseResult } from './types.mjs';
 import { snapshotVitestRun } from './vitest-reporter.mjs';
 import {
   canonicalPath,
@@ -14,6 +15,64 @@ import {
   vitestServerCacheOptions,
 } from './vitest.mjs';
 
+interface VitestProjectLike {
+  config: unknown;
+}
+
+interface VitestStateLike {
+  filesMap?: { clear?: () => void };
+  idMap?: { clear?: () => void };
+  taskFileMap?: { clear?: () => void };
+  reportedTasksMap?: { clear?: () => void };
+  clearErrors?: () => void;
+}
+
+interface VitestInstanceLike {
+  state?: VitestStateLike;
+  config: { globalSetup?: unknown[] };
+  projects: VitestProjectLike[];
+  globTestSpecifications(filters?: string[]): Promise<unknown[]>;
+  runTestSpecifications(specs: unknown[]): Promise<unknown>;
+  start(filters?: string[]): Promise<unknown>;
+  close(): Promise<void>;
+}
+
+interface SnapshotTestEntry extends TestCaseResult {
+  timeout?: boolean;
+}
+
+interface VitestSnapshot {
+  tests?: SnapshotTestEntry[];
+  modules?: string[];
+  errors?: unknown[];
+  moduleErrors?: unknown[];
+  fileErrors?: unknown[];
+  reason?: string;
+  timeout?: boolean;
+}
+
+interface WarmRunResult {
+  status: 'passed' | 'failed' | 'timeout' | 'error';
+  statusReason?: string;
+  tests: SnapshotTestEntry[];
+  files?: string[];
+  errors: unknown[];
+  moduleErrors?: unknown[];
+  fileErrors?: unknown[];
+}
+
+interface WeakenedSessionRequest {
+  close?: boolean;
+  id?: string | number;
+  testFiles?: string[];
+  testSpecs?: string[];
+  file?: string;
+  edit?: [number, number];
+  replacement?: string;
+}
+
+const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
 // Warm Vitest 4/5 child process for `--since` weakened-test detection: runs with `cwd: workspace`
 // in an isolated process communicating over Node IPC so multiple survivors reuse one Vitest boot.
 const [, , rawWorkspace, configArg, projectsArg] = process.argv;
@@ -22,13 +81,13 @@ const testProjects: string[] = projectsArg ? JSON.parse(projectsArg) : [];
 const applyEdit = (input: Buffer, [start, end]: [number, number], replacement: string): Buffer =>
   Buffer.concat([input.subarray(0, start), Buffer.from(replacement), input.subarray(end)]);
 
-function reply(message: any): void {
+function reply(message: Record<string, unknown>): void {
   if (typeof process.send === 'function' && process.connected) {
     try { process.send(message); } catch {}
   }
 }
 
-function clearWarmVitestState(instance: any): void {
+function clearWarmVitestState(instance: VitestInstanceLike): void {
   const vitestState = instance.state;
   if (!vitestState) return;
   vitestState.filesMap?.clear?.();
@@ -38,7 +97,7 @@ function clearWarmVitestState(instance: any): void {
   vitestState.clearErrors?.();
 }
 
-function classifyWarmRun(workspace: string, data: any, testFiles?: string[]): any {
+function classifyWarmRun(workspace: string, data: VitestSnapshot | null, testFiles?: string[]): WarmRunResult {
   if (!data) return { status: 'error', tests: [], errors: ['No test report emitted'] };
   if (Array.isArray(testFiles) && testFiles.length) {
     const expected = new Set<string>(testFiles.map(file => relative(workspace, inside(workspace, file))));
@@ -54,18 +113,19 @@ function classifyWarmRun(workspace: string, data: any, testFiles?: string[]): an
       };
     }
   }
-  const failed = (data.tests ?? []).filter((test: any) => test.status === 'failed');
-  const passedCount = (data.tests ?? []).filter((test: any) => test.status === 'passed').length;
+  const tests = data.tests ?? [];
+  const failed = tests.filter(test => test.status === 'failed');
+  const passedCount = tests.filter(test => test.status === 'passed').length;
   const complete = data.reason === 'passed' || data.reason === 'failed';
-  const isTimeout = Boolean(data.timeout || failed.some((test: any) => test.timeout));
-  const status = isTimeout ? 'timeout'
+  const isTimeout = Boolean(data.timeout || failed.some(test => test.timeout));
+  const status: WarmRunResult['status'] = isTimeout ? 'timeout'
     : !complete || (data.errors?.length ?? 0) > 0 ? 'error'
       : failed.length > 0 ? 'failed'
         : passedCount > 0 ? 'passed' : 'error';
   return {
     status,
     ...(isTimeout ? { statusReason: 'Vitest test timeout' } : {}),
-    tests: data.tests ?? [],
+    tests,
     files: data.modules ?? [],
     errors: data.errors ?? [],
     moduleErrors: data.moduleErrors ?? [],
@@ -73,7 +133,7 @@ function classifyWarmRun(workspace: string, data: any, testFiles?: string[]): an
   };
 }
 
-let vitest: any;
+let vitest: VitestInstanceLike | undefined;
 try {
   const workspace = canonicalPath(rawWorkspace);
   const config = configArg ? inside(workspace, configArg) : undefined;
@@ -86,13 +146,13 @@ try {
   }
   const fsModuleCacheDir = process.env.VITEST_FS_MODULE_CACHE_PATH;
   const { createVitest } = await import(pathToFileURL(req.resolve('vitest/node')).href);
-  let lastSnapshot: any = null;
+  let lastSnapshot: VitestSnapshot | null = null;
   const reporter = {
-    onTestRunEnd(modules: any, unhandled: any, reason: any) {
-      lastSnapshot = snapshotVitestRun(workspace, modules, unhandled, reason);
+    onTestRunEnd(modules: unknown, unhandled: unknown, reason: unknown) {
+      lastSnapshot = snapshotVitestRun(workspace, modules as Iterable<unknown>, unhandled as Iterable<unknown>, reason as string) as VitestSnapshot;
     },
   };
-  vitest = await createVitest('test', {
+  const instance: VitestInstanceLike = await createVitest('test', {
     root: workspace, config, watch: false, api: false, ui: false,
     ...(testProjects.length ? { project: testProjects } : {}),
     ...vitestServerCacheOptions(version, fsModuleCacheDir),
@@ -100,26 +160,28 @@ try {
     coverage: { enabled: false }, onConsoleLog: () => false,
     reporters: [reporter],
   }, { plugins: [vitestDisableFsCachePlugin(version, fsModuleCacheDir)] });
-  disableProjectFsModuleCache(version, null, vitest);
-  const configSupport = classifyVitestSessionSupport(version, vitest.projects.map((project: any) => project.config), {
+  vitest = instance;
+  disableProjectFsModuleCache(version, null, instance);
+  const configSupport = classifyVitestSessionSupport(version, instance.projects.map(project => project.config), {
     allowGlobalSetup: false,
-    rootGlobalSetup: vitest.config.globalSetup,
-  } as any);
+    rootGlobalSetup: instance.config.globalSetup,
+  });
   if (!configSupport.supported) {
     reply({ ready: false, reason: configSupport.reason });
-    await vitest.close();
+    await instance.close();
     process.exit(0);
   }
-  for (const project of vitest.projects) {
-    disableProjectFsModuleCache(version, project.config, vitest);
+  for (const project of instance.projects) {
+    disableProjectFsModuleCache(version, project.config, instance);
   }
   let queue: Promise<void> = Promise.resolve();
   let broken = false;
   let doneResolve: () => void = () => {};
   const done = new Promise<void>(resolveDone => { doneResolve = resolveDone; });
   process.on('disconnect', () => doneResolve());
-  process.on('message', (reqMsg: any) => {
-    if (!reqMsg || typeof reqMsg !== 'object') return;
+  process.on('message', (rawMsg: unknown) => {
+    if (!rawMsg || typeof rawMsg !== 'object') return;
+    const reqMsg = rawMsg as WeakenedSessionRequest;
     if (reqMsg.close) { doneResolve(); return; }
     queue = queue.then(async () => {
       const { id, testFiles, testSpecs, file, edit, replacement } = reqMsg;
@@ -130,39 +192,39 @@ try {
       let absSubject: string | null = null;
       let origSubject: Buffer | null = null;
       let edited = false;
-      let runResult: any = null;
+      let runResult: WarmRunResult | null = null;
       let runError: string | null = null;
       try {
         if (file) {
           absSubject = inside(workspace, file);
           origSubject = readFileSync(absSubject);
-          if (edit) {
+          if (edit && replacement !== undefined) {
             writeFileSync(absSubject, applyEdit(origSubject, edit, replacement));
             edited = true;
           }
         }
-        invalidateVitestSessionModules(vitest, (absSubject ? [absSubject] : []) as any);
-        clearWarmVitestState(vitest);
+        invalidateVitestSessionModules(instance, absSubject ? [absSubject] : []);
+        clearWarmVitestState(instance);
         lastSnapshot = null;
         const filters = Array.isArray(testFiles) && testFiles.length ? testFiles : undefined;
         if (testSpecs?.length) {
-          const specs = await vitest.globTestSpecifications(filters);
-          await vitest.runTestSpecifications(selectVitestSpecs(workspace, specs, testSpecs));
+          const specs = await instance.globTestSpecifications(filters);
+          await instance.runTestSpecifications(selectVitestSpecs(workspace, specs, testSpecs));
         } else {
-          await vitest.start(filters);
+          await instance.start(filters);
         }
         runResult = classifyWarmRun(workspace, lastSnapshot, testFiles);
-      } catch (error: any) {
-        runError = error?.message ?? String(error);
+      } catch (error: unknown) {
+        runError = errorMessage(error);
       }
       // Always restore and invalidate BEFORE replying so the next request never observes dirty bytes.
       if (edited && absSubject && origSubject) {
         try {
           writeFileSync(absSubject, origSubject);
-          invalidateVitestSessionModules(vitest, [absSubject] as any);
-        } catch (restoreErr: any) {
+          invalidateVitestSessionModules(instance, [absSubject]);
+        } catch (restoreErr: unknown) {
           broken = true;
-          reply({ id, error: `Failed to restore ${file}: ${restoreErr?.message ?? String(restoreErr)}`, broken: true });
+          reply({ id, error: `Failed to restore ${file}: ${errorMessage(restoreErr)}`, broken: true });
           doneResolve();
           return;
         }
@@ -177,10 +239,10 @@ try {
   reply({ ready: true });
   await done;
   await queue;
-  await vitest.close();
+  await instance.close();
   if (process.connected) process.disconnect();
-} catch (error: any) {
+} catch (error: unknown) {
   try { await vitest?.close(); } catch {}
-  reply({ ready: false, reason: error?.message ?? String(error) });
+  reply({ ready: false, reason: errorMessage(error) });
   if (process.connected) process.disconnect();
 }

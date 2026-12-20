@@ -3,15 +3,132 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { sep } from 'node:path';
+import type ts from 'typescript';
+import type { AnalysisReport, ByteSpan, DiagnosticRecord, MutantRecord, ScopeSubject, TestCaseResult, TrialRunResult } from './types.mjs';
 import { hookAfterFailedRuns, hookAfterFailedRunsAsync, sourceTrials, sourceTrialsAsync, verdict } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { applyAfterFailedTrialTotals, mergeHookTrials } from './standard-plan.mjs';
 import { failedTests } from './vitest-reporter.mjs';
-import { selectScope } from './scope.mjs';
+import { selectScope, type SelectScopeOptions } from './scope.mjs';
 import { byteOffsets } from './source-text.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { declarationModifier, parseSourceFile } from './typescript-source.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
+
+type TsModule = typeof ts;
+type SourceFileWithDiagnostics = ts.SourceFile & { parseDiagnostics?: unknown[] };
+type NodeWithDeclarationModifier = ts.Node & { [declarationModifier]?: unknown };
+
+interface LogicalExprRecord {
+  opKind: number | null;
+  terms: string[];
+}
+
+interface SubhunkEdit {
+  edit: ByteSpan;
+  replacement: Buffer;
+  line: number;
+  lines: [number, number];
+  parses: boolean;
+  subhunk: string;
+}
+
+interface PlannedUndoTrial {
+  edit: ByteSpan;
+  oldSpan?: ByteSpan;
+  replacement: Buffer;
+  line: number;
+  lines?: [number, number];
+  parses: boolean;
+  subhunk?: string;
+  together?: boolean;
+}
+
+interface UndoTrial {
+  edit: ByteSpan;
+  replacement: string;
+  original: string;
+  line?: number;
+  lines?: [number, number];
+  parses: boolean;
+  subhunk?: string;
+  together?: boolean;
+  site: {
+    id: string;
+    location: {
+      file: string;
+      line: number;
+      column: number;
+      start: number;
+      end: number;
+    };
+  };
+}
+
+interface FileHunkInfo {
+  input: Buffer;
+  hunks: PlannedUndoTrial[];
+  hasTogether: boolean;
+}
+
+interface UndoTestResult {
+  id?: string;
+  name?: string;
+  fullName?: string;
+  file?: string;
+  status?: string;
+  duration?: number;
+  project?: unknown;
+  [key: string]: unknown;
+}
+
+interface UndoRunResult {
+  status: string;
+  tests?: UndoTestResult[];
+  files?: unknown[];
+  fileErrors?: unknown[];
+  moduleErrors?: unknown[];
+  output?: string;
+  plain?: boolean;
+  errors?: unknown[];
+  stderr?: string;
+  stdout?: string;
+  durationMs?: number;
+  timedOut?: boolean;
+  interrupted?: boolean;
+  attempt?: number;
+  runnerPid?: number;
+  serverPid?: number;
+  statusReason?: string;
+  [key: string]: unknown;
+}
+
+interface UndoOptions extends SelectScopeOptions {
+  since?: string;
+  runner?: string;
+  concurrency?: number;
+  signal?: AbortSignal;
+  existingBaseline?: UndoRunResult;
+  [key: string]: unknown;
+}
+
+interface UndoReport {
+  schemaVersion: number;
+  runner: string;
+  mutants: MutantRecord[];
+  diagnostics: DiagnosticRecord[];
+  evaluation: string;
+  since: string;
+  changesSince?: string;
+  baseline?: Record<string, unknown>;
+  trials?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+interface UndoRunner {
+  sourceTrials?: (root: string, subjects: ScopeSubject[], options: UndoOptions) => (request?: Record<string, unknown>) => UndoRunResult;
+  sourceTrialsAsync?: (root: string, subjects: ScopeSubject[], options: UndoOptions) => (request?: Record<string, unknown>) => Promise<UndoRunResult>;
+}
 
 // With `--since REV`, the code as it was is an edit too: each change is put back alone and the suite runs
 // against it. When every test passes, no test tells the change from what was there before.
@@ -67,14 +184,14 @@ const apply = (current: Buffer, { edit, replacement }: { edit: [number, number];
 // The code of a source text: its syntax tree with every token as the parser read it, without comments and
 // spacing. A line end that ends a statement changes the tree, a space in a regular expression or a template
 // changes a token, and text between tags counts as JSX reads it, without the indentation of its lines.
-function code(ts: any, file: string, text: string): string {
-  const tree = (parseSourceFile as any)(ts, file, text, false);
-  const parts: any[] = [];
-  (function walk(node: any) {
-    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
+function code(tsLib: TsModule, file: string, text: string): string {
+  const tree = parseSourceFile(tsLib, file, text, false) as ts.SourceFile;
+  const parts: Array<string | number> = [];
+  (function walk(node: ts.Node) {
+    if (node.kind >= tsLib.SyntaxKind.FirstJSDocNode && node.kind <= tsLib.SyntaxKind.LastJSDocNode) return;
     const children = node.getChildren(tree);
-    if (node.kind === ts.SyntaxKind.JsxText) {
-      const lines: string[] = node.text.split(/\r\n|[\n\r]/);
+    if (node.kind === tsLib.SyntaxKind.JsxText) {
+      const lines: string[] = (node as ts.JsxText).text.split(/\r\n|[\n\r]/);
       // Only spaces and tabs are indentation to every JSX transform; a no-break space is text.
       const read = lines.map((line, index) => (index ? line.replace(/^[ \t]+/, '') : line)).map((line, index) =>
         (index < lines.length - 1 ? line.replace(/[ \t]+$/, '') : line)).filter((line, index) => line || lines.length === 1 && !index).join(' ');
@@ -83,7 +200,8 @@ function code(ts: any, file: string, text: string): string {
       return;
     }
     parts.push(node.kind);
-    if (node[declarationModifier]) parts.push(JSON.stringify(node[declarationModifier]));
+    const declMod = (node as NodeWithDeclarationModifier)[declarationModifier];
+    if (declMod) parts.push(JSON.stringify(declMod));
     if (!children.length) parts.push(JSON.stringify(text.slice(node.getStart(tree), node.end)));
     else {
       parts.push('(');
@@ -94,12 +212,13 @@ function code(ts: any, file: string, text: string): string {
   return parts.join(' ');
 }
 
-const parses = (ts: any, file: string, text: string): boolean => (parseSourceFile as any)(ts, file, text, false).parseDiagnostics.length === 0;
+const parses = (tsLib: TsModule, file: string, text: string): boolean =>
+  ((parseSourceFile(tsLib, file, text, false) as SourceFileWithDiagnostics).parseDiagnostics?.length ?? 0) === 0;
 
-function nodeSignature(ts: any, tree: any, text: string, node: any): string {
-  const parts: any[] = [];
-  (function walk(inner: any) {
-    if (inner.kind >= ts.SyntaxKind.FirstJSDocNode && inner.kind <= ts.SyntaxKind.LastJSDocNode) return;
+function nodeSignature(tsLib: TsModule, tree: ts.SourceFile, text: string, node: ts.Node): string {
+  const parts: Array<string | number> = [];
+  (function walk(inner: ts.Node) {
+    if (inner.kind >= tsLib.SyntaxKind.FirstJSDocNode && inner.kind <= tsLib.SyntaxKind.LastJSDocNode) return;
     const children = inner.getChildren(tree);
     parts.push(inner.kind);
     if (!children.length) parts.push(JSON.stringify(text.slice(inner.getStart(tree), inner.end)));
@@ -112,88 +231,97 @@ function nodeSignature(ts: any, tree: any, text: string, node: any): string {
   return parts.join(' ');
 }
 
-function isObjectAssignmentTarget(ts: any, node: any): boolean {
-  let child = node;
-  let parent = child.parent;
-  while (parent && ts.isParenthesizedExpression(parent)) (child = parent, parent = parent.parent);
+function isObjectAssignmentTarget(tsLib: TsModule, node: ts.Node): boolean {
+  let child: ts.Node = node;
+  let parent: ts.Node | undefined = child.parent;
+  while (parent && tsLib.isParenthesizedExpression(parent)) {
+    child = parent;
+    parent = parent.parent;
+  }
   if (!parent) return false;
-  if (ts.isBinaryExpression(parent) && parent.left === child &&
-      parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return true;
-  if ((ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === child) return true;
-  if (ts.isArrayLiteralExpression(parent) || ts.isSpreadElement(parent)) return isObjectAssignmentTarget(ts, parent);
-  if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isSpreadAssignment(parent)) {
-    return isObjectAssignmentTarget(ts, parent.parent);
+  if (tsLib.isBinaryExpression(parent) && parent.left === child &&
+      parent.operatorToken.kind >= tsLib.SyntaxKind.FirstAssignment && parent.operatorToken.kind <= tsLib.SyntaxKind.LastAssignment) return true;
+  if ((tsLib.isForOfStatement(parent) || tsLib.isForInStatement(parent)) && parent.initializer === child) return true;
+  if (tsLib.isArrayLiteralExpression(parent) || tsLib.isSpreadElement(parent)) return isObjectAssignmentTarget(tsLib, parent);
+  if (tsLib.isPropertyAssignment(parent) || tsLib.isShorthandPropertyAssignment(parent) || tsLib.isSpreadAssignment(parent)) {
+    return isObjectAssignmentTarget(tsLib, parent.parent);
   }
   return false;
 }
 
-function flattenLogical(ts: any, node: any, kind: number, out: any[] = []): any[] {
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === kind) {
-    flattenLogical(ts, node.left, kind, out);
-    flattenLogical(ts, node.right, kind, out);
+function flattenLogical(tsLib: TsModule, node: ts.Node, kind: number, out: ts.Node[] = []): ts.Node[] {
+  if (tsLib.isBinaryExpression(node) && node.operatorToken.kind === kind) {
+    flattenLogical(tsLib, node.left, kind, out);
+    flattenLogical(tsLib, node.right, kind, out);
   } else {
     out.push(node);
   }
   return out;
 }
 
-function enclosingKey(ts: any, node: any): string {
+function enclosingKey(tsLib: TsModule, node: ts.Node): string {
   const parts: string[] = [];
-  for (let cur = node.parent; cur; cur = cur.parent) {
-    if ((ts.isFunctionDeclaration(cur) || ts.isMethodDeclaration(cur) || ts.isClassDeclaration(cur)) && cur.name && ts.isIdentifier(cur.name)) {
+  for (let cur: ts.Node | undefined = node.parent; cur; cur = cur.parent) {
+    if ((tsLib.isFunctionDeclaration(cur) || tsLib.isMethodDeclaration(cur) || tsLib.isClassDeclaration(cur)) && cur.name && tsLib.isIdentifier(cur.name)) {
       parts.push(cur.name.text);
-    } else if (ts.isVariableDeclaration(cur) && ts.isIdentifier(cur.name)) {
+    } else if (tsLib.isVariableDeclaration(cur) && tsLib.isIdentifier(cur.name)) {
       parts.push(cur.name.text);
-    } else if (ts.isPropertyAssignment(cur) && ts.isIdentifier(cur.name)) {
+    } else if (tsLib.isPropertyAssignment(cur) && tsLib.isIdentifier(cur.name)) {
       parts.push(cur.name.text);
     }
   }
   return parts.join('.');
 }
 
-function oldStructuresInSpan(ts: any, oldTree: any, oldText: string, oldBytes: ArrayLike<number> | null, span: [number, number] | undefined): { logicalExpressions: Map<string, any[]>; objectLiterals: Map<string, Set<string>[]> } {
-  const logicalExpressions = new Map<string, any[]>();
+function oldStructuresInSpan(
+  tsLib: TsModule,
+  oldTree: ts.SourceFile | null,
+  oldText: string,
+  oldBytes: ArrayLike<number> | null,
+  span: ByteSpan | undefined,
+): { logicalExpressions: Map<string, LogicalExprRecord[]>; objectLiterals: Map<string, Set<string>[]> } {
+  const logicalExpressions = new Map<string, LogicalExprRecord[]>();
   const objectLiterals = new Map<string, Set<string>[]>();
   if (!oldTree || !oldBytes || !span || span[0] === span[1]) return { logicalExpressions, objectLiterals };
   const [from, to] = span;
-  const overlaps = (node: any) => oldBytes[node.getStart(oldTree)] < to && oldBytes[node.end] > from;
+  const overlaps = (node: ts.Node) => oldBytes[node.getStart(oldTree)] < to && oldBytes[node.end] > from;
   const pushTo = <T,>(map: Map<string, T[]>, key: string, value: T) => {
     let list = map.get(key);
     if (!list) map.set(key, list = []);
     list.push(value);
   };
-  (function visit(node: any) {
+  (function visit(node: ts.Node) {
     if (!overlaps(node)) return;
-    if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
-        node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+    if (tsLib.isBinaryExpression(node) && (node.operatorToken.kind === tsLib.SyntaxKind.AmpersandAmpersandToken ||
+        node.operatorToken.kind === tsLib.SyntaxKind.BarBarToken)) {
       const opKind = node.operatorToken.kind;
-      if (!ts.isBinaryExpression(node.parent) || node.parent.operatorToken.kind !== opKind) {
-        pushTo(logicalExpressions, enclosingKey(ts, node), { opKind, terms: flattenLogical(ts, node, opKind).map(t => nodeSignature(ts, oldTree, oldText, t)) });
+      if (!tsLib.isBinaryExpression(node.parent) || node.parent.operatorToken.kind !== opKind) {
+        pushTo(logicalExpressions, enclosingKey(tsLib, node), { opKind, terms: flattenLogical(tsLib, node, opKind).map(t => nodeSignature(tsLib, oldTree, oldText, t)) });
       }
-    } else if (ts.isObjectLiteralExpression(node) && !isObjectAssignmentTarget(ts, node)) {
+    } else if (tsLib.isObjectLiteralExpression(node) && !isObjectAssignmentTarget(tsLib, node)) {
       const keys = new Set<string>();
       for (const prop of node.properties) {
-        if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
+        if (tsLib.isPropertyAssignment(prop) || tsLib.isShorthandPropertyAssignment(prop)) {
           const name = prop.name;
-          if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) keys.add(name.text);
+          if (tsLib.isIdentifier(name) || tsLib.isStringLiteral(name) || tsLib.isNumericLiteral(name)) keys.add(name.text);
         }
       }
-      pushTo(objectLiterals, enclosingKey(ts, node), keys);
+      pushTo(objectLiterals, enclosingKey(tsLib, node), keys);
     } else {
       const parent = node.parent;
       const isValueExpr = parent && (
-        (ts.isArrowFunction(parent) && parent.body === node) ||
-        (ts.isReturnStatement(parent) && parent.expression === node) ||
-        ((ts.isIfStatement(parent) || ts.isWhileStatement(parent) || ts.isDoStatement(parent)) && parent.expression === node) ||
-        (ts.isConditionalExpression(parent) && parent.condition === node) ||
-        (ts.isVariableDeclaration(parent) && parent.initializer === node) ||
-        (ts.isPropertyAssignment(parent) && parent.initializer === node)
+        (tsLib.isArrowFunction(parent) && parent.body === node) ||
+        (tsLib.isReturnStatement(parent) && parent.expression === node) ||
+        ((tsLib.isIfStatement(parent) || tsLib.isWhileStatement(parent) || tsLib.isDoStatement(parent)) && parent.expression === node) ||
+        (tsLib.isConditionalExpression(parent) && parent.condition === node) ||
+        (tsLib.isVariableDeclaration(parent) && parent.initializer === node) ||
+        (tsLib.isPropertyAssignment(parent) && parent.initializer === node)
       );
-      if (isValueExpr && ts.isExpression(node) && !ts.isFunctionLike(node) && !ts.isObjectLiteralExpression(node)) {
-        pushTo(logicalExpressions, enclosingKey(ts, node), { opKind: null, terms: [nodeSignature(ts, oldTree, oldText, node)] });
+      if (isValueExpr && tsLib.isExpression(node) && !tsLib.isFunctionLike(node) && !tsLib.isObjectLiteralExpression(node)) {
+        pushTo(logicalExpressions, enclosingKey(tsLib, node), { opKind: null, terms: [nodeSignature(tsLib, oldTree, oldText, node)] });
       }
     }
-    ts.forEachChild(node, visit);
+    tsLib.forEachChild(node, visit);
   })(oldTree);
   return { logicalExpressions, objectLiterals };
 }
@@ -211,10 +339,10 @@ function multisetAddedIndices(oldTerms: string[], newTermSigs: string[]): number
   return added;
 }
 
-function commaTokensOfObject(ts: any, tree: any, objNode: any): any[] {
-  const syntaxList = objNode.getChildren(tree).find((child: any) => child.kind === ts.SyntaxKind.SyntaxList);
+function commaTokensOfObject(tsLib: TsModule, tree: ts.SourceFile, objNode: ts.ObjectLiteralExpression): ts.Node[] {
+  const syntaxList = objNode.getChildren(tree).find(child => child.kind === tsLib.SyntaxKind.SyntaxList);
   if (!syntaxList) return [];
-  return syntaxList.getChildren(tree).filter((child: any) => child.kind === ts.SyntaxKind.CommaToken);
+  return syntaxList.getChildren(tree).filter(child => child.kind === tsLib.SyntaxKind.CommaToken);
 }
 
 function needsSeparatorSpace(beforeChar: string | undefined, afterChar: string | undefined): boolean {
@@ -226,13 +354,13 @@ function needsSeparatorSpace(beforeChar: string | undefined, afterChar: string |
 }
 
 function subhunkEdits(
-  ts: any,
+  tsLib: TsModule,
   file: string,
   current: Buffer,
   text: string,
-  tree: any,
+  tree: ts.SourceFile,
   curBytes: ArrayLike<number>,
-  oldTree: any,
+  oldTree: ts.SourceFile | null,
   oldText: string,
   oldBytes: ArrayLike<number> | null,
   change: UndoEdit,
@@ -240,41 +368,41 @@ function subhunkEdits(
   wholeCode: string,
   selected: (line: number) => boolean,
   seenCodes: Set<string>,
-): any[] {
+): SubhunkEdit[] {
   const [from, to] = change.edit;
   if (from === to) return [];
   const hasOld = Boolean(change.oldSpan && change.oldSpan[0] !== change.oldSpan[1]);
-  const { logicalExpressions: oldLogicals, objectLiterals: oldObjects } = oldStructuresInSpan(ts, oldTree, oldText, oldBytes, change.oldSpan);
-  const overlaps = (node: any) => curBytes[node.getStart(tree)] < to && curBytes[node.end] > from;
+  const { logicalExpressions: oldLogicals, objectLiterals: oldObjects } = oldStructuresInSpan(tsLib, oldTree, oldText, oldBytes, change.oldSpan);
+  const overlaps = (node: ts.Node) => curBytes[node.getStart(tree)] < to && curBytes[node.end] > from;
   // A pure addition only adds what lies wholly in its lines: a term or property it merely reaches into was there before.
-  const added = (node: any) => curBytes[node.getStart(tree)] >= from && curBytes[node.end] <= to;
-  const results: any[] = [];
-  const tryEmit = (delStartChar: number, delEndChar: number, kind: string, anchorNode: any) => {
+  const added = (node: ts.Node) => curBytes[node.getStart(tree)] >= from && curBytes[node.end] <= to;
+  const results: SubhunkEdit[] = [];
+  const tryEmit = (delStartChar: number, delEndChar: number, kind: string, anchorNode: ts.Node) => {
     const startLine = tree.getLineAndCharacterOfPosition(anchorNode.getStart(tree)).line + 1;
     const endLine = tree.getLineAndCharacterOfPosition(anchorNode.end).line + 1;
     let inScope = false;
     for (let line = startLine; line <= endLine && !inScope; line++) inScope = selected(line);
     if (!inScope) return;
-    const edit: [number, number] = [curBytes[delStartChar], curBytes[delEndChar]];
+    const edit: ByteSpan = [curBytes[delStartChar], curBytes[delEndChar]];
     const sepSpace = needsSeparatorSpace(text[delStartChar - 1], text[delEndChar]);
     const replacement = sepSpace ? Buffer.from(' ') : Buffer.alloc(0);
     const undone = apply(current, { edit, replacement }).toString();
-    if (!parses(ts, file, undone)) return;
-    const undoneCode = code(ts, file, undone);
+    if (!parses(tsLib, file, undone)) return;
+    const undoneCode = code(tsLib, file, undone);
     if (undoneCode === now || undoneCode === wholeCode || seenCodes.has(undoneCode)) return;
     seenCodes.add(undoneCode);
     results.push({ edit, replacement, line: startLine, lines: [startLine, endLine], parses: true, subhunk: kind });
   };
-  (function visit(node: any) {
+  (function visit(node: ts.Node) {
     if (!overlaps(node)) return;
-    if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
-        node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+    if (tsLib.isBinaryExpression(node) && (node.operatorToken.kind === tsLib.SyntaxKind.AmpersandAmpersandToken ||
+        node.operatorToken.kind === tsLib.SyntaxKind.BarBarToken)) {
       const opKind = node.operatorToken.kind;
-      if (!ts.isBinaryExpression(node.parent) || node.parent.operatorToken.kind !== opKind) {
-        const terms = flattenLogical(ts, node, opKind);
+      if (!tsLib.isBinaryExpression(node.parent) || node.parent.operatorToken.kind !== opKind) {
+        const terms = flattenLogical(tsLib, node, opKind);
         if (terms.length >= 2) {
-          const termSigs = terms.map(t => nodeSignature(ts, tree, text, t));
-          const scopedOld = oldLogicals.get(enclosingKey(ts, node)) ?? [];
+          const termSigs = terms.map(t => nodeSignature(tsLib, tree, text, t));
+          const scopedOld = oldLogicals.get(enclosingKey(tsLib, node)) ?? [];
           let addedIndices: number[] | null = null;
           if (!hasOld) {
             addedIndices = terms.flatMap((term, idx) => (added(term) ? [idx] : []));
@@ -296,20 +424,20 @@ function subhunkEdits(
           }
         }
       }
-    } else if (ts.isObjectLiteralExpression(node) && !isObjectAssignmentTarget(ts, node)) {
-      const scopedOldObjs = oldObjects.get(enclosingKey(ts, node)) ?? [];
+    } else if (tsLib.isObjectLiteralExpression(node) && !isObjectAssignmentTarget(tsLib, node)) {
+      const scopedOldObjs = oldObjects.get(enclosingKey(tsLib, node)) ?? [];
       // Only decompose added properties when we can match against at most one old object literal in the same scope
       // (avoiding cross-object shadowing) or when the hunk is a pure addition.
       if (!hasOld || scopedOldObjs.length === 1) {
         const oldKeys = hasOld ? scopedOldObjs[0] : new Set<string>();
         const props = node.properties;
-        const commas = commaTokensOfObject(ts, tree, node);
+        const commas = commaTokensOfObject(tsLib, tree, node);
         for (let i = 0; i < props.length; i++) {
           const prop = props[i];
-          if ((!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) || !overlaps(prop)) continue;
+          if ((!tsLib.isPropertyAssignment(prop) && !tsLib.isShorthandPropertyAssignment(prop)) || !overlaps(prop)) continue;
           if (!hasOld && !added(prop)) continue;
           const name = prop.name;
-          if (!ts.isIdentifier(name) && !ts.isStringLiteral(name) && !ts.isNumericLiteral(name)) continue;
+          if (!tsLib.isIdentifier(name) && !tsLib.isStringLiteral(name) && !tsLib.isNumericLiteral(name)) continue;
           if (oldKeys.has(name.text)) continue;
           const propStart = prop.getStart(tree);
           const afterLimit = i + 1 < props.length ? props[i + 1].getStart(tree) : node.end - 1;
@@ -326,42 +454,42 @@ function subhunkEdits(
         }
       }
     }
-    ts.forEachChild(node, visit);
+    tsLib.forEachChild(node, visit);
   })(tree);
   return results;
 }
 
 // The trials for one file: every change in scope that changes code, put back alone, plus AST sub-hunks for
 // added `&&`/`||` terms and added object properties, and all hunks together where one does not parse alone.
-export function planUndo(file: string, old: Buffer, current: Buffer, patch: string, selected: (line: number) => boolean = () => true, ts: any = loadTypeScript()): any[] {
+export function planUndo(file: string, old: Buffer, current: Buffer, patch: string, selected: (line: number) => boolean = () => true, tsLib: TsModule = loadTypeScript()): PlannedUndoTrial[] {
   const text = current.toString();
-  const now = code(ts, file, text);
-  const tree = (parseSourceFile as any)(ts, file, text);
-  const sound = tree.parseDiagnostics.length === 0;
+  const now = code(tsLib, file, text);
+  const tree = parseSourceFile(tsLib, file, text) as SourceFileWithDiagnostics;
+  const sound = (tree.parseDiagnostics?.length ?? 0) === 0;
   const oldText = old.toString();
-  const oldTree = sound ? (parseSourceFile as any)(ts, file, oldText) : null;
-  const oldSound = oldTree && oldTree.parseDiagnostics.length === 0;
+  const oldTree = sound ? parseSourceFile(tsLib, file, oldText) as SourceFileWithDiagnostics : null;
+  const oldSound = Boolean(oldTree && (oldTree.parseDiagnostics?.length ?? 0) === 0);
   const curBytes = sound ? byteOffsets(text) : null;
   const oldBytes = oldSound ? byteOffsets(oldText) : null;
-  const trials: any[] = [];
+  const trials: PlannedUndoTrial[] = [];
   const seenCodes = new Set<string>();
   for (const change of undoEdits(patch, old, current)) {
     let inScope = false;
     for (let line = change.lines[0]; line <= change.lines[1] && !inScope; line++) inScope = selected(line);
     if (!inScope) continue;
     const undone = apply(current, change).toString();
-    const wholeCode = code(ts, file, undone);
+    const wholeCode = code(tsLib, file, undone);
     if (wholeCode === now) continue;
     seenCodes.add(wholeCode);
-    trials.push({ ...change, parses: !sound || parses(ts, file, undone) });
+    trials.push({ ...change, parses: !sound || parses(tsLib, file, undone) });
     if (sound && curBytes) {
-      trials.push(...subhunkEdits(ts, file, current, text, tree, curBytes, oldSound ? oldTree : null, oldText, oldBytes, change, now, wholeCode, selected, seenCodes));
+      trials.push(...subhunkEdits(tsLib, file, current, text, tree, curBytes, oldSound ? oldTree : null, oldText, oldBytes, change, now, wholeCode, selected, seenCodes));
     }
   }
   const wholeHunks = trials.filter(trial => !trial.subhunk);
   if (wholeHunks.length > 1 && wholeHunks.some(trial => !trial.parses)) {
     const all = [...wholeHunks].sort((a, b) => b.edit[0] - a.edit[0]).reduce(apply, current);
-    trials.push({ edit: [0, current.length], replacement: all, line: wholeHunks[0].line, together: true, parses: !sound || parses(ts, file, all.toString()) });
+    trials.push({ edit: [0, current.length], replacement: all, line: wholeHunks[0].line, together: true, parses: !sound || parses(tsLib, file, all.toString()) });
   }
   return trials;
 }
@@ -374,7 +502,7 @@ function locate(current: Buffer, offset: number): { line: number; column: number
   return { line, column: before.subarray(start).toString().length + 1 };
 }
 
-function prepareUndoPlan(project: string, files: string[], options: any): { root: string; revision: string; subjects: any[]; trials: any[]; fileHunks: Map<string, any> } {
+function prepareUndoPlan(project: string, files: string[], options: UndoOptions): { root: string; revision: string; subjects: ScopeSubject[]; trials: UndoTrial[]; fileHunks: Map<string, FileHunkInfo> } {
   const root = canonicalPath(project);
   if (options.since === undefined) throw new Error('--undo-changes requires --since REV');
   let revision: string;
@@ -385,10 +513,10 @@ function prepareUndoPlan(project: string, files: string[], options: any): { root
   }
   const fromGit = (path: string) => sep === '/' ? path : path.replaceAll('/', sep);
   const changed = new Set(git(root, ['diff', '--name-only', '-z', '--relative', '--no-ext-diff', '--no-renames', revision, '--']).toString().split('\0').map(fromGit));
-  const subjects: any[] = [];
-  const trials: any[] = [];
-  const fileHunks = new Map<string, any>();
-  for (const { file, selected } of selectScope(root, files, { lines: options.lines, 'copy-exclude': options['copy-exclude'], 'copy-include': options['copy-include'], exclude: options.exclude, emptyScope: options.emptyScope } as any)) {
+  const subjects: ScopeSubject[] = [];
+  const trials: UndoTrial[] = [];
+  const fileHunks = new Map<string, FileHunkInfo>();
+  for (const { file, selected } of selectScope(root, files, { lines: options.lines, 'copy-exclude': options['copy-exclude'], 'copy-include': options['copy-include'], exclude: options.exclude, emptyScope: options.emptyScope })) {
     if (!changed.has(file)) continue;
     const pathspec = sep === '/' ? file : file.replaceAll(sep, '/');
     let old: Buffer;
@@ -409,13 +537,13 @@ function prepareUndoPlan(project: string, files: string[], options: any): { root
     for (const trial of planned) {
       const location = { file, ...locate(input, trial.edit[0]), start: trial.edit[0], end: trial.edit[1] };
       trials.push({ ...trial, site: { id: sha(JSON.stringify([file, undoneRule, trial.edit, sha(trial.replacement)])).slice(0, 16), location },
-        replacement: trial.replacement.toString(), original: input.subarray(...(trial.edit as [number, number])).toString() });
+        replacement: trial.replacement.toString(), original: input.subarray(trial.edit[0], trial.edit[1]).toString() });
     }
   }
   return { root, revision, subjects, trials, fileHunks };
 }
 
-function addedLinesSnippet(original: any, replacement: any): string | undefined {
+function addedLinesSnippet(original: unknown, replacement: unknown): string | undefined {
   const origLines = String(original ?? '').split('\n').map(l => l.trim()).filter(Boolean);
   if (!origLines.length) return undefined;
   if (origLines.length === 1) return origLines[0];
@@ -427,7 +555,13 @@ function addedLinesSnippet(original: any, replacement: any): string | undefined 
   return (pureNew[0] ?? diffLines[0]);
 }
 
-function classifyUndoOutcome(trial: any, result: any, baseline: any, options: any, revision: string): any {
+function classifyUndoOutcome(
+  trial: UndoTrial,
+  result: UndoRunResult | null,
+  baseline: UndoRunResult,
+  options: UndoOptions,
+  revision: string,
+): { mutant: MutantRecord; unloadable: boolean; diagnostic: DiagnosticRecord | null; incomplete: boolean } {
   const snippet = addedLinesSnippet(trial.original, trial.replacement);
   const addedOnly = Boolean(trial.subhunk || String(trial.replacement ?? '').trim() === '');
   const mutant = { id: trial.site.id, site: trial.site.id, location: trial.site.location, rule: undoneRule, original: trial.original, edit: trial.edit,
@@ -438,18 +572,19 @@ function classifyUndoOutcome(trial: any, result: any, baseline: any, options: an
   if (!trial.parses) {
     return { mutant: { ...mutant, status: 'unsupported', statusReason: 'Put back alone, this change does not parse' }, unloadable: false, diagnostic: null, incomplete: false };
   }
+  const runResult = result ?? { status: 'error' };
   // Only genuine module load failures (not post-load unhandled rejections or suite hook errors) count as `load_error`.
   // Rather than falsely reporting an unloadable single hunk as killed by tests, report `load_error` and fall back to
   // reverting all in-scope hunks of the file together when multiple hunks exist.
-  const loadErrors = Array.isArray(result.moduleErrors)
-    ? result.moduleErrors
-    : (result.errors?.length > 0 && Array.isArray(result.tests) && result.tests.length < baseline.tests.length ? result.errors : []);
-  const unloadable = options.runner !== 'playwright' && result.status === 'error' && loadErrors.length > 0 && Array.isArray(result.tests);
-  const status = unloadable ? 'load_error' : verdict(result, baseline);
-  const entry = { ...mutant, status, evidence: 'reexecuted',
+  const loadErrors = Array.isArray(runResult.moduleErrors)
+    ? runResult.moduleErrors
+    : ((runResult.errors?.length ?? 0) > 0 && Array.isArray(runResult.tests) && runResult.tests.length < (baseline.tests?.length ?? 0) ? runResult.errors ?? [] : []);
+  const unloadable = options.runner !== 'playwright' && runResult.status === 'error' && loadErrors.length > 0 && Array.isArray(runResult.tests);
+  const status = unloadable ? 'load_error' : verdict(runResult, baseline);
+  const entry: MutantRecord = { ...mutant, status, evidence: 'reexecuted',
     ...(unloadable ? { statusReason: 'The suite did not load: ' + String(loadErrors[0]).split('\n')[0] } : {}),
-    ...(status === 'killed' ? { tests: result.tests.filter((test: any) => test.status === 'failed').map(({ id, project, file, name }: any) => ({ id, project, file, name })) } : {}) };
-  const diagnostic = status === 'survived'
+    ...(status === 'killed' ? { tests: (runResult.tests ?? []).filter(test => test.status === 'failed').map(({ id, project, file, name }) => ({ id, project, file, name })) } : {}) };
+  const diagnostic: DiagnosticRecord | null = status === 'survived'
     ? { kind: 'UNTESTED CHANGE', site: trial.site.id, location: trial.site.location, rule: undoneRule, since: revision,
       ...(trial.together ? { together: true } : {}), ...(trial.subhunk ? { subhunk: trial.subhunk } : {}),
       ...(snippet ? { snippet } : {}), ...(addedOnly ? { addedOnly: true } : {}),
@@ -458,36 +593,38 @@ function classifyUndoOutcome(trial: any, result: any, baseline: any, options: an
   return { mutant: entry, unloadable, diagnostic, incomplete: status === 'error' };
 }
 
-function buildTogetherTrials(needsTogether: Set<string>, fileHunks: Map<string, any>): any[] {
+function buildTogetherTrials(needsTogether: Set<string>, fileHunks: Map<string, FileHunkInfo>): UndoTrial[] {
   if (!needsTogether.size) return [];
-  const ts = loadTypeScript();
-  const extra: any[] = [];
+  const tsLib = loadTypeScript();
+  const extra: UndoTrial[] = [];
   for (const file of needsTogether) {
     const info = fileHunks.get(file);
     if (!info || info.hasTogether || info.hunks.length < 2) continue;
     const all = [...info.hunks].sort((a, b) => b.edit[0] - a.edit[0]).reduce(apply, info.input);
-    const edit: [number, number] = [0, info.input.length];
+    const edit: ByteSpan = [0, info.input.length];
     const location = { file, ...locate(info.input, info.hunks[0].edit[0]), start: edit[0], end: edit[1] };
     extra.push({
       edit, replacement: all.toString(), original: info.input.toString(), together: true,
-      parses: !parses(ts, file, info.input.toString()) || parses(ts, file, all.toString()),
+      parses: !parses(tsLib, file, info.input.toString()) || parses(tsLib, file, all.toString()),
       site: { id: sha(JSON.stringify([file, undoneRule, edit, sha(all)])).slice(0, 16), location },
     });
   }
   return extra;
 }
 
-export function analyzeUndoneChanges(project: string, files: string[], options: any, run: any = { sourceTrials }): any {
+export function analyzeUndoneChanges(project: string, files: string[], options: UndoOptions, run: UndoRunner = { sourceTrials: sourceTrials as NonNullable<UndoRunner['sourceTrials']> }): UndoReport {
   const { root, revision, subjects, trials, fileHunks } = prepareUndoPlan(project, files, options);
-  const report: any = { mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
+  const report: UndoReport = { schemaVersion: 1, runner: options.runner ?? 'vitest', mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
   if (!trials.length) return report;
   // A revert that fails may leave external state behind, like any failed trial.
-  const attempt = hookAfterFailedRuns(run.sourceTrials(root, subjects, options), root, options);
-  const baseline = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
-    ? options.existingBaseline : attempt();
+  const factory = run.sourceTrials ?? (sourceTrials as NonNullable<UndoRunner['sourceTrials']>);
+  const attempt = hookAfterFailedRuns(factory(root, subjects, options) as Parameters<typeof hookAfterFailedRuns>[0], root, options);
+  const baseline: UndoRunResult = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
+    ? options.existingBaseline : (attempt() as UndoRunResult);
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: {
       status: baseline.status,
+      tests: baseline.tests?.length ?? 0,
       ...(baseline.files?.length ? { files: baseline.files } : {}),
       ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
       output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
@@ -495,10 +632,10 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
   }
   report.evaluation = 'evaluated';
   // A file the suite runs as a test is not the program: its assertions stay as they are in every trial.
-  const normalizeTestPath = (path: any) => String(path ?? '').replaceAll('\\', '/');
-  const testFiles = new Set(baseline.tests.map((entry: any) => normalizeTestPath(entry.file)));
+  const normalizeTestPath = (path: unknown) => String(path ?? '').replaceAll('\\', '/');
+  const testFiles = new Set((baseline.tests ?? []).map(entry => normalizeTestPath(entry.file)));
   const needsTogether = new Set<string>();
-  const recordOutcome = (trial: any, result: any) => {
+  const recordOutcome = (trial: UndoTrial, result: UndoRunResult | null) => {
     const { mutant, unloadable, diagnostic, incomplete } = classifyUndoOutcome(trial, result, baseline, options, revision);
     if (unloadable && !trial.together) needsTogether.add(trial.site.location.file);
     report.mutants.push(mutant);
@@ -507,29 +644,29 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
   };
   for (const trial of trials) {
     if (testFiles.has(normalizeTestPath(trial.site.location.file))) continue;
-    recordOutcome(trial, trial.parses ? attempt({ trial }) : null);
+    recordOutcome(trial, trial.parses ? (attempt({ trial }) as UndoRunResult) : null);
   }
   for (const trial of buildTogetherTrials(needsTogether, fileHunks)) {
-    recordOutcome(trial, trial.parses ? attempt({ trial }) : null);
+    recordOutcome(trial, trial.parses ? (attempt({ trial }) as UndoRunResult) : null);
   }
   return applyAfterFailedTrialTotals(report, options);
 }
 
-const defaultUndoAsyncRun = { sourceTrialsAsync };
+const defaultUndoAsyncRun: UndoRunner = { sourceTrialsAsync: sourceTrialsAsync as NonNullable<UndoRunner['sourceTrialsAsync']> };
 
-export async function analyzeUndoneChangesAsync(project: string, files: string[], options: any, run: any = defaultUndoAsyncRun): Promise<any> {
+export async function analyzeUndoneChangesAsync(project: string, files: string[], options: UndoOptions, run: UndoRunner = defaultUndoAsyncRun): Promise<UndoReport> {
   const { root, revision, subjects, trials, fileHunks } = prepareUndoPlan(project, files, options);
-  const report: any = { mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
+  const report: UndoReport = { schemaVersion: 1, runner: options.runner ?? 'vitest', mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
   if (!trials.length) return report;
-  const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials;
-  const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, options), root, options);
-  const baseline = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
-    ? options.existingBaseline : await attempt();
+  const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials ?? (sourceTrialsAsync as NonNullable<UndoRunner['sourceTrialsAsync']>);
+  const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, options) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options);
+  const baseline: UndoRunResult = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
+    ? options.existingBaseline : (await attempt()) as UndoRunResult;
   // A baseline or trial the signal stopped is an interruption: its changes are left unevaluated.
-  const interrupted = (result: any) => options.signal?.aborted && !['passed', 'failed'].includes(result?.status);
-  const statusReason = () => `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
+  const interrupted = (result: UndoRunResult | null) => options.signal?.aborted && !['passed', 'failed'].includes(result?.status ?? '');
+  const statusReason = () => `Interrupted by signal (${options.signal?.reason || 'SIGTERM'})`;
   // With `parses: false` the classification returns the change's entry without reading a result.
-  const unevaluated = (trial: any) => ({ ...classifyUndoOutcome({ ...trial, parses: false }, null, baseline, options, revision).mutant,
+  const unevaluated = (trial: UndoTrial): MutantRecord => ({ ...classifyUndoOutcome({ ...trial, parses: false }, null, baseline, options, revision).mutant,
     status: 'unevaluated', statusReason: statusReason() });
   if (baseline.status !== 'passed' && interrupted(baseline)) {
     return { ...report, evaluation: 'incomplete', mutants: trials.map(unevaluated) };
@@ -537,18 +674,19 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: {
       status: baseline.status,
+      tests: baseline.tests?.length ?? 0,
       ...(baseline.files?.length ? { files: baseline.files } : {}),
       ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
       output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
     } };
   }
   report.evaluation = 'evaluated';
-  const normalizeTestPath = (path: any) => String(path ?? '').replaceAll('\\', '/');
-  const testFiles = new Set(baseline.tests.map((entry: any) => normalizeTestPath(entry.file)));
+  const normalizeTestPath = (path: unknown) => String(path ?? '').replaceAll('\\', '/');
+  const testFiles = new Set((baseline.tests ?? []).map(entry => normalizeTestPath(entry.file)));
   const active = trials.filter(trial => !testFiles.has(normalizeTestPath(trial.site.location.file)));
   const concurrency = options.runner === 'playwright' ? 1 : (options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1)));
-  const results = new Array<any>(active.length);
-  await inParallel(active.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }: any) => {
+  const results = new Array<UndoRunResult | null>(active.length);
+  await inParallel(active.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }: { trial: UndoTrial; index: number }) => {
     results[index] = trial.parses ? await attempt({ trial }) : null;
   });
   const needsTogether = new Set<string>();
@@ -565,8 +703,8 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
     if (diagnostic) report.diagnostics.push(diagnostic);
   }
   const togetherTrials = buildTogetherTrials(needsTogether, fileHunks);
-  const togetherResults = new Array<any>(togetherTrials.length);
-  await inParallel(togetherTrials.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }: any) => {
+  const togetherResults = new Array<UndoRunResult | null>(togetherTrials.length);
+  await inParallel(togetherTrials.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }: { trial: UndoTrial; index: number }) => {
     togetherResults[index] = trial.parses ? await attempt({ trial }) : null;
   });
   for (let i = 0; i < togetherTrials.length; i++) {
@@ -584,15 +722,17 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
 }
 
 // Adds the undone changes to the report of the profile that ran beside them.
-export function withUndoneChanges(report: any, undone: any): any {
+export function withUndoneChanges<T extends Record<string, unknown>>(report: T, undone: UndoReport): T | Record<string, unknown> {
   if (report.evaluation === 'baseline_error') return report;
   if (undone.evaluation === 'baseline_error') return { ...report, evaluation: 'baseline_error', baseline: undone.baseline };
   const mergedTrials = mergeHookTrials(report.trials, undone.trials);
   if (undone.evaluation === 'no_sites') return { ...report, changesSince: undone.since, ...(mergedTrials ? { trials: mergedTrials } : {}) };
+  const mutants = Array.isArray(report.mutants) ? report.mutants : [];
+  const diagnostics = Array.isArray(report.diagnostics) ? report.diagnostics : [];
   return {
     ...report, changesSince: undone.since,
     ...(mergedTrials ? { trials: mergedTrials } : {}),
     evaluation: report.evaluation === 'incomplete' || undone.evaluation === 'incomplete' ? 'incomplete' : 'evaluated',
-    mutants: [...report.mutants, ...undone.mutants], diagnostics: [...report.diagnostics, ...undone.diagnostics],
+    mutants: [...mutants, ...undone.mutants], diagnostics: [...diagnostics, ...undone.diagnostics],
   };
 }

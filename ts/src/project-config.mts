@@ -10,6 +10,16 @@ const GLOB_CHARS = /[*?[\]{]/;
 const CONFIG_JSON = 'targeted-mutation.config.json';
 const CONFIG_MJS = 'targeted-mutation.config.mjs';
 
+interface BaselineLike {
+  fileErrors?: Array<{ message?: unknown }>;
+  errors?: unknown[];
+  failedTests?: Array<{ failures?: unknown[] }>;
+  output?: unknown;
+}
+
+type ProjectConfigRecord = Record<string, unknown>;
+type CliValuesRecord = Record<string, unknown>;
+
 export function hasGlobPattern(pattern: unknown): boolean {
   return GLOB_CHARS.test(String(pattern ?? ''));
 }
@@ -224,7 +234,7 @@ function importMatchesExcludedPath(specifier: unknown, excludedPath: unknown, { 
 }
 
 // Check baseline failure messages for unresolved imports that match paths excluded by copyExcludeGitignore.
-export function detectGitignoreBaselineHints(baseline: any, gitignoredExclusions: string[] = [], copyInclusions: string[] = []): string[] {
+export function detectGitignoreBaselineHints(baseline: BaselineLike | null | undefined, gitignoredExclusions: string[] = [], copyInclusions: string[] = []): string[] {
   if (!baseline || !gitignoredExclusions?.length) return [];
   const texts: string[] = [];
   for (const err of baseline.fileErrors ?? []) {
@@ -276,7 +286,7 @@ export function detectGitignoreBaselineHints(baseline: any, gitignoredExclusions
 
 // Check baseline failure messages for unresolved imports when an explicit subdirectory without
 // project config markers was copied as a standalone project inside a parent project root.
-export function detectSubdirProjectBaselineHints(baseline: any, project: string, files: string[] = [], cwd = '.'): string[] {
+export function detectSubdirProjectBaselineHints(baseline: BaselineLike | null | undefined, project: string, files: string[] = [], cwd = '.'): string[] {
   if (!baseline || !project || project === '.' || project === './' || project === '.\\') return [];
   const cwdRoot = canonicalPath(cwd);
   const projectAbs = resolve(cwdRoot, project);
@@ -319,7 +329,16 @@ export function detectSubdirProjectBaselineHints(baseline: any, project: string,
 
 // Validate CLI/config source, test, config, and spec paths on the real project root
 // BEFORE copying the project to a temporary directory.
-export function validateAndExpandInputs(project: string, files: string[] = [], options: Record<string, any> = {}): {
+export function validateAndExpandInputs(project: string, files: string[] = [], options: {
+  config?: string;
+  spec?: string;
+  test?: string[];
+  exclude?: string[];
+  'copy-exclude'?: string[];
+  'copy-include'?: string[];
+  'copy-exclude-gitignore'?: boolean;
+  [key: string]: unknown;
+} = {}): {
   root: string;
   files: string[];
   emptyScope?: boolean;
@@ -389,20 +408,20 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
     inside(root, options.spec);
   }
 
-  let dirExclusions: any[] | null = null;
-  let dirInclusions: any[] | null = null;
-  const getDirFilters = (): { exclusions: any[]; inclusions: any[] } => {
+  let dirExclusions: string[] | null = null;
+  let dirInclusions: string[] | null = null;
+  const getDirFilters = (): { exclusions: string[]; inclusions: string[] } => {
     if (dirExclusions !== null) return { exclusions: dirExclusions, inclusions: dirInclusions! };
     const rawExcludes = [
       ...(options['copy-exclude'] ?? []),
       ...(options['copy-exclude-gitignore'] ? gitignoredCopyExclusions(root) : []),
     ];
     dirExclusions = rawExcludes.length
-      ? (resolveCopyExclusions as any)(root, [...new Set(rawExcludes)], { onMissing: () => {} })
+      ? resolveCopyExclusions(root, [...new Set(rawExcludes)], { onMissing: () => {} })
       : [];
     const rawIncludes = options['copy-include'] ?? [];
     dirInclusions = rawIncludes.length
-      ? (resolveCopyInclusions as any)(root, [...new Set(rawIncludes)], { onMissing: () => {} })
+      ? resolveCopyInclusions(root, [...new Set(rawIncludes)], { onMissing: () => {} })
       : [];
     return { exclusions: dirExclusions!, inclusions: dirInclusions! };
   };
@@ -426,7 +445,7 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
   const outsideNestedWorktrees = (matched: string[]): string[] => {
     if (!matched.length) return matched;
     const { inclusions } = getDirFilters();
-    return matched.filter(file => !(nestedWorktreeOf as any)(root, dirname(resolve(root, file)), inclusions));
+    return matched.filter(file => !nestedWorktreeOf(root, dirname(resolve(root, file)), inclusions));
   };
 
   const expandedFiles: string[] = [];
@@ -524,7 +543,7 @@ export function gitignoredCopyExclusions(root: string): string[] {
 // Load project defaults from `targeted-mutation.config.json`, `targeted-mutation.config.mjs`,
 // or `package.json`'s `targetedMutation` field.
 // When `allowCodeConfig` is false (e.g. `--list`), only data-only JSON configs are loaded.
-export async function loadProjectConfig(project: string, { allowCodeConfig = true }: { allowCodeConfig?: boolean } = {}): Promise<{ source: string | null; config: Record<string, any> | null; skippedCodeConfig?: string | null } | null> {
+export async function loadProjectConfig(project: string, { allowCodeConfig = true }: { allowCodeConfig?: boolean } = {}): Promise<{ source: string | null; config: ProjectConfigRecord | null; skippedCodeConfig?: string | null } | null> {
   const st = statSync(project, { throwIfNoEntry: false });
   if (!st?.isDirectory()) return null;
   const root = canonicalPath(project);
@@ -609,7 +628,7 @@ export interface MergeProjectConfigOptions {
   version?: string;
 }
 
-export function mergeProjectConfig(configObj: Record<string, any> | null | undefined, cliValues: Record<string, any>, cliFiles: string[], { sourceName = CONFIG_JSON, onWarning, version = toolVersion() }: MergeProjectConfigOptions = {}): { files: string[]; values: Record<string, any>; configSourcedKeys: Set<string>; sourceName: string | null } {
+export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undefined, cliValues: CliValuesRecord, cliFiles: string[], { sourceName = CONFIG_JSON, onWarning, version = toolVersion() }: MergeProjectConfigOptions = {}): { files: string[]; values: CliValuesRecord; configSourcedKeys: Set<string>; sourceName: string | null } {
   if (!configObj) return { files: cliFiles, values: cliValues, configSourcedKeys: new Set(), sourceName };
   const versionNote = version ? ` (targeted-mutation ${sanitizeText(version)})` : '';
   if (onWarning) {
@@ -638,19 +657,22 @@ export function mergeProjectConfig(configObj: Record<string, any> | null | undef
     }
   }
 
-  const effectiveRunner = cliValues.runner ?? (typeof configObj.runner === 'string' ? configObj.runner : 'vitest');
-  const activeSection = RUNNER_SECTION_KEYS.has(effectiveRunner) && configObj[effectiveRunner] && typeof configObj[effectiveRunner] === 'object'
-    ? configObj[effectiveRunner]
+  const effectiveRunner = typeof cliValues.runner === 'string'
+    ? cliValues.runner
+    : (typeof configObj.runner === 'string' ? configObj.runner : 'vitest');
+  const rawSection = RUNNER_SECTION_KEYS.has(effectiveRunner) ? configObj[effectiveRunner] : undefined;
+  const activeSection = rawSection && typeof rawSection === 'object' && !Array.isArray(rawSection)
+    ? rawSection as ProjectConfigRecord
     : null;
   const runnerOverridden = cliValues.runner !== undefined && typeof configObj.runner === 'string' && cliValues.runner !== configObj.runner;
 
-  const effectiveConfig = Object.create(null);
+  const effectiveConfig: ProjectConfigRecord = Object.create(null);
   for (const [key, val] of Object.entries(configObj)) {
     if (RUNNER_SECTION_KEYS.has(key) || !KNOWN_CONFIG_KEYS.has(key)) continue;
     if (runnerOverridden && RUNNER_SCOPED_TOP_LEVEL_KEYS.has(key) && activeSection?.[key] === undefined) {
       const cliAlreadySet = (key === 'config' && cliValues.config !== undefined) ||
-        (key === 'projects' && Boolean(cliValues.project?.length)) ||
-        (key === 'tests' && Boolean(cliValues.test?.length)) ||
+        (key === 'projects' && Array.isArray(cliValues.project) && cliValues.project.length > 0) ||
+        (key === 'tests' && Array.isArray(cliValues.test) && cliValues.test.length > 0) ||
         (key === 'related' && cliValues.related !== undefined) ||
         (key === 'concurrency' && cliValues.concurrency !== undefined);
       if (!cliAlreadySet && onWarning) {
@@ -674,12 +696,13 @@ export function mergeProjectConfig(configObj: Record<string, any> | null | undef
     }
   }
 
-  const values: Record<string, any> = { ...cliValues };
+  const values: CliValuesRecord = { ...cliValues };
   const configSourcedKeys = new Set<string>();
-  const assignFromConfig = (flag: string, value: any): void => {
+  const assignFromConfig = (flag: string, value: unknown): void => {
     values[flag] = value;
     configSourcedKeys.add(flag);
   };
+  const hasItems = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
   if (values.runner === undefined && typeof effectiveConfig.runner === 'string') assignFromConfig('runner', effectiveConfig.runner);
   if (values.mutators === undefined && typeof effectiveConfig.mutators === 'string') assignFromConfig('mutators', effectiveConfig.mutators);
   if (values.timeout === undefined && effectiveConfig.timeout !== undefined) assignFromConfig('timeout', String(effectiveConfig.timeout));
@@ -690,8 +713,8 @@ export function mergeProjectConfig(configObj: Record<string, any> | null | undef
   if (values.tsconfig === undefined && typeof effectiveConfig.tsconfig === 'string') assignFromConfig('tsconfig', effectiveConfig.tsconfig);
   if (values.spec === undefined && typeof effectiveConfig.spec === 'string') assignFromConfig('spec', effectiveConfig.spec);
   if (values.baseline === undefined && typeof effectiveConfig.baseline === 'string') assignFromConfig('baseline', effectiveConfig.baseline);
-  if (!values.project?.length && Array.isArray(effectiveConfig.projects)) assignFromConfig('project', effectiveConfig.projects.map(String));
-  if (values.related === undefined && !values.test?.length && effectiveConfig.related === true) {
+  if (!hasItems(values.project) && Array.isArray(effectiveConfig.projects)) assignFromConfig('project', effectiveConfig.projects.map(String));
+  if (values.related === undefined && !hasItems(values.test) && effectiveConfig.related === true) {
     // `related` only works with Vitest; under another runner it is dropped here, so the configured tests still apply
     // instead of giving way to a selection that never happens.
     const runner = values.runner ?? 'vitest';
@@ -701,14 +724,14 @@ export function mergeProjectConfig(configObj: Record<string, any> | null | undef
       assignFromConfig('related', true);
     }
   }
-  if (!values.test?.length && !values.related && Array.isArray(effectiveConfig.tests)) assignFromConfig('test', effectiveConfig.tests.map(String));
-  if (!values['copy-exclude']?.length && Array.isArray(effectiveConfig.copyExclude)) assignFromConfig('copy-exclude', effectiveConfig.copyExclude.map(String));
-  if (!values['copy-include']?.length && Array.isArray(effectiveConfig.copyInclude)) assignFromConfig('copy-include', effectiveConfig.copyInclude.map(String));
+  if (!hasItems(values.test) && !values.related && Array.isArray(effectiveConfig.tests)) assignFromConfig('test', effectiveConfig.tests.map(String));
+  if (!hasItems(values['copy-exclude']) && Array.isArray(effectiveConfig.copyExclude)) assignFromConfig('copy-exclude', effectiveConfig.copyExclude.map(String));
+  if (!hasItems(values['copy-include']) && Array.isArray(effectiveConfig.copyInclude)) assignFromConfig('copy-include', effectiveConfig.copyInclude.map(String));
   if (values['copy-exclude-gitignore'] === undefined && values['no-copy-exclude-gitignore'] !== true && typeof effectiveConfig.copyExcludeGitignore === 'boolean') {
     assignFromConfig('copy-exclude-gitignore', effectiveConfig.copyExcludeGitignore);
   }
-  if (!values.exclude?.length && Array.isArray(effectiveConfig.exclude)) assignFromConfig('exclude', effectiveConfig.exclude.map(String));
-  if (!values['exclude-rule']?.length && Array.isArray(effectiveConfig.excludeRules)) assignFromConfig('exclude-rule', effectiveConfig.excludeRules.map(String));
+  if (!hasItems(values.exclude) && Array.isArray(effectiveConfig.exclude)) assignFromConfig('exclude', effectiveConfig.exclude.map(String));
+  if (!hasItems(values['exclude-rule']) && Array.isArray(effectiveConfig.excludeRules)) assignFromConfig('exclude-rule', effectiveConfig.excludeRules.map(String));
   if (values['type-check'] === undefined && values['no-type-check'] !== true && typeof effectiveConfig.typeCheck === 'boolean') {
     assignFromConfig('type-check', effectiveConfig.typeCheck);
   }
@@ -723,10 +746,10 @@ export function mergeProjectConfig(configObj: Record<string, any> | null | undef
   if (values['only-gaps'] === undefined && values.verbose !== true && effectiveConfig.onlyGaps === true) assignFromConfig('only-gaps', true);
   if (values['after-failed-trial'] === undefined && typeof effectiveConfig.afterFailedTrial === 'string') assignFromConfig('after-failed-trial', effectiveConfig.afterFailedTrial);
   if (values['audit-ignores'] === undefined && effectiveConfig.auditIgnores === true) assignFromConfig('audit-ignores', true);
-  if (!values['skip-killed-from']?.length && Array.isArray(effectiveConfig.skipKilledFrom)) assignFromConfig('skip-killed-from', effectiveConfig.skipKilledFrom.map(String));
-  if (!values['checkpoint-file']?.length && Array.isArray(effectiveConfig.checkpointFiles)) assignFromConfig('checkpoint-file', effectiveConfig.checkpointFiles.map(String));
-  if (!values['checkpoint-env']?.length && Array.isArray(effectiveConfig.checkpointEnv)) assignFromConfig('checkpoint-env', effectiveConfig.checkpointEnv.map(String));
-  if (!values['worker-env']?.length && effectiveConfig.workerEnv !== undefined) assignFromConfig('worker-env', workerEnvFromConfig(effectiveConfig.workerEnv, sourceName ?? undefined));
+  if (!hasItems(values['skip-killed-from']) && Array.isArray(effectiveConfig.skipKilledFrom)) assignFromConfig('skip-killed-from', effectiveConfig.skipKilledFrom.map(String));
+  if (!hasItems(values['checkpoint-file']) && Array.isArray(effectiveConfig.checkpointFiles)) assignFromConfig('checkpoint-file', effectiveConfig.checkpointFiles.map(String));
+  if (!hasItems(values['checkpoint-env']) && Array.isArray(effectiveConfig.checkpointEnv)) assignFromConfig('checkpoint-env', effectiveConfig.checkpointEnv.map(String));
+  if (!hasItems(values['worker-env']) && effectiveConfig.workerEnv !== undefined) assignFromConfig('worker-env', workerEnvFromConfig(effectiveConfig.workerEnv, sourceName ?? undefined));
   const configFiles = Array.isArray(effectiveConfig.files) ? effectiveConfig.files.map(String) : [];
   const hasPositiveCliFile = cliFiles.some(entry => !(typeof entry === 'string' && entry.startsWith('!') && entry.length > 1));
   const files = hasPositiveCliFile ? cliFiles : [...configFiles, ...cliFiles];

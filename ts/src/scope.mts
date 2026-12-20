@@ -64,14 +64,14 @@ export function isPackageOutputDirectory(root: string, dir: string, name: string
   return outputDirectoryNames.has(name) && (dir === root || existsSync(resolve(dir, 'package.json')));
 }
 
-export function listSource(root: string, exclusions: any[] = [], dir: string = root, inclusions: any[] = []): string[] {
+export function listSource(root: string, exclusions: string[] = [], dir: string = root, inclusions: string[] = []): string[] {
   const result: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith('.') || entry.name === 'node_modules' || isPackageOutputDirectory(root, dir, entry.name)) continue;
     const path = resolve(dir, entry.name);
-    if ((copyPathIsExcluded as any)(root, path, exclusions, inclusions)) continue;
+    if (copyPathIsExcluded(root, path, exclusions, inclusions)) continue;
     // A nested git worktree is not in the copy, so its files are not candidates either.
-    if (entry.isDirectory() && isLinkedWorktree(path) && (nestedWorktreeOf as any)(root, path, inclusions)) continue;
+    if (entry.isDirectory() && isLinkedWorktree(path) && nestedWorktreeOf(root, path, inclusions)) continue;
     if (entry.isDirectory()) result.push(...listSource(root, exclusions, path, inclusions));
     if (entry.isFile() && sourceName.test(entry.name) && !runnerConfig.test(entry.name)) result.push(relative(root, path));
   }
@@ -162,8 +162,8 @@ function diffRanges(root: string, revision: string, files: string[]): Map<string
     '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', revision, '--', ...pathspecs];
   try {
     return readPatchRanges([git(root, args)], files);
-  } catch (error: any) {
-    if (error.code !== 'ENOBUFS') throw error;
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOBUFS') throw error;
   }
   const directory = mkdtempSync(resolve(tmpdir(), 'tmt-diff-'));
   try {
@@ -216,7 +216,7 @@ export interface SelectScopeOptions {
   emptyScope?: boolean;
   keepDeletionOnly?: boolean;
   onChangedScope?: (scope: ScopeEntry[]) => void;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 export interface ScopeEntry {
@@ -227,12 +227,12 @@ export interface ScopeEntry {
 
 export function selectScope(rawRoot: string, files: string[] = [], { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], emptyScope = false, keepDeletionOnly = false, onChangedScope }: SelectScopeOptions = {}): ScopeEntry[] {
   const root = canonicalPath(rawRoot);
-  const exclusions = (resolveCopyExclusions as any)(root, copyExclude);
-  const inclusions = (resolveCopyInclusions as any)(root, copyInclude);
+  const exclusions = resolveCopyExclusions(root, copyExclude);
+  const inclusions = resolveCopyInclusions(root, copyInclude);
   function sourceFile(file: string): string {
     const path = inside(root, file);
-    if ((copyPathIsExcluded as any)(root, resolve(root, file), exclusions, inclusions) || (copyPathIsExcluded as any)(root, path, exclusions, inclusions) ||
-        (nestedWorktreeOf as any)(root, dirname(path), inclusions)) {
+    if (copyPathIsExcluded(root, resolve(root, file), exclusions, inclusions) || copyPathIsExcluded(root, path, exclusions, inclusions) ||
+        nestedWorktreeOf(root, dirname(path), inclusions)) {
       throw new Error(`Source is excluded from trial copies: ${file}`);
     }
     return relative(root, path);

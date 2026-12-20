@@ -3,10 +3,65 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { availableParallelism } from 'node:os';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { AnalysisReport, ByteSpan, DiagnosticRecord, MutantRecord, TestCaseResult, TrialRunResult } from './types.mjs';
 import { verdict } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { rewrite } from './probe.mjs';
 import { canonicalPath, copyEnvironment, copyPathIsExcluded, inside, resolveCopyExclusions, resolveCopyInclusions, runVitestAsync, withCopy } from './vitest.mjs';
+
+interface SourceEditPayload {
+  edit?: ByteSpan;
+  replacement?: string;
+}
+
+interface WeakenedMutant extends MutantRecord {
+  since?: unknown;
+  site?: string;
+  source?: SourceEditPayload;
+  [sourceEditSymbol]?: SourceEditPayload;
+}
+
+interface WeakenedTestSpec {
+  file: string;
+  [key: string]: unknown;
+}
+
+interface WeakenedOptions {
+  since?: string;
+  'copy-exclude'?: string[];
+  'copy-include'?: string[];
+  concurrency?: number;
+  testSpecs?: WeakenedTestSpec[];
+  test?: string[];
+  testProjects?: string[];
+  config?: string;
+  signal?: AbortSignal;
+  timeout?: number;
+  'isolated-trials'?: boolean;
+  [key: string]: unknown;
+}
+
+interface WeakenedInfo {
+  since: string;
+  killedByOldTests: string[];
+}
+
+interface WeakenedRunResult extends TrialRunResult {
+  tests?: TestCaseResult[];
+}
+
+interface WarmIpcMessage {
+  ready?: boolean;
+  id?: number;
+  broken?: boolean;
+  error?: string;
+  result?: WeakenedRunResult;
+  [key: string]: unknown;
+}
+
+type BaselineGateResult =
+  | { ok: true; oldBaseline: WeakenedRunResult }
+  | { ok: false; fallback: boolean };
 
 const TEST_FILE_RE = /\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
 const MAX_WEAKENED_TRIALS = 32;
@@ -62,16 +117,16 @@ export function changedTestFiles(root: string, revision: string): { revision: st
   return { revision: rev, files };
 }
 
-function mutantKey(mutant: any): string {
+function mutantKey(mutant: WeakenedMutant): string {
   const file = mutant.location?.file ?? '';
   const edit = mutant.edit ?? [];
   return `${file}:${edit[0]}:${edit[1]}:${mutant.replacement ?? ''}`;
 }
 
-function isReplayableSurvivor(mutant: any): boolean {
+function isReplayableSurvivor(mutant: WeakenedMutant): boolean {
   return mutant?.status === 'survived' &&
     mutant.since === undefined &&
-    mutant.location?.file &&
+    Boolean(mutant.location?.file) &&
     Array.isArray(mutant.edit) && mutant.edit.length === 2 &&
     typeof mutant.replacement === 'string';
 }
@@ -79,11 +134,11 @@ function isReplayableSurvivor(mutant: any): boolean {
 // Re-run surviving mutants against the test files as they were at `options.since`.
 // Any survivor killed by the old tests is marked with `weakened: { since, killedByOldTests }`.
 // The Vitest projects the run is limited to: those `--related` resolved the specs to, as in the main analysis.
-export function weakenedTestProjects(options: any = {}): string[] {
-  return [...new Set((options.testProjects ?? []).filter(Boolean) as string[])];
+export function weakenedTestProjects(options: WeakenedOptions = {}): string[] {
+  return [...new Set((options.testProjects ?? []).filter(Boolean))];
 }
 
-export async function detectWeakenedTests(project: string, report: any, options: any = {}): Promise<any> {
+export async function detectWeakenedTests(project: string, report: AnalysisReport, options: WeakenedOptions = {}): Promise<AnalysisReport> {
   if (!options.since || report?.evaluation !== 'evaluated' || report?.runner !== 'vitest') {
     return report;
   }
@@ -91,10 +146,10 @@ export async function detectWeakenedTests(project: string, report: any, options:
   const { revision, files: rawOldTests } = changedTestFiles(root, options.since);
   const exclusions = resolveCopyExclusions(root, options['copy-exclude'] ?? []);
   const inclusions = resolveCopyInclusions(root, options['copy-include'] ?? []);
-  const oldTests = rawOldTests.filter(entry => !copyPathIsExcluded(root, resolve(root, entry.file), exclusions as any, inclusions as any));
+  const oldTests = rawOldTests.filter(entry => !copyPathIsExcluded(root, resolve(root, entry.file), exclusions, inclusions));
   if (!revision || !oldTests.length) return report;
 
-  const survivors: any[] = (report.mutants ?? []).filter(isReplayableSurvivor).slice(0, MAX_WEAKENED_TRIALS);
+  const survivors: WeakenedMutant[] = (report.mutants ?? []).filter(isReplayableSurvivor).slice(0, MAX_WEAKENED_TRIALS);
   if (!survivors.length) return report;
 
   const safeWorkspaceTarget = (workspace: string, relFile: string): string => {
@@ -130,9 +185,9 @@ export async function detectWeakenedTests(project: string, report: any, options:
   // Only test files that actually changed since `revision` can catch a mutant that survived the current suite.
   // When `--test` is omitted, try narrowing to `oldTests` first (falling back to the full suite if Vitest
   // rejects any changed file as uncollected, e.g. a Playwright spec outside Vitest's include globs).
-  const selected: any[] | undefined = options.testSpecs?.length ? options.testSpecs : undefined;
+  const selected: WeakenedTestSpec[] | undefined = options.testSpecs?.length ? options.testSpecs : undefined;
   const explicit = options.test?.length || selected;
-  const candidateTestFiles: string[] = selected ? [...new Set(selected.map((spec: any) => spec.file))]
+  const candidateTestFiles: string[] = selected ? [...new Set(selected.map(spec => spec.file))]
     : options.test?.length ? options.test : oldTests.map(entry => entry.file);
   let activeTestFiles: string[] | undefined = candidateTestFiles;
   // One project selection for the old-test baseline, each replay and the current-test control, warm or fresh: a
@@ -141,10 +196,10 @@ export async function detectWeakenedTests(project: string, report: any, options:
   const specsFor = (files?: string[]) => {
     if (!selected) return undefined;
     const allowed = new Set((files ?? []).map(file => resolve(root, file)));
-    return selected.filter((spec: any) => allowed.has(resolve(root, spec.file)));
+    return selected.filter(spec => allowed.has(resolve(root, spec.file)));
   };
 
-  const runWithOldTests = async (mutant: any, testFilesOverride: string[] | undefined = activeTestFiles, { old = true } = {}): Promise<any> => {
+  const runWithOldTests = async (mutant: WeakenedMutant | null, testFilesOverride: string[] | undefined = activeTestFiles, { old = true } = {}): Promise<WeakenedRunResult> => {
     if (options.signal?.aborted) return { status: 'error', tests: [], errors: ['aborted'] };
     return withCopy(root, async (workspace: string, temp: string) => {
       if (old) {
@@ -158,6 +213,9 @@ export async function detectWeakenedTests(project: string, report: any, options:
         const srcEdit = mutant.source ?? mutant[sourceEditSymbol];
         const edit = srcEdit?.edit ?? mutant.edit;
         const replacement = srcEdit?.replacement ?? mutant.replacement;
+        if (!edit || replacement === undefined) {
+          throw new Error(`Missing source edit for mutant ${mutant.id}`);
+        }
         writeFileSync(targetPath, rewrite(originalBytes, edit, replacement));
       }
       return runVitestAsync(workspace, temp, {
@@ -172,9 +230,9 @@ export async function detectWeakenedTests(project: string, report: any, options:
     }, { exclude: options['copy-exclude'], include: options['copy-include'] });
   };
 
-  const weakenedByKey = new Map<string, { since: string; killedByOldTests: string[] }>();
-  const weakenedBySite = new Map<string, { since: string; killedByOldTests: string[] }>();
-  const recordIfKilled = async (mutant: any, run: any, oldBaseline: any) => {
+  const weakenedByKey = new Map<string, WeakenedInfo>();
+  const weakenedBySite = new Map<string, WeakenedInfo>();
+  const recordIfKilled = async (mutant: WeakenedMutant, run: WeakenedRunResult, oldBaseline: WeakenedRunResult) => {
     if (verdict(run, oldBaseline) === 'killed') {
       // The same selection with the current tests is the control: when it kills the mutant too, the kill comes from
       // which tests ran, not from a test that was weakened. Without a passing control nothing is claimed.
@@ -187,9 +245,9 @@ export async function detectWeakenedTests(project: string, report: any, options:
         : await runWithOldTests(mutant, currentTestFiles, { old: false });
       if (options.signal?.aborted || control.status !== 'passed') return;
       const killedByOldTests: string[] = (run.tests ?? [])
-        .filter((t: any) => t.status === 'failed')
-        .map((t: any) => `${t.file} > ${t.name}`);
-      const info = { since: revision, killedByOldTests };
+        .filter(t => t.status === 'failed')
+        .map(t => `${t.file} > ${t.name}`);
+      const info: WeakenedInfo = { since: revision, killedByOldTests };
       weakenedByKey.set(mutantKey(mutant), info);
       if (mutant.site) weakenedBySite.set(mutant.site, info);
     }
@@ -250,11 +308,11 @@ export async function detectWeakenedTests(project: string, report: any, options:
       rmSync(pidPath, { force: true });
     };
     let nextId = 1;
-    const waitMessage = (predicate: (msg: any) => boolean, ms: number): Promise<any> => new Promise((resolveMsg, rejectMsg) => {
+    const waitMessage = (predicate: (msg: WarmIpcMessage) => boolean, ms: number): Promise<WarmIpcMessage> => new Promise((resolveMsg, rejectMsg) => {
       if (options.signal?.aborted) { rejectMsg(new Error('aborted')); return; }
       if (childExited) { rejectMsg(childError ?? new Error('exit')); return; }
       const timer = setTimeout(() => { cleanup(); rejectMsg(new Error('timeout')); }, ms);
-      const onMsg = (msg: any) => { if (predicate(msg)) { cleanup(); resolveMsg(msg); } };
+      const onMsg = (msg: WarmIpcMessage) => { if (predicate(msg)) { cleanup(); resolveMsg(msg); } };
       const onExit = () => { cleanup(); rejectMsg(new Error('exit')); };
       const onDisconnect = () => { cleanup(); rejectMsg(new Error('disconnect')); };
       const onError = (err: Error) => { cleanup(); rejectMsg(err); };
@@ -273,7 +331,7 @@ export async function detectWeakenedTests(project: string, report: any, options:
       child.on('error', onError);
       options.signal?.addEventListener('abort', onAbort, { once: true });
     });
-    const sendIpc = (payload: any) => new Promise<void>((resolveSend, rejectSend) => {
+    const sendIpc = (payload: Record<string, unknown>) => new Promise<void>((resolveSend, rejectSend) => {
       if (childExited || !child.connected) { rejectSend(new Error('disconnect')); return; }
       try {
         child.send(payload, err => { if (err) rejectSend(err); else resolveSend(); });
@@ -286,11 +344,11 @@ export async function detectWeakenedTests(project: string, report: any, options:
         const msg = await waitMessage(m => m && 'ready' in m, timeoutMs);
         return Boolean(msg.ready);
       },
-      async runWarm(payload: any) {
+      async runWarm(payload: Record<string, unknown>): Promise<WeakenedRunResult> {
         const id = nextId++;
         await sendIpc({ id, testFiles: activeTestFiles, testSpecs: selected, ...payload });
         const res = await waitMessage(m => m && m.id === id, timeoutMs);
-        if (res.broken || res.error) throw new Error(res.error || 'warm session broken');
+        if (res.broken || res.error || !res.result) throw new Error(res.error || 'warm session broken');
         return res.result;
       },
       async close() {
@@ -305,8 +363,8 @@ export async function detectWeakenedTests(project: string, report: any, options:
   let handledWarm = false;
   if (!options['isolated-trials'] && !options.signal?.aborted) {
     const warmWorkerCount = Math.max(1, Math.min(concurrency, 4, survivors.length));
-    let baselineResolve: (value: any) => void = () => {};
-    const baselineGate = new Promise<any>(r => { baselineResolve = r; });
+    let baselineResolve: (value: BaselineGateResult) => void = () => {};
+    const baselineGate = new Promise<BaselineGateResult>(r => { baselineResolve = r; });
     let nextSurvivor = 0;
 
     const runLane = (laneIndex: number) => withCopy(root, async (workspace: string, temp: string) => {
@@ -399,7 +457,7 @@ export async function detectWeakenedTests(project: string, report: any, options:
       return report;
     }
 
-    await inParallel(survivors, concurrency, async (mutant: any) => {
+    await inParallel(survivors, concurrency, async (mutant: WeakenedMutant) => {
       if (options.signal?.aborted) return;
       const run = await runWithOldTests(mutant);
       if (options.signal?.aborted) return;
@@ -409,14 +467,17 @@ export async function detectWeakenedTests(project: string, report: any, options:
 
   if (!weakenedByKey.size) return report;
 
-  const mutants = (report.mutants ?? []).map((mutant: any) => {
+  const mutants = (report.mutants ?? []).map((mutant: WeakenedMutant) => {
     const info = weakenedByKey.get(mutantKey(mutant));
     return info ? { ...mutant, weakened: info } : mutant;
   });
 
-  const diagnostics = (report.diagnostics ?? []).map((diag: any) => {
+  const diagnostics = (report.diagnostics ?? []).map((diag: DiagnosticRecord) => {
     const byMutation = (diag.mutations ?? [])
-      .map((m: any) => weakenedByKey.get(`${diag.location?.file ?? ''}:${m.edit?.[0]}:${m.edit?.[1]}:${m.replacement ?? ''}`))
+      .map(m => {
+        const edit = Array.isArray(m.edit) ? m.edit : undefined;
+        return weakenedByKey.get(`${diag.location?.file ?? ''}:${edit?.[0]}:${edit?.[1]}:${m.replacement ?? ''}`);
+      })
       .find(Boolean);
     return byMutation ? { ...diag, weakened: byMutation } : diag;
   });

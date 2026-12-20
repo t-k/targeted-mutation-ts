@@ -1,4 +1,25 @@
-function hasSpan(diagnostic: any): boolean {
+import type { DiagnosticRecord, SourceLocation } from './types.mjs';
+
+interface CoveredByLink {
+  site?: string;
+  rule: string;
+  findingId?: string;
+}
+
+interface DiagnosticWithSpan extends DiagnosticRecord {
+  location: Partial<SourceLocation> & { file: string; start: number; end: number };
+  site?: string;
+  findingId?: string;
+}
+
+interface SuppressibleMutant {
+  id?: string;
+  site?: string;
+  coveredBy?: CoveredByLink;
+  [key: string]: unknown;
+}
+
+function hasSpan(diagnostic: DiagnosticRecord | null | undefined): diagnostic is DiagnosticWithSpan {
   return Boolean(
     diagnostic?.location &&
     typeof diagnostic.location.file === 'string' &&
@@ -7,20 +28,20 @@ function hasSpan(diagnostic: any): boolean {
   );
 }
 
-function strictlyEncloses(outer: any, inner: any): boolean {
+function strictlyEncloses(outer: DiagnosticWithSpan, inner: DiagnosticWithSpan): boolean {
   return outer.location.file === inner.location.file &&
     outer.location.start <= inner.location.start &&
     inner.location.end <= outer.location.end &&
     (outer.location.start < inner.location.start || inner.location.end < outer.location.end);
 }
 
-function isConstantInnerGap(diagnostic: any): boolean {
+function isConstantInnerGap(diagnostic: DiagnosticRecord | null | undefined): boolean {
   if (diagnostic?.kind !== 'INPUT GAP') return false;
   const rule = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
   return rule === 'equality-constant/v1';
 }
 
-function isRedundantOuterGap(diagnostic: any): boolean {
+function isRedundantOuterGap(diagnostic: DiagnosticRecord | null | undefined): boolean {
   if (diagnostic?.kind !== 'INPUT GAP') return false;
   const rule = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
   if (rule !== 'ignored-operand/v1') return false;
@@ -30,7 +51,7 @@ function isRedundantOuterGap(diagnostic: any): boolean {
   return !replacement.includes('&&') && !replacement.includes('||') && !replacement.includes('??');
 }
 
-function inferConstantForm(inner: any): 'true' | 'false' | null {
+function inferConstantForm(inner: DiagnosticRecord): 'true' | 'false' | null {
   if (inner.constantForm === 'true' || inner.constantForm === 'false') return inner.constantForm;
   const rep = String(inner.mutations?.[0]?.replacement ?? '').trim();
   if (/,\s*false\)$/.test(rep) || rep === 'false') return 'false';
@@ -38,7 +59,7 @@ function inferConstantForm(inner: any): 'true' | 'false' | null {
   return null;
 }
 
-function matchesDirectLeftObligation(outer: any, inner: any): boolean {
+function matchesDirectLeftObligation(outer: DiagnosticWithSpan, inner: DiagnosticWithSpan): boolean {
   if (outer === inner || outer.location.file !== inner.location.file) return false;
   if (Array.isArray(outer.leftSpan) && outer.leftSpan.length === 2) {
     if (inner.location.start !== outer.leftSpan[0] || inner.location.end !== outer.leftSpan[1]) return false;
@@ -61,12 +82,12 @@ function matchesDirectLeftObligation(outer: any, inner: any): boolean {
 // is already reported as an `equality-constant/v1` INPUT GAP with the same input obligation.
 // When `mutants` is passed, records a JSON-serializable `coveredBy` link on the suppressed mutant
 // so reports and `explain` remain traceable without exposing a bare `survived` line in default text output.
-export function suppressEnclosingDiagnostics(diagnostics: any[], mutants: any[] | null = null): any[] {
+export function suppressEnclosingDiagnostics<D extends DiagnosticRecord>(diagnostics: D[], mutants: SuppressibleMutant[] | null = null): D[] {
   if (!Array.isArray(diagnostics) || diagnostics.length < 2) return diagnostics;
-  const innerConstantGaps = diagnostics.filter(d => isConstantInnerGap(d) && hasSpan(d));
+  const innerConstantGaps = diagnostics.filter((d): d is D & DiagnosticWithSpan => isConstantInnerGap(d) && hasSpan(d));
   if (!innerConstantGaps.length) return diagnostics;
 
-  const mutantsBySite = Array.isArray(mutants) ? new Map<any, any[]>() : null;
+  const mutantsBySite = Array.isArray(mutants) ? new Map<string, SuppressibleMutant[]>() : null;
   if (mutantsBySite && mutants) {
     for (const m of mutants) {
       for (const key of [m.id, m.site]) {
@@ -82,12 +103,13 @@ export function suppressEnclosingDiagnostics(diagnostics: any[], mutants: any[] 
     if (!isRedundantOuterGap(outer) || !hasSpan(outer)) return true;
     const covering = innerConstantGaps.find(inner => matchesDirectLeftObligation(outer, inner));
     if (!covering) return true;
-    if (mutantsBySite && outer.site) {
-      const linked = mutantsBySite.get(outer.site) ?? [];
-      const link = {
-        ...(covering.site ? { site: covering.site } : {}),
+    const outerSite = typeof outer.site === 'string' ? outer.site : undefined;
+    if (mutantsBySite && outerSite) {
+      const linked = mutantsBySite.get(outerSite) ?? [];
+      const link: CoveredByLink = {
+        ...(typeof covering.site === 'string' && covering.site ? { site: covering.site } : {}),
         rule: covering.rule ?? covering.mutations?.[0]?.rule ?? 'equality-constant/v1',
-        ...(covering.findingId ? { findingId: covering.findingId } : {}),
+        ...(typeof covering.findingId === 'string' && covering.findingId ? { findingId: covering.findingId } : {}),
       };
       for (const m of linked) {
         m.coveredBy = link;

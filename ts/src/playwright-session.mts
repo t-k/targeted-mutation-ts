@@ -29,6 +29,156 @@ import { sameObservations } from './trace-buffer.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { runnerPackage } from './vitest.mjs';
 
+interface PlaywrightSessionMutant {
+  id: string;
+  active?: string;
+  index?: number;
+  shift?: number;
+  parametric?: { file: string; at: number };
+  sequenceIndex?: boolean;
+  predictableFull?: boolean;
+  effects?: boolean;
+}
+
+interface PlaywrightProjectEntry {
+  name?: string;
+  repeatEach?: number;
+  dependencies?: unknown[];
+  teardown?: unknown;
+  metadata?: { tmtBrowser?: string; tmtConfigTimeoutMs?: number };
+  use?: {
+    browserName?: string;
+    defaultBrowserType?: string;
+    channel?: unknown;
+    connectOptions?: unknown;
+    launchOptions?: Record<string, unknown>;
+  };
+  project?: PlaywrightProjectEntry;
+}
+
+interface PlaywrightLoadedConfig {
+  timeout?: number;
+  globalTimeout?: number;
+  repeatEach?: number;
+  webServers?: unknown;
+  config?: {
+    timeout?: number;
+    globalTimeout?: number;
+    repeatEach?: number;
+    metadata?: { tmtConfigTimeoutMs?: number };
+  };
+  projects?: PlaywrightProjectEntry[];
+}
+
+interface PlaywrightReporterError {
+  message?: unknown;
+  location?: { file?: string };
+}
+
+interface PlaywrightTestCase {
+  id: string;
+  title?: string;
+  timeout?: number;
+  location?: { file?: string };
+  titlePath?: () => string[];
+  outcome?: () => string;
+  parent?: {
+    title?: string;
+    parent?: PlaywrightTestCase['parent'];
+    project?: () => PlaywrightProjectEntry | undefined;
+  };
+}
+
+interface PlaywrightTestResult {
+  status?: string;
+  duration?: number;
+  workerIndex?: number;
+  parallelIndex?: number;
+  retry?: number;
+  errors?: PlaywrightReporterError[];
+}
+
+interface PlaywrightCollectedTest {
+  id: string;
+  file: string;
+  project: string;
+  browser: string;
+  name: string;
+  status: string;
+  duration: number;
+  worker?: number;
+  parallelIndex?: number;
+  retry: number;
+  failures: string[];
+}
+
+interface PlaywrightRecord {
+  testId?: string;
+  hitCount?: number;
+  observed?: Record<string, { tests?: Record<string, unknown> }>;
+  locatorSnapshot?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+interface PlaywrightAgreementEntry {
+  agreeing: Set<string>;
+  differing: Set<string>;
+  unsure: Set<string>;
+  outside: number;
+  outsideUnsure: number;
+  differ: number;
+  agree: number;
+  unknown: number;
+  realCopy?: boolean;
+  nonArray?: boolean;
+  nonPlain?: boolean;
+  absorbed?: boolean;
+  sameValueSkip?: boolean;
+  valueDiffer?: boolean;
+  sequence?: boolean;
+  nonSequence?: boolean;
+  threw?: boolean;
+}
+
+interface PlaywrightPlan {
+  hits: number;
+  hitLimit?: number;
+  serverStatic?: boolean;
+  staticActivation?: boolean;
+  orderedTestIds: string[];
+  perTestHits: Map<string, number>;
+  [key: string]: unknown;
+}
+
+interface PlaywrightExtraEntry {
+  file: string;
+  at: number;
+  shift: number;
+}
+
+interface PlaywrightRunnerInstance {
+  initialize: (opts: { watchTestDirs: boolean }) => Promise<void>;
+  loadConfig: () => Promise<PlaywrightLoadedConfig>;
+  runGlobalSetup: (reporters: unknown[]) => Promise<{ status: string }>;
+  runGlobalTeardown: () => Promise<{ status?: string } | undefined>;
+  stopTests: () => Promise<void>;
+  closeGracefully?: () => Promise<void>;
+  runTests: (reporter: unknown, opts: Record<string, unknown>) => Promise<void>;
+}
+
+interface PlaywrightBrowserServer {
+  process?: () => { pid?: number } | null;
+  wsEndpoint: () => string;
+  close: () => Promise<void>;
+}
+
+type PlaywrightTrialOutcome = {
+  status: string;
+  statusReason?: string;
+  warmServer?: boolean;
+  [key: string]: unknown;
+};
+
 const workerPreloadUrl = pathToFileURL(fileURLToPath(new URL('./playwright-worker-preload.mjs', import.meta.url))).href;
 
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
@@ -58,37 +208,37 @@ const {
 // and trials added after the estimate (derived edits, fresh runs after a warm attempt).
 const grantDeadline = createDeadlineGrant(deadlineExtensionFile);
 
-const record = (event: Record<string, any>) => appendFileSync(output, JSON.stringify(event) + '\n');
+const record = (event: Record<string, unknown>) => appendFileSync(output, JSON.stringify(event) + '\n');
 const shiftSwitches = new Map<string, string>(
-  mutants.filter((mutant: any) => mutant.parametric).map((mutant: any) => [`${mutant.parametric.file}:${mutant.parametric.at}`, mutant.id]),
+  (mutants as PlaywrightSessionMutant[]).filter((mutant) => mutant.parametric).map((mutant) => [`${mutant.parametric!.file}:${mutant.parametric!.at}`, mutant.id]),
 );
 
-async function waitExtrasFromParent(): Promise<any[]> {
+async function waitExtrasFromParent(): Promise<PlaywrightExtraEntry[]> {
   const path = resolve(temporary, 'extras.json');
   for (let waited = 0; waited < 600_000 && !existsSync(path); waited += 25) {
     await new Promise(resolveWait => setTimeout(resolveWait, 25));
   }
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    return JSON.parse(readFileSync(path, 'utf8')) as PlaywrightExtraEntry[];
   } catch {
     return [];
   }
 }
 
-function readRecordsFile(path: string): any[] {
+function readRecordsFile(path: string): PlaywrightRecord[] {
   if (!existsSync(path)) return [];
   const raw = readFileSync(path, 'utf8').trim();
   if (!raw) return [];
-  return raw.split('\n').filter(Boolean).map(line => JSON.parse(line));
+  return raw.split('\n').filter(Boolean).map(line => JSON.parse(line) as PlaywrightRecord);
 }
 
-function formatTestName(testCase: any): string {
+function formatTestName(testCase: PlaywrightTestCase): string {
   const parts = typeof testCase.titlePath === 'function' ? testCase.titlePath() : [];
   if (parts.length >= 4) return parts.slice(3).join(' > ');
-  const titles = [];
-  for (let cur = testCase; cur && cur.parent && cur.parent.parent; cur = cur.parent) {
+  const titles: string[] = [];
+  for (let cur: { title?: string; parent?: PlaywrightTestCase['parent'] } | undefined = testCase; cur && cur.parent && cur.parent.parent; cur = cur.parent) {
     if (cur.title && cur.parent.parent.parent) titles.unshift(cur.title);
-    else if (cur === testCase) titles.unshift(cur.title);
+    else if (cur === testCase && cur.title) titles.unshift(cur.title);
   }
   return titles.join(' > ') || testCase.title || '';
 }
@@ -102,8 +252,8 @@ function recordManagedPid(kind: string, pid: unknown): void {
 }
 
 let exitStatus = 1;
-let runner: any = null;
-let browserServer: any = null;
+let runner: PlaywrightRunnerInstance | null = null;
+let browserServer: PlaywrightBrowserServer | null = null;
 let cleaningUp = false;
 
 async function cleanupResources() {
@@ -165,20 +315,21 @@ async function runSession() {
       originsFile,
       bridgeEnv,
     });
-  } catch (configErr: any) {
-    record({ baseline: { status: 'error', output: configErr.message, errors: [configErr.message] } });
+  } catch (configErr: unknown) {
+    const message = configErr instanceof Error ? configErr.message : String(configErr);
+    record({ baseline: { status: 'error', output: message, errors: [message] } });
     exitStatus = 0;
     return;
   }
 
   const pwPkgPath = runnerPackage(workspace, 'playwright');
   const reqFromWorkspace = createRequire(pwPkgPath);
-  let TestRunner: any;
-  let playwrightLib: any;
+  let TestRunner: (new (config: Record<string, unknown>, opts: Record<string, unknown>) => PlaywrightRunnerInstance) | null = null;
+  let playwrightLib: Record<string, { launchServer?: (opts: { headless: boolean }) => Promise<PlaywrightBrowserServer> }> | null = null;
   try {
     const pwCorePkg = reqFromWorkspace.resolve('playwright/package.json');
     const runnerMod = reqFromWorkspace(resolve(dirname(pwCorePkg), 'lib/runner/index.js'));
-    TestRunner = runnerMod?.testRunner?.TestRunner;
+    TestRunner = runnerMod?.testRunner?.TestRunner ?? null;
     playwrightLib = reqFromWorkspace(resolve(dirname(pwPkgPath), 'index.js'));
   } catch {
     TestRunner = null;
@@ -195,11 +346,12 @@ async function runSession() {
   );
   await runner.initialize({ watchTestDirs: false });
 
-  let loadedConfig: any;
+  let loadedConfig: PlaywrightLoadedConfig;
   try {
     loadedConfig = await runner.loadConfig();
-  } catch (loadErr: any) {
-    record({ baseline: { status: 'error', output: loadErr.message, errors: [loadErr.message] } });
+  } catch (loadErr: unknown) {
+    const message = loadErr instanceof Error ? loadErr.message : String(loadErr);
+    record({ baseline: { status: 'error', output: message, errors: [message] } });
     exitStatus = 0;
     return;
   }
@@ -207,17 +359,17 @@ async function runSession() {
   const origins = existsSync(originsFile) ? JSON.parse(readFileSync(originsFile, 'utf8')) : [];
   const projectBrowserMap = new Map<string, string>();
   const topConfigTimeout = loadedConfig.config?.metadata?.tmtConfigTimeoutMs ?? loadedConfig.config?.timeout ?? loadedConfig.timeout;
-  const configuredProjects: any[] = loadedConfig.projects ?? [];
+  const configuredProjects: PlaywrightProjectEntry[] = loadedConfig.projects ?? [];
   const matchesProjectFilter = (projectName: string, filter: unknown) => {
     const pattern = String(filter ?? '');
     if (!pattern.includes('*')) return String(projectName ?? '').toLowerCase() === pattern.toLowerCase();
     const regex = new RegExp('^' + pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i');
     return regex.test(String(projectName ?? ''));
   };
-  const activeProjects = configuredProjects.filter((proj: any) =>
+  const activeProjects = configuredProjects.filter((proj) =>
     !projects.length || projects.some((filter: unknown) => matchesProjectFilter(proj.project?.name ?? proj.name ?? '', filter)));
   if (projects.length) {
-    const availableNames = configuredProjects.map((proj: any) => proj.project?.name ?? proj.name ?? '');
+    const availableNames = configuredProjects.map((proj) => proj.project?.name ?? proj.name ?? '');
     const missingExact = projects.filter((filter: unknown) => !String(filter).includes('*') && !availableNames.some((name: string) => matchesProjectFilter(name, filter)));
     if (missingExact.length || !activeProjects.length) {
       const missing = missingExact.length ? missingExact : projects;
@@ -231,7 +383,7 @@ async function runSession() {
     }
   }
   const topRepeatEach = Number(loadedConfig.config?.repeatEach ?? loadedConfig.repeatEach ?? 1);
-  if (topRepeatEach > 1 || activeProjects.some((proj: any) => Number((proj.project ?? proj)?.repeatEach ?? 1) > 1)) {
+  if (topRepeatEach > 1 || activeProjects.some((proj) => Number((proj.project ?? proj)?.repeatEach ?? 1) > 1)) {
     record({ unsupportedSession: 'repeat-each-configured' });
     exitStatus = 0;
     return;
@@ -243,20 +395,21 @@ async function runSession() {
     projectBrowserMap.set(name, bName);
   }
 
-  const distinctBrowsers = new Set<string>(activeProjects.map((proj: any) => {
+  const distinctBrowsers = new Set<string>(activeProjects.map((proj) => {
     const pObj = proj.project ?? proj;
     return pObj.metadata?.tmtBrowser ?? pObj.use?.browserName ?? pObj.use?.defaultBrowserType ?? 'chromium';
   }));
-  const hasCustomLaunch = activeProjects.some((proj: any) => {
+  const hasCustomLaunch = activeProjects.some((proj) => {
     const use = (proj.project ?? proj).use ?? {};
     return Boolean(use.channel || use.connectOptions || (use.launchOptions && Object.keys(use.launchOptions).length > 0));
   });
   let connectWsEndpoint: string | undefined;
   if (distinctBrowsers.size === 1 && !hasCustomLaunch) {
     const [singleBrowser] = [...distinctBrowsers];
-    if (['chromium', 'firefox', 'webkit'].includes(singleBrowser) && typeof playwrightLib?.[singleBrowser]?.launchServer === 'function') {
+    const launchServer = playwrightLib?.[singleBrowser]?.launchServer;
+    if (['chromium', 'firefox', 'webkit'].includes(singleBrowser) && typeof launchServer === 'function') {
       try {
-        browserServer = await playwrightLib[singleBrowser].launchServer({ headless: true });
+        browserServer = await launchServer({ headless: true });
         recordManagedPid('browserServer', browserServer.process?.()?.pid);
         connectWsEndpoint = browserServer.wsEndpoint();
       } catch {
@@ -287,7 +440,7 @@ async function runSession() {
         printsToStdio: () => false,
         onStdOut: (chunk: unknown) => { if (stdOutText.length < 262_144) stdOutText += String(chunk); },
         onStdErr: (chunk: unknown) => { if (stdOutText.length < 262_144) stdOutText += String(chunk); },
-        onError: (error: any) => {
+        onError: (error: PlaywrightReporterError) => {
           const msg = String(error?.message ?? error);
           setupErrors.push(msg);
           if (error?.location?.file) {
@@ -313,17 +466,18 @@ async function runSession() {
   };
   const startManagedServerOnce = async () => {
     const collector = collectSetupReporter();
-    const origSpawn = childProcess.spawn;
-    (childProcess as any).spawn = function trackedSpawn(this: unknown, ...args: unknown[]) {
-      const child = (origSpawn as any).apply(this, args);
+    const mutableChildProcess = childProcess as { spawn: (...args: unknown[]) => ReturnType<typeof childProcess.spawn> };
+    const origSpawn = mutableChildProcess.spawn;
+    mutableChildProcess.spawn = function trackedSpawn(this: unknown, ...args: unknown[]) {
+      const child = origSpawn.apply(this, args);
       if (child?.pid) recordManagedPid('webServerSpawn', child.pid);
       return child;
     };
-    let res: any;
+    let res: { status: string };
     try {
-      res = await runner.runGlobalSetup([collector.reporter]);
+      res = await runner!.runGlobalSetup([collector.reporter]);
     } finally {
-      (childProcess as any).spawn = origSpawn;
+      mutableChildProcess.spawn = origSpawn;
     }
     serverRunning = res.status === 'passed';
     return { status: res.status, errors: collector.setupErrors, fileErrors: collector.setupFileErrors, output: collector.getOutput() };
@@ -333,7 +487,7 @@ async function runSession() {
     if (!serverRunning) return true;
     const stoppingAt = Date.now();
     try {
-      const res = await runner.runGlobalTeardown();
+      const res = await runner!.runGlobalTeardown();
       if (res?.status && res.status !== 'passed') return false;
       serverRunning = false;
       return true;
@@ -374,7 +528,7 @@ async function runSession() {
     rmSync(recordsFile, { force: true });
     setSessionMode({ phase, activeMutant, shift, hitLimit });
 
-    const collectedTests: any[] = [];
+    const collectedTests: PlaywrightCollectedTest[] = [];
     const errors: string[] = [];
     const fileErrors: Array<{ file: string; message: string }> = [];
     let stdioLog = '';
@@ -399,7 +553,7 @@ async function runSession() {
       onStdErr(chunk: unknown) {
         if (stdioLog.length < 262_144) stdioLog += String(chunk);
       },
-      onError(error: any) {
+      onError(error: PlaywrightReporterError) {
         const msg = String(error?.message ?? error);
         if (/^Testing stopped early after \d+ maximum allowed failures\.$/.test(msg.trim())) return;
         errors.push(msg);
@@ -407,11 +561,11 @@ async function runSession() {
           fileErrors.push({ file: relative(workspace, error.location.file), message: msg });
         }
       },
-      onTestBegin(testCase: any) {
+      onTestBegin(testCase: PlaywrightTestCase) {
         startedTests++;
         activeTest = formatTestName(testCase);
       },
-      onTestEnd(testCase: any, result: any) {
+      onTestEnd(testCase: PlaywrightTestCase, result: PlaywrightTestResult) {
         activeTest = null;
         const outcome = typeof testCase.outcome === 'function' ? testCase.outcome() : undefined;
         const rawStatus = result?.status;
@@ -445,10 +599,10 @@ async function runSession() {
           worker: result?.workerIndex,
           parallelIndex: result?.parallelIndex,
           retry: result?.retry ?? 0,
-          failures: (result?.errors ?? []).map((err: any) => String(err?.message ?? err)),
+          failures: (result?.errors ?? []).map((err) => String(err?.message ?? err)),
         });
       },
-      onEnd(result: any) {
+      onEnd(result: { status?: string } | undefined) {
         endStatus = result?.status ?? 'passed';
         if (endStatus === 'timedout') timedOut = true;
       },
@@ -463,14 +617,14 @@ async function runSession() {
       watchTimer = setTimeout(async () => {
         timedOut = true;
         trialTimedOut = true;
-        await runner.stopTests().catch(() => {});
+        await runner!.stopTests().catch(() => {});
         resolveTimeout('timedout');
       }, timeoutMs);
     });
 
     try {
       await Promise.race([
-        runner.runTests(reporter, {
+        runner!.runTests(reporter, {
           locations: locations?.length ? locations : undefined,
           projects: projects.length ? projects : undefined,
           testIds: testIds?.length ? testIds : undefined,
@@ -585,7 +739,7 @@ async function runSession() {
     const selection = checkPlaywrightTestSelection({
       expectedFiles: [...new Set<string>(tests.map((f: string) => relative(workspace, resolve(workspace, f))))],
       tests: baselinePass.tests,
-      projects: configuredProjects.map((proj: any) => {
+      projects: configuredProjects.map((proj) => {
         const pObj = proj.project ?? proj;
         return { name: pObj.name ?? '', dependencies: pObj.dependencies ?? [], teardown: pObj.teardown };
       }),
@@ -598,7 +752,7 @@ async function runSession() {
     }
   }
 
-  const passedTests = new Map<string, any>(baselinePass.tests.filter(t => t.status === 'passed').map(t => [t.id, t]));
+  const passedTests = new Map<string, PlaywrightCollectedTest>(baselinePass.tests.filter(t => t.status === 'passed').map(t => [t.id, t]));
   const timingByTest = new Map<string, number>(baselinePass.tests.map(t => [t.id, t.duration ?? 0]));
   const indexed = indexPlaywrightBaseline(baselinePass.records, passedTests, [], timingByTest);
 
@@ -663,10 +817,10 @@ async function runSession() {
   if (indexed.agreement.size) {
     const named = (ids: Iterable<string>) => [...ids]
       .map(id => passedTests.get(id))
-      .filter(Boolean)
-      .map(({ id, project, file, name }: any) => ({ id, project, file, name }));
+      .filter((t): t is PlaywrightCollectedTest => Boolean(t))
+      .map(({ id, project, file, name }) => ({ id, project, file, name }));
     record({
-      observed: Object.fromEntries([...indexed.agreement].map(([id, seen]: [any, any]) => [id, {
+      observed: Object.fromEntries([...indexed.agreement].map(([id, seen]: [string, PlaywrightAgreementEntry]) => [id, {
         agreeing: seen.agreeing.size,
         differing: named(seen.differing),
         unsure: named(seen.unsure),
@@ -700,7 +854,7 @@ async function runSession() {
     ...(deterministicCoverageByKey ? { deterministicCoverageByKey } : {}),
   });
 
-  const sumObservedByTest = (normRecords: any[], mutantId: string) => {
+  const sumObservedByTest = (normRecords: PlaywrightRecord[], mutantId: string) => {
     const map = new Map<string, [number, number, number]>();
     for (const rec of normRecords) {
       const byTest = rec.observed?.[mutantId]?.tests;
@@ -716,7 +870,7 @@ async function runSession() {
     }
     return map;
   };
-  const canPredictFullSurvivor = (mutantId: string, plan: any, seen: any) => {
+  const canPredictFullSurvivor = (mutantId: string, plan: PlaywrightPlan, seen: PlaywrightAgreementEntry | undefined) => {
     if (!deterministic || !deterministicStable || !replayIndexed) return false;
     if (plan.serverStatic || plan.staticActivation || !plan.perTestHits?.size) return false;
     if (!seen || !seen.agreeing.size || seen.differing.size || seen.unsure.size || seen.outside || seen.outsideUnsure) return false;
@@ -737,17 +891,17 @@ async function runSession() {
     return true;
   };
 
-  const reachedTestsForPlan = (plan: any) => {
+  const reachedTestsForPlan = (plan: PlaywrightPlan) => {
     const ids: string[] = plan.orderedTestIds ?? [];
     return ids
       .map(testId => passedTests.get(testId))
-      .filter(Boolean)
-      .map(({ id, project, file, name }: any) => ({ id, project, file, name }));
+      .filter((t): t is PlaywrightCollectedTest => Boolean(t))
+      .map(({ id, project, file, name }) => ({ id, project, file, name }));
   };
 
   let completedCount = 0;
-  const pending: Array<{ mutant: any; plan: any }> = [];
-  for (const mutant of mutants.filter((candidate: any) => !candidate.parametric)) {
+  const pending: Array<{ mutant: PlaywrightSessionMutant; plan: PlaywrightPlan }> = [];
+  for (const mutant of (mutants as PlaywrightSessionMutant[]).filter((candidate) => !candidate.parametric)) {
     const { id } = mutant;
     const plan = indexed.planMutant(id);
     if (!plan.hits && !plan.serverStatic) {
@@ -790,14 +944,14 @@ async function runSession() {
   const invokeAfterFailedTrial = async (reason: string, mutantId: string) => {
     if (!afterFailedTrial) return { ran: false, ok: true };
     const hookStartedAt = Date.now();
-    const res: any = await runAfterFailedTrialHookAsync(afterFailedTrial, {
+    const res = await runAfterFailedTrialHookAsync(afterFailedTrial, {
       cwd: originalRoot || workspace,
       reason,
       mutantId,
       workspace,
       originalRoot,
       timeoutMs: runTimeout,
-    });
+    }) as { ran?: boolean; status?: number | null; error?: unknown };
     grantDeadline(Date.now() - hookStartedAt);
     if (res.ran) {
       totals.afterFailedTrialRuns++;
@@ -811,12 +965,12 @@ async function runSession() {
   // Run an isolated trial with a freshly booted webServer (activating the mutant BEFORE webServer boot so
   // `serverStatic` bindings evaluate with the mutant active) and full worker preload + inventory verification.
   // Managed-server breakdowns of isolated trials, for `playwrightSessionEndEvent`.
-  const serverBreakdowns: Array<{ id: string; outcome: any }> = [];
-  const noteRunnerBreakdown = (mutant: any, outcome: any) => {
+  const serverBreakdowns: Array<{ id: string; outcome: PlaywrightTrialOutcome }> = [];
+  const noteRunnerBreakdown = (mutant: PlaywrightSessionMutant, outcome: PlaywrightTrialOutcome) => {
     if (outcome.status === 'error') serverBreakdowns.push({ id: mutant.id, outcome });
     return outcome;
   };
-  const runIsolatedTrial = async (mutant: any, plan: any, fallbackReason?: string) => {
+  const runIsolatedTrial = async (mutant: PlaywrightSessionMutant, plan: PlaywrightPlan, fallbackReason?: string): Promise<PlaywrightTrialOutcome> => {
     totals.isolated++;
     if (fallbackReason) {
       totals.fallbackReasons[fallbackReason] = (totals.fallbackReasons[fallbackReason] ?? 0) + 1;
@@ -922,7 +1076,7 @@ async function runSession() {
     if (locatorHints && assessed.status === 'survived') {
       const baseSnap = {};
       for (const rec of baselinePass.records ?? []) {
-        if (rec?.locatorSnapshot && expectedTestIds.includes(rec.testId)) {
+        if (rec?.locatorSnapshot && rec.testId && expectedTestIds.includes(rec.testId)) {
           Object.assign(baseSnap, rec.locatorSnapshot);
         }
       }
@@ -943,11 +1097,11 @@ async function runSession() {
     };
   };
 
-  const decideList = async (items: Array<{ mutant: any; plan: any }>, emitResult: (mutant: any, result: any) => void) => {
-    const warmSettledMap = new Map<string, any>();
+  const decideList = async (items: Array<{ mutant: PlaywrightSessionMutant; plan: PlaywrightPlan }>, emitResult: (mutant: PlaywrightSessionMutant, result: PlaywrightTrialOutcome) => void) => {
+    const warmSettledMap = new Map<string, PlaywrightTrialOutcome>();
     const warmAttempted = new Set<string>();
     const alreadyEmitted = new Set<string>();
-    const fallbackQueue: Array<{ mutant: any; plan: any; reason: string }> = [];
+    const fallbackQueue: Array<{ mutant: PlaywrightSessionMutant; plan: PlaywrightPlan; reason: string }> = [];
 
     if (!isolatedTrials && serverRestarts <= MAX_SERVER_RESTARTS) {
       if (!serverRunning) {
@@ -965,7 +1119,7 @@ async function runSession() {
           continue;
         }
         const activeId = mutant.active ?? mutant.id;
-        const targetLocations = exactTestFilters(workspace, plan.orderedTestIds.map((id: string) => passedTests.get(id)?.file).filter(Boolean));
+        const targetLocations = exactTestFilters(workspace, plan.orderedTestIds.map((id: string) => passedTests.get(id)?.file).filter((f): f is string => Boolean(f)));
 
         warmAttempted.add(mutant.id);
         const trialPass = await executePass({
@@ -998,7 +1152,7 @@ async function runSession() {
 
         const ranIds = trialPass.tests.map(t => t.id).filter(id => passedTests.has(id));
         const executedTestIds = ranIds.length ? ranIds : plan.orderedTestIds;
-        const controlLocations = exactTestFilters(workspace, executedTestIds.map((id: string) => passedTests.get(id)?.file).filter(Boolean));
+        const controlLocations = exactTestFilters(workspace, executedTestIds.map((id: string) => passedTests.get(id)?.file).filter((f): f is string => Boolean(f)));
 
         const controlPass = await executePass({
           phase: 'control',
@@ -1031,7 +1185,7 @@ async function runSession() {
           if (locatorHints && classified.result.status === 'survived') {
             const baseSnap = {};
             for (const rec of baselinePass.records ?? []) {
-              if (rec?.locatorSnapshot && executedTestIds.includes(rec.testId)) {
+              if (rec?.locatorSnapshot && rec.testId && executedTestIds.includes(rec.testId)) {
                 Object.assign(baseSnap, rec.locatorSnapshot);
               }
             }
@@ -1077,7 +1231,7 @@ async function runSession() {
     const sampled = new Set(
       sampleWarmVerdicts(
         items.filter(({ mutant }) => warmSettledMap.has(mutant.id))
-          .map(({ mutant }) => ({ id: mutant.id, warmServer: warmSettledMap.get(mutant.id).warmServer === true })),
+          .map(({ mutant }) => ({ id: mutant.id, warmServer: warmSettledMap.get(mutant.id)?.warmServer === true })),
         Math.max(0, verifyTrials - totals.sampled),
       ),
     );
@@ -1086,19 +1240,20 @@ async function runSession() {
 
     for (const { mutant, plan } of items) {
       if (alreadyEmitted.has(mutant.id)) continue;
-      if (warmSettledMap.has(mutant.id) && !sampled.has(mutant.id)) {
+      const warmSettled = warmSettledMap.get(mutant.id);
+      if (warmSettled && !sampled.has(mutant.id)) {
         completedCount++;
-        emitResult(mutant, warmSettledMap.get(mutant.id));
+        emitResult(mutant, warmSettled);
         continue;
       }
       const fb = fallbackById.get(mutant.id);
       // The estimate counts a trial and a control run per edit; a fresh run after a warm attempt is a third.
       if (warmAttempted.has(mutant.id)) grantDeadline(runTimeout);
       const freshOutcome = await runIsolatedTrial(mutant, plan, fb?.reason);
-      if (sampled.has(mutant.id) && freshOutcome.status !== warmSettledMap.get(mutant.id).status) {
+      if (sampled.has(mutant.id) && warmSettled && freshOutcome.status !== warmSettled.status) {
         totals.mismatches.push({
           id: mutant.id,
-          worker: warmSettledMap.get(mutant.id).status,
+          worker: warmSettled.status,
           fresh: freshOutcome.status,
         });
       }
@@ -1107,12 +1262,12 @@ async function runSession() {
     }
   };
 
-  const emitPlanned = (mutant: any, result: any) => record({ id: mutant.id, ...result });
-  const emitDerived = (mutant: any, result: any) => record({ extra: mutant.index, ...result });
+  const emitPlanned = (mutant: PlaywrightSessionMutant, result: PlaywrightTrialOutcome) => record({ id: mutant.id, ...result });
+  const emitDerived = (mutant: PlaywrightSessionMutant, result: PlaywrightTrialOutcome) => record({ extra: mutant.index, ...result });
   // Without sampling, stream completed edits while the parent plans the threshold shifts.
   if (!verifyTrials) await decideList(pending, emitPlanned);
 
-  const extraItems: Array<{ mutant: any; plan: any }> = [];
+  const extraItems: Array<{ mutant: PlaywrightSessionMutant; plan: PlaywrightPlan }> = [];
   if (awaitsExtras) {
     const extrasWaitStartedAt = Date.now();
     const rawExtras = await waitExtrasFromParent();
@@ -1132,7 +1287,7 @@ async function runSession() {
   }
   if (verifyTrials) {
     // A derived server survivor has the same priority as one planned before the baseline.
-    await decideList([...pending, ...extraItems], (mutant: any, result: any) =>
+    await decideList([...pending, ...extraItems], (mutant, result) =>
       (mutant.index === undefined ? emitPlanned : emitDerived)(mutant, result));
   }
 
@@ -1154,8 +1309,8 @@ async function runSession() {
 
 try {
   await runSession();
-} catch (error: any) {
-  record({ error: String(error?.message ?? error) });
+} catch (error: unknown) {
+  record({ error: String(error instanceof Error ? error.message : error) });
 } finally {
   await cleanupResources();
   process.exit(exitStatus);

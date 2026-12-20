@@ -1,7 +1,76 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import type { ByteSpan, DiagnosticRecord, ScopeSubject, SourceLocation } from './types.mjs';
 import { canonicalPath, copyPathIsExcluded, isLinkedWorktree, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
+
+export interface CheckpointOutcome {
+  status: string;
+  statusReason?: string;
+  fallback?: unknown;
+  warmServer?: boolean;
+  tests?: unknown;
+  reachedTests?: unknown[];
+  uiDiffs?: unknown[];
+  evidence?: string;
+  diagnostic?: DiagnosticRecord;
+  [key: string]: unknown;
+}
+
+interface CheckpointMetadata {
+  sourceHash?: string;
+  fixtureHash?: string;
+  filesHash?: string;
+  envHash?: string;
+  optionsHash?: string;
+  [key: string]: unknown;
+}
+
+interface CheckpointTrialLike {
+  site?: string | { location?: Partial<SourceLocation> };
+  location?: Partial<SourceLocation>;
+  edit?: ByteSpan;
+  rule?: string;
+  mutatorName?: string;
+  replacement?: string;
+}
+
+type CheckpointOptions = Record<string, unknown> & {
+  test?: string[];
+  config?: string;
+  tsconfig?: string;
+  spec?: string;
+  'checkpoint-file'?: unknown;
+  checkpointFiles?: unknown;
+  'checkpoint-env'?: unknown;
+  checkpointEnv?: unknown;
+  'copy-exclude'?: string[];
+  'copy-include'?: string[];
+  'worker-env'?: unknown[];
+  project?: unknown[];
+  testSpecs?: unknown[];
+  exclude?: unknown[];
+  lines?: unknown;
+  since?: unknown;
+  shard?: unknown;
+  sharding?: unknown;
+  mutators?: unknown;
+  runner?: unknown;
+  deterministic?: unknown;
+  audit?: unknown;
+  'displace-thresholds'?: unknown;
+  'exclude-rule'?: unknown;
+  'type-check'?: unknown;
+  timeout?: unknown;
+  'baseline-timeout'?: unknown;
+  'baseline-workers'?: unknown;
+  'isolated-trials'?: unknown;
+  'playwright-locator-hints'?: unknown;
+  'verify-trials'?: unknown;
+  'sample-prior-killed'?: unknown;
+};
+
+type CheckpointTarget = Pick<ScopeSubject, 'file' | 'input'>;
 
 const CHECKPOINT_VERSION = 1;
 export const checkpointRestoredSymbol = Symbol.for('targeted-mutation-ts/checkpoint-restored');
@@ -44,7 +113,7 @@ function addProtectedPath(set: Set<string>, inodes: Set<string>, fullPath: strin
   }
 }
 
-function resolveOutputPathKeys(options: Record<string, any> = {}, targets: any[] = [], root: string | null = null): Set<string> {
+function resolveOutputPathKeys(options: CheckpointOptions = {}, targets: CheckpointTarget[] = [], root: string | null = null): Set<string> {
   const protectedKeys = new Set<string>();
   const protectedInodes = new Set<string>();
   if (root && existsSync(root)) {
@@ -55,9 +124,10 @@ function resolveOutputPathKeys(options: Record<string, any> = {}, targets: any[]
     for (const testFile of options.test ?? []) {
       if (testFile) addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, testFile));
     }
-    for (const optKey of ['config', 'tsconfig', 'spec']) {
-      if (typeof options[optKey] === 'string' && options[optKey].trim()) {
-        addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, options[optKey]));
+    for (const optKey of ['config', 'tsconfig', 'spec'] as const) {
+      const optVal = options[optKey];
+      if (typeof optVal === 'string' && optVal.trim()) {
+        addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, optVal));
       }
     }
     for (const extraFile of normalizeDeclaredList(options['checkpoint-file'] ?? options.checkpointFiles)) {
@@ -122,8 +192,8 @@ function collectProjectContextFiles(
   root: string,
   dir: string = root,
   out: { source: string[]; fixture: string[] } = { source: [], fixture: [] },
-  exclusions: any[] = [],
-  inclusions: any[] = [],
+  exclusions: string[] = [],
+  inclusions: string[] = [],
   ignoredOutputs: Set<string> = new Set(),
 ): { source: string[]; fixture: string[] } {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -134,9 +204,9 @@ function collectProjectContextFiles(
         (entry.name === 'coverage' && (dir === root || existsSync(resolve(dir, 'package.json')))))) continue;
     const full = resolve(dir, entry.name);
     if (ignoredOutputs.has(normalizePathKey(full))) continue;
-    if ((copyPathIsExcluded as any)(root, full, exclusions, inclusions)) continue;
+    if (copyPathIsExcluded(root, full, exclusions, inclusions)) continue;
     // Not in the copy either (see `nestedWorktreeOf`): work in another checkout does not change this campaign.
-    if (entry.isDirectory() && isLinkedWorktree(full) && (nestedWorktreeOf as any)(root, full, inclusions)) continue;
+    if (entry.isDirectory() && isLinkedWorktree(full) && nestedWorktreeOf(root, full, inclusions)) continue;
     if (entry.isDirectory()) {
       collectProjectContextFiles(root, full, out, exclusions, inclusions, ignoredOutputs);
     } else if (entry.isFile() || entry.isSymbolicLink()) {
@@ -226,8 +296,8 @@ function hashEnvKeys(envKeys: string[], env: NodeJS.ProcessEnv = process.env): s
 // read unless declared with --checkpoint-file: installed dependencies under node_modules, sibling workspace packages,
 // and a lockfile in a parent directory can change without invalidating stored outcomes.
 export function computeCampaignContextDetails(
-  targets: any[],
-  options: Record<string, any> = {},
+  targets: CheckpointTarget[],
+  options: CheckpointOptions = {},
   root: string | null = null,
   env: NodeJS.ProcessEnv = process.env,
 ): { context: string; filesHash: string; sourceHash: string; fixtureHash: string; envHash: string; optionsHash: string } {
@@ -315,21 +385,21 @@ export function computeCampaignContextDetails(
   return { context, filesHash, sourceHash, fixtureHash, envHash, optionsHash };
 }
 
-export function computeCampaignContext(targets: any[], options: Record<string, any> = {}, root: string | null = null): string {
+export function computeCampaignContext(targets: CheckpointTarget[], options: CheckpointOptions = {}, root: string | null = null): string {
   return computeCampaignContextDetails(targets, options, root).context;
 }
 
-export function checkpointKeyForTrial(trial: any): string {
-  const file = trial.site?.location?.file ?? trial.location?.file ?? '';
+export function checkpointKeyForTrial(trial: CheckpointTrialLike): string {
+  const file = (typeof trial.site === 'object' ? trial.site?.location?.file : undefined) ?? trial.location?.file ?? '';
   const edit = trial.edit ?? [];
   const rule = trial.rule ?? trial.mutatorName ?? '';
   const replacement = trial.replacement ?? '';
   return `${file}:${edit[0]}:${edit[1]}:${rule}:${replacement}`;
 }
 
-export function openCheckpoint(path: string, context: string, metadata: Record<string, any> = {}) {
+export function openCheckpoint(path: string, context: string, metadata: CheckpointMetadata = {}) {
   mkdirSync(dirname(path), { recursive: true });
-  const stored = new Map<string, any>();
+  const stored = new Map<string, CheckpointOutcome>();
   const appliedKeys = new Set<string>();
   const recordedKeys = new Set<string>();
   let reused = 0;
@@ -345,10 +415,10 @@ export function openCheckpoint(path: string, context: string, metadata: Record<s
       let validByteLength = 0;
       let sawFormat = false;
       let logContext: string | null = null;
-      let logMetadata: Record<string, any> | null = null;
+      let logMetadata: CheckpointMetadata | null = null;
       let truncated = false;
       let missingTrailingNewline = !raw.endsWith('\n');
-      const candidateOutcomes = new Map<string, any>();
+      const candidateOutcomes = new Map<string, CheckpointOutcome>();
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -462,12 +532,12 @@ export function openCheckpoint(path: string, context: string, metadata: Record<s
     has(key: string): boolean {
       return stored.has(key);
     },
-    get(key: string): any {
+    get(key: string): CheckpointOutcome | undefined {
       const hit = stored.get(key);
       if (hit && !recordedKeys.has(key)) appliedKeys.add(key);
       return hit;
     },
-    record(key: string, outcome: any, diagnostic: any = undefined): boolean {
+    record(key: string, outcome: CheckpointOutcome | null | undefined, diagnostic: DiagnosticRecord | undefined = undefined): boolean {
       if (!outcome || !REUSABLE_STATUSES.has(outcome.status)) return false;
       if (stored.has(key)) return false;
       const sanitized = {

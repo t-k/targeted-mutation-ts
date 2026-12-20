@@ -12,20 +12,91 @@ import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPri
 import { candidateKey } from './shard.mjs';
 import { armExtendableDeadline, DEADLINE_EXTENSION_ENV, plannedEditShareMs } from './session-deadline.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
-import { selectScope } from './scope.mjs';
+import type { DiagnosticRecord, MutantRecord, PriorKilledEntry, SourceLocation } from './types.mjs';
+import { selectScope, type ScopeEntry } from './scope.mjs';
 import { warnAfterFailedTrialFailureOnce } from './standard-plan.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy, workerEnvGiven } from './vitest.mjs';
+
+interface SessionEvent {
+  baseline?: { status: string; tests?: number; elapsedMs?: number; output?: string; [key: string]: unknown };
+  plan?: { pendingTrials?: number };
+  observed?: Record<string, unknown>;
+  id?: string;
+  status?: string;
+  evidence?: string;
+  tests?: unknown;
+  complete?: boolean;
+  error?: string;
+  progress?: { completed?: number; stage?: string; reason?: string; trialTimeoutSeconds?: number };
+  loadedFiles?: string[];
+  trials?: { afterFailedTrialFailures?: number; [key: string]: unknown };
+  extra?: unknown;
+  [key: string]: unknown;
+}
+
+interface EffectEntry {
+  id: string;
+  test?: unknown;
+}
+
+interface ConventionalMutant extends MutantRecord {
+  parametric?: boolean;
+  sharedWith?: string;
+  auditIgnoreReason?: string;
+  targeted?: { operator?: string; evidence?: boolean; [key: string]: unknown };
+  fullDiagnostic?: DiagnosticRecord;
+  effects?: { now: EffectEntry[]; gone: EffectEntry[] };
+  source?: unknown;
+  _cachedDiagnostic?: DiagnosticRecord;
+}
+
+interface ConventionalOptions {
+  mutators?: string;
+  extras?: unknown;
+  'type-check'?: boolean | 'auto';
+  tsconfig?: string;
+  onTypeCheckWarning?: (message: string) => void;
+  dialect?: string;
+  'exclude-rule'?: string[];
+  'audit-ignores'?: boolean;
+  config?: string;
+  test?: string[];
+  testSpecs?: Array<{ project: string; file: string }>;
+  'copy-exclude'?: string[];
+  'copy-include'?: string[];
+  exclude?: string[];
+  shardKeys?: Set<string>;
+  checkpointStore?: {
+    get: (key: string) => (Record<string, unknown> & { evidence?: string; diagnostic?: DiagnosticRecord }) | undefined;
+    record: (key: string, outcome: Record<string, unknown>, diagnostic?: DiagnosticRecord) => boolean;
+  };
+  skipKilledMap?: Map<string, PriorKilledEntry>;
+  'sample-prior-killed'?: number;
+  onStaticSampled?: (count: number) => void;
+  timeout?: number;
+  'baseline-timeout'?: number;
+  'baseline-workers'?: number;
+  concurrency?: number;
+  'isolated-trials'?: boolean;
+  'verify-trials'?: number;
+  'after-failed-trial'?: string;
+  progressIntervalMs?: number;
+  onProgress?: (message: string) => void;
+  signal?: AbortSignal;
+  reusableCopy?: unknown;
+  [key: string]: unknown;
+}
 
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
 const session = fileURLToPath(new URL('./standard-session.mjs', import.meta.url));
 const setupSource = new URL('./standard-setup.mjs', import.meta.url);
 const runnerSource = new URL('./standard-runner.mjs', import.meta.url);
 
-function readEvents(path: string): any[] {
+function readEvents(path: string): SessionEvent[] {
   if (!existsSync(path)) return [];
   const input = readFileSync(path, 'utf8');
-  return input.split('\n').slice(0, -1).filter(Boolean).map(line => JSON.parse(line));
+  return input.split('\n').slice(0, -1).filter(Boolean).map(line => JSON.parse(line) as SessionEvent);
 }
 
 // The session runs beside its caller, which may block while it waits for other runs.
@@ -57,21 +128,21 @@ function superviseSession(workspace: string, temp: string, manifest: string, lim
   });
 }
 
-export async function analyzeConventional(project: string, files: string[], options: Record<string, any>): Promise<any> {
+export async function analyzeConventional(project: string, files: string[], options: ConventionalOptions): Promise<Record<string, unknown>> {
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
   const prefix = '.tmt-session-' + randomUUID();
-  const targets = selectScope(root, files, options).map((subject: any) => ({
+  const targets = selectScope(root, files, options).map((subject: ScopeEntry) => ({
     ...subject, input: readFileSync(inside(root, subject.file)),
   }));
   const originals = new Map<string, Buffer>(targets.map(({ file, input }: { file: string; input: Buffer }) => [file, input]));
   const awaitsExtras = options.extras !== undefined;
   const typeContext = options['type-check']
-    ? createTypeContext(root, targets.map((t: any) => t.file), {
+    ? createTypeContext(root, targets.map((t) => t.file), {
       tsconfig: options.tsconfig,
       onWarning: options.onTypeCheckWarning,
       silent: options['type-check'] === 'auto',
-    } as any)
+    })
     : null;
   const { sources, mutants: rawPrepared } = prepareBuiltinSwitches(targets, {
     dialect: options.dialect,
@@ -83,7 +154,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     auditIgnores: options['audit-ignores'] === true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
-  const prepared: any[] = rawPrepared;
+  const prepared = rawPrepared as ConventionalMutant[];
   const report = {
     schemaVersion: 1, runner: 'vitest', mutators: profile,
     extraction: [], mutants: [], diagnostics: [], evaluation: 'no_sites',
@@ -98,7 +169,7 @@ export async function analyzeConventional(project: string, files: string[], opti
   };
   // Shift switches belong to the session and not to the report.
   const shardKeys = options.shardKeys;
-  const inShard = (mutant: any) => !shardKeys || mutant.parametric || shardKeys.has(candidateKey({
+  const inShard = (mutant: ConventionalMutant) => !shardKeys || mutant.parametric || shardKeys.has(candidateKey({
     location: mutant.location,
     rule: profile === 'full' ? mutant.mutatorName : mutant.mutatorName,
     replacement: mutant.replacement,
@@ -113,7 +184,7 @@ export async function analyzeConventional(project: string, files: string[], opti
       if (hit) priorMatches.push({ id: mutant.id, sortKey: candidateKey({ location: mutant.location, rule: mutant.mutatorName, replacement: mutant.replacement }), hit });
     }
   }
-  const sampledPriorIds = selectSampledPriorIds(priorMatches, options['sample-prior-killed']);
+  const sampledPriorIds = selectSampledPriorIds(priorMatches, options['sample-prior-killed'] ?? 0);
   options.onStaticSampled?.(sampledPriorIds.size);
   const priorKilledById = new Map();
   const sampledPriorById = new Map();
@@ -148,7 +219,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     };
   }
   if (!sessionRunnable.length) {
-    const cachedDiagnostics: any[] = [];
+    const cachedDiagnostics: DiagnosticRecord[] = [];
     const mapped = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, auditIgnoreReason: _air, ...mutant }) => {
       const prior = priorKilledById.get(mutant.id);
       if (prior) {
@@ -170,7 +241,7 @@ export async function analyzeConventional(project: string, files: string[], opti
 
   // The expressions behind the switches an edit's tests newly reach or no longer reach, without the edit's own.
   const places = new Map(prepared.map(mutant => [mutant.id, mutant]));
-  const expressionsOf = (entries: any[], own: any, plain: boolean) => {
+  const expressionsOf = (entries: EffectEntry[], own: SourceLocation, plain: boolean) => {
     const seen = new Map();
     for (const { id, test } of entries) {
       const { location, original } = places.get(id) ?? {};
@@ -182,8 +253,8 @@ export async function analyzeConventional(project: string, files: string[], opti
     }
     return [...seen.values()].slice(0, 3);
   };
-  const withEffects = (gap: any, mutant: any) => {
-    if (!gap || !mutant.effects) return gap;
+  const withEffects = (gap: DiagnosticRecord | null | undefined, mutant: ConventionalMutant): DiagnosticRecord | null | undefined => {
+    if (!gap || !mutant.effects || !mutant.location) return gap;
     const plain = mutant.targeted?.operator === 'await' || mutant.targeted?.operator === 'cleanup';
     const nowRuns = expressionsOf(mutant.effects.now, mutant.location, plain);
     const noLongerRuns = expressionsOf(mutant.effects.gone, mutant.location, plain);
@@ -200,7 +271,7 @@ export async function analyzeConventional(project: string, files: string[], opti
   const persistedSessionIds = new Set();
   let liveOutputPath: string | null = null;
   let liveSessionFinished = false;
-  const syncLiveCheckpoint = (currentEvents: any[]) => {
+  const syncLiveCheckpoint = (currentEvents: SessionEvent[]) => {
     if (!ckpt || !currentEvents?.length) return;
     const base = currentEvents.find(event => event.baseline)?.baseline;
     if (base?.status !== 'passed') return;
@@ -350,13 +421,13 @@ export async function analyzeConventional(project: string, files: string[], opti
             baselineReported = true;
             baselineDoneAt = now;
             lastReportAt = now;
-            const baselineMs = Number.isFinite(base.elapsedMs) && base.elapsedMs >= 0
+            const baselineMs = typeof base.elapsedMs === 'number' && Number.isFinite(base.elapsedMs) && base.elapsedMs >= 0
               ? base.elapsedMs
               : Math.max(0, baselineDoneAt - baselineStartedAt);
             const pendingCount = typeof planEvent?.plan?.pendingTrials === 'number'
               ? planEvent.plan.pendingTrials
               : totalRunnable;
-            const eta = (formatInitialEta as any)(baselineMs, pendingCount, etaConcurrency);
+            const eta = formatInitialEta(baselineMs, pendingCount, etaConcurrency);
             options.onProgress(`Baseline passed (${base.tests} tests${formatBaselineElapsed(baselineMs)}). Running ${pendingCount} mutant(s)${eta}...`);
           } else if (!final && !sessionComplete && now - lastReportAt >= progressIntervalMs) {
             lastReportAt = now;
@@ -413,7 +484,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     const events = readEvents(output);
     const interrupted = Boolean(options.signal?.aborted);
     const completed = !interrupted && run.status === 0 && events.at(-1)?.complete === true;
-    const sessionFailure = completed ? undefined : (formatSessionFailure as any)({ runnerLabel: 'Vitest', events, run });
+    const sessionFailure = completed ? undefined : formatSessionFailure({ runnerLabel: 'Vitest', events, run });
     const baselineErrorText = events.findLast(event => event.error)?.error ?? run.error?.message ??
       (run.stderr?.trim() || `Vitest session stopped (exit ${run.status ?? run.signal})`);
     const baseline = events.find(event => event.baseline)?.baseline ?? { status: 'error', output: baselineErrorText };
@@ -502,7 +573,7 @@ export async function analyzeConventional(project: string, files: string[], opti
       }
       const unloaded: string[] = [];
       for (const [f, list] of byFile) {
-        if (!loadedSet.has(f) && list.length > 0 && list.every((m: any) => m.status === 'unreached')) {
+        if (!loadedSet.has(f) && list.length > 0 && list.every((m: ConventionalMutant) => m.status === 'unreached')) {
           unloaded.push(f);
         }
       }
@@ -512,7 +583,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     const { elapsedMs: _baselineElapsedMs, ...reportedBaseline } = baseline;
     const sessionTrials = events.find(event => event.trials)?.trials;
     if ((sessionTrials?.afterFailedTrialFailures ?? 0) > 0) {
-      warnAfterFailedTrialFailureOnce(options, `${sessionTrials.afterFailedTrialFailures} failure(s) in session`);
+      warnAfterFailedTrialFailureOnce(options, `${sessionTrials?.afterFailedTrialFailures} failure(s) in session`);
     }
     const out = {
       ...report, baseline: reportedBaseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: sessionTrials,
@@ -538,5 +609,5 @@ export async function analyzeConventional(project: string, files: string[], opti
     onBeforeCleanup: () => {
       if (!liveSessionFinished && liveOutputPath) syncLiveCheckpoint(readEvents(liveOutputPath));
     },
-  } as any);
+  });
 }

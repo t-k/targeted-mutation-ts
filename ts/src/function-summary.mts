@@ -108,7 +108,7 @@ export function summarizeByFunction(report: any, root: string, ts: any = loadTyp
       if (SCRIPT.test(file)) {
         try {
           const text = readFileSync(inside(root, resolve(root, file)), 'utf8');
-          entry = { text, tree: (parseSourceFile as any)(ts, file, text) };
+          entry = { text, tree: parseSourceFile(ts, file, text) };
         } catch {
           entry = null;
         }

@@ -4,12 +4,191 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type ts from 'typescript';
+import type { AnalysisReport, ByteSpan, DiagnosticRecord, ScopeSubject, TestCaseResult } from './types.mjs';
 import { applyAfterFailedTrialTotals } from './standard-plan.mjs';
 import { hookAfterFailedRunsAsync, sourceTrialsAsync } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
 import { canonicalPath, copyEnvironment, inside, withCopy } from './vitest.mjs';
+
+type TsModule = typeof ts;
+
+interface TsPathsInfo {
+  paths: Record<string, string[]> | null;
+  baseDir: string;
+  hasBaseUrl: boolean;
+}
+
+interface ResolveCache {
+  tsconfigs: Map<string, TsPathsInfo | null>;
+  resolved: Map<string, string | null>;
+  asts: Map<string, ts.SourceFile>;
+  exports: Map<string, ExportInfo>;
+}
+
+interface WeakCallsContext {
+  root?: string;
+  allowBoundNonLiteral?: boolean;
+  cache?: ResolveCache;
+}
+
+type NamespaceFilter = null | Set<string> | { all: true; excluded: Set<string> };
+
+interface ExportInfo {
+  all: boolean;
+  excluded: Set<string>;
+  names: Set<string>;
+  defaultExport: boolean;
+  namespaces: Map<string, NamespaceFilter>;
+}
+
+interface WeakCallMatch {
+  start: number;
+  end: number;
+  text: string;
+  test: string;
+  line: number;
+  column: number;
+  bound?: string;
+  awaited?: boolean;
+}
+
+interface TestBlockEntry {
+  title: string;
+  suites: string[] | undefined;
+  full: string | undefined;
+  body: ts.Block;
+  callNode: ts.CallExpression;
+}
+
+interface TestEndTarget {
+  insertAt: number;
+  vars: string[];
+  test: string;
+  line: number;
+  column: number;
+}
+
+interface DomSnapshot {
+  k: 'dom';
+  tag?: string;
+  props?: Record<string, string>;
+  attrs?: Record<string, string>;
+  attrsTruncated?: boolean;
+  skippedAttrs?: string[];
+  style?: Record<string, string>;
+  styleTruncated?: boolean;
+  skippedStyles?: string[];
+  children?: DomSnapshot[];
+}
+
+interface ValSnapshot {
+  k: 'val';
+  v: string;
+}
+
+interface PartialObjSnapshot {
+  k: 'partialObj';
+  fields: Record<string, ValueSnapshot>;
+}
+
+type ValueSnapshot = DomSnapshot | ValSnapshot | PartialObjSnapshot;
+
+interface EndDiffResult {
+  expression: string;
+  original: string;
+  edited: string;
+  path?: Array<string | number>;
+  suggestedTest?: string;
+}
+
+interface AssertionTrial {
+  site: { location: { file: string; [key: string]: unknown } };
+  edit: ByteSpan | undefined;
+  replacement: string | undefined;
+}
+
+interface SessionRequest {
+  testFile: string;
+  rewriteContent: string;
+  collect: string;
+  trial?: AssertionTrial;
+}
+
+interface SessionOutcome {
+  collected: string;
+}
+
+interface SessionIpcResponse {
+  id?: number;
+  ready?: boolean;
+  timedOut?: boolean;
+  closed?: boolean;
+  unsupported?: boolean;
+  error?: string;
+  collected?: string;
+}
+
+interface AssertionOptions {
+  concurrency?: number;
+  config?: string;
+  timeout?: number;
+  runner?: string;
+  'isolated-trials'?: boolean;
+  'copy-exclude'?: string[];
+  'copy-include'?: string[];
+  [key: string]: unknown;
+}
+
+interface AssertionMutation {
+  edit?: ByteSpan;
+  replacement?: string;
+  source?: { edit?: ByteSpan; replacement?: string };
+  [key: string]: unknown;
+}
+
+interface AssertionDiagnostic extends DiagnosticRecord {
+  tests?: TestCaseResult[];
+  mutations?: AssertionMutation[];
+  suggestedTest?: string;
+  strengthens?: Record<string, unknown>;
+}
+
+interface AssertionReport extends Omit<AnalysisReport, 'diagnostics'> {
+  diagnostics?: AssertionDiagnostic[];
+}
+
+type AttemptFn = (request?: Record<string, unknown>) => Promise<{ collected?: string; [key: string]: unknown }>;
+
+interface AssertionRunner {
+  sourceTrials?: (root: string, subjects: Array<ScopeSubject & { digest: string }>, options: AssertionOptions) => AttemptFn;
+  sourceTrialsAsync?: (root: string, subjects: Array<ScopeSubject & { digest: string }>, options: AssertionOptions) => AttemptFn;
+}
+
+interface PreparedCallEntry {
+  id: string;
+  testFile: string;
+  text: string;
+  call: WeakCallMatch;
+  attempt: AttemptFn;
+}
+
+interface PreparedEndTargetEntry {
+  id: string;
+  testFile: string;
+  text: string;
+  target: TestEndTarget;
+  attempt: AttemptFn;
+}
+
+interface PreparedAssertionCandidate {
+  gap: AssertionDiagnostic;
+  trial: AssertionTrial;
+  calls: PreparedCallEntry[];
+  endTargets: PreparedEndTargetEntry[];
+}
 
 // A test can make the very call that tells an edit from the original and still pass, because its assertion does
 // not pin the result down: `expect(bucket(3)).not.toBe('none')`, `expect(total(1, 2)).toBeGreaterThan(0)`, a call
@@ -22,26 +201,26 @@ const sourceExtensions = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', 
 const defaultRun = { sourceTrialsAsync };
 const sessionWorker = fileURLToPath(new URL('./assertion-session.mjs', import.meta.url));
 
-function loadTsPaths(root: string, fromFile: string, ts: any, cache: any): any {
+function loadTsPaths(root: string, fromFile: string, tsLib: TsModule, cache: ResolveCache): TsPathsInfo | null {
   let dir = dirname(resolve(root, fromFile));
   const visited: string[] = [];
   while (true) {
     if (cache.tsconfigs.has(dir)) {
-      const found = cache.tsconfigs.get(dir);
+      const found = cache.tsconfigs.get(dir) ?? null;
       for (const seen of visited) cache.tsconfigs.set(seen, found);
       return found;
     }
     visited.push(dir);
     const candidate = resolve(dir, 'tsconfig.json');
     if (existsSync(candidate) && statSync(candidate).isFile()) {
-      let info: any = null;
+      let info: TsPathsInfo | null = null;
       try {
-        const read = ts.readConfigFile(candidate, (file: string) => readFileSync(file, 'utf8'));
+        const read = tsLib.readConfigFile(candidate, (file: string) => readFileSync(file, 'utf8'));
         if (!read.error && read.config) {
-          const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, dir, undefined, candidate);
+          const parsed = tsLib.parseJsonConfigFileContent(read.config, tsLib.sys, dir, undefined, candidate);
           const opts = parsed.options ?? {};
-          const paths = opts.paths && typeof opts.paths === 'object' ? opts.paths : null;
-          const baseDir = opts.baseUrl ? resolve(dir, opts.baseUrl) : (opts.pathsBasePath ?? dir);
+          const paths = opts.paths && typeof opts.paths === 'object' ? opts.paths as Record<string, string[]> : null;
+          const baseDir = opts.baseUrl ? resolve(dir, opts.baseUrl) : (typeof opts.pathsBasePath === 'string' ? opts.pathsBasePath : dir);
           if (paths || opts.baseUrl) info = { paths, baseDir, hasBaseUrl: Boolean(opts.baseUrl) };
         }
       } catch { /* ignore unreadable tsconfig */ }
@@ -57,13 +236,13 @@ function loadTsPaths(root: string, fromFile: string, ts: any, cache: any): any {
   return null;
 }
 
-function candidatePathsFor(root: string, fromFile: string, specifier: string, ts: any, cache: any): string[] {
+function candidatePathsFor(root: string, fromFile: string, specifier: string, tsLib: TsModule, cache: ResolveCache): string[] {
   const candidates: string[] = [];
   if (specifier.startsWith('.')) {
     candidates.push(resolve(dirname(resolve(root, fromFile)), specifier));
     return candidates;
   }
-  const tsPaths = loadTsPaths(root, fromFile, ts, cache);
+  const tsPaths = loadTsPaths(root, fromFile, tsLib, cache);
   if (!tsPaths) return candidates;
   if (tsPaths.paths) {
     // Follow TypeScript's `paths` precedence: an exact match wins immediately; otherwise the single wildcard
@@ -76,7 +255,7 @@ function candidatePathsFor(root: string, fromFile: string, specifier: string, ts
       const star = pattern.indexOf('*');
       if (star === -1) {
         if (specifier === pattern && !bestExact) {
-          bestExact = targets.map((target: string) => resolve(tsPaths.baseDir, target));
+          bestExact = targets.map(target => resolve(tsPaths.baseDir, target));
         }
       } else {
         const prefix = pattern.slice(0, star);
@@ -84,7 +263,7 @@ function candidatePathsFor(root: string, fromFile: string, specifier: string, ts
         if (specifier.startsWith(prefix) && specifier.endsWith(suffix) && specifier.length >= prefix.length + suffix.length) {
           if (!bestWildcard || prefix.length > bestWildcard.prefixLen) {
             const matched = specifier.slice(prefix.length, specifier.length - suffix.length);
-            bestWildcard = { prefixLen: prefix.length, paths: targets.map((target: string) => resolve(tsPaths.baseDir, target.replace('*', matched))) };
+            bestWildcard = { prefixLen: prefix.length, paths: targets.map(target => resolve(tsPaths.baseDir, target.replace('*', matched))) };
           }
         }
       }
@@ -96,11 +275,11 @@ function candidatePathsFor(root: string, fromFile: string, specifier: string, ts
   return candidates;
 }
 
-function resolveModuleInRoot(root: string, fromFile: string, specifier: string, ts: any, cache: any): string | null {
+function resolveModuleInRoot(root: string, fromFile: string, specifier: string, tsLib: TsModule, cache: ResolveCache): string | null {
   const cacheKey = `${fromFile}\0${specifier}`;
-  if (cache.resolved.has(cacheKey)) return cache.resolved.get(cacheKey);
+  if (cache.resolved.has(cacheKey)) return cache.resolved.get(cacheKey) ?? null;
   let found: string | null = null;
-  for (const base of candidatePathsFor(root, fromFile, specifier, ts, cache)) {
+  for (const base of candidatePathsFor(root, fromFile, specifier, tsLib, cache)) {
     const stripped = base.replace(extension, '');
     const tries = [base, ...sourceExtensions.map(ext => stripped + ext), ...sourceExtensions.map(ext => resolve(stripped, 'index' + ext))];
     for (const file of tries) {
@@ -117,28 +296,30 @@ function resolveModuleInRoot(root: string, fromFile: string, specifier: string, 
   return found;
 }
 
-function collectExportedLocalNames(tree: any, ts: any): Set<string> {
+function collectExportedLocalNames(tree: ts.SourceFile, tsLib: TsModule): Set<string> {
   const explicit = new Set<string>();
-  const hasExportModifier = (node: any) => Boolean(node.modifiers?.some((m: any) => m.kind === ts.SyntaxKind.ExportKeyword));
-  const hasDefaultModifier = (node: any) => Boolean(node.modifiers?.some((m: any) => m.kind === ts.SyntaxKind.DefaultKeyword));
-  const collectBinding = (binding: any) => {
+  const hasExportModifier = (node: ts.Node) =>
+    tsLib.canHaveModifiers(node) && Boolean(tsLib.getModifiers(node)?.some(m => m.kind === tsLib.SyntaxKind.ExportKeyword));
+  const hasDefaultModifier = (node: ts.Node) =>
+    tsLib.canHaveModifiers(node) && Boolean(tsLib.getModifiers(node)?.some(m => m.kind === tsLib.SyntaxKind.DefaultKeyword));
+  const collectBinding = (binding: ts.BindingName | undefined) => {
     if (!binding) return;
-    if (ts.isIdentifier(binding)) explicit.add(binding.text);
-    else if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
-      for (const el of binding.elements) if (ts.isBindingElement(el)) collectBinding(el.name);
+    if (tsLib.isIdentifier(binding)) explicit.add(binding.text);
+    else if (tsLib.isObjectBindingPattern(binding) || tsLib.isArrayBindingPattern(binding)) {
+      for (const el of binding.elements) if (tsLib.isBindingElement(el)) collectBinding(el.name);
     }
   };
   for (const stmt of tree.statements) {
-    if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
-      if (stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+    if (tsLib.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
+      if (stmt.exportClause && tsLib.isNamedExports(stmt.exportClause)) {
         for (const el of stmt.exportClause.elements) if (!el.isTypeOnly) explicit.add(el.name.text);
-      } else if (stmt.exportClause && ts.isNamespaceExport(stmt.exportClause)) {
+      } else if (stmt.exportClause && tsLib.isNamespaceExport(stmt.exportClause)) {
         explicit.add(stmt.exportClause.name.text);
       }
     } else if (hasExportModifier(stmt) && !hasDefaultModifier(stmt)) {
-      if (ts.isVariableStatement(stmt)) {
+      if (tsLib.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) collectBinding(decl.name);
-      } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && stmt.name) {
+      } else if ((tsLib.isFunctionDeclaration(stmt) || tsLib.isClassDeclaration(stmt) || tsLib.isEnumDeclaration(stmt)) && stmt.name) {
         explicit.add(stmt.name.text);
       }
     }
@@ -146,44 +327,44 @@ function collectExportedLocalNames(tree: any, ts: any): Set<string> {
   return explicit;
 }
 
-function exportsFromSubject(root: string, filePosix: string, subjectPosix: string, ts: any, cache: any, depth: number = 0, visiting: Set<string> = new Set()): any {
+function exportsFromSubject(root: string, filePosix: string, subjectPosix: string, tsLib: TsModule, cache: ResolveCache, depth: number = 0, visiting: Set<string> = new Set()): ExportInfo {
   if (filePosix === subjectPosix) {
-    return { all: true, excluded: new Set<string>(), names: new Set<string>(), defaultExport: true, namespaces: new Map<string, any>() };
+    return { all: true, excluded: new Set<string>(), names: new Set<string>(), defaultExport: true, namespaces: new Map<string, NamespaceFilter>() };
   }
   if (depth >= 4 || visiting.has(filePosix)) {
-    return { all: false, excluded: new Set<string>(), names: new Set<string>(), defaultExport: false, namespaces: new Map<string, any>() };
+    return { all: false, excluded: new Set<string>(), names: new Set<string>(), defaultExport: false, namespaces: new Map<string, NamespaceFilter>() };
   }
   const key = `${filePosix}\0${subjectPosix}`;
-  if (depth === 0 && cache.exports.has(key)) return cache.exports.get(key);
+  if (depth === 0 && cache.exports.has(key)) return cache.exports.get(key)!;
   let tree = cache.asts.get(filePosix);
   if (!tree) {
     try {
       const abs = inside(root, filePosix);
-      tree = (parseSourceFile as any)(ts, filePosix, readFileSync(abs, 'utf8'));
+      tree = parseSourceFile(tsLib, filePosix, readFileSync(abs, 'utf8')) as ts.SourceFile;
       cache.asts.set(filePosix, tree);
     } catch {
-      return { all: false, excluded: new Set<string>(), names: new Set<string>(), defaultExport: false, namespaces: new Map<string, any>() };
+      return { all: false, excluded: new Set<string>(), names: new Set<string>(), defaultExport: false, namespaces: new Map<string, NamespaceFilter>() };
     }
   }
   const nextVisiting = new Set(visiting);
   nextVisiting.add(filePosix);
   // Explicit exports in this barrel override `export *` re-exports of the same name.
-  const explicitInBarrel = collectExportedLocalNames(tree, ts);
-  const info: any = { all: false, excluded: new Set<string>(), names: new Set<string>(), defaultExport: false, namespaces: new Map<string, any>() };
-  const starChildren: any[] = [];
+  const explicitInBarrel = collectExportedLocalNames(tree, tsLib);
+  const info: ExportInfo = { all: false, excluded: new Set<string>(), names: new Set<string>(), defaultExport: false, namespaces: new Map<string, NamespaceFilter>() };
+  const starChildren: ExportInfo[] = [];
   for (const statement of tree.statements) {
-    if (!ts.isExportDeclaration(statement) || statement.isTypeOnly || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-    const target = resolveModuleInRoot(root, filePosix, statement.moduleSpecifier.text, ts, cache);
+    if (!tsLib.isExportDeclaration(statement) || statement.isTypeOnly || !statement.moduleSpecifier || !tsLib.isStringLiteral(statement.moduleSpecifier)) continue;
+    const target = resolveModuleInRoot(root, filePosix, statement.moduleSpecifier.text, tsLib, cache);
     if (!target) continue;
-    const child = exportsFromSubject(root, target, subjectPosix, ts, cache, depth + 1, nextVisiting);
+    const child = exportsFromSubject(root, target, subjectPosix, tsLib, cache, depth + 1, nextVisiting);
     if (!child.all && !child.defaultExport && !child.names.size && !child.namespaces.size) continue;
     const clause = statement.exportClause;
     if (!clause) {
       starChildren.push(child);
-    } else if (ts.isNamespaceExport(clause)) {
+    } else if (tsLib.isNamespaceExport(clause)) {
       if (child.all) info.namespaces.set(clause.name.text, child.excluded.size ? { all: true, excluded: new Set(child.excluded) } : null);
       else if (child.names.size) info.namespaces.set(clause.name.text, new Set(child.names));
-    } else if (ts.isNamedExports(clause)) {
+    } else if (tsLib.isNamedExports(clause)) {
       for (const element of clause.elements) {
         if (element.isTypeOnly) continue;
         const orig = (element.propertyName ?? element.name).text;
@@ -192,7 +373,7 @@ function exportsFromSubject(root: string, filePosix: string, subjectPosix: strin
           ? child.defaultExport
           : (child.names.has(orig) || (child.all && !child.excluded.has(orig)));
         if (orig !== 'default' && child.namespaces.has(orig)) {
-          info.namespaces.set(exported, child.namespaces.get(orig));
+          info.namespaces.set(exported, child.namespaces.get(orig) ?? null);
         } else if (childHas) {
           if (exported === 'default') info.defaultExport = true;
           else info.names.add(exported);
@@ -226,18 +407,18 @@ function exportsFromSubject(root: string, filePosix: string, subjectPosix: strin
 // The calls of the subject's exported functions (named, default, or namespace-imported, directly or via
 // tsconfig path aliases and barrel re-exports, optionally awaited) with written arguments that a test of the
 // given names makes directly in its body without pinning the result down.
-export function weakCalls(text: string, testFile: string, subjectFile: string, testNames: string[], ts: any = loadTypeScript(), context: any = {}): any[] {
-  const tree = (parseSourceFile as any)(ts, testFile, text);
-  const K = ts.SyntaxKind;
+export function weakCalls(text: string, testFile: string, subjectFile: string, testNames: string[], tsLib: TsModule = loadTypeScript(), context: WeakCallsContext = {}): WeakCallMatch[] {
+  const tree = parseSourceFile(tsLib, testFile, text) as ts.SourceFile;
+  const K = tsLib.SyntaxKind;
   const testPosix = testFile.split(sep).join('/');
   const subjectPosix = subjectFile.split(sep).join('/');
   const subjectStem = subjectPosix.replace(extension, '');
   const root = context.root ? canonicalPath(context.root) : null;
-  const cache = context.cache ?? { tsconfigs: new Map(), resolved: new Map(), asts: new Map(), exports: new Map() };
+  const cache: ResolveCache = context.cache ?? { tsconfigs: new Map(), resolved: new Map(), asts: new Map(), exports: new Map() };
   const imported = new Set<string>();
   // Map of namespace identifier -> null (any member) or Set of member names originating from subjectFile.
-  const namespaces = new Map<string, any>();
-  const addNamespace = (name: string, members: any) => {
+  const namespaces = new Map<string, NamespaceFilter>();
+  const addNamespace = (name: string, members: NamespaceFilter) => {
     if (!namespaces.has(name) || members === null) { namespaces.set(name, members); return; }
     const existing = namespaces.get(name);
     if (existing === null) return;
@@ -248,12 +429,12 @@ export function weakCalls(text: string, testFile: string, subjectFile: string, t
     }
   };
   for (const statement of tree.statements) {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) || statement.importClause?.isTypeOnly) continue;
+    if (!tsLib.isImportDeclaration(statement) || !tsLib.isStringLiteral(statement.moduleSpecifier) || statement.importClause?.isTypeOnly) continue;
     const specifier = statement.moduleSpecifier.text;
-    let info: any = null;
+    let info: ExportInfo | null = null;
     if (root) {
-      const resolved = resolveModuleInRoot(root, testPosix, specifier, ts, cache);
-      if (resolved) info = exportsFromSubject(root, resolved, subjectPosix, ts, cache);
+      const resolved = resolveModuleInRoot(root, testPosix, specifier, tsLib, cache);
+      if (resolved) info = exportsFromSubject(root, resolved, subjectPosix, tsLib, cache);
     }
     if (!info && specifier.startsWith('.')) {
       const target = posix.join(posix.dirname(testPosix), specifier).replace(extension, '');
@@ -264,93 +445,93 @@ export function weakCalls(text: string, testFile: string, subjectFile: string, t
     if (!info) continue;
     if (statement.importClause?.name && info.defaultExport) imported.add(statement.importClause.name.text);
     const bindings = statement.importClause?.namedBindings;
-    if (bindings && ts.isNamedImports(bindings)) {
+    if (bindings && tsLib.isNamedImports(bindings)) {
       for (const element of bindings.elements) {
         if (element.isTypeOnly) continue;
         const orig = (element.propertyName ?? element.name).text;
         const local = element.name.text;
-        if (info.namespaces.has(orig)) addNamespace(local, info.namespaces.get(orig));
+        if (info.namespaces.has(orig)) addNamespace(local, info.namespaces.get(orig) ?? null);
         else if (orig === 'default' ? info.defaultExport : (info.names.has(orig) || (info.all && !info.excluded.has(orig)))) imported.add(local);
       }
-    } else if (bindings && ts.isNamespaceImport(bindings)) {
+    } else if (bindings && tsLib.isNamespaceImport(bindings)) {
       if (info.all) addNamespace(bindings.name.text, info.excluded.size ? { all: true, excluded: new Set(info.excluded) } : null);
       else if (info.names.size) addNamespace(bindings.name.text, new Set(info.names));
     }
   }
   if (!imported.size && !namespaces.size) return [];
-  const strip = (node: any) => {
-    while (ts.isParenthesizedExpression(node)) node = node.expression;
+  const strip = (node: ts.Node): ts.Node => {
+    while (tsLib.isParenthesizedExpression(node)) node = node.expression;
     return node;
   };
-  const up = (node: any): [any, any] => {
+  const up = (node: ts.Node): [ts.Node, ts.Node] => {
     let child = node;
-    while (ts.isParenthesizedExpression(child.parent)) child = child.parent;
+    while (tsLib.isParenthesizedExpression(child.parent)) child = child.parent;
     return [child.parent, child];
   };
-  function written(node: any): boolean {
+  function written(node: ts.Node): boolean {
     const inner = strip(node);
-    if (ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner) || ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner) ||
-        [K.TrueKeyword, K.FalseKeyword, K.NullKeyword].includes(inner.kind) || (ts.isIdentifier(inner) && inner.text === 'undefined')) return true;
-    if (ts.isPrefixUnaryExpression(inner) && inner.operator === K.MinusToken) return ts.isNumericLiteral(inner.operand) || ts.isBigIntLiteral(inner.operand);
-    if (ts.isArrayLiteralExpression(inner)) return inner.elements.every(written);
-    if (ts.isObjectLiteralExpression(inner)) {
-      return inner.properties.every((property: any) => ts.isPropertyAssignment(property) && !ts.isComputedPropertyName(property.name) && written(property.initializer));
+    if (tsLib.isNumericLiteral(inner) || tsLib.isBigIntLiteral(inner) || tsLib.isStringLiteral(inner) || tsLib.isNoSubstitutionTemplateLiteral(inner) ||
+        [K.TrueKeyword, K.FalseKeyword, K.NullKeyword].includes(inner.kind) || (tsLib.isIdentifier(inner) && inner.text === 'undefined')) return true;
+    if (tsLib.isPrefixUnaryExpression(inner) && inner.operator === K.MinusToken) return tsLib.isNumericLiteral(inner.operand) || tsLib.isBigIntLiteral(inner.operand);
+    if (tsLib.isArrayLiteralExpression(inner)) return inner.elements.every(written);
+    if (tsLib.isObjectLiteralExpression(inner)) {
+      return inner.properties.every(property => tsLib.isPropertyAssignment(property) && !tsLib.isComputedPropertyName(property.name) && written(property.initializer));
     }
     return false;
   }
-  function collectBindingNames(binding: any, out: Set<string>) {
+  function collectBindingNames(binding: ts.BindingName | undefined, out: Set<string>) {
     if (!binding) return;
-    if (ts.isIdentifier(binding)) out.add(binding.text);
-    else if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
+    if (tsLib.isIdentifier(binding)) out.add(binding.text);
+    else if (tsLib.isObjectBindingPattern(binding) || tsLib.isArrayBindingPattern(binding)) {
       for (const element of binding.elements) {
-        if (ts.isBindingElement(element)) collectBindingNames(element.name, out);
+        if (tsLib.isBindingElement(element)) collectBindingNames(element.name, out);
       }
     }
   }
-  function collectHoistedVars(node: any, out: Set<string>) {
+  function collectHoistedVars(node: ts.Node | undefined, out: Set<string>) {
     if (!node) return;
-    if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.BlockScoped) === 0) {
+    if (tsLib.isVariableDeclarationList(node) && (node.flags & tsLib.NodeFlags.BlockScoped) === 0) {
       for (const decl of node.declarations) collectBindingNames(decl.name, out);
       return;
     }
-    if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isModuleDeclaration(node)) return;
-    ts.forEachChild(node, (child: any) => collectHoistedVars(child, out));
+    if (tsLib.isFunctionLike(node) || tsLib.isClassLike(node) || tsLib.isModuleDeclaration(node)) return;
+    tsLib.forEachChild(node, child => collectHoistedVars(child, out));
   }
-  function localBindingsIn(container: any): Set<string> {
+  function localBindingsIn(container: ts.Node): Set<string> {
     const names = new Set<string>();
-    const record = (statement: any) => {
-      if (ts.isVariableStatement(statement)) {
+    const record = (statement: ts.Statement) => {
+      if (tsLib.isVariableStatement(statement)) {
         for (const decl of statement.declarationList.declarations) collectBindingNames(decl.name, names);
-      } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name) {
+      } else if ((tsLib.isFunctionDeclaration(statement) || tsLib.isClassDeclaration(statement)) && statement.name) {
         names.add(statement.name.text);
       }
     };
-    if (ts.isSourceFile(container)) {
+    if (tsLib.isSourceFile(container)) {
       for (const statement of container.statements) collectHoistedVars(statement, names);
-    } else if (ts.isBlock(container) || ts.isModuleBlock(container)) {
+    } else if (tsLib.isBlock(container) || tsLib.isModuleBlock(container)) {
       for (const statement of container.statements) record(statement);
-    } else if (ts.isCaseClause(container) || ts.isDefaultClause(container)) {
+    } else if (tsLib.isCaseClause(container) || tsLib.isDefaultClause(container)) {
       for (const statement of container.statements) record(statement);
-    } else if (ts.isFunctionLike(container)) {
-      if (container.name && ts.isIdentifier(container.name)) names.add(container.name.text);
+    } else if (tsLib.isFunctionLike(container)) {
+      if (container.name && tsLib.isIdentifier(container.name)) names.add(container.name.text);
       for (const param of container.parameters) collectBindingNames(param.name, names);
-      if (container.body) collectHoistedVars(container.body, names);
-    } else if (ts.isCatchClause(container) && container.variableDeclaration) {
+      if ('body' in container && container.body) collectHoistedVars(container.body as ts.Node, names);
+    } else if (tsLib.isCatchClause(container) && container.variableDeclaration) {
       collectBindingNames(container.variableDeclaration.name, names);
-    } else if ((ts.isForStatement(container) || ts.isForInStatement(container) || ts.isForOfStatement(container)) &&
-        container.initializer && ts.isVariableDeclarationList(container.initializer)) {
+    } else if ((tsLib.isForStatement(container) || tsLib.isForInStatement(container) || tsLib.isForOfStatement(container)) &&
+        container.initializer && tsLib.isVariableDeclarationList(container.initializer)) {
       for (const decl of container.initializer.declarations) collectBindingNames(decl.name, names);
     }
     return names;
   }
-  function isSubjectCall(node: any, shadowed: Set<string>): boolean {
-    if (!ts.isCallExpression(node) || node.questionDotToken) return false;
-    if (ts.isIdentifier(node.expression)) return imported.has(node.expression.text) && !shadowed.has(node.expression.text);
-    if (ts.isPropertyAccessExpression(node.expression) && !node.expression.questionDotToken &&
-        ts.isIdentifier(node.expression.expression) && ts.isIdentifier(node.expression.name)) {
+  function isSubjectCall(node: ts.Node, shadowed: Set<string>): node is ts.CallExpression {
+    if (!tsLib.isCallExpression(node) || node.questionDotToken) return false;
+    if (tsLib.isIdentifier(node.expression)) return imported.has(node.expression.text) && !shadowed.has(node.expression.text);
+    if (tsLib.isPropertyAccessExpression(node.expression) && !node.expression.questionDotToken &&
+        tsLib.isIdentifier(node.expression.expression) && tsLib.isIdentifier(node.expression.name)) {
       const ns = node.expression.expression.text;
       if (!namespaces.has(ns) || shadowed.has(ns)) return false;
-      const allowed = namespaces.get(ns);
+      const allowed = namespaces.get(ns) ?? null;
       const member = node.expression.name.text;
       if (allowed === null) return true;
       if (allowed instanceof Set) return allowed.has(member);
@@ -359,83 +540,83 @@ export function weakCalls(text: string, testFile: string, subjectFile: string, t
     return false;
   }
   // The matcher an `expect(call)` is checked with, or nothing when the chain is not a plain matcher call.
-  function weakExpectation(expectCall: any): boolean {
+  function weakExpectation(expectCall: ts.CallExpression): boolean {
     const names: string[] = [];
     let [parent, child] = up(expectCall);
-    while (ts.isPropertyAccessExpression(parent) && parent.expression === child) {
+    while (tsLib.isPropertyAccessExpression(parent) && parent.expression === child) {
       names.push(parent.name.text);
       [parent, child] = up(parent);
     }
-    if (!names.length || !ts.isCallExpression(parent) || parent.expression !== child || names.includes('resolves') || names.includes('rejects')) return false;
-    if (!ts.isExpressionStatement(up(parent)[0])) return false;
+    if (!names.length || !tsLib.isCallExpression(parent) || parent.expression !== child || names.includes('resolves') || names.includes('rejects')) return false;
+    if (!tsLib.isExpressionStatement(up(parent)[0])) return false;
     return names.includes('not') || !pinning.has(names.at(-1)!);
   }
   // The titles of the suites around a test, outermost first, or nothing where one of them is not written out.
-  function suitesOf(call: any): string[] | undefined {
+  function suitesOf(call: ts.CallExpression): string[] | undefined {
     const titles: string[] = [];
-    for (let node = call.parent; node; node = node.parent) {
+    for (let node: ts.Node | undefined = call.parent; node; node = node.parent) {
       // The callback is the last argument: options may stand before it.
-      if (!ts.isCallExpression(node) || !node.arguments.some((argument: any) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))) continue;
+      if (!tsLib.isCallExpression(node) || !node.arguments.some(argument => tsLib.isArrowFunction(argument) || tsLib.isFunctionExpression(argument))) continue;
       // `describe.skip(...)`, and `describe.each(rows)(...)`, whose title is a pattern filled in per row.
-      let callee = node.expression;
+      let callee: ts.Expression = node.expression;
       let each = false;
-      while (ts.isCallExpression(callee) || ts.isPropertyAccessExpression(callee)) {
-        each ||= ts.isCallExpression(callee);
+      while (tsLib.isCallExpression(callee) || tsLib.isPropertyAccessExpression(callee)) {
+        each ||= tsLib.isCallExpression(callee);
         callee = callee.expression;
       }
-      if (!ts.isIdentifier(callee) || !['describe', 'suite'].includes(callee.text)) continue;
-      if (each || !node.arguments[0] || !ts.isStringLiteralLike(node.arguments[0])) return undefined;
+      if (!tsLib.isIdentifier(callee) || !['describe', 'suite'].includes(callee.text)) continue;
+      if (each || !node.arguments[0] || !tsLib.isStringLiteralLike(node.arguments[0])) return undefined;
       titles.unshift(node.arguments[0].text);
     }
     return titles;
   }
 
   // The title of the test whose body holds the statement directly, with the suites around it.
-  function testOf(statement: any): { title: string; suites: string[] | undefined } | undefined {
+  function testOf(statement: ts.Statement): { title: string; suites: string[] | undefined } | undefined {
     const body = statement.parent;
-    const callback = ts.isBlock(body) ? body.parent : null;
-    if (!callback || !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) || !ts.isCallExpression(callback.parent)) return undefined;
+    const callback = tsLib.isBlock(body) ? body.parent : null;
+    if (!callback || !(tsLib.isArrowFunction(callback) || tsLib.isFunctionExpression(callback)) || !tsLib.isCallExpression(callback.parent)) return undefined;
     const call = callback.parent;
     const title = call.arguments[0];
     // Options may stand before the callback and a timeout after it.
-    if (!ts.isIdentifier(call.expression) || !['it', 'test'].includes(call.expression.text) || call.arguments.indexOf(callback) < 1 ||
-        !title || !ts.isStringLiteralLike(title)) return undefined;
+    if (!tsLib.isIdentifier(call.expression) || !['it', 'test'].includes(call.expression.text) || call.arguments.indexOf(callback) < 1 ||
+        !title || !tsLib.isStringLiteralLike(title)) return undefined;
     return { title: title.text, suites: suitesOf(call) };
   }
-  const found: any[] = [];
+  const found: Array<WeakCallMatch & { full: string | undefined }> = [];
   // Every test of the file whose name is written out in full, with or without a call to take.
   const spelled = new Set<string>();
-  (function visit(node: any, shadowed: Set<string>) {
+  (function visit(node: ts.Node, shadowed: Set<string>) {
     const locals = localBindingsIn(node);
     const scope = locals.size ? new Set([...shadowed, ...locals]) : shadowed;
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ['it', 'test'].includes(node.expression.text) && node.arguments[0] &&
-        ts.isStringLiteralLike(node.arguments[0])) {
+    if (tsLib.isCallExpression(node) && tsLib.isIdentifier(node.expression) && ['it', 'test'].includes(node.expression.text) && node.arguments[0] &&
+        tsLib.isStringLiteralLike(node.arguments[0])) {
       const suites = suitesOf(node);
       if (suites) spelled.add([...suites, node.arguments[0].text].join(' > '));
     }
     if (isSubjectCall(node, scope) && (node.arguments.every(written) || context.allowBoundNonLiteral)) {
-      let target = node;
+      let target: ts.Node = node;
       let awaited = false;
       let [parent, child] = up(node);
-      if (ts.isAwaitExpression(parent) && parent.expression === child) {
+      if (tsLib.isAwaitExpression(parent) && parent.expression === child) {
         target = parent;
         awaited = true;
         [parent, child] = up(target);
       }
-      let statement: any;
+      let statement: ts.Statement | undefined;
       let bound: string | undefined;
-      if (ts.isExpressionStatement(parent)) statement = parent;
-      else if (ts.isVariableDeclaration(parent) && parent.initializer === child && ts.isVariableStatement(parent.parent.parent)) {
+      if (tsLib.isExpressionStatement(parent)) statement = parent;
+      else if (tsLib.isVariableDeclaration(parent) && parent.initializer === child && tsLib.isVariableStatement(parent.parent.parent)) {
         statement = parent.parent.parent;
-        if (ts.isIdentifier(parent.name)) bound = parent.name.text;
-      } else if (ts.isCallExpression(parent) && ts.isIdentifier(parent.expression) && parent.expression.text === 'expect' &&
+        if (tsLib.isIdentifier(parent.name)) bound = parent.name.text;
+      } else if (tsLib.isCallExpression(parent) && tsLib.isIdentifier(parent.expression) && parent.expression.text === 'expect' &&
           parent.arguments.length === 1 && weakExpectation(parent)) {
-        let outer = parent;
-        while (!ts.isExpressionStatement(outer)) outer = outer.parent;
+        let outer: ts.Node = parent;
+        while (!tsLib.isExpressionStatement(outer)) outer = outer.parent;
         statement = outer;
       }
       if (!node.arguments.every(written) && !bound) {
-        ts.forEachChild(node, (childNode: any) => visit(childNode, scope));
+        tsLib.forEachChild(node, childNode => visit(childNode, scope));
         return;
       }
       const { title, suites } = (statement && testOf(statement)) ?? {};
@@ -447,7 +628,7 @@ export function weakCalls(text: string, testFile: string, subjectFile: string, t
           ...(bound ? { bound } : {}), ...(awaited ? { awaited: true } : {}) });
       }
     }
-    ts.forEachChild(node, (childNode: any) => visit(childNode, scope));
+    tsLib.forEachChild(node, childNode => visit(childNode, scope));
   })(tree, new Set<string>());
   // A test is named with its suites. Where a suite's title is not written out, the test's own title has to do,
   // for the names that no fully written test of the file has.
@@ -462,38 +643,38 @@ const nonValueMatchers = new Set([
   'toHaveReturnedWith', 'toHaveLastReturnedWith', 'toHaveNthReturnedWith',
 ]);
 
-function suitesOfNode(call: any, ts: any): string[] | undefined {
+function suitesOfNode(call: ts.CallExpression, tsLib: TsModule): string[] | undefined {
   const titles: string[] = [];
-  for (let node = call.parent; node; node = node.parent) {
-    if (!ts.isCallExpression(node) || !node.arguments.some((argument: any) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))) continue;
-    let callee = node.expression;
+  for (let node: ts.Node | undefined = call.parent; node; node = node.parent) {
+    if (!tsLib.isCallExpression(node) || !node.arguments.some(argument => tsLib.isArrowFunction(argument) || tsLib.isFunctionExpression(argument))) continue;
+    let callee: ts.Expression = node.expression;
     let each = false;
-    while (ts.isCallExpression(callee) || ts.isPropertyAccessExpression(callee)) {
-      each ||= ts.isCallExpression(callee);
+    while (tsLib.isCallExpression(callee) || tsLib.isPropertyAccessExpression(callee)) {
+      each ||= tsLib.isCallExpression(callee);
       callee = callee.expression;
     }
-    if (!ts.isIdentifier(callee) || !['describe', 'suite'].includes(callee.text)) continue;
-    if (each || !node.arguments[0] || !ts.isStringLiteralLike(node.arguments[0])) return undefined;
+    if (!tsLib.isIdentifier(callee) || !['describe', 'suite'].includes(callee.text)) continue;
+    if (each || !node.arguments[0] || !tsLib.isStringLiteralLike(node.arguments[0])) return undefined;
     titles.unshift(node.arguments[0].text);
   }
   return titles;
 }
 
-function collectTestBlocks(tree: any, testNames: string[], ts: any): any[] {
-  const found: any[] = [];
+function collectTestBlocks(tree: ts.SourceFile, testNames: string[], tsLib: TsModule): TestBlockEntry[] {
+  const found: TestBlockEntry[] = [];
   const spelled = new Set<string>();
-  (function visit(node: any) {
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ['it', 'test'].includes(node.expression.text) &&
-        node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
-      const suites = suitesOfNode(node, ts);
+  (function visit(node: ts.Node) {
+    if (tsLib.isCallExpression(node) && tsLib.isIdentifier(node.expression) && ['it', 'test'].includes(node.expression.text) &&
+        node.arguments[0] && tsLib.isStringLiteralLike(node.arguments[0])) {
+      const suites = suitesOfNode(node, tsLib);
       const title: string = node.arguments[0].text;
       if (suites) spelled.add([...suites, title].join(' > '));
-      const callback = node.arguments.slice(1).find((arg: any) => ts.isArrowFunction(arg) || ts.isFunctionExpression(arg));
-      if (callback && ts.isBlock(callback.body)) {
+      const callback = node.arguments.slice(1).find((arg): arg is ts.ArrowFunction | ts.FunctionExpression => tsLib.isArrowFunction(arg) || tsLib.isFunctionExpression(arg));
+      if (callback && tsLib.isBlock(callback.body)) {
         found.push({ title, suites, full: suites && [...suites, title].join(' > '), body: callback.body, callNode: node });
       }
     }
-    ts.forEachChild(node, visit);
+    tsLib.forEachChild(node, visit);
   })(tree);
   return found.filter(entry => (entry.full !== undefined ? testNames.includes(entry.full)
     : testNames.some(name => !spelled.has(name) && (name === entry.title || name.endsWith(' > ' + entry.title)))));
@@ -507,25 +688,25 @@ const DOM_QUERY_METHODS = new Set([
 // Only side-effect-free read expressions (identifiers, property/element accesses, literal indices,
 // and read-only DOM query calls with literal arguments) are eligible for weak `expect(<expr>)` wrapping,
 // avoiding comma expressions, operator-precedence traps, and stateful calls such as `iterator.next().value`.
-function isSafeReadExpr(node: any, ts: any): boolean {
-  let inner = node;
-  while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
-  if (ts.isIdentifier(inner)) return true;
-  if (ts.isPropertyAccessExpression(inner)) return isSafeReadExpr(inner.expression, ts);
-  if (ts.isElementAccessExpression(inner) && inner.argumentExpression) {
-    let idx = inner.argumentExpression;
-    while (ts.isParenthesizedExpression(idx)) idx = idx.expression;
-    const safeIdx = ts.isNumericLiteral(idx) || ts.isStringLiteral(idx) || ts.isNoSubstitutionTemplateLiteral(idx) ||
-      isSafeReadExpr(idx, ts);
-    return safeIdx && isSafeReadExpr(inner.expression, ts);
+function isSafeReadExpr(node: ts.Node, tsLib: TsModule): boolean {
+  let inner: ts.Node = node;
+  while (tsLib.isParenthesizedExpression(inner)) inner = inner.expression;
+  if (tsLib.isIdentifier(inner)) return true;
+  if (tsLib.isPropertyAccessExpression(inner)) return isSafeReadExpr(inner.expression, tsLib);
+  if (tsLib.isElementAccessExpression(inner) && inner.argumentExpression) {
+    let idx: ts.Node = inner.argumentExpression;
+    while (tsLib.isParenthesizedExpression(idx)) idx = idx.expression;
+    const safeIdx = tsLib.isNumericLiteral(idx) || tsLib.isStringLiteral(idx) || tsLib.isNoSubstitutionTemplateLiteral(idx) ||
+      isSafeReadExpr(idx, tsLib);
+    return safeIdx && isSafeReadExpr(inner.expression, tsLib);
   }
-  if (ts.isCallExpression(inner) && ts.isPropertyAccessExpression(inner.expression) &&
-      ts.isIdentifier(inner.expression.name) && DOM_QUERY_METHODS.has(inner.expression.name.text) &&
-      isSafeReadExpr(inner.expression.expression, ts)) {
-    return inner.arguments.every((arg: any) => {
-      let a = arg;
-      while (ts.isParenthesizedExpression(a)) a = a.expression;
-      return ts.isStringLiteral(a) || ts.isNumericLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a);
+  if (tsLib.isCallExpression(inner) && tsLib.isPropertyAccessExpression(inner.expression) &&
+      tsLib.isIdentifier(inner.expression.name) && DOM_QUERY_METHODS.has(inner.expression.name.text) &&
+      isSafeReadExpr(inner.expression.expression, tsLib)) {
+    return inner.arguments.every(arg => {
+      let a: ts.Node = arg;
+      while (tsLib.isParenthesizedExpression(a)) a = a.expression;
+      return tsLib.isStringLiteral(a) || tsLib.isNumericLiteral(a) || tsLib.isNoSubstitutionTemplateLiteral(a);
     });
   }
   return false;
@@ -533,25 +714,25 @@ function isSafeReadExpr(node: any, ts: any): boolean {
 
 // Weak `expect(<expr>).<matcher>(...)` expressions directly inside named tests, regardless of whether `<expr>` is
 // a direct subject call (covers Proxy properties, DOM queries, and non-literal bound variables).
-export function weakExpectations(text: string, testFile: string, testNames: string[], ts: any = loadTypeScript()): any[] {
-  const tree = (parseSourceFile as any)(ts, testFile, text);
-  const blocks = collectTestBlocks(tree, testNames, ts);
-  const found: any[] = [];
+export function weakExpectations(text: string, testFile: string, testNames: string[], tsLib: TsModule = loadTypeScript()): WeakCallMatch[] {
+  const tree = parseSourceFile(tsLib, testFile, text) as ts.SourceFile;
+  const blocks = collectTestBlocks(tree, testNames, tsLib);
+  const found: WeakCallMatch[] = [];
   for (const { title, body } of blocks) {
     for (const statement of body.statements) {
-      if (!ts.isExpressionStatement(statement)) continue;
-      let expr = statement.expression;
-      while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
-      if (!ts.isCallExpression(expr)) continue;
+      if (!tsLib.isExpressionStatement(statement)) continue;
+      let expr: ts.Node = statement.expression;
+      while (tsLib.isParenthesizedExpression(expr)) expr = expr.expression;
+      if (!tsLib.isCallExpression(expr)) continue;
       const names: string[] = [];
-      let cursor = expr.expression;
-      while (ts.isParenthesizedExpression(cursor)) cursor = cursor.expression;
-      while (ts.isPropertyAccessExpression(cursor)) {
+      let cursor: ts.Node = expr.expression;
+      while (tsLib.isParenthesizedExpression(cursor)) cursor = cursor.expression;
+      while (tsLib.isPropertyAccessExpression(cursor)) {
         names.unshift(cursor.name.text);
         cursor = cursor.expression;
-        while (ts.isParenthesizedExpression(cursor)) cursor = cursor.expression;
+        while (tsLib.isParenthesizedExpression(cursor)) cursor = cursor.expression;
       }
-      if (!names.length || !ts.isCallExpression(cursor) || !ts.isIdentifier(cursor.expression) ||
+      if (!names.length || !tsLib.isCallExpression(cursor) || !tsLib.isIdentifier(cursor.expression) ||
           cursor.expression.text !== 'expect' || cursor.arguments.length !== 1) continue;
       if (names.includes('resolves') || names.includes('rejects')) continue;
       const matcher = names.at(-1)!;
@@ -559,7 +740,7 @@ export function weakExpectations(text: string, testFile: string, testNames: stri
       const isWeak = names.includes('not') || !pinning.has(matcher);
       if (!isWeak) continue;
       const rawArg = cursor.arguments[0];
-      if (!isSafeReadExpr(rawArg, ts)) continue;
+      if (!isSafeReadExpr(rawArg, tsLib)) continue;
       const start = rawArg.getStart(tree);
       const exprText = text.slice(start, rawArg.end);
       if (!exprText || /[\n\r]/.test(exprText)) continue;
@@ -574,45 +755,45 @@ export function weakExpectations(text: string, testFile: string, testNames: stri
 
 // Local variables declared at top-level of each named test body, for end-of-test side-effect state comparison
 // (Proxy stores, DOM elements, callback counters, event arrays) when direct call/expect wrapping finds nothing.
-export function testEndTargets(text: string, testFile: string, testNames: string[], ts: any = loadTypeScript()): any[] {
-  const tree = (parseSourceFile as any)(ts, testFile, text);
-  const blocks = collectTestBlocks(tree, testNames, ts);
-  const collectNames = (binding: any, out: string[]) => {
+export function testEndTargets(text: string, testFile: string, testNames: string[], tsLib: TsModule = loadTypeScript()): TestEndTarget[] {
+  const tree = parseSourceFile(tsLib, testFile, text) as ts.SourceFile;
+  const blocks = collectTestBlocks(tree, testNames, tsLib);
+  const collectNames = (binding: ts.BindingName | undefined, out: string[]) => {
     if (!binding) return;
-    if (ts.isIdentifier(binding)) {
+    if (tsLib.isIdentifier(binding)) {
       if (!binding.text.startsWith('_')) out.push(binding.text);
-    } else if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
-      for (const el of binding.elements) if (ts.isBindingElement(el)) collectNames(el.name, out);
+    } else if (tsLib.isObjectBindingPattern(binding) || tsLib.isArrayBindingPattern(binding)) {
+      for (const el of binding.elements) if (tsLib.isBindingElement(el)) collectNames(el.name, out);
     }
   };
-  const collectReferencedIds = (node: any, out: Set<string>) => {
+  const collectReferencedIds = (node: ts.Node | undefined, out: Set<string>) => {
     if (!node) return;
-    if (ts.isIdentifier(node)) {
+    if (tsLib.isIdentifier(node)) {
       const p = node.parent;
-      if (!(ts.isPropertyAccessExpression(p) && p.name === node) &&
-          !(ts.isPropertyAssignment(p) && p.name === node)) {
+      if (!(tsLib.isPropertyAccessExpression(p) && p.name === node) &&
+          !(tsLib.isPropertyAssignment(p) && p.name === node)) {
         out.add(node.text);
       }
     }
-    ts.forEachChild(node, (child: any) => collectReferencedIds(child, out));
+    tsLib.forEachChild(node, child => collectReferencedIds(child, out));
   };
-  const targets: any[] = [];
+  const targets: TestEndTarget[] = [];
   for (const { title, body } of blocks) {
     if (!body.statements.length) continue;
-    if (body.statements.some((stmt: any) => ts.isReturnStatement(stmt))) continue;
+    if (body.statements.some(stmt => tsLib.isReturnStatement(stmt))) continue;
     const vars: string[] = [];
     for (const stmt of body.statements) {
-      if (ts.isVariableStatement(stmt)) {
+      if (tsLib.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) collectNames(decl.name, vars);
       }
     }
     // Also capture outer describe-scoped variables (e.g. `let root: HTMLElement;`) referenced inside the test body.
     const referenced = new Set<string>();
     collectReferencedIds(body, referenced);
-    for (let cur = body.parent; cur; cur = cur.parent) {
-      if (ts.isBlock(cur)) {
+    for (let cur: ts.Node | undefined = body.parent; cur; cur = cur.parent) {
+      if (tsLib.isBlock(cur)) {
         for (const stmt of cur.statements) {
-          if (!ts.isVariableStatement(stmt)) continue;
+          if (!tsLib.isVariableStatement(stmt)) continue;
           const outerNames: string[] = [];
           for (const decl of stmt.declarationList.declarations) collectNames(decl.name, outerNames);
           for (const name of outerNames) {
@@ -624,7 +805,7 @@ export function testEndTargets(text: string, testFile: string, testNames: string
     const uniqueVars = [...new Set(vars)].slice(0, 12);
     if (!uniqueVars.length) continue;
     const insertAt = body.end - 1;
-    const lastStmt = body.statements.at(-1);
+    const lastStmt = body.statements.at(-1)!;
     const { line, character } = tree.getLineAndCharacterOfPosition(lastStmt.getStart(tree));
     targets.push({ insertAt, vars: uniqueVars, test: title, line: line + 1, column: character + 1 });
   }
@@ -633,7 +814,7 @@ export function testEndTargets(text: string, testFile: string, testNames: string
 
 // Wraps the end of one test body to snapshot observable local variables (primitives, arrays, plain/Proxy objects,
 // and DOM elements) after all test actions and existing assertions complete normally.
-export function recordingTestEndState(text: string, target: any, key: string, collectPath?: string): string {
+export function recordingTestEndState(text: string, target: TestEndTarget, key: string, collectPath?: string): string {
   const fnName = `__tmtEndState_${key}`;
   const captures = target.vars.map((name: string) => `try { __s[${JSON.stringify(name)}] = ${name}; } catch (e) {}`).join(' ');
   const hook = `\n;(() => { var __s = Object.create(null); ${captures} ${fnName}(__s); })();\n`;
@@ -883,7 +1064,7 @@ function formatStyleAccess(baseExpr: string, propName: string): string {
     : `${baseExpr}.style.getPropertyValue(${JSON.stringify(propName)})`;
 }
 
-function diffDomSnapshots(baseExpr: string, orig: any, edit: any): any {
+function diffDomSnapshots(baseExpr: string, orig: DomSnapshot, edit: DomSnapshot): EndDiffResult | null {
   const propOrder = ['childElementCount', 'scrollTop', 'scrollLeft', 'hidden', 'disabled', 'checked', 'value', 'className'];
   for (const prop of propOrder) {
     if (orig.props?.[prop] !== undefined && edit.props?.[prop] !== undefined && orig.props[prop] !== edit.props[prop]) {
@@ -898,8 +1079,8 @@ function diffDomSnapshots(baseExpr: string, orig: any, edit: any): any {
     const inEdit = Object.hasOwn(edit.style ?? {}, prop);
     if (!inOrig && (orig.styleTruncated || origSkippedStyles.has(prop))) continue;
     if (!inEdit && (edit.styleTruncated || editSkippedStyles.has(prop))) continue;
-    const o = inOrig ? orig.style[prop] : '""';
-    const e = inEdit ? edit.style[prop] : '""';
+    const o = inOrig ? orig.style![prop] : '""';
+    const e = inEdit ? edit.style![prop] : '""';
     if (o !== e) {
       return { expression: formatStyleAccess(baseExpr, prop), original: o, edited: e };
     }
@@ -912,8 +1093,8 @@ function diffDomSnapshots(baseExpr: string, orig: any, edit: any): any {
     const inEdit = Object.hasOwn(edit.attrs ?? {}, attr);
     if (!inOrig && (orig.attrsTruncated || origSkippedAttrs.has(attr))) continue;
     if (!inEdit && (edit.attrsTruncated || editSkippedAttrs.has(attr))) continue;
-    const o = inOrig ? orig.attrs[attr] : 'null';
-    const e = inEdit ? edit.attrs[attr] : 'null';
+    const o = inOrig ? orig.attrs![attr] : 'null';
+    const e = inEdit ? edit.attrs![attr] : 'null';
     if (o !== e) {
       return { expression: `${baseExpr}.getAttribute(${JSON.stringify(attr)})`, original: o, edited: e };
     }
@@ -931,7 +1112,7 @@ function diffDomSnapshots(baseExpr: string, orig: any, edit: any): any {
   return null;
 }
 
-function diffPartialObject(baseExpr: string, origFields: any, editFields: any, ts: any, prefixPath: (string | number)[] = []): any {
+function diffPartialObject(baseExpr: string, origFields: Record<string, ValueSnapshot>, editFields: Record<string, ValueSnapshot>, tsLib: TsModule, prefixPath: (string | number)[] = []): EndDiffResult | null {
   const keys = Object.keys(origFields ?? {}).sort();
   for (const key of keys) {
     if (!Object.hasOwn(editFields ?? {}, key)) continue;
@@ -939,11 +1120,11 @@ function diffPartialObject(baseExpr: string, origFields: any, editFields: any, t
     const e = editFields[key];
     if (!o || !e || o.k !== e.k) continue;
     const nextPath = [...prefixPath, key];
-    if (o.k === 'partialObj') {
-      const deeper = diffPartialObject(baseExpr, o.fields, e.fields, ts, nextPath);
+    if (o.k === 'partialObj' && e.k === 'partialObj') {
+      const deeper = diffPartialObject(baseExpr, o.fields, e.fields, tsLib, nextPath);
       if (deeper) return deeper;
-    } else if (o.k === 'val' && o.v !== e.v) {
-      const narrowed = narrowSiblingPath(o.v, e.v, ts);
+    } else if (o.k === 'val' && e.k === 'val' && o.v !== e.v) {
+      const narrowed = narrowSiblingPath(o.v, e.v, tsLib);
       const path = narrowed ? [...nextPath, ...narrowed.path] : nextPath;
       const expression = formatTargetPath(baseExpr, path);
       const original = narrowed ? narrowed.original : o.v;
@@ -960,13 +1141,13 @@ function diffPartialObject(baseExpr: string, origFields: any, editFields: any, t
   return null;
 }
 
-export function diffEndSnapshots(origSnap: any, editSnap: any, ts: any = loadTypeScript()): any {
+export function diffEndSnapshots(origSnap: Record<string, ValueSnapshot> | null | undefined, editSnap: Record<string, ValueSnapshot> | null | undefined, tsLib: TsModule = loadTypeScript()): EndDiffResult | null {
   if (!origSnap || !editSnap || typeof origSnap !== 'object' || typeof editSnap !== 'object') return null;
   for (const name of Object.keys(origSnap)) {
     const origEntry = origSnap[name];
     const editEntry = editSnap[name];
     if (!origEntry || !editEntry || origEntry.k !== editEntry.k) continue;
-    if (origEntry.k === 'dom') {
+    if (origEntry.k === 'dom' && editEntry.k === 'dom') {
       const domDiff = diffDomSnapshots(name, origEntry, editEntry);
       if (domDiff) {
         return {
@@ -974,12 +1155,12 @@ export function diffEndSnapshots(origSnap: any, editSnap: any, ts: any = loadTyp
           suggestedTest: `expect(${domDiff.expression}).${matcherFor(domDiff.original)}(${domDiff.original})`,
         };
       }
-    } else if (origEntry.k === 'partialObj') {
+    } else if (origEntry.k === 'partialObj' && editEntry.k === 'partialObj') {
       // Never emit whole-object `toStrictEqual` on partially observed objects (e.g. Proxies or objects with methods).
-      const partialDiff = diffPartialObject(name, origEntry.fields, editEntry.fields, ts);
+      const partialDiff = diffPartialObject(name, origEntry.fields, editEntry.fields, tsLib);
       if (partialDiff) return partialDiff;
-    } else if (origEntry.k === 'val' && origEntry.v !== editEntry.v) {
-      const narrowed = narrowSiblingPath(origEntry.v, editEntry.v, ts);
+    } else if (origEntry.k === 'val' && editEntry.k === 'val' && origEntry.v !== editEntry.v) {
+      const narrowed = narrowSiblingPath(origEntry.v, editEntry.v, tsLib);
       const expression = narrowed ? formatTargetPath(name, narrowed.path) : name;
       const original = narrowed ? narrowed.original : origEntry.v;
       const edited = narrowed ? narrowed.edited : editEntry.v;
@@ -997,7 +1178,7 @@ export function diffEndSnapshots(origSnap: any, editSnap: any, ts: any = loadTyp
 
 // The test file with one call wrapped so that every value it gives is written beside the file.
 // Supports primitives (`toBe`) and plain, acyclic, bounded arrays and objects (`toStrictEqual`) without invoking getters or Proxy traps.
-export function recordingCall(text: string, call: any, key: string, collectPath?: string): string {
+export function recordingCall(text: string, call: WeakCallMatch, key: string, collectPath?: string): string {
   const name = `__tmtValue_${key}`;
   const fallbackCollect = JSON.stringify(collectPath ?? `./.tmt-values-${key}.jsonl`);
   // The file system and `node:util` are taken from Node itself, when the file has loaded or else at the first call: a test may
@@ -1078,7 +1259,8 @@ function ${name}(value) {
   return text.slice(0, call.start) + `${name}(${call.text})` + text.slice(call.end) + helper;
 }
 
-const valuesOf = (run: any): any[] => (run.collected ?? '').split('\n').filter(Boolean).map((line: string) => JSON.parse(line));
+const valuesOf = (run: { collected?: string }): unknown[] =>
+  (run.collected ?? '').split('\n').filter(Boolean).map(line => JSON.parse(line) as unknown);
 const matcherFor = (formatted: string): string => (formatted.startsWith('[') || formatted.startsWith('{')) ? 'toStrictEqual' : 'toBe';
 
 // A value that a test run makes up afresh (an id, the time) would differ on the next run, and an assertion that
@@ -1087,7 +1269,7 @@ const matcherFor = (formatted: string): string => (formatted.startsWith('[') || 
 const uuidPattern = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const dateTimePattern = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
 const epochWindowMs = 10 * 365 * 24 * 3600 * 1000;
-export function looksVolatile(formatted: any): boolean {
+export function looksVolatile(formatted: unknown): boolean {
   if (typeof formatted !== 'string') return false;
   if (uuidPattern.test(formatted) || dateTimePattern.test(formatted)) return true;
   const now = Date.now();
@@ -1097,20 +1279,20 @@ export function looksVolatile(formatted: any): boolean {
   return false;
 }
 
-function parseFormattedObject(formatted: any, ts: any): Map<string, string> | null {
+function parseFormattedObject(formatted: unknown, tsLib: TsModule): Map<string, string> | null {
   if (typeof formatted !== 'string' || !formatted.startsWith('{') || !formatted.endsWith('}')) return null;
   const wrapped = `(${formatted})`;
-  const tree = ts.createSourceFile('value.js', wrapped, ts.ScriptTarget.Latest, false);
-  if (tree.parseDiagnostics.length || tree.statements.length !== 1 || !ts.isExpressionStatement(tree.statements[0])) return null;
-  let expr = tree.statements[0].expression;
-  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
-  if (!ts.isObjectLiteralExpression(expr)) return null;
+  const tree = tsLib.createSourceFile('value.js', wrapped, tsLib.ScriptTarget.Latest, false) as ts.SourceFile & { parseDiagnostics?: unknown[] };
+  if (tree.parseDiagnostics?.length || tree.statements.length !== 1 || !tsLib.isExpressionStatement(tree.statements[0])) return null;
+  let expr: ts.Node = tree.statements[0].expression;
+  while (tsLib.isParenthesizedExpression(expr)) expr = expr.expression;
+  if (!tsLib.isObjectLiteralExpression(expr)) return null;
   const entries = new Map<string, string>();
   for (const prop of expr.properties) {
-    if (!ts.isPropertyAssignment(prop)) return null;
+    if (!tsLib.isPropertyAssignment(prop)) return null;
     const name = prop.name;
     let key: string;
-    if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) key = name.text;
+    if (tsLib.isIdentifier(name) || tsLib.isStringLiteral(name) || tsLib.isNumericLiteral(name)) key = name.text;
     else return null;
     if (key === '__proto__' || entries.has(key)) return null;
     entries.set(key, wrapped.slice(prop.initializer.getStart(tree), prop.initializer.end));
@@ -1118,33 +1300,33 @@ function parseFormattedObject(formatted: any, ts: any): Map<string, string> | nu
   return entries;
 }
 
-function parseFormattedArray(formatted: any, ts: any): string[] | null {
+function parseFormattedArray(formatted: unknown, tsLib: TsModule): string[] | null {
   if (typeof formatted !== 'string' || !formatted.startsWith('[') || !formatted.endsWith(']')) return null;
   const wrapped = `(${formatted})`;
-  const tree = ts.createSourceFile('value.js', wrapped, ts.ScriptTarget.Latest, false);
-  if (tree.parseDiagnostics.length || tree.statements.length !== 1 || !ts.isExpressionStatement(tree.statements[0])) return null;
-  let expr = tree.statements[0].expression;
-  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
-  if (!ts.isArrayLiteralExpression(expr)) return null;
-  return expr.elements.map((el: any) => wrapped.slice(el.getStart(tree), el.end));
+  const tree = tsLib.createSourceFile('value.js', wrapped, tsLib.ScriptTarget.Latest, false) as ts.SourceFile & { parseDiagnostics?: unknown[] };
+  if (tree.parseDiagnostics?.length || tree.statements.length !== 1 || !tsLib.isExpressionStatement(tree.statements[0])) return null;
+  let expr: ts.Node = tree.statements[0].expression;
+  while (tsLib.isParenthesizedExpression(expr)) expr = expr.expression;
+  if (!tsLib.isArrayLiteralExpression(expr)) return null;
+  return expr.elements.map(el => wrapped.slice(el.getStart(tree), el.end));
 }
 
-export function narrowSiblingPath(originalText: any, editedText: any, ts: any = loadTypeScript()): { path: (string | number)[]; original: string; edited: string } | null {
+export function narrowSiblingPath(originalText: unknown, editedText: unknown, tsLib: TsModule = loadTypeScript()): { path: (string | number)[]; original: string; edited: string } | null {
   if (typeof originalText === 'string' && typeof editedText === 'string' &&
       originalText.startsWith('[') && editedText.startsWith('[')) {
-    const origArr = parseFormattedArray(originalText, ts);
-    const editArr = parseFormattedArray(editedText, ts);
+    const origArr = parseFormattedArray(originalText, tsLib);
+    const editArr = parseFormattedArray(editedText, tsLib);
     if (!origArr || !editArr || origArr.length === 0 || origArr.length !== editArr.length) return null;
     const idx = origArr.findIndex((item, i) => item !== editArr[i]);
     if (idx < 0) return null;
     const origEl = origArr[idx];
     const editEl = editArr[idx];
     if (origEl.startsWith('{') && editEl.startsWith('{')) {
-      const deeper = narrowSiblingPath(origEl, editEl, ts);
+      const deeper = narrowSiblingPath(origEl, editEl, tsLib);
       if (deeper) return { path: [idx, ...deeper.path], original: deeper.original, edited: deeper.edited };
       // When multiple keys differ (e.g. swapped objects in a sorted array), pick the first differing primitive key.
-      const om = parseFormattedObject(origEl, ts);
-      const em = parseFormattedObject(editEl, ts);
+      const om = parseFormattedObject(origEl, tsLib);
+      const em = parseFormattedObject(editEl, tsLib);
       if (om && em) {
         for (const [k, ov] of om) {
           const ev = em.get(k);
@@ -1155,7 +1337,7 @@ export function narrowSiblingPath(originalText: any, editedText: any, ts: any = 
       }
     }
     if (origEl.startsWith('[') && editEl.startsWith('[')) {
-      const deeper = narrowSiblingPath(origEl, editEl, ts);
+      const deeper = narrowSiblingPath(origEl, editEl, tsLib);
       if (deeper) return { path: [idx, ...deeper.path], original: deeper.original, edited: deeper.edited };
     }
     if (!origEl.startsWith('{') && !origEl.startsWith('[') && originalText.length > 48) {
@@ -1163,8 +1345,8 @@ export function narrowSiblingPath(originalText: any, editedText: any, ts: any = 
     }
     return null;
   }
-  const origMap = parseFormattedObject(originalText, ts);
-  const editMap = parseFormattedObject(editedText, ts);
+  const origMap = parseFormattedObject(originalText, tsLib);
+  const editMap = parseFormattedObject(editedText, tsLib);
   if (!origMap || !editMap || origMap.size < 2) return null;
   const keys = new Set([...origMap.keys(), ...editMap.keys()]);
   const diffKeys: string[] = [];
@@ -1177,7 +1359,7 @@ export function narrowSiblingPath(originalText: any, editedText: any, ts: any = 
   const origChild = origMap.get(key)!;
   const editChild = editMap.get(key)!;
   if ((origChild.startsWith('{') && editChild.startsWith('{')) || (origChild.startsWith('[') && editChild.startsWith('['))) {
-    const deeper = narrowSiblingPath(origChild, editChild, ts);
+    const deeper = narrowSiblingPath(origChild, editChild, tsLib);
     if (deeper) return { path: [key, ...deeper.path], original: deeper.original, edited: deeper.edited };
   }
   return { path: [key], original: origChild, edited: editChild };
@@ -1196,12 +1378,12 @@ function formatTargetPath(base: string, path: (string | number)[], awaited: bool
 // Reuses one temporary project copy and one warm Vitest 4/5 child process (`cwd: workspace`, dedicated IPC channel,
 // `isolate: true` per run) across all assertion-strength value recordings, terminating the child process group
 // cleanly on timeout or exit.
-async function withWarmAssertionSession(
+async function withWarmAssertionSession<T>(
   root: string,
-  subjectsByFile: Map<string, any>,
-  options: any,
-  action: (runInSession: (req: any) => Promise<any>) => Promise<any>,
-): Promise<any> {
+  subjectsByFile: Map<string, ScopeSubject>,
+  options: AssertionOptions,
+  action: (runInSession: (req: SessionRequest) => Promise<SessionOutcome | null>) => Promise<T>,
+): Promise<T | null> {
   return withCopy(root, async (workspace: string, temp: string) => {
     const configArg = options.config ?? '';
     const child = spawn(process.execPath, [sessionWorker, workspace, configArg], {
@@ -1226,18 +1408,20 @@ async function withWarmAssertionSession(
         else if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       } catch { /* group already gone */ }
     };
-    const pending = new Map<number, (msg: any) => void>();
+    const pending = new Map<number, (msg: SessionIpcResponse) => void>();
     let readyResolve: ((ready: boolean) => void) | null = null;
     const readyPromise = new Promise<boolean>(resolveReady => { readyResolve = resolveReady; });
     let broken = false;
-    child.on('message', (msg: any) => {
-      if (!msg || typeof msg !== 'object') return;
+    child.on('message', (rawMsg: unknown) => {
+      if (!rawMsg || typeof rawMsg !== 'object') return;
+      const msg = rawMsg as SessionIpcResponse;
       if ('ready' in msg && readyResolve) {
         const done = readyResolve;
         readyResolve = null;
         done(msg.ready === true);
         return;
       }
+      if (msg.id === undefined) return;
       const waiter = pending.get(msg.id);
       if (waiter) {
         pending.delete(msg.id);
@@ -1262,12 +1446,12 @@ async function withWarmAssertionSession(
       clearTimeout(bootTimer);
       if (!ready) return null;
       let nextId = 1;
-      const runInSession = async ({ testFile, rewriteContent, collect, trial }: any) => {
+      const runInSession = async ({ testFile, rewriteContent, collect, trial }: SessionRequest): Promise<SessionOutcome | null> => {
         if (broken || !child.connected) return null;
         const id = nextId++;
         const subject = trial ? subjectsByFile.get(trial.site.location.file) : null;
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const response = await new Promise<any>(resolveWait => {
+        const response = await new Promise<SessionIpcResponse>(resolveWait => {
           pending.set(id, resolveWait);
           timer = setTimeout(() => {
             pending.delete(id);
@@ -1276,7 +1460,7 @@ async function withWarmAssertionSession(
           try {
             child.send({
               id, testFile, rewriteContent, collect,
-              ...(trial ? { trial: { edit: trial.edit, replacement: trial.replacement }, subjectFile: subject.file, subjectDigest: subject.digest } : {}),
+              ...(trial && subject ? { trial: { edit: trial.edit, replacement: trial.replacement }, subjectFile: subject.file, subjectDigest: subject.digest } : {}),
             });
           } catch {
             pending.delete(id);
@@ -1312,13 +1496,13 @@ async function withWarmAssertionSession(
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
 }
 
-export async function strengthenAssertions(root: string, report: any, options: any, run: any = defaultRun): Promise<any> {
-  const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials;
+export async function strengthenAssertions(root: string, report: AssertionReport, options: AssertionOptions, run: AssertionRunner = defaultRun as AssertionRunner): Promise<AssertionReport> {
+  const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials ?? (sourceTrialsAsync as AssertionRunner['sourceTrialsAsync'])!;
   const concurrency = options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1));
-  const ts = loadTypeScript();
-  const resolveContext = { root, allowBoundNonLiteral: true, cache: { tsconfigs: new Map(), resolved: new Map(), asts: new Map(), exports: new Map() } };
-  const subjectsByFile = new Map<string, any>();
-  const candidates: any[] = [];
+  const tsLib = loadTypeScript();
+  const resolveContext: WeakCallsContext = { root, allowBoundNonLiteral: true, cache: { tsconfigs: new Map(), resolved: new Map(), asts: new Map(), exports: new Map() } };
+  const subjectsByFile = new Map<string, ScopeSubject & { digest: string }>();
+  const candidates: PreparedAssertionCandidate[] = [];
   for (const gap of report.diagnostics ?? []) {
     const mutation = gap.mutations?.[0];
     if (!gap.tests?.length || !mutation || gap.suggestedTest || !gap.location?.file) continue;
@@ -1328,16 +1512,20 @@ export async function strengthenAssertions(root: string, report: any, options: a
       subject = { file: gap.location.file, input, digest: createHash('sha256').update(input).digest('hex'), sites: [] };
       subjectsByFile.set(gap.location.file, subject);
     }
-    const trial = { site: { location: gap.location }, edit: mutation.source?.edit ?? mutation.edit, replacement: mutation.source?.replacement ?? mutation.replacement };
-    const calls: any[] = [];
-    const endTargets: any[] = [];
+    const trial: AssertionTrial = {
+      site: { location: { ...gap.location, file: gap.location.file } },
+      edit: mutation.source?.edit ?? mutation.edit,
+      replacement: mutation.source?.replacement ?? mutation.replacement,
+    };
+    const calls: PreparedCallEntry[] = [];
+    const endTargets: PreparedEndTargetEntry[] = [];
     const seenCallIds = new Set<string>();
-    for (const testFile of [...new Set<string>(gap.tests.map((test: any) => test.file))].slice(0, 2)) {
+    for (const testFile of [...new Set<string>(gap.tests.map(test => test.file).filter((f): f is string => typeof f === 'string'))].slice(0, 2)) {
       const text = readFileSync(inside(root, testFile), 'utf8');
-      const names = gap.tests.filter((test: any) => test.file === testFile).map((test: any) => test.name);
+      const names = gap.tests.filter(test => test.file === testFile).map(test => test.name).filter((n): n is string => typeof n === 'string');
       // A replay that fails may leave external state behind, like any failed trial.
-      const attempt = hookAfterFailedRunsAsync(runnerFactory(root, [subject], { ...options, test: [testFile] }), root, options);
-      for (const call of weakCalls(text, testFile, gap.location.file, names, ts, resolveContext)) {
+      const attempt = hookAfterFailedRunsAsync(runnerFactory(root, [subject], { ...options, test: [testFile] }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options) as AttemptFn;
+      for (const call of weakCalls(text, testFile, gap.location.file, names, tsLib, resolveContext)) {
         if (calls.length >= 4) break;
         const id = `${testFile}:${call.start}`;
         if (seenCallIds.has(id)) continue;
@@ -1345,7 +1533,7 @@ export async function strengthenAssertions(root: string, report: any, options: a
         calls.push({ id, testFile, text, call, attempt });
       }
       if (calls.length < 4) {
-        for (const call of weakExpectations(text, testFile, names, ts)) {
+        for (const call of weakExpectations(text, testFile, names, tsLib)) {
           if (calls.length >= 4) break;
           const id = `${testFile}:${call.start}`;
           if (seenCallIds.has(id)) continue;
@@ -1354,7 +1542,7 @@ export async function strengthenAssertions(root: string, report: any, options: a
         }
       }
       if (endTargets.length < 2) {
-        for (const target of testEndTargets(text, testFile, names, ts)) {
+        for (const target of testEndTargets(text, testFile, names, tsLib)) {
           if (endTargets.length >= 2) break;
           const id = `end:${testFile}:${target.insertAt}`;
           endTargets.push({ id, testFile, text, target, attempt });
@@ -1367,9 +1555,9 @@ export async function strengthenAssertions(root: string, report: any, options: a
 
   // Runs as they are, shared across findings: the first for each call or end state, and a second one made only
   // before a suggestion is published, to leave out values that change from run to run.
-  const originalPromises = new Map<string, Promise<any>>();
-  const confirmPromises = new Map<string, Promise<any>>();
-  const recordOnce = (cache: Map<string, Promise<any>>, id: string, record: () => Promise<any>) => {
+  const originalPromises = new Map<string, Promise<unknown[]>>();
+  const confirmPromises = new Map<string, Promise<unknown[]>>();
+  const recordOnce = (cache: Map<string, Promise<unknown[]>>, id: string, record: () => Promise<unknown[]>): Promise<unknown[]> => {
     let promise = cache.get(id);
     if (!promise) {
       promise = record();
@@ -1379,7 +1567,7 @@ export async function strengthenAssertions(root: string, report: any, options: a
     return promise;
   };
   let tried = 0;
-  const evaluateCandidate = async ({ gap, trial, calls, endTargets }: any, sessionRun: ((req: any) => Promise<any>) | null) => {
+  const evaluateCandidate = async ({ gap, trial, calls, endTargets }: PreparedAssertionCandidate, sessionRun: ((req: SessionRequest) => Promise<SessionOutcome | null>) | null) => {
     let perGapTried = 0;
     // Reserve at least one trial slot for Pass 2 end-of-test state inspection when Pass 2 targets exist.
     const pass1Limit = endTargets.length ? 3 : 4;
@@ -1408,15 +1596,15 @@ export async function strengthenAssertions(root: string, report: any, options: a
       // the call, or returns an unformattable value, nothing is suggested.
       // The values are matched by their order, so the call has to be made as often with the edit as without.
       const at = edited.length === original.length
-        ? original.findIndex((value: any, index: number) => edited[index] !== null && edited[index] !== value)
+        ? original.findIndex((value, index) => edited[index] !== null && edited[index] !== value)
         : -1;
       if (at === -1) continue;
       // A result the test keeps is compared where it is kept: calling again may give another value.
       // When a multi-key plain object differs along a single sibling field path, narrow the suggestion to that path.
-      const narrowed = narrowSiblingPath(original[at], edited[at], ts);
+      const narrowed = narrowSiblingPath(original[at], edited[at], tsLib);
       const baseExpr = call.bound ?? call.text;
       const targetExpr = narrowed ? formatTargetPath(baseExpr, narrowed.path, !call.bound && call.awaited) : baseExpr;
-      const expectedText = narrowed ? narrowed.original : original[at];
+      const expectedText = narrowed ? narrowed.original : String(original[at]);
       const editedText = narrowed ? narrowed.edited : edited[at];
       if (looksVolatile(expectedText)) continue;
       const again = await recordOnce(confirmPromises, id, record);
@@ -1452,15 +1640,15 @@ export async function strengthenAssertions(root: string, report: any, options: a
       const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect, trial });
       const edited = valuesOf(outcome);
       if (edited.length !== original.length) continue;
-      let diff: any = null;
+      let diff: EndDiffResult | null = null;
       for (let i = 0; i < original.length; i++) {
-        diff = diffEndSnapshots(original[i], edited[i], ts);
+        diff = diffEndSnapshots(original[i] as Record<string, ValueSnapshot>, edited[i] as Record<string, ValueSnapshot>, tsLib);
         if (diff) break;
       }
       if (!diff || looksVolatile(diff.original)) continue;
       // Any state that differs between two runs as they are is left alone.
       const again = await recordOnce(confirmPromises, id, record);
-      if (again.length !== original.length || again.some((snapshot: any, i: number) => diffEndSnapshots(original[i], snapshot, ts))) continue;
+      if (again.length !== original.length || again.some((snapshot, i) => diffEndSnapshots(original[i] as Record<string, ValueSnapshot>, snapshot as Record<string, ValueSnapshot>, tsLib))) continue;
       gap.suggestedTest = diff.suggestedTest;
       gap.strengthens = {
         kind: 'state', file: testFile, test: target.test, line: target.line, column: target.column,
@@ -1488,7 +1676,7 @@ export async function strengthenAssertions(root: string, report: any, options: a
   let cursor = 0;
   while (cursor < candidates.length && tried < 24) {
     const remaining = 24 - tried;
-    const batch: any[] = [];
+    const batch: PreparedAssertionCandidate[] = [];
     let reserved = 0;
     while (cursor < candidates.length && batch.length < concurrency) {
       const worstCase = Math.min(4, candidates[cursor].calls.length + candidates[cursor].endTargets.length);
@@ -1497,13 +1685,13 @@ export async function strengthenAssertions(root: string, report: any, options: a
       reserved += worstCase;
       if (reserved >= remaining) break;
     }
-    await inParallel(batch, batch.length, (candidate: any) => evaluateCandidate(candidate, null));
+    await inParallel(batch, batch.length, (candidate: PreparedAssertionCandidate) => evaluateCandidate(candidate, null));
   }
   return applyAfterFailedTrialTotals(report, options);
 }
 
 // The plain source edits are for the runs above and are not part of the report.
-export function withoutSourceEdits(report: any): any {
+export function withoutSourceEdits<T extends AssertionReport>(report: T): T {
   for (const gap of report.diagnostics ?? []) for (const mutation of gap.mutations ?? []) delete mutation.source;
   return report;
 }

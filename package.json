@@ -36,7 +36,7 @@
     "build:ts": "node scripts/build-ts.mjs",
     "typecheck": "node scripts/build-ts.mjs --noEmit",
     "check:pulsec": "pulsec-check -p tsconfig.json --cache-dir build/.pulsec-cache",
-    "lint": "pulsec-lint --tsconfig tsconfig.json ts",
+    "lint": "pulsec-lint --config lint.config.mts --tsconfig tsconfig.json ts",
     "evidence:m0": "node scripts/evidence-m0.mjs",
     "build:native": "node scripts/build-native.mjs",
     "build:typescript-syntax": "node scripts/build-typescript-syntax.mjs",

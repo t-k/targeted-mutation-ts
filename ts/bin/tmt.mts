@@ -5,6 +5,126 @@ import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
+import type { AnalysisReport, DiagnosticRecord, ExtractionRecord, MutantRecord } from '../src/types.mjs';
+
+interface RelatedSpec {
+  project?: string;
+  file: string;
+  [key: string]: unknown;
+}
+
+interface ReusableCopy {
+  dispose: () => void;
+}
+
+type CliReport = Omit<Partial<AnalysisReport>, 'diagnostics' | 'extraction' | 'mutants'> & {
+  evaluation?: string;
+  mutants?: Array<Partial<MutantRecord>>;
+  extraction?: Array<Partial<ExtractionRecord>>;
+  diagnostics?: DiagnosticRecord[];
+  interrupted?: boolean;
+  unevaluatedCount?: number;
+  sessionFailure?: { teardownOverran?: boolean; [key: string]: unknown };
+  operatorExecution?: string;
+  capabilities?: Record<string, unknown>;
+  configNotice?: Record<string, unknown>;
+  gate?: Record<string, unknown>;
+  sourceDigests?: Record<string, unknown>;
+  uncheckedSql?: Array<{ file: string; line: number }>;
+  functionSummary?: unknown;
+  baseline?: {
+    status?: string;
+    tests?: number;
+    statusReason?: string;
+    errors?: unknown[];
+    hints?: unknown[];
+    [key: string]: unknown;
+  };
+  suppressed?: {
+    ambiguous?: Array<{ id?: string; file?: string; line?: number; baselineLine?: number }>;
+    mismatched?: Array<{ id?: string; file?: string; expectedComparison?: string; actualComparison?: string }>;
+    migrated?: unknown[];
+  };
+  [key: string]: unknown;
+};
+
+interface RunValues {
+  spec?: string;
+  mode?: string;
+  dialect?: string;
+  lines?: string[];
+  since?: string;
+  deterministic?: boolean;
+  audit?: boolean;
+  'displace-thresholds'?: boolean;
+  'undo-changes'?: boolean;
+  'suggest-assertions'?: boolean;
+  witnesses?: boolean;
+  mutators?: string;
+  concurrency?: number;
+  'isolated-trials'?: boolean;
+  'verify-trials'?: number;
+  timeout?: number;
+  'baseline-timeout'?: number;
+  'baseline-workers'?: number;
+  runner?: string;
+  project?: string[];
+  config?: string;
+  test?: string[];
+  testSpecs?: RelatedSpec[];
+  testProjects?: string[];
+  related?: boolean;
+  exclude?: string[];
+  'copy-exclude'?: string[];
+  'copy-include'?: string[];
+  'copy-exclude-gitignore'?: boolean;
+  'no-copy-exclude-gitignore'?: boolean;
+  'exclude-rule'?: string[];
+  'type-check'?: boolean | 'auto';
+  'no-type-check'?: boolean;
+  tsconfig?: string;
+  'no-config'?: boolean;
+  progress?: boolean;
+  format?: string;
+  'markdown-summary'?: boolean;
+  verbose?: boolean;
+  'only-gaps'?: boolean;
+  'fail-on-gaps'?: boolean;
+  'ignore-likely-equivalent'?: boolean;
+  'require-exercised'?: boolean;
+  'json-out'?: string;
+  'sarif-out'?: string;
+  'emit-todos'?: string;
+  from?: string;
+  baseline?: string;
+  'write-baseline'?: string;
+  'replace-baseline'?: boolean;
+  list?: boolean;
+  shard?: string;
+  sharding?: string;
+  checkpoint?: string;
+  'checkpoint-file'?: string[];
+  'checkpoint-env'?: string[];
+  'after-failed-trial'?: string;
+  'audit-ignores'?: boolean;
+  'skip-killed-from'?: string[];
+  'sample-prior-killed'?: number;
+  'playwright-locator-hints'?: boolean;
+  'worker-env'?: string[];
+  'temp-dir'?: string;
+  summary?: string;
+  help?: boolean;
+  version?: boolean;
+  skipKilledMap?: Map<string, unknown>;
+  emptyScope?: boolean;
+  onTypeCheckWarning?: (message: unknown) => void;
+  onChangedScope?: (scope: Array<{ file: string; selected: (line: number) => boolean }>) => void;
+  onProgress?: (message: string) => void;
+  signal?: AbortSignal;
+  [key: string]: unknown;
+}
+
+type CliValues = Record<string, string | boolean | string[] | undefined>;
 
 process.stdout.on('error', (error: NodeJS.ErrnoException) => {
   if (error?.code === 'EPIPE') process.exit(process.exitCode ?? 0);
@@ -111,12 +231,12 @@ function suggestCliFlag(unknownFlag: unknown): string | null {
 try {
   const [command, ...args] = process.argv.slice(2);
   let positionals: string[];
-  let values: Record<string, any>;
+  let values: CliValues;
   try {
-    ({ positionals, values } = parseArgs({ args, allowPositionals: true, options: CLI_OPTIONS as any }));
-  } catch (parseErr: any) {
-    if (parseErr?.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
-      const m = /Unknown option '([^']+)'/.exec(parseErr.message);
+    ({ positionals, values } = parseArgs({ args, allowPositionals: true, options: CLI_OPTIONS as NonNullable<Parameters<typeof parseArgs>[0]>['options'] }));
+  } catch (parseErr: unknown) {
+    if ((parseErr as NodeJS.ErrnoException)?.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+      const m = /Unknown option '([^']+)'/.exec((parseErr as Error).message);
       const badFlag = m ? m[1] : args.find(a => a.startsWith('-')) ?? '';
       const suggestion = suggestCliFlag(badFlag);
       throw new Error(`Unknown option "${badFlag}".${suggestion ? ` Did you mean "${suggestion}"?` : ' Run "targeted-mutation --help" for available options.'}`);
@@ -130,7 +250,7 @@ try {
   } else if (command === 'explain' && positionals.length === 1) {
     const { renderExplain } = await import('../src/explain.mjs');
     let rawJson;
-    if (values.from !== undefined) {
+    if (typeof values.from === 'string') {
       if (!values.from.trim() || values.from.includes('\0')) {
         throw new Error('Expected --from to be a valid JSON report file path');
       }
@@ -148,8 +268,8 @@ try {
     let report;
     try {
       report = JSON.parse(rawJson);
-    } catch (err: any) {
-      throw new Error(`Invalid JSON report: ${err.message}`);
+    } catch (err: unknown) {
+      throw new Error(`Invalid JSON report: ${err instanceof Error ? err.message : String(err)}`);
     }
     console.log(renderExplain(report, positionals[0]));
   } else if (command === 'extract' && positionals.length === 1) {
@@ -186,7 +306,7 @@ try {
       sourceName: loadedConfig?.source,
       onWarning: msg => process.stderr.write(`Warning: ${msg}\n`),
     });
-    const runValues = merged.values;
+    const runValues = merged.values as RunValues;
     const configSourcedKeys = merged.configSourcedKeys ?? new Set<string>();
     const configSourceName = merged.sourceName ?? 'project config';
     const warnOrThrowConfigOption = (flag: string, message: string): void => {
@@ -200,8 +320,8 @@ try {
     // The project configuration sits at the project root, so the files it names are found from there, as
     // `config`, `spec`, `tsconfig` and `checkpointFiles` are; the same flags on the command line name paths from
     // the current directory.
-    if (configSourcedKeys.has('baseline')) runValues.baseline = resolve(project, runValues.baseline);
-    if (configSourcedKeys.has('skip-killed-from')) {
+    if (configSourcedKeys.has('baseline') && typeof runValues.baseline === 'string') runValues.baseline = resolve(project, runValues.baseline);
+    if (configSourcedKeys.has('skip-killed-from') && Array.isArray(runValues['skip-killed-from'])) {
       runValues['skip-killed-from'] = runValues['skip-killed-from'].map((path: string) => resolve(project, path));
     }
     // A selection the configuration supplies is the project's full run; only one made for this run can number
@@ -251,23 +371,23 @@ try {
       warnOrThrowConfigOption('suggest-assertions', '--suggest-assertions applies to the targeted and full profiles on Vitest');
     }
     if (runValues.timeout !== undefined) {
-      if (!/^[1-9]\d{0,4}$/.test(runValues.timeout)) throw new Error('Expected --timeout to be a number of seconds');
+      if (!/^[1-9]\d{0,4}$/.test(String(runValues.timeout))) throw new Error('Expected --timeout to be a number of seconds');
       runValues.timeout = Number(runValues.timeout);
     }
     if (runValues['baseline-timeout'] !== undefined) {
-      if (!/^[1-9]\d{0,4}$/.test(runValues['baseline-timeout'])) throw new Error('Expected --baseline-timeout to be a number of seconds');
+      if (!/^[1-9]\d{0,4}$/.test(String(runValues['baseline-timeout']))) throw new Error('Expected --baseline-timeout to be a number of seconds');
       runValues['baseline-timeout'] = Number(runValues['baseline-timeout']);
     }
     if (runValues['baseline-workers'] !== undefined) {
-      if (!/^[1-9]\d{0,3}$/.test(runValues['baseline-workers'])) throw new Error('Expected --baseline-workers to be a positive integer');
+      if (!/^[1-9]\d{0,3}$/.test(String(runValues['baseline-workers']))) throw new Error('Expected --baseline-workers to be a positive integer');
       runValues['baseline-workers'] = Number(runValues['baseline-workers']);
     }
     if (runValues['verify-trials'] !== undefined) {
-      if (!/^\d{1,6}$/.test(runValues['verify-trials'])) throw new Error('Expected --verify-trials to be a count');
+      if (!/^\d{1,6}$/.test(String(runValues['verify-trials']))) throw new Error('Expected --verify-trials to be a count');
       runValues['verify-trials'] = Number(runValues['verify-trials']);
     }
     if (runValues.concurrency !== undefined) {
-      if (!/^[1-9]\d{0,3}$/.test(runValues.concurrency)) throw new Error('Expected --concurrency to be a positive integer');
+      if (!/^[1-9]\d{0,3}$/.test(String(runValues.concurrency))) throw new Error('Expected --concurrency to be a positive integer');
       runValues.concurrency = Number(runValues.concurrency);
     }
     if (runValues.summary !== undefined && runValues.summary !== 'by-function') throw new Error('Expected --summary by-function');
@@ -282,7 +402,7 @@ try {
     {
       const { parseWorkerEnv } = await import('../src/worker-env.mjs');
       const { setWorkerEnv } = await import('../src/vitest.mjs');
-      (setWorkerEnv as any)(parseWorkerEnv(runValues['worker-env'] ?? []));
+      setWorkerEnv(parseWorkerEnv(runValues['worker-env'] ?? []));
     }
     if (runValues['replace-baseline'] && !runValues['write-baseline']) {
       throw new Error('--replace-baseline requires --write-baseline');
@@ -319,9 +439,10 @@ try {
     const PROTECTED_OUTPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
     const SOURCE_OR_TEST_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
     const protectedInputKeys = new Set<string>();
-    for (const inputFlag of ['config', 'tsconfig', 'spec']) {
-      if (typeof runValues[inputFlag] === 'string' && runValues[inputFlag].trim()) {
-        for (const key of canonicalOutputKeys(resolve(project, runValues[inputFlag]))) {
+    for (const inputFlag of ['config', 'tsconfig', 'spec'] as const) {
+      const inputVal = runValues[inputFlag];
+      if (typeof inputVal === 'string' && inputVal.trim()) {
+        for (const key of canonicalOutputKeys(resolve(project, inputVal))) {
           protectedInputKeys.add(key);
         }
       }
@@ -334,21 +455,22 @@ try {
         }
       }
     }
-    for (const flag of ['json-out', 'sarif-out', 'write-baseline', 'checkpoint', 'emit-todos']) {
-      if (runValues[flag] === undefined) continue;
-      if (!runValues[flag].trim() || runValues[flag].includes('\0')) {
+    for (const flag of ['json-out', 'sarif-out', 'write-baseline', 'checkpoint', 'emit-todos'] as const) {
+      const flagValue = runValues[flag];
+      if (flagValue === undefined) continue;
+      if (!flagValue.trim() || flagValue.includes('\0')) {
         throw new Error(`Expected --${flag} to be a valid file path`);
       }
-      const outBase = basename(resolve(runValues[flag]));
+      const outBase = basename(resolve(flagValue));
       if (PROTECTED_OUTPUT_NAME_RE.test(outBase) || (flag !== 'emit-todos' && SOURCE_OR_TEST_EXT_RE.test(outBase))) {
-        throw new Error(`Refusing to use project input file as --${flag} output: ${runValues[flag]}`);
+        throw new Error(`Refusing to use project input file as --${flag} output: ${flagValue}`);
       }
-      if (flag === 'emit-todos' && lstatSync(resolve(runValues[flag]), { throwIfNoEntry: false })) {
-        throw new Error(`Refusing to overwrite existing file with --emit-todos: ${runValues[flag]}`);
+      if (flag === 'emit-todos' && lstatSync(resolve(flagValue), { throwIfNoEntry: false })) {
+        throw new Error(`Refusing to overwrite existing file with --emit-todos: ${flagValue}`);
       }
-      for (const key of canonicalOutputKeys(runValues[flag])) {
+      for (const key of canonicalOutputKeys(flagValue)) {
         if (protectedInputKeys.has(key)) {
-          throw new Error(`Refusing to use project input file as --${flag} output: ${runValues[flag]}`);
+          throw new Error(`Refusing to use project input file as --${flag} output: ${flagValue}`);
         }
         if (seenOutputs.has(key)) {
           throw new Error(`Output paths must be distinct: --${seenOutputs.get(key)} and --${flag} resolve to the same file`);
@@ -357,7 +479,7 @@ try {
       }
     }
     if (runValues['sample-prior-killed'] !== undefined) {
-      if (!/^\d{1,6}$/.test(runValues['sample-prior-killed'])) throw new Error('Expected --sample-prior-killed to be a non-negative integer');
+      if (!/^\d{1,6}$/.test(String(runValues['sample-prior-killed']))) throw new Error('Expected --sample-prior-killed to be a non-negative integer');
       runValues['sample-prior-killed'] = Number(runValues['sample-prior-killed']);
     }
     const { parseShard, parseShardingStrategy, listCandidates } = await import('../src/shard.mjs');
@@ -367,7 +489,7 @@ try {
     const baselineData = runValues.baseline ? loadBaselineWithReasons(runValues.baseline) : null;
     // Validate project paths and expand any globs before copying the project to a temporary directory.
     const validated = validateAndExpandInputs(project, merged.files, runValues);
-    let priorSurvivors: any = null;
+    let priorSurvivors: ReturnType<typeof loadPriorSurvivorsFromReports> | null = null;
     if (runValues['skip-killed-from']?.length) {
       const priorKills = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
       if (!runValues.audit) {
@@ -462,8 +584,8 @@ try {
       for (const { file, selected } of scope) changedLines.set(file, selected);
     };
     if (runValues.progress) runValues.onProgress = logProgress;
-    let relatedCopy: any = null;
-    let result: any;
+    let relatedCopy: ReusableCopy | null = null;
+    let result: CliReport;
     const SIGNAL_BURST_DEBOUNCE_MS = 250;
     const shutdownController = new AbortController();
     let interruptedSignal: string | null = null;
@@ -509,12 +631,12 @@ try {
           const { createCopy, inside, resolveRelatedVitestSpecs, runnerPackage } = await import('../src/vitest.mjs');
           const relatedTimeoutSeconds = runValues['baseline-timeout'] ?? runValues.timeout;
           runnerPackage(validated.root, 'vitest');
-          relatedCopy = (createCopy as any)(validated.root, {
+          relatedCopy = createCopy(validated.root, {
             exclude: runValues['copy-exclude'],
             include: runValues['copy-include'],
             onProgress: runValues.onProgress,
           });
-          const resolved = await (resolveRelatedVitestSpecs as any)(validated.root, relatedTargets, {
+          const resolved = await resolveRelatedVitestSpecs(validated.root, relatedTargets, {
             config: runValues.config,
             copyExclude: runValues['copy-exclude'],
             copyInclude: runValues['copy-include'],
@@ -523,20 +645,20 @@ try {
             ...(relatedTimeoutSeconds ? { timeout: relatedTimeoutSeconds * 1000 } : {}),
           });
           let selectedTests = resolved.tests;
-          let selectedSpecs = resolved.specs;
+          let selectedSpecs: RelatedSpec[] = resolved.specs;
           if (runValues.test?.length) {
             const allowedTests = new Set(runValues.test.map((file: string) => relative(validated.root, inside(validated.root, file))));
             selectedTests = resolved.tests.filter((file: string) => allowedTests.has(file));
-            selectedSpecs = resolved.specs.filter((spec: any) => allowedTests.has(spec.file));
+            selectedSpecs = resolved.specs.filter((spec: RelatedSpec) => allowedTests.has(spec.file));
             if (!selectedTests.length) {
               throw new Error(`No Vitest test files matched both --related (${resolved.tests.length} related) and --test. Widen --test <file|glob> or omit --related.`);
             }
           }
           runValues.test = selectedTests;
           runValues.testSpecs = selectedSpecs;
-          const allNamedProjects = selectedSpecs.length > 0 && selectedSpecs.every((spec: any) => Boolean(spec.project));
+          const allNamedProjects = selectedSpecs.length > 0 && selectedSpecs.every((spec: RelatedSpec) => Boolean(spec.project));
           if (allNamedProjects) {
-            runValues.testProjects = [...new Set(selectedSpecs.map((spec: any) => spec.project))];
+            runValues.testProjects = [...new Set(selectedSpecs.map((spec: RelatedSpec) => spec.project).filter((p): p is string => Boolean(p)))];
           }
           logProgress(`Selected ${selectedTests.length} related test ${selectedTests.length === 1 ? 'file' : 'files'}.`);
           if (selectedTests.length > 20) {
@@ -578,7 +700,7 @@ try {
         ...result,
         evaluation: result.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
         interrupted: true,
-        unevaluatedCount: (result.mutants ?? []).filter((m: any) => m.status === 'unevaluated').length,
+        unevaluatedCount: (result.mutants ?? []).filter((m) => m.status === 'unevaluated').length,
       };
     }
     if (!runValues.witnesses && !runValues.list) {
@@ -590,19 +712,20 @@ try {
       const { analyzeUndoneChangesAsync, withUndoneChanges } = await import('../src/change-undone.mjs');
       const { baselineRunSymbol } = await import('../src/analysis.mjs');
       if (result.evaluation !== 'baseline_error' && !result.sessionFailure?.teardownOverran) {
-        result = withUndoneChanges(result, await analyzeUndoneChangesAsync(project, files, { ...runValues, existingBaseline: result[baselineRunSymbol] }));
+        const existingBaseline = (result as Record<PropertyKey, unknown>)[baselineRunSymbol] as Parameters<typeof analyzeUndoneChangesAsync>[2]['existingBaseline'];
+        result = withUndoneChanges(result, await analyzeUndoneChangesAsync(project, files, { ...runValues, existingBaseline }));
       }
     }
     if (runValues.since && !runValues.list && !runValues.witnesses && !interruptedSignal && result.evaluation === 'evaluated') {
       const { detectWeakenedTests } = await import('../src/weakened-tests.mjs');
-      result = await detectWeakenedTests(project, result, runValues);
+      result = await detectWeakenedTests(project, result as AnalysisReport, runValues);
     }
     if (interruptedSignal && result && !result.interrupted) {
       result = {
         ...result,
         evaluation: result.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
         interrupted: true,
-        unevaluatedCount: (result.mutants ?? []).filter((m: any) => m.status === 'unevaluated').length,
+        unevaluatedCount: (result.mutants ?? []).filter((m) => m.status === 'unevaluated').length,
       };
     }
     if (priorSurvivors && !runValues.list && result.evaluation !== 'baseline_error') {
@@ -617,19 +740,19 @@ try {
         ...detectSubdirProjectBaselineHints(result.baseline, project, rawFiles),
       ];
       if (hints.length) {
-        result = { ...result, baseline: { ...result.baseline, hints: [...(result.baseline?.hints ?? []), ...hints] } };
+        result = { ...result, baseline: { status: result.baseline?.status ?? 'error', tests: result.baseline?.tests ?? 0, ...result.baseline, hints: [...(result.baseline?.hints ?? []), ...hints] } };
       }
     }
-    const hasAnalysisError = ['baseline_error', 'incomplete'].includes(result.evaluation) ||
-      result.extraction.some((file: any) => file.path === 'diagnostic');
+    const hasAnalysisError = ['baseline_error', 'incomplete'].includes(result.evaluation ?? '') ||
+      (result.extraction ?? []).some((file) => file.path === 'diagnostic');
     if (!runValues.list && runValues['write-baseline'] && !hasAnalysisError) {
       // Any selection, the configured ones included, keeps the entries this run does not see.
       const partialInFile = partialRunSelection(runValues).length > 0;
       const isScopedRun = files.length > 0 || Boolean(runValues.exclude?.length) || partialInFile;
       let scopedFiles: Set<string> | null = null;
       if (isScopedRun) {
-        const extracted = (result.extraction ?? []).map((entry: any) => entry.file).filter(Boolean);
-        const mutantFiles = (result.mutants ?? []).map((m: any) => m.location?.file).filter(Boolean);
+        const extracted = (result.extraction ?? []).map((entry) => entry.file).filter((f): f is string => Boolean(f));
+        const mutantFiles = (result.mutants ?? []).map((m) => m.location?.file).filter((f): f is string => Boolean(f));
         scopedFiles = new Set([...files, ...extracted, ...mutantFiles]);
       }
       const written = writeBaseline(runValues['write-baseline'], result.diagnostics ?? [], {
@@ -691,7 +814,7 @@ try {
       }
     }
     if (result.evaluation !== 'baseline_error') {
-      const extractedFiles = [...new Set<string>((result.extraction ?? []).filter((entry: any) => entry.path !== 'diagnostic' && entry.file).map((entry: any) => entry.file))];
+      const extractedFiles = [...new Set<string>((result.extraction ?? []).filter((entry) => entry.path !== 'diagnostic' && entry.file).map((entry) => entry.file).filter((f): f is string => Boolean(f)))];
       const fileTexts: Array<[string, string]> = [];
       const uncheckedSql: Array<{ file: string; line: number }> = [];
       const sql = changedLines.size ? await import('../src/sql-templates.mjs') : null;
@@ -896,7 +1019,7 @@ try {
   } else {
     throw new Error(`Unknown command: ${command}\n\n${usage}`);
   }
-} catch (error: any) {
-  console.error(error.message);
+} catch (error: unknown) {
+  console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 }

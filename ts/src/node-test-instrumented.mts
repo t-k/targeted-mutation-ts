@@ -15,28 +15,134 @@ import { candidateKey } from './shard.mjs';
 import { applyAfterFailedTrialTotals, indexAgreement, indexCoverage, recordAfterFailedTrialResult, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
+import type { ByteSpan, DiagnosticRecord, ExtractionRecord, MutantRecord, PriorKilledEntry, ScopeSubject, SourceLocation, TestCaseResult, TrialRunResult } from './types.mjs';
 import { canonicalPath, inside, lastCopyEnvironment, withCopy } from './vitest.mjs';
 
-const order = (a: any, b: any): number => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
-  b.location.end - a.location.end;
+interface NodeTestCase extends TestCaseResult {
+  id: string;
+  project?: string;
+  file?: string;
+  name?: string;
+}
 
-const testcase = ({ id, project, file, name }: { id: any; project: any; file: any; name: any }) => ({ id, project, file, name });
+interface NodeMutant extends MutantRecord {
+  mutatorName?: string;
+  operatorSwap?: [number, string];
+  parametric?: { file: string; at: number };
+  targeted?: unknown;
+  fullDiagnostic?: DiagnosticRecord;
+  auditIgnoreReason?: string;
+  auditStatus?: string;
+  auditTests?: Array<{ id?: string; project?: string; file?: string; name?: string }>;
+  source?: unknown;
+  _cachedDiagnostic?: DiagnosticRecord;
+  [checkpointRestoredSymbol]?: boolean;
+}
+
+interface NodeTrialLike {
+  site: {
+    id?: string;
+    location: SourceLocation;
+    rule?: string;
+    operator?: string;
+    original?: string;
+    operatorEdit?: ByteSpan;
+    edit?: ByteSpan;
+  };
+  edit: ByteSpan;
+  rule: string;
+  replacement: string;
+  ignored?: unknown;
+  observation?: { rows?: unknown[] };
+}
+
+interface NodeCoverageInfo {
+  hits: number;
+  covered: Iterable<string>;
+}
+
+interface NodeAgreementEntry {
+  agreeing: Set<string>;
+  differing: Set<string>;
+  unsure: Set<string>;
+  outside: unknown;
+  outsideUnsure: unknown;
+  differ: unknown;
+  agree: unknown;
+  unknown: unknown;
+  realCopy?: unknown;
+  nonArray?: unknown;
+  nonPlain?: unknown;
+  sameValueSkip?: unknown;
+  valueDiffer?: unknown;
+  absorbed?: unknown;
+}
+
+interface NodeObservationRecord {
+  isChildProcess?: boolean;
+  untrackedChildSpawned?: boolean;
+  file?: string;
+  coverage?: { static: Record<string, unknown>; perTest: Record<string, unknown> };
+  observed?: Record<string, unknown>;
+  comparisons?: Record<string, unknown>;
+  loadedComparisons?: unknown[];
+  loadedFiles?: string[];
+}
+
+interface NodeInstrumentedOptions {
+  audit?: boolean;
+  mutators?: string;
+  mode?: string;
+  dialect?: string;
+  'type-check'?: boolean | 'auto';
+  tsconfig?: string;
+  onTypeCheckWarning?: (message: string) => void;
+  'exclude-rule'?: string[];
+  'audit-ignores'?: boolean;
+  'baseline-timeout'?: number;
+  timeout?: number;
+  test?: string[];
+  'copy-exclude'?: string[];
+  'copy-include'?: string[];
+  exclude?: string[];
+  signal?: AbortSignal;
+  onProgress?: (message: string) => void;
+  skipKilledMap?: Map<string, PriorKilledEntry>;
+  'sample-prior-killed'?: number;
+  checkpointStore?: {
+    get: (key: string) => (Record<string, unknown> & { status?: string; evidence?: string; diagnostic?: DiagnosticRecord }) | undefined;
+    record: (key: string, outcome: Record<string, unknown>, diagnostic?: DiagnosticRecord) => boolean;
+  };
+  shardKeys?: Set<string>;
+  concurrency?: number;
+  'after-failed-trial'?: string;
+  [key: string]: unknown;
+}
+
+type PriorHit = PriorKilledEntry;
+
+const order = (a: { location: SourceLocation }, b: { location: SourceLocation }): number =>
+  a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start || b.location.end - a.location.end;
+
+const testcase = ({ id, project, file, name }: TestCaseResult & { project?: string }) => ({ id, project, file, name });
 
 export function hasCompleteNodeObservations(baselineFiles: unknown, observations: unknown): boolean {
   if (!Array.isArray(baselineFiles) || !baselineFiles.length) return false;
   if (!Array.isArray(observations) || !observations.length) return false;
-  const recordedFiles = new Set(observations.filter((r: any) => !r?.isChildProcess).map((r: any) => r?.file).filter(Boolean));
+  const recordedFiles = new Set(
+    (observations as NodeObservationRecord[]).filter((r) => !r?.isChildProcess).map((r) => r?.file).filter(Boolean),
+  );
   return baselineFiles.every(file => recordedFiles.has(file));
 }
 
-function toReportedNonComparison(mutant: any, profile: string): any {
+function toReportedNonComparison(mutant: NodeMutant, profile: string): NodeMutant {
   const { source: _src, operatorSwap: _swap, targeted: _t, fullDiagnostic: _fd, auditIgnoreReason: _air, ...reported } = mutant;
   return profile === 'full'
     ? { ...reported, rule: reported.rule ?? reported.mutatorName }
-    : { id: reported.id, site: reported.id, rule: reported.mutatorName ?? reported.rule, ...reported, mutatorName: undefined };
+    : { site: reported.id, rule: reported.mutatorName ?? reported.rule, ...reported, mutatorName: undefined };
 }
 
-function buildNamedAgreement(entry: any, passedTests: Map<any, any>): any {
+function buildNamedAgreement(entry: NodeAgreementEntry | null | undefined, passedTests: Map<string, NodeTestCase>) {
   if (!entry) return null;
   return {
     agreeing: entry.agreeing.size,
@@ -60,17 +166,17 @@ function buildNamedAgreement(entry: any, passedTests: Map<any, any>): any {
 // per-test reachability and operand observations, synthesizes threshold/margin trials, skips unreached
 // mutants, and runs reached trials in parallel. Returns `null` if instrumentation or observation capture
 // is incomplete so the caller safely falls back to the uninstrumented source-rewrite path.
-export async function analyzeNodeInstrumentedAsync(project: string, files: string[], options: Record<string, any>): Promise<any> {
+export async function analyzeNodeInstrumentedAsync(project: string, files: string[], options: NodeInstrumentedOptions): Promise<Record<string, unknown> | null> {
   if (options.audit) return null;
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
-  const targets = selectScope(root, files, options).map((subject: any) => ({
+  const targets = selectScope(root, files, options).map((subject) => ({
     ...subject,
     input: readFileSync(inside(root, subject.file)),
   }));
   if (!targets.length) return null;
 
-  const extraction: any[] = [];
+  const extraction: ExtractionRecord[] = [];
   for (const { file, input } of targets) {
     const ext = extract(input, { file, mode: options.mode, dialect: options.dialect });
     extraction.push({ file, path: ext.path, reason: ext.reason, diagnostics: ext.diagnostics, ...(ext.fallback === undefined ? {} : { fallback: ext.fallback }) });
@@ -78,11 +184,11 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   if (extraction.some(entry => entry.path === 'diagnostic')) return null;
 
   const typeContext = options['type-check']
-    ? createTypeContext(root, targets.map((t: any) => t.file), {
+    ? createTypeContext(root, targets.map((t) => t.file), {
       tsconfig: options.tsconfig,
       onWarning: options.onTypeCheckWarning,
       silent: options['type-check'] === 'auto',
-    } as any)
+    })
     : null;
 
   const { sources, mutants: rawPrepared } = prepareBuiltinSwitches(targets, {
@@ -97,7 +203,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     auditIgnores: options['audit-ignores'] === true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
-  const prepared = rawPrepared as any[];
+  const prepared = rawPrepared as NodeMutant[];
 
   const baselineTimeoutMs = ((options['baseline-timeout'] ?? options.timeout) ?? 60) * 1000;
   const baselineStartedAt = Date.now();
@@ -118,10 +224,11 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   if (baseline.status !== 'passed' || !hasCompleteNodeObservations(baseline.files, baseline.observations)) {
     return null;
   }
-  const hasUntrackedChild = baseline.observations.some((rec: any) => rec?.untrackedChildSpawned === true);
+  const observations = baseline.observations as NodeObservationRecord[];
+  const hasUntrackedChild = observations.some((rec) => rec?.untrackedChildSpawned === true);
 
-  const passedTests = new Map<any, any>(baseline.tests.filter((t: any) => t.status === 'passed').map((t: any) => [t.id, t]));
-  const normalized = baseline.observations.map((rec: any) => ({
+  const passedTests = new Map<string, NodeTestCase>((baseline.tests as NodeTestCase[]).filter((t) => t.status === 'passed').map((t) => [t.id, t]));
+  const normalized = observations.map((rec) => ({
     modules: [['', rec.file ?? '']],
     coverage: rec.coverage ?? { static: {}, perTest: {} },
     observed: rec.observed ?? {},
@@ -130,8 +237,8 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     loadedFiles: rec.loadedFiles ?? [],
   }));
 
-  const coverageOf = indexCoverage(normalized, passedTests);
-  const agreement = indexAgreement(normalized, passedTests);
+  const coverageOf = indexCoverage(normalized, passedTests) as (id: string) => NodeCoverageInfo;
+  const agreement = indexAgreement(normalized, passedTests) as Map<string, NodeAgreementEntry>;
 
   const probePrep = prepareAnalysisFromTrace(project, files, { ...options, runner: 'node' }, {
     baseline,
@@ -146,31 +253,31 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   });
 
   // Build switch coverage lookup for comparison boundaries & shifts.
-  const boundarySwitchByKey = new Map<string, any>();
-  const shiftSwitchByKey = new Map<string, any>();
+  const boundarySwitchByKey = new Map<string, string>();
+  const shiftSwitchByKey = new Map<string, string>();
   for (const m of prepared) {
     if (m.operatorSwap) boundarySwitchByKey.set(`${m.location.file}:${m.operatorSwap.join(':')}`, m.id);
     if (m.parametric) shiftSwitchByKey.set(`${m.parametric.file}:${m.parametric.at}`, m.id);
   }
 
-  const allSubjects = targets.map(({ file, input }: any) => ({
+  const allSubjects = targets.map(({ file, input }) => ({
     file,
     input,
-    digest: probePrep.subjects?.find((s: any) => s.file === file)?.digest ?? null,
+    digest: (probePrep.subjects as ScopeSubject[] | undefined)?.find((s) => s.file === file)?.digest ?? null,
     sites: [],
   }));
-  const attempt: any = sourceTrialsAsync(root, allSubjects.map((s: any) => ({
+  const attempt = sourceTrialsAsync(root, allSubjects.map((s) => ({
     ...s,
     digest: s.digest ?? createHashDigest(s.input),
-  })), { ...options, runner: 'node' });
+  })), { ...options, runner: 'node' }) as (args: { trial: unknown }) => Promise<TrialRunResult & { copyEnv?: NodeJS.ProcessEnv; tests?: NodeTestCase[] }>;
 
-  const inputByFile = new Map<string, Buffer>(targets.map((t: any) => [t.file, t.input]));
+  const inputByFile = new Map<string, Buffer>(targets.map((t) => [t.file, t.input]));
   const concurrency = options.concurrency ?? Math.max(1, Math.min(4, availableParallelism() - 1));
   const auditIgnores = options['audit-ignores'] === true;
 
   // 1. Evaluate focused comparison trials (boundaries + synthesized thresholds/margins).
-  const focusedTrials: any[] = focusedPrep.trials ?? [];
-  const focusedPriorMatches: Array<{ id: number; sortKey: string; prior: any }> = [];
+  const focusedTrials: NodeTrialLike[] = focusedPrep.trials ?? [];
+  const focusedPriorMatches: Array<{ id: number; sortKey: string; prior: PriorHit }> = [];
   if (options.skipKilledMap?.size) {
     for (const [index, trial] of focusedTrials.entries()) {
       const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
@@ -197,8 +304,8 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       }
     }
   }
-  const sampledFocusedIndices = selectSampledPriorIds(focusedPriorMatches, options['sample-prior-killed']);
-  const focusedPriorByIndex = new Map<number, any>();
+  const sampledFocusedIndices = selectSampledPriorIds(focusedPriorMatches, options['sample-prior-killed'] ?? 0);
+  const focusedPriorByIndex = new Map<number, PriorHit>();
   const sampledPriorKeys = new Set<string>();
   for (const entry of focusedPriorMatches) {
     if (!sampledFocusedIndices.has(entry.id)) {
@@ -220,8 +327,8 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     }
   }
 
-  const focusedVerdicts = new Map<number, any>();
-  const focusedTasks: Array<{ index: number; trial: any; cov: any }> = [];
+  const focusedVerdicts = new Map<number, Record<string, unknown>>();
+  const focusedTasks: Array<{ index: number; trial: NodeTrialLike; cov: NodeCoverageInfo | null }> = [];
   for (const [index, trial] of focusedTrials.entries()) {
     const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
     if (trial.ignored !== undefined && !isAuditIgnore) continue;
@@ -238,7 +345,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
         continue;
       }
     }
-    const opAt = (trial.site.operatorEdit ?? trial.site.edit)[0];
+    const opAt = (trial.site.operatorEdit ?? trial.site.edit)![0];
     const switchId = trial.rule === trial.site.rule
       ? boundarySwitchByKey.get(`${file}:${trial.edit[0]}:${trial.replacement}`)
       : shiftSwitchByKey.get(`${file}:${opAt}`);
@@ -252,22 +359,22 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
 
   // 2. Evaluate non-comparison built-in targeted/full mutants.
   const shardKeys = options.shardKeys;
-  const inShard = (mutant: any) => !shardKeys || shardKeys.has(candidateKey({
+  const inShard = (mutant: NodeMutant) => !shardKeys || shardKeys.has(candidateKey({
     location: mutant.location,
     rule: mutant.mutatorName,
     replacement: mutant.replacement,
   }));
   const focusedBoundaryKeys = new Set(
     focusedTrials
-      .filter((t: any) => t.rule === t.site.rule)
-      .map((t: any) => `${t.site.location.file}:${t.edit[0]}:${t.replacement}`),
+      .filter((t) => t.rule === t.site.rule)
+      .map((t) => `${t.site.location.file}:${t.edit[0]}:${t.replacement}`),
   );
-  const nonComparisonMutants = prepared.filter((m: any) =>
+  const nonComparisonMutants = prepared.filter((m) =>
     !m.parametric &&
     inShard(m) &&
     !(m.operatorSwap && focusedBoundaryKeys.has(`${m.location.file}:${m.operatorSwap.join(':')}`)));
 
-  const nonCompPriorMatches: Array<{ id: any; sortKey: string; prior: any }> = [];
+  const nonCompPriorMatches: Array<{ id: string; sortKey: string; prior: PriorHit }> = [];
   if (options.skipKilledMap?.size) {
     for (const mutant of nonComparisonMutants) {
       if (mutant.status === 'ignored' || mutant.auditIgnoreReason !== undefined) continue;
@@ -283,15 +390,15 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   }
   const remainingSampleBudget = Math.max(0, (Number(options['sample-prior-killed']) || 0) - sampledFocusedIndices.size);
   const sampledNonCompIds = selectSampledPriorIds(nonCompPriorMatches, remainingSampleBudget);
-  const nonCompPriorById = new Map<any, any>();
-  const sampledNonCompPriorById = new Map<any, any>();
+  const nonCompPriorById = new Map<string, PriorHit>();
+  const sampledNonCompPriorById = new Map<string, PriorHit>();
   for (const entry of nonCompPriorMatches) {
     if (!sampledNonCompIds.has(entry.id)) nonCompPriorById.set(entry.id, entry.prior);
     else sampledNonCompPriorById.set(entry.id, entry.prior);
   }
 
-  const nonCompResults = new Map<any, any>();
-  const nonCompTasks: Array<{ mutant: any; cov: any; isAuditIgnore: boolean }> = [];
+  const nonCompResults = new Map<string, NodeMutant>();
+  const nonCompTasks: Array<{ mutant: NodeMutant; cov: NodeCoverageInfo; isAuditIgnore: boolean }> = [];
   for (const mutant of nonComparisonMutants) {
     if (mutant.status === 'ignored') {
       nonCompResults.set(mutant.id, { ...mutant });
@@ -328,18 +435,18 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${totalActive} reached trial(s)${eta}...`);
   let done = 0;
 
-  await inParallel(focusedTasks, concurrency, async ({ index, trial, cov }: any) => {
+  await inParallel(focusedTasks, concurrency, async ({ index, trial, cov }) => {
     if (options.signal?.aborted) return;
     const runResult = await attempt({ trial });
     // A runner the signal stopped did not finish its tests; a trial that completed keeps its verdict.
     if (cutBySignal(options.signal, runResult)) return;
     const status = verdict(runResult, baseline);
-    const reachedTests = cov ? [...cov.covered].map(id => passedTests.get(id)).filter(Boolean).map(testcase) : [];
+    const reachedTests = cov ? [...cov.covered].map(id => passedTests.get(id)).filter((t): t is NodeTestCase => Boolean(t)).map(testcase) : [];
     const entry = {
       status,
       evidence: 'reexecuted',
       ...(runResult.statusReason ? { statusReason: runResult.statusReason } : {}),
-      ...(status === 'killed' ? { tests: runResult.tests.filter((t: any) => t.status === 'failed').map(testcase) } : {}),
+      ...(status === 'killed' ? { tests: (runResult.tests ?? []).filter((t) => t.status === 'failed').map(testcase) } : {}),
       ...(reachedTests.length ? { reachedTests } : {}),
     };
     if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(status)) {
@@ -360,12 +467,12 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed`);
   });
 
-  await inParallel(nonCompTasks, concurrency, async ({ mutant, cov, isAuditIgnore }: any) => {
+  await inParallel(nonCompTasks, concurrency, async ({ mutant, cov, isAuditIgnore }) => {
     if (options.signal?.aborted) {
       nonCompResults.set(mutant.id, {
         ...mutant,
         status: 'unevaluated',
-        statusReason: `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`,
+        statusReason: `Interrupted by signal (${options.signal!.reason || 'SIGTERM'})`,
         evidence: 'reexecuted',
       });
       return;
@@ -376,13 +483,13 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       nonCompResults.set(mutant.id, {
         ...mutant,
         status: 'unevaluated',
-        statusReason: `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`,
+        statusReason: `Interrupted by signal (${options.signal!.reason || 'SIGTERM'})`,
         evidence: 'reexecuted',
       });
       return;
     }
     const status = verdict(runResult, baseline);
-    const failedList = status === 'killed' ? runResult.tests.filter((t: any) => t.status === 'failed').map(testcase) : undefined;
+    const failedList = status === 'killed' ? (runResult.tests ?? []).filter((t) => t.status === 'failed').map(testcase) : undefined;
     if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(status)) {
       const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
         cwd: root,
@@ -406,13 +513,13 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
         ...(failedList ? { auditTests: failedList } : {}),
       });
     } else {
-      const reachedTests = [...cov.covered].map(id => passedTests.get(id)).filter(Boolean).map(testcase);
+      const reachedTests = [...cov.covered].map(id => passedTests.get(id)).filter((t): t is NodeTestCase => Boolean(t)).map(testcase);
       const sampledPrior = sampledNonCompPriorById.get(mutant.id);
       nonCompResults.set(mutant.id, {
         ...mutant,
         status,
         evidence: 'reexecuted',
-        ...(runResult.statusReason ? { statusReason: runResult.statusReason } : {}),
+        ...(runResult.statusReason ? { statusReason: String(runResult.statusReason) } : {}),
         ...(failedList ? { tests: failedList } : {}),
         ...(reachedTests.length ? { reachedTests } : {}),
         ...(sampledPrior ? { priorKilled: priorProvenance(sampledPrior) } : {}),
@@ -422,16 +529,16 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed`);
   });
 
-  const trialIndexMap = new Map(focusedTrials.map((t: any, i: number) => [t, i]));
+  const trialIndexMap = new Map(focusedTrials.map((t, i) => [t, i]));
   const focusedPrepWithSampling = focusedPrep.options && sampledPriorKeys.size
     ? { ...focusedPrep, options: { ...focusedPrep.options, sampledPriorKeys } }
     : focusedPrep;
-  const completedFocused: any = focusedPrepWithSampling.trials
-    ? await (completeAnalysis as any)(focusedPrepWithSampling, (trial: any) => focusedVerdicts.get(trialIndexMap.get(trial)!))
-    : focusedPrepWithSampling.report;
+  const completedFocused = (focusedPrepWithSampling.trials
+    ? await completeAnalysis(focusedPrepWithSampling, (trial: NodeTrialLike) => focusedVerdicts.get(trialIndexMap.get(trial)!))
+    : focusedPrepWithSampling.report) as { mutants?: NodeMutant[]; diagnostics?: DiagnosticRecord[]; evaluation?: string };
 
-  const nonCompMutantsFinal: any[] = [];
-  const nonCompDiagnostics: any[] = [];
+  const nonCompMutantsFinal: NodeMutant[] = [];
+  const nonCompDiagnostics: DiagnosticRecord[] = [];
   for (const mutant of nonComparisonMutants) {
     const res = nonCompResults.get(mutant.id) ?? { ...mutant, status: 'unevaluated', statusReason: 'Not evaluated' };
     nonCompMutantsFinal.push(toReportedNonComparison(res, profile));
@@ -457,9 +564,9 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
 
   // A comparison edit that survived where nothing was recorded for it (its code ran in a child or Worker without
   // the preload) has no operands to explain it with: it is still a gap.
-  const focusedDiagnostics: any[] = [...(completedFocused.diagnostics ?? [])];
+  const focusedDiagnostics: DiagnosticRecord[] = [...(completedFocused.diagnostics ?? [])];
   if (hasUntrackedChild) {
-    const explained = new Set(focusedDiagnostics.flatMap((gap: any) => [gap.site, ...(gap.mutations ?? []).map((edit: any) => `${gap.location?.file}:${edit.edit?.join('-')}:${edit.replacement}`)]));
+    const explained = new Set(focusedDiagnostics.flatMap((gap) => [gap.site, ...(gap.mutations ?? []).map((edit) => `${gap.location?.file}:${(edit.edit as ByteSpan | undefined)?.join('-')}:${edit.replacement}`)]));
     for (const mutant of completedFocused.mutants ?? []) {
       if (mutant.status !== 'survived' || explained.has(mutant.id) || explained.has(`${mutant.location?.file}:${mutant.edit?.join('-')}:${mutant.replacement}`)) continue;
       focusedDiagnostics.push({
@@ -476,14 +583,14 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const mergedMutants = [...(completedFocused.mutants ?? []), ...nonCompMutantsFinal].sort(order);
   const mergedDiagnostics = suppressEnclosingDiagnostics(
     [...focusedDiagnostics, ...nonCompDiagnostics],
-    mergedMutants as any,
+    mergedMutants,
   );
 
-  const loadedFileSet = new Set(normalized.flatMap((n: any) => n.loadedFiles ?? []));
-  const unloadedFiles = hasUntrackedChild ? [] : targets.map((t: any) => t.file).filter((f: string) => !loadedFileSet.has(f));
+  const loadedFileSet = new Set(normalized.flatMap((n) => n.loadedFiles ?? []));
+  const unloadedFiles = hasUntrackedChild ? [] : targets.map((t) => t.file).filter((f) => !loadedFileSet.has(f));
   const interrupted = Boolean(options.signal?.aborted);
   const hasIncomplete = interrupted || completedFocused.evaluation === 'incomplete' ||
-    mergedMutants.some((m: any) => m.status === 'error' || m.status === 'unevaluated' || m.auditStatus === 'error');
+    mergedMutants.some((m) => m.status === 'error' || m.status === 'unevaluated' || m.auditStatus === 'error');
 
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const finalReport = {
@@ -499,7 +606,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     evaluation: mergedMutants.length ? (hasIncomplete ? 'incomplete' : 'evaluated') : 'no_sites',
     ...(!mergedMutants.length && targets.length === 0 ? { noSitesReason: 'no-source-files' } : {}),
     ...(!mergedMutants.length && targets.length > 0 && nonDiagnosticCount > 0 ? { scannedFiles: nonDiagnosticCount } : {}),
-    ...(interrupted ? { interrupted: true, unevaluatedCount: mergedMutants.filter((m: any) => m.status === 'unevaluated').length } : {}),
+    ...(interrupted ? { interrupted: true, unevaluatedCount: mergedMutants.filter((m) => m.status === 'unevaluated').length } : {}),
     ...(unloadedFiles.length ? { unloadedFiles } : {}),
     ...(options.test?.length || options['copy-exclude']?.length || options['copy-include']?.length || options.exclude?.length ? {
       selection: {

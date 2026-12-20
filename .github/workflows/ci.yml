@@ -62,6 +62,8 @@ jobs:
 
       - run: npm run typecheck
 
+      - run: npm run lint
+
       - run: npm test
 
       - name: Pack and test the installed packages

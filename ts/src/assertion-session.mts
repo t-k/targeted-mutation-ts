@@ -11,11 +11,45 @@ import { canonicalPath, classifyVitestSessionSupport, disableProjectFsModuleCach
 const [, , rawWorkspace, configArg] = process.argv;
 const applyEdit = (input: Buffer, [start, end]: [number, number], replacement: string): Buffer => Buffer.concat([input.subarray(0, start), Buffer.from(replacement), input.subarray(end)]);
 
-function reply(message: any): void {
+interface VitestProjectLike {
+  config: unknown;
+}
+
+interface VitestStateLike {
+  filesMap?: { clear?: () => void };
+  idMap?: { clear?: () => void };
+  taskFileMap?: { clear?: () => void };
+  reportedTasksMap?: { clear?: () => void };
+  clearErrors?: () => void;
+}
+
+interface VitestInstanceLike {
+  state?: VitestStateLike;
+  config: { globalSetup?: unknown[] };
+  projects: VitestProjectLike[];
+  globTestSpecifications(filters?: string[]): Promise<unknown[]>;
+  runTestSpecifications(specs: unknown[]): Promise<unknown>;
+  close(): Promise<void>;
+}
+
+interface AssertionSessionRequest {
+  close?: boolean;
+  id?: string | number;
+  testFile: string;
+  rewriteContent: string;
+  collect: string;
+  trial?: { edit: [number, number]; replacement: string };
+  subjectFile?: string;
+  subjectDigest?: string;
+}
+
+const errorMessage = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+function reply(message: Record<string, unknown>): void {
   if (typeof process.send === 'function' && process.connected) process.send(message);
 }
 
-function clearWarmVitestState(instance: any): void {
+function clearWarmVitestState(instance: VitestInstanceLike): void {
   const vitestState = instance.state;
   if (!vitestState) return;
   vitestState.filesMap?.clear?.();
@@ -25,7 +59,7 @@ function clearWarmVitestState(instance: any): void {
   vitestState.clearErrors?.();
 }
 
-let vitest: any;
+let vitest: VitestInstanceLike | undefined;
 try {
   const workspace = canonicalPath(rawWorkspace);
   const config = configArg ? inside(workspace, configArg) : undefined;
@@ -38,33 +72,35 @@ try {
   }
   const fsModuleCacheDir = process.env.VITEST_FS_MODULE_CACHE_PATH;
   const { createVitest } = await import(pathToFileURL(req.resolve('vitest/node')).href);
-  vitest = await createVitest('test', {
+  const instance: VitestInstanceLike = await createVitest('test', {
     root: workspace, config, watch: false, api: false, ui: false,
     ...vitestServerCacheOptions(version, fsModuleCacheDir),
     pool: 'threads', isolate: true, maxConcurrency: 1, maxWorkers: 1, fileParallelism: false,
     coverage: { enabled: false }, onConsoleLog: () => false,
     reporters: [{ onInit() {} }],
   }, { plugins: [vitestDisableFsCachePlugin(version, fsModuleCacheDir)] });
-  disableProjectFsModuleCache(version, null, vitest);
-  const configSupport = classifyVitestSessionSupport(version, vitest.projects.map((project: any) => project.config), {
+  vitest = instance;
+  disableProjectFsModuleCache(version, null, instance);
+  const configSupport = classifyVitestSessionSupport(version, instance.projects.map(project => project.config), {
     allowGlobalSetup: false,
-    rootGlobalSetup: vitest.config.globalSetup,
-  } as any);
+    rootGlobalSetup: instance.config.globalSetup,
+  });
   if (!configSupport.supported) {
     reply({ ready: false, reason: configSupport.reason });
-    await vitest.close();
+    await instance.close();
     process.exit(0);
   }
-  for (const project of vitest.projects) {
-    disableProjectFsModuleCache(version, project.config, vitest);
+  for (const project of instance.projects) {
+    disableProjectFsModuleCache(version, project.config, instance);
   }
-  const specCache = new Map<string, any>();
+  const specCache = new Map<string, unknown[]>();
   let queue: Promise<void> = Promise.resolve();
   let doneResolve: () => void = () => {};
   const done = new Promise<void>(resolveDone => { doneResolve = resolveDone; });
   process.on('disconnect', () => doneResolve());
-  process.on('message', (reqMsg: any) => {
-    if (!reqMsg || typeof reqMsg !== 'object') return;
+  process.on('message', (rawMsg: unknown) => {
+    if (!rawMsg || typeof rawMsg !== 'object') return;
+    const reqMsg = rawMsg as AssertionSessionRequest;
     if (reqMsg.close) { doneResolve(); return; }
     queue = queue.then(async () => {
       const { id, testFile, rewriteContent, collect, trial, subjectFile, subjectDigest } = reqMsg;
@@ -79,7 +115,7 @@ try {
           return;
         }
         if (!specCache.has(absTest)) {
-          const specs = await vitest.globTestSpecifications([absTest]);
+          const specs = await instance.globTestSpecifications([absTest]);
           if (!specs.length) {
             reply({ id, unsupported: true });
             return;
@@ -88,26 +124,28 @@ try {
         }
         writeFileSync(absTest, rewriteContent);
         if (absSubject && origSubject && trial) writeFileSync(absSubject, applyEdit(origSubject, trial.edit, trial.replacement));
-        clearWarmVitestState(vitest);
-        invalidateVitestSessionModules(vitest, [absTest, absSubject] as any);
-        await vitest.runTestSpecifications(specCache.get(absTest));
+        clearWarmVitestState(instance);
+        const filesToInvalidate = absSubject ? [absTest, absSubject] : [absTest];
+        invalidateVitestSessionModules(instance, filesToInvalidate);
+        await instance.runTestSpecifications(specCache.get(absTest) ?? []);
         const collected = existsSync(absCollect) ? readFileSync(absCollect, 'utf8') : '';
         reply({ id, collected });
-      } catch (error: any) {
-        reply({ id, error: error?.message ?? String(error) });
+      } catch (error: unknown) {
+        reply({ id, error: errorMessage(error) });
       } finally {
         rmSync(absCollect, { force: true });
         writeFileSync(absTest, origTest);
         if (absSubject && origSubject) writeFileSync(absSubject, origSubject);
-        invalidateVitestSessionModules(vitest, [absTest, absSubject] as any);
+        const filesToInvalidate = absSubject ? [absTest, absSubject] : [absTest];
+        invalidateVitestSessionModules(instance, filesToInvalidate);
       }
     });
   });
   reply({ ready: true });
   await done;
   await queue;
-} catch (error: any) {
-  reply({ ready: false, reason: error?.message ?? String(error) });
+} catch (error: unknown) {
+  reply({ ready: false, reason: errorMessage(error) });
 } finally {
   if (vitest) await Promise.race([vitest.close().catch(() => {}), new Promise<void>(resolveClose => setTimeout(resolveClose, 5_000))]);
   process.exit(0);

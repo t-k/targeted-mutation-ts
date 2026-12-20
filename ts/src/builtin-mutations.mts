@@ -3,6 +3,229 @@ import { matchTmtIgnoreDetail, registerLineCandidateProvider, tmtIgnoreDirective
 import { classifyRoundingEquivalence, isProvablyNonNegativeNode } from './reachability.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { isImportSource, parseSourceFile } from './typescript-source.mjs';
+import type { ByteSpan } from './types.mjs';
+
+interface TsToken {
+  kind: number;
+  pos: number;
+  end: number;
+  text?: string;
+  getStart(sf?: TsNode): number;
+}
+
+interface TsCommentRange {
+  pos: number;
+  end: number;
+  kind: number;
+}
+
+interface TsNode {
+  kind: number;
+  pos: number;
+  end: number;
+  flags: number;
+  parent: TsNode;
+  text: string;
+  name?: TsNode;
+  left: TsNode;
+  right: TsNode;
+  operatorToken: TsToken;
+  operator: number;
+  operand: TsNode;
+  expression: TsNode;
+  argumentExpression: TsNode;
+  arguments: TsNode[] & { pos: number };
+  condition: TsNode;
+  whenTrue: TsNode;
+  whenFalse: TsNode;
+  initializer?: TsNode;
+  declarationList: TsNode & { declarations: TsNode[]; flags: number };
+  declarations: TsNode[];
+  parameters: TsNode[];
+  body: TsNode;
+  statements: TsNode[] & { pos: number };
+  clauses: TsNode[];
+  elements: TsNode[];
+  properties: TsNode[];
+  members: TsNode[];
+  modifiers?: TsToken[];
+  questionDotToken?: TsToken;
+  importClause?: TsNode & { isTypeOnly?: boolean; namedBindings?: TsNode };
+  namedBindings?: TsNode;
+  isTypeOnly?: boolean;
+  variableDeclaration?: TsNode;
+  block: TsNode;
+  thenStatement: TsNode;
+  elseStatement?: TsNode;
+  finallyBlock?: TsNode;
+  propertyName?: TsNode;
+  tag?: TsNode;
+  getStart(sf?: unknown): number;
+  getChildren(sf?: unknown): TsNode[];
+  getLineStarts(): number[];
+}
+
+interface TsApi {
+  SyntaxKind: {
+    SingleLineCommentTrivia: number;
+    MultiLineCommentTrivia: number;
+    [key: string]: number;
+  };
+  ScriptKind: { TSX: number; TS: number };
+  NodeFlags: { Const: number; BlockScoped: number };
+  isParenthesizedExpression(node: TsNode): boolean;
+  isBinaryExpression(node: TsNode): boolean;
+  isStringLiteral(node: TsNode): boolean;
+  isStringLiteralLike(node: TsNode): boolean;
+  isNoSubstitutionTemplateLiteral(node: TsNode): boolean;
+  isTemplateExpression(node: TsNode): boolean;
+  isPropertyAccessExpression(node: TsNode): boolean;
+  isElementAccessExpression(node: TsNode): boolean;
+  isForOfStatement(node: TsNode): boolean;
+  isForInStatement(node: TsNode): boolean;
+  isForStatement(node: TsNode): boolean;
+  isArrayLiteralExpression(node: TsNode): boolean;
+  isSpreadElement(node: TsNode): boolean;
+  isPropertyAssignment(node: TsNode): boolean;
+  isShorthandPropertyAssignment(node: TsNode): boolean;
+  isSpreadAssignment(node: TsNode): boolean;
+  isCallExpression(node: TsNode): boolean;
+  isNonNullExpression(node: TsNode): boolean;
+  isTaggedTemplateExpression(node: TsNode): boolean;
+  isDeleteExpression(node: TsNode): boolean;
+  isExpressionStatement(node: TsNode): boolean;
+  isArrowFunction(node: TsNode): boolean;
+  isIdentifier(node: TsNode): boolean;
+  isVariableDeclaration(node: TsNode): boolean;
+  isPropertyDeclaration(node: TsNode): boolean;
+  isTypeNode(node: TsNode): boolean;
+  isAsExpression(node: TsNode): boolean;
+  isImportDeclaration(node: TsNode): boolean;
+  isImportEqualsDeclaration(node: TsNode): boolean;
+  isExportDeclaration(node: TsNode): boolean;
+  isDecorator(node: TsNode): boolean;
+  isInterfaceDeclaration(node: TsNode): boolean;
+  isTypeAliasDeclaration(node: TsNode): boolean;
+  isEnumDeclaration(node: TsNode): boolean;
+  isTypeParameterDeclaration(node: TsNode): boolean;
+  isPrefixUnaryExpression(node: TsNode): boolean;
+  isPostfixUnaryExpression(node: TsNode): boolean;
+  isIfStatement(node: TsNode): boolean;
+  isWhileStatement(node: TsNode): boolean;
+  isDoStatement(node: TsNode): boolean;
+  isConditionalExpression(node: TsNode): boolean;
+  isOptionalChain(node: TsNode): boolean;
+  isAwaitExpression(node: TsNode): boolean;
+  isYieldExpression(node: TsNode): boolean;
+  isFunctionLike(node: TsNode): boolean;
+  isComputedPropertyName(node: TsNode): boolean;
+  isNumericLiteral(node: TsNode): boolean;
+  isBigIntLiteral(node: TsNode): boolean;
+  isTypeOfExpression(node: TsNode): boolean;
+  isVoidExpression(node: TsNode): boolean;
+  isVariableStatement(node: TsNode): boolean;
+  isBlock(node: TsNode): boolean;
+  isSatisfiesExpression?(node: TsNode): boolean;
+  isImportSpecifier(node: TsNode): boolean;
+  isImportClause(node: TsNode): boolean;
+  isNamespaceImport(node: TsNode): boolean;
+  isNamedImports(node: TsNode): boolean;
+  isParameter(node: TsNode): boolean;
+  isBindingElement(node: TsNode): boolean;
+  isFunctionDeclaration(node: TsNode): boolean;
+  isClassDeclaration(node: TsNode): boolean;
+  isFunctionExpression(node: TsNode): boolean;
+  isClassExpression(node: TsNode): boolean;
+  isExternalModule(node: TsNode): boolean;
+  isObjectBindingPattern(node: TsNode): boolean;
+  isArrayBindingPattern(node: TsNode): boolean;
+  isVariableDeclarationList(node: TsNode): boolean;
+  isClassLike(node: TsNode): boolean;
+  isCatchClause(node: TsNode): boolean;
+  isModuleBlock(node: TsNode): boolean;
+  isCaseBlock(node: TsNode): boolean;
+  isSourceFile(node: TsNode): boolean;
+  isWithStatement(node: TsNode): boolean;
+  isRegularExpressionLiteral(node: TsNode): boolean;
+  isTryStatement(node: TsNode): boolean;
+  isObjectLiteralExpression(node: TsNode): boolean;
+  isTypeAssertionExpression(node: TsNode): boolean;
+  isThrowStatement(node: TsNode): boolean;
+  isReturnStatement(node: TsNode): boolean;
+  isBreakStatement(node: TsNode): boolean;
+  isContinueStatement(node: TsNode): boolean;
+  isNewExpression(node: TsNode): boolean;
+  isCaseClause(node: TsNode): boolean;
+  isDefaultClause(node: TsNode): boolean;
+  isClassStaticBlockDeclaration(node: TsNode): boolean;
+  isConstructorDeclaration(node: TsNode): boolean;
+  isPrivateIdentifier(node: TsNode): boolean;
+  isJsxAttribute(node: TsNode): boolean;
+  isJsxText(node: TsNode): boolean;
+  isJsxExpression(node: TsNode): boolean;
+  isExternalModuleReference(node: TsNode): boolean;
+  isModuleDeclaration(node: TsNode): boolean;
+  isExportAssignment(node: TsNode): boolean;
+  isExpressionWithTypeArguments(node: TsNode): boolean;
+  isExpression(node: TsNode): boolean;
+  isLabeledStatement(node: TsNode): boolean;
+  isHeritageClause(node: TsNode): boolean;
+  forEachChild(node: TsNode, cb: (child: TsNode) => void): void;
+  getTrailingCommentRanges(text: string, pos: number): TsCommentRange[] | undefined;
+  getLeadingCommentRanges(text: string, pos: number): TsCommentRange[] | undefined;
+}
+
+export interface TypeEquivalenceHelper {
+  isNullishEqualityEquivalent?(start: number, end: number, target: string): boolean;
+  hasLocalNaNBinding?(start: number, end: number): boolean;
+  isNullishFallbackEquivalent?(start: number, end: number, rightFalsy: string | undefined): boolean;
+  possibleNullishFallbackFalsy?(start: number, end: number): string[] | null;
+}
+
+interface StrykerDirectiveRule {
+  names: string[];
+  line: number | undefined;
+  reason: string | undefined;
+  previous: StrykerDirectiveRule | null;
+}
+
+interface PlacementInfo {
+  kind: string;
+  placement: ByteSpan;
+  statement?: boolean;
+  leading?: boolean;
+  named?: string;
+  mutated: string;
+  bodyStart?: number;
+  bodyEnd?: number;
+  functionBody?: boolean;
+}
+
+interface MutationExtra {
+  targeted?: { form?: string; operator?: string; [key: string]: unknown };
+  selectionSpan?: ByteSpan;
+  reportOffset?: number;
+  operator?: [number, string];
+  boundaryRule?: string;
+  ignored?: string;
+  shift?: number;
+  compareSpan?: [number, number, number, number, string];
+  arithmeticSwap?: string;
+  fullDiagnostic?: Record<string, unknown>;
+  optReceiverSpan?: ByteSpan;
+  continuesChain?: boolean;
+  operands?: ByteSpan[];
+  [key: string]: unknown;
+}
+
+export interface CollectedMutation extends PlacementInfo, MutationExtra {
+  name: string;
+  start: number;
+  end: number;
+  replacement: string;
+  ignored?: string;
+  ignoredSourceLine?: string;
+}
 
 // The built-in mutation set follows the StrykerJS mutators, found here in the TypeScript syntax tree.
 // Each mutation names the node it replaces and the enclosing node where a runtime switch can be placed.
@@ -131,7 +354,7 @@ function suggestRuleName(input: string): string | null {
 
 export const KNOWN_RULE_NAMES_LOWER = new Set(KNOWN_RULE_CANONICAL.keys());
 
-export function validateExcludeRules(rules: any[] = []): string[] {
+export function validateExcludeRules(rules: unknown[] = []): string[] {
   const normalized: string[] = [];
   for (const raw of rules) {
     const trimmed = String(raw ?? '').trim();
@@ -174,14 +397,14 @@ export function collectMutations(
     recordComparisons?: boolean;
     targeted?: boolean;
     excludeRules?: string[];
-    typeEquivalence?: any;
+    typeEquivalence?: TypeEquivalenceHelper | null;
     skipTmtIgnore?: boolean;
-    ts?: any;
+    ts?: TsApi;
   } = {},
-): any[] {
+): CollectedMutation[] {
   const excludedRuleSet = new Set((excludeRules ?? []).map(r => String(r).trim()).filter(Boolean));
   const kind = dialect === 'tsx' ? ts.ScriptKind.TSX : dialect === 'ts' ? ts.ScriptKind.TS : undefined;
-  const tree = parseSourceFile(ts, file, text, true, kind);
+  const tree = parseSourceFile(ts, file, text, true, kind) as TsNode;
   const K = ts.SyntaxKind;
   const starts: number[] = tree.getLineStarts();
   const lineOf = (offset: number): number => {
@@ -194,32 +417,32 @@ export function collectMutations(
     }
     return low;
   };
-  const begin = (node: any): number => node.getStart(tree);
-  const source = (node: any): string => text.slice(begin(node), node.end);
-  const strip = (node: any): any => {
+  const begin = (node: TsNode | TsToken): number => node.getStart(tree);
+  const source = (node: TsNode): string => text.slice(begin(node), node.end);
+  const strip = (node: TsNode): TsNode => {
     while (node && ts.isParenthesizedExpression(node)) node = node.expression;
     return node;
   };
   // The parent as a parser without parenthesis nodes sees it, with the child that parent holds.
-  const up = (node: any): [any, any] => {
+  const up = (node: TsNode): [TsNode, TsNode] => {
     let child = node;
     while (ts.isParenthesizedExpression(child.parent)) child = child.parent;
     return [child.parent, child];
   };
-  const operatorOf = (node: any): string | undefined => ts.isBinaryExpression(node) ? text.slice(begin(node.operatorToken), node.operatorToken.end) : undefined;
-  const isAssignment = (node: any): boolean => ts.isBinaryExpression(node) &&
+  const operatorOf = (node: TsNode): string | undefined => ts.isBinaryExpression(node) ? text.slice(begin(node.operatorToken), node.operatorToken.end) : undefined;
+  const isAssignment = (node: TsNode): boolean => ts.isBinaryExpression(node) &&
     node.operatorToken.kind >= K.FirstAssignment && node.operatorToken.kind <= K.LastAssignment;
-  const isLogical = (node: any): boolean => ts.isBinaryExpression(node) && logical.has(operatorOf(node)!);
-  const isBinary = (node: any): boolean => ts.isBinaryExpression(node) && !isAssignment(node) && !isLogical(node) &&
+  const isLogical = (node: TsNode): boolean => ts.isBinaryExpression(node) && logical.has(operatorOf(node)!);
+  const isBinary = (node: TsNode): boolean => ts.isBinaryExpression(node) && !isAssignment(node) && !isLogical(node) &&
     node.operatorToken.kind !== K.CommaToken;
-  const isString = (node: any): boolean => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node);
-  const isMember = (node: any): boolean => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+  const isString = (node: TsNode): boolean => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node);
+  const isMember = (node: TsNode): boolean => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
   const merges = (unit: number): boolean => '+-*/=&|?!<>%'.includes(text[unit] ?? ' ');
-  const swapToken = (node: any, token: any, replacement: string): string => text.slice(begin(node), begin(token)) + (merges(begin(token) - 1) ? ' ' : '') +
+  const swapToken = (node: TsNode, token: TsToken, replacement: string): string => text.slice(begin(node), begin(token)) + (merges(begin(token) - 1) ? ' ' : '') +
     replacement + (merges(token.end) ? ' ' : '') + text.slice(token.end, node.end);
 
   // Array and object literals on the left of an assignment are patterns, not values.
-  function isAssignmentTarget(node: any): boolean {
+  function isAssignmentTarget(node: TsNode): boolean {
     const [parent, child] = up(node);
     if (isAssignment(parent) && parent.left === child) return true;
     if ((ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === child) return true;
@@ -230,7 +453,7 @@ export function collectMutations(
     return false;
   }
 
-  function canHoldSwitch(node: any): boolean {
+  function canHoldSwitch(node: TsNode): boolean {
     const [parent, child] = up(node);
     const chained = (isMember(node) || ts.isCallExpression(node) || ts.isNonNullExpression(node)) && (
       (isMember(parent) && parent.expression === child) || ts.isNonNullExpression(parent) ||
@@ -239,9 +462,9 @@ export function collectMutations(
       !(isAssignment(parent) && parent.left === child);
   }
 
-  function containsSuperCall(node: any): boolean {
+  function containsSuperCall(node: TsNode): boolean {
     let found = false;
-    (function look(inner: any): void {
+    (function look(inner: TsNode): void {
       if (found) return;
       if (ts.isCallExpression(inner) && inner.expression.kind === K.SuperKeyword) found = true;
       else ts.forEachChild(inner, look);
@@ -254,14 +477,14 @@ export function collectMutations(
   // that node's line. The newest matching rule decides.
   const directive = /^\s?Stryker (disable|restore)(?: (next-line))? ([a-zA-Z, ]+)(?::(.+)?)?/;
   const hasDirectives = text.includes('Stryker ');
-  const tmtIgnored = skipTmtIgnore ? new Map() : tmtIgnoreDirectives(text, ts, file);
-  let rule: any = null;
+  const tmtIgnored = skipTmtIgnore ? new Map() : tmtIgnoreDirectives<TsNode>(text, ts, file);
+  let rule: StrykerDirectiveRule | null = null;
   let directivesReadTo = 0;
-  function readDirectives(node: any): void {
+  function readDirectives(node: TsNode): void {
     if (!hasDirectives || node.pos < directivesReadTo) return;
     directivesReadTo = begin(node);
     const comments = [...ts.getTrailingCommentRanges(text, node.pos) ?? [], ...ts.getLeadingCommentRanges(text, node.pos) ?? []];
-    for (const comment of comments.sort((a: any, b: any) => a.pos - b.pos)) {
+    for (const comment of comments.sort((a, b) => a.pos - b.pos)) {
       const value = text.slice(comment.pos + 2, comment.kind === K.MultiLineCommentTrivia ? comment.end - 2 : comment.end);
       const match = directive.exec(value);
       if (!match) continue;
@@ -270,7 +493,7 @@ export function collectMutations(
         reason: type === 'disable' ? (reason ?? 'Ignored using a comment').trim() : undefined, previous: rule };
     }
   }
-  function strykerIgnoreReason(name: string, line: number, from: any = rule): string | undefined {
+  function strykerIgnoreReason(name: string, line: number, from: StrykerDirectiveRule | null = rule): string | undefined {
     for (let current = from; current; current = current.previous) {
       if ((current.line === undefined || current.line === line) && (current.names.includes(name.toLowerCase()) || current.names.includes('all'))) {
         return current.reason;
@@ -278,10 +501,10 @@ export function collectMutations(
     }
     return undefined;
   }
-  function ignoreReason(name: string, line: number, from: any = rule): string | undefined {
+  function ignoreReason(name: string, line: number, from: StrykerDirectiveRule | null = rule): string | undefined {
     return matchTmtIgnoreDetail(tmtIgnored, line, name)?.reason ?? strykerIgnoreReason(name, line, from);
   }
-  function tmtIgnoreMatch(name: string, line: number, context: Record<string, any> = {}, extraRuleNames: string[] = []): any {
+  function tmtIgnoreMatch(name: string, line: number, context: Record<string, unknown> = {}, extraRuleNames: string[] = []): { reason: string; sourceLine: number; key: string } | undefined {
     const direct = matchTmtIgnoreDetail(tmtIgnored, line, name, context);
     if (direct !== undefined) return direct;
     for (const extraRule of extraRuleNames) {
@@ -291,11 +514,11 @@ export function collectMutations(
     return undefined;
   }
 
-  const mutations: any[] = [];
+  const mutations: CollectedMutation[] = [];
   let live = 0;
   // Code that a probe does not evaluate again (the index in `list[list.length - 1]`) holds no edit of its own.
   const unprobed: [number, number][] = [];
-  function add(name: string, node: any, replacement: string, placement?: any, extra?: any, from?: any): void {
+  function add(name: string, node: TsNode, replacement: string, placement?: PlacementInfo, extra?: MutationExtra, from?: StrykerDirectiveRule | null): void {
     if (excludedRuleSet.has(name)) return;
     const start = begin(node);
     if (extra?.targeted && unprobed.some(([from, to]) => from <= start && node.end <= to)) return;
@@ -337,7 +560,7 @@ export function collectMutations(
     };
     const extraRuleNames = extra?.boundaryRule ? [extra.boundaryRule] : [];
     let ignored = extra?.ignored;
-    let ignoredSourceLine: any;
+    let ignoredSourceLine: string | undefined;
     if (ignored === undefined) {
       let tmtMatch = tmtIgnoreMatch(name, reportLine, ignoreContext, extraRuleNames);
       if (!tmtMatch && opOffset !== undefined && opLine !== reportLine) {
@@ -377,7 +600,7 @@ export function collectMutations(
   }
 
   let statementStart: number | undefined;
-  function expressionPlacement(node: any, replacement: string): any {
+  function expressionPlacement(node: TsNode, replacement: string): PlacementInfo {
     let holder = node;
     while (!canHoldSwitch(holder)) holder = up(holder)[0];
     const start = begin(holder);
@@ -386,7 +609,7 @@ export function collectMutations(
     // An arrow function takes its name from the variable, property or field it initializes.
     const names = ts.isArrowFunction(holder) && parent.initializer === child && parent.name && ts.isIdentifier(parent.name) &&
       (ts.isVariableDeclaration(parent) || ts.isPropertyAssignment(parent) || ts.isPropertyDeclaration(parent));
-    const named = names ? parent.name.text : undefined;
+    const named = names ? parent.name!.text : undefined;
     return {
       kind: 'expression', placement: [start, holder.end], statement, leading: !statement && start === statementStart, named,
       // Spaces keep the replacement from merging with a neighbouring token.
@@ -394,14 +617,14 @@ export function collectMutations(
     };
   }
 
-  function skipped(node: any): boolean {
+  function skipped(node: TsNode): boolean {
     // StrykerJS leaves `x as T` alone: a switch inside it would change what the assertion is checked against.
     return ts.isTypeNode(node) || ts.isAsExpression(node) || ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node) || ts.isExportDeclaration(node) ||
       ts.isDecorator(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node) ||
-      ts.isTypeParameterDeclaration(node) || node.modifiers?.some((modifier: any) => modifier.kind === K.DeclareKeyword);
+      ts.isTypeParameterDeclaration(node) || Boolean(node.modifiers?.some((modifier) => modifier.kind === K.DeclareKeyword));
   }
 
-  function binary(node: any): void {
+  function binary(node: TsNode): void {
     const operator = operatorOf(node)!;
     const token = node.operatorToken;
     if (isBinary(node)) {
@@ -430,7 +653,7 @@ export function collectMutations(
       }
     } else if (isLogical(node)) {
       // A different precedence would regroup an unparenthesized operand, so operands keep their own group.
-      const operand = (side: any): string => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
+      const operand = (side: TsNode): string => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
       const replacement = `${operand(node.left)} ${logical.get(operator)} ${operand(node.right)}`;
       // The surrounding expression must also keep its grouping in a plain source rewrite.
       // Mixing ?? and && is invalid, and swapping the first && in a chain would change the outer operand.
@@ -447,7 +670,7 @@ export function collectMutations(
   // Returns 1 for syntactic truthiness contexts (`if`, `while`, `do`, `for`, `?:`, `!`),
   // 2 when truthiness comes from an unshadowed `Boolean(expr)` call (which could be monkey-patched at runtime),
   // or 0 when the expression's value itself is used.
-  function truthContextKind(node: any): number {
+  function truthContextKind(node: TsNode): number {
     for (let [parent, child] = up(node); ; [parent, child] = up(parent)) {
       if (ts.isPrefixUnaryExpression(parent) && parent.operator === K.ExclamationToken) return 1;
       if ((ts.isIfStatement(parent) || ts.isWhileStatement(parent) || ts.isDoStatement(parent)) && parent.expression === child) return 1;
@@ -461,15 +684,15 @@ export function collectMutations(
     }
   }
 
-  function onlyTruthUsed(node: any): boolean {
+  function onlyTruthUsed(node: TsNode): boolean {
     return truthContextKind(node) !== 0;
   }
 
   // A right operand that awaits or yields cannot be evaluated inside the function a probe wraps it in, and a
   // direct eval there would declare its variables in that function.
-  function staysInPlace(node: any): boolean {
+  function staysInPlace(node: TsNode): boolean {
     let found = false;
-    (function look(inner: any): void {
+    (function look(inner: TsNode): void {
       if (found) return;
       if (ts.isAwaitExpression(inner) || ts.isYieldExpression(inner) ||
           (ts.isCallExpression(inner) && ts.isIdentifier(strip(inner.expression)) && strip(inner.expression).text === 'eval')) found = true;
@@ -481,13 +704,13 @@ export function collectMutations(
   }
 
   // A written value: evaluating it has no effect and always gives the same.
-  function written(node: any): boolean {
+  function written(node: TsNode): boolean {
     const inner = strip(node);
     return ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner) || ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner) ||
       [K.TrueKeyword, K.FalseKeyword, K.NullKeyword].includes(inner.kind) || (ts.isIdentifier(inner) && inner.text === 'undefined' && !isUndefinedBoundAt(inner)) ||
       (ts.isPrefixUnaryExpression(inner) && inner.operator === K.MinusToken && (ts.isNumericLiteral(inner.operand) || ts.isBigIntLiteral(inner.operand)));
   }
-  const writtenFalsy = (node: any): boolean => {
+  const writtenFalsy = (node: TsNode): boolean => {
     const inner = strip(node);
     const number = ts.isPrefixUnaryExpression(inner) ? inner.operand : inner;
     return written(node) && (['false', 'null', 'undefined'].includes(source(inner)) ||
@@ -495,7 +718,7 @@ export function collectMutations(
       ((ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner)) && inner.text === ''));
   };
 
-  const falsyLiteralLabel = (node: any): string | undefined => {
+  const falsyLiteralLabel = (node: TsNode): string | undefined => {
     const inner = strip(node);
     const number = ts.isPrefixUnaryExpression(inner) && inner.operator === K.MinusToken ? inner.operand : inner;
     if (inner.kind === K.FalseKeyword) return 'false';
@@ -506,17 +729,17 @@ export function collectMutations(
     return undefined;
   };
 
-  const nullishLiteral = (node: any): string | undefined => {
+  const nullishLiteral = (node: TsNode): string | undefined => {
     const inner = strip(node);
     return inner.kind === K.NullKeyword ? 'null' : ts.isIdentifier(inner) && inner.text === 'undefined' ? 'undefined' : undefined;
   };
 
-  const safeNullishLiteral = (node: any): string | undefined => {
+  const safeNullishLiteral = (node: TsNode): string | undefined => {
     const kind = nullishLiteral(node);
     return kind === 'undefined' && isUndefinedBoundAt(node) ? undefined : kind;
   };
 
-  function isSimplePath(node: any): boolean {
+  function isSimplePath(node: TsNode): boolean {
     node = strip(node);
     // Restrict to bare identifiers so property getters that may return different values on
     // re-evaluation (e.g. `typeof o.value === "object" && o.value !== null`) are never skipped.
@@ -524,7 +747,7 @@ export function collectMutations(
   }
 
   // Expressions guaranteed by ECMA-262 not to invoke getters, Proxy traps, functions, ReferenceErrors, or ToPrimitive coercions.
-  function isPureGuardExpr(node: any): boolean {
+  function isPureGuardExpr(node: TsNode): boolean {
     const inner = strip(node);
     if (!inner) return false;
     if (written(inner)) return true;
@@ -550,7 +773,7 @@ export function collectMutations(
     return false;
   }
 
-  function isBooleanPureGuardExpr(node: any): boolean {
+  function isBooleanPureGuardExpr(node: TsNode): boolean {
     const inner = strip(node);
     if (!inner || !isPureGuardExpr(inner)) return false;
     if (inner.kind === K.TrueKeyword || inner.kind === K.FalseKeyword) return true;
@@ -566,7 +789,7 @@ export function collectMutations(
     return false;
   }
 
-  function isTypeofObjectTerm(term: any, targetText: string, negated: boolean): boolean {
+  function isTypeofObjectTerm(term: TsNode, targetText: string, negated: boolean): boolean {
     term = strip(term);
     if (ts.isPrefixUnaryExpression(term) && term.operator === K.ExclamationToken) {
       return isTypeofObjectTerm(term.operand, targetText, !negated);
@@ -576,7 +799,7 @@ export function collectMutations(
     const eq = op === '===' || op === '==';
     const neq = op === '!==' || op === '!=';
     if (negated ? !neq : !eq) return false;
-    const check = (typeNode: any, strNode: any): boolean => {
+    const check = (typeNode: TsNode, strNode: TsNode): boolean => {
       typeNode = strip(typeNode);
       strNode = strip(strNode);
       return ts.isTypeOfExpression(typeNode) &&
@@ -586,14 +809,14 @@ export function collectMutations(
     return check(term.left, term.right) || check(term.right, term.left);
   }
 
-  function isStrictNullishTerm(term: any, targetText: string, expectedOp: string, expectedLiteral: string): boolean {
+  function isStrictNullishTerm(term: TsNode, targetText: string, expectedOp: string, expectedLiteral: string): boolean {
     term = strip(term);
     if (!ts.isBinaryExpression(term) || operatorOf(term) !== expectedOp) return false;
-    const check = (subj: any, lit: any): boolean => isSimplePath(subj) && source(strip(subj)) === targetText && safeNullishLiteral(lit) === expectedLiteral;
+    const check = (subj: TsNode, lit: TsNode): boolean => isSimplePath(subj) && source(strip(subj)) === targetText && safeNullishLiteral(lit) === expectedLiteral;
     return check(term.left, term.right) || check(term.right, term.left);
   }
 
-  function flattenLogicalChain(node: any, chainOp: string): { terms: any[]; idx: number } | null {
+  function flattenLogicalChain(node: TsNode, chainOp: string): { terms: TsNode[]; idx: number } | null {
     let top = node;
     let [parent] = up(top);
     while (parent && isLogical(parent) && operatorOf(parent) === chainOp) {
@@ -601,8 +824,8 @@ export function collectMutations(
       [parent] = up(top);
     }
     if (top === node) return null;
-    const terms: any[] = [];
-    (function collectTerms(expr: any): void {
+    const terms: TsNode[] = [];
+    (function collectTerms(expr: TsNode): void {
       expr = strip(expr);
       if (isLogical(expr) && operatorOf(expr) === chainOp && expr !== node) {
         collectTerms(expr.left);
@@ -615,17 +838,17 @@ export function collectMutations(
     return idx === -1 ? null : { terms, idx };
   }
 
-  function isShortCircuitNullishEquivalent(node: any, subjectNode: any, literalKind: string, form: string, differsFor: string): boolean {
+  function isShortCircuitNullishEquivalent(node: TsNode, subjectNode: TsNode, literalKind: string, form: string, differsFor: string): boolean {
     if (insideWith(node) || isUndefinedBoundAt(node) || !isSimplePath(subjectNode) || !isSafeGuardIdentifier(subjectNode)) return false;
     const targetText = source(subjectNode);
     const op = operatorOf(node);
-    const pureSideEffectFreeBetween = (terms: any[], from: number, to: number): boolean => {
+    const pureSideEffectFreeBetween = (terms: TsNode[], from: number, to: number): boolean => {
       for (let k = from; k < to; k++) {
         if (!isPureGuardExpr(terms[k])) return false;
       }
       return true;
     };
-    const pureBooleanBetween = (terms: any[], from: number, to: number): boolean => {
+    const pureBooleanBetween = (terms: TsNode[], from: number, to: number): boolean => {
       for (let k = from; k < to; k++) {
         if (!isBooleanPureGuardExpr(terms[k])) return false;
       }
@@ -679,18 +902,18 @@ export function collectMutations(
     return false;
   }
 
-  function isTypeofNotObjectTerm(term: any, targetText: string): boolean {
+  function isTypeofNotObjectTerm(term: TsNode, targetText: string): boolean {
     return isTypeofObjectTerm(term, targetText, true);
   }
 
   // Runtime-guarded pure expressions for short-circuit absorption: also allows `<`, `<=`, `>`, `>=`
   // when rendered through `relPlaceholder`, which aborts on non-primitives so `valueOf`/`toPrimitive` never runs.
-  function isPureRuntimeGuardExpr(node: any): boolean {
+  function isPureRuntimeGuardExpr(node: TsNode): boolean {
     const inner = strip(node);
     if (!inner) return false;
     if (written(inner)) return true;
     if (ts.isIdentifier(inner)) return isSafeGuardIdentifier(inner);
-    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken && ts.isIdentifier(inner.name)) {
+    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken && inner.name && ts.isIdentifier(inner.name)) {
       return isPureRuntimeGuardExpr(inner.expression);
     }
     if (ts.isTypeOfExpression(inner) || ts.isVoidExpression(inner)) return isPureRuntimeGuardExpr(inner.expression);
@@ -715,10 +938,10 @@ export function collectMutations(
     return false;
   }
 
-  function renderPureRuntimeGuard(node: any): string {
+  function renderPureRuntimeGuard(node: TsNode): string {
     const inner = strip(node);
     if (written(inner) || ts.isIdentifier(inner)) return source(inner);
-    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken && ts.isIdentifier(inner.name)) {
+    if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken && inner.name && ts.isIdentifier(inner.name)) {
       return `${propPlaceholder}((${renderPureRuntimeGuard(inner.expression)}), ${JSON.stringify(inner.name.text)})`;
     }
     if (ts.isTypeOfExpression(inner)) return `typeof (${renderPureRuntimeGuard(inner.expression)})`;
@@ -744,9 +967,9 @@ export function collectMutations(
   // Build forward-only pure guard evaluation steps above `node`. When `cur` is the right-hand operand of an
   // enclosing `&&`, `||`, or `??`, reaching `node` guarantees the left-hand operand already passed without
   // short-circuiting, so `L op v === v` identically and `L` is never re-evaluated.
-  function enclosingPureGuard(node: any, canAbsorb: boolean): Record<string, any> | null {
+  function enclosingPureGuard(node: TsNode, canAbsorb: boolean): Record<string, unknown> | null {
     if (!canAbsorb || insideWith(node)) return null;
-    const steps: any[] = [];
+    const steps: Array<Record<string, unknown>> = [];
     let cur = node;
     for (;;) {
       const [parent, child] = up(cur);
@@ -782,16 +1005,21 @@ export function collectMutations(
   }
 
   // An edit of one expression that a probe can stand for. `operands` are the parts the probe evaluates, in order.
-  function probed(node: any, operator: string, operands: any[], shared: Record<string, any> = {}) {
+  function probed(node: TsNode, operator: string, operands: TsNode[], shared: Record<string, unknown> = {}) {
     // The probe stands where the expression stands, inside its own parentheses: what encloses them (a template
     // tag, `delete`) still applies to what the probe gives.
     const statement = ts.isExpressionStatement(node.parent);
     const boolean = onlyTruthUsed(node);
-    const spans = operands.map(operand => [begin(operand), operand.end]);
+    const spans: ByteSpan[] = operands.map(operand => [begin(operand), operand.end]);
     const canAbsorb = ['===', '!==', '==', '!='].includes(operator) || Boolean(shared.pureRightGuard);
     const guardInfo = enclosingPureGuard(node, canAbsorb);
-    return (rule: string, form: string, replacement: string, more?: Record<string, any>): void => {
-      const { ignored, reportOffset, selectionSpan, ...targetedMore } = more ?? {};
+    return (rule: string, form: string, replacement: string, more?: Record<string, unknown>): void => {
+      const { ignored, reportOffset, selectionSpan, ...targetedMore } = (more ?? {}) as {
+        ignored?: string;
+        reportOffset?: number;
+        selectionSpan?: ByteSpan;
+        [key: string]: unknown;
+      };
       return add(rule, node, replacement, { kind: 'observed', placement: [begin(node), node.end], statement,
         leading: !statement && begin(node) === statementStart, mutated: ` ${replacement} ` },
       { targeted: { operator, form, boolean, left: source(operands[0]), ...(guardInfo ?? {}), ...shared, ...targetedMore }, operands: spans,
@@ -802,30 +1030,30 @@ export function collectMutations(
   }
 
   // A different precedence would regroup an unparenthesized operand, so operands keep their own group.
-  const grouped = (side: any): string => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
+  const grouped = (side: TsNode): string => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
 
-  function isNonNegativeNumericLiteral(expr: any): boolean {
+  function isNonNegativeNumericLiteral(expr: TsNode): boolean {
     const inner = strip(expr);
     return Boolean(inner && ts.isNumericLiteral(inner) && Number.isFinite(Number(inner.text)) && Number(inner.text) >= 0);
   }
 
-  function isMathMaxWithNonNeg(callNode: any, targetArg: any): boolean {
+  function isMathMaxWithNonNeg(callNode: TsNode, targetArg: TsNode): boolean {
     if (!callNode || !ts.isCallExpression(callNode) || ts.isOptionalChain(callNode)) return false;
     const callee = strip(callNode.expression);
     if (!callee || !ts.isPropertyAccessExpression(callee) || callee.questionDotToken ||
         !ts.isIdentifier(callee.expression) || callee.expression.text !== 'Math' ||
-        callee.name.text !== 'max' || callNode.arguments.length !== 2) return false;
+        !callee.name || callee.name.text !== 'max' || callNode.arguments.length !== 2) return false;
     const [a0, a1] = callNode.arguments;
     if (strip(a0) === targetArg) return isNonNegativeNumericLiteral(a1);
     if (strip(a1) === targetArg) return isNonNegativeNumericLiteral(a0);
     return false;
   }
 
-  function isClampedNonNegativeMathCall(node: any): boolean {
+  function isClampedNonNegativeMathCall(node: TsNode): boolean {
     if (insideWith(node)) return false;
     const [parent, child] = up(node);
     if (isMathMaxWithNonNeg(parent, child)) return true;
-    if (ts.isVariableDeclaration(parent) && parent.initializer === child && ts.isIdentifier(parent.name)) {
+    if (ts.isVariableDeclaration(parent) && parent.initializer === child && parent.name && ts.isIdentifier(parent.name)) {
       const declList = parent.parent;
       const stmt = declList?.parent;
       const block = stmt?.parent;
@@ -834,18 +1062,18 @@ export function collectMutations(
       const idx = block.statements.indexOf(stmt);
       if (idx < 0) return false;
       const idName = parent.name.text;
-      const refs: any[] = [];
-      const collectRefs = (cur: any): void => {
+      const refs: TsNode[] = [];
+      const collectRefs = (cur: TsNode): void => {
         if (!cur) return;
         // Stop descending into inner blocks/functions that re-declare the same identifier.
         if (cur !== block && (ts.isBlock(cur) || ts.isFunctionLike(cur))) {
           let shadowed = false;
-          if (ts.isFunctionLike(cur) && cur.parameters?.some((p: any) => ts.isIdentifier(p.name) && p.name.text === idName)) {
+          if (ts.isFunctionLike(cur) && cur.parameters?.some((p) => p.name && ts.isIdentifier(p.name) && p.name.text === idName)) {
             shadowed = true;
           }
           if (ts.isBlock(cur)) {
             for (const s of cur.statements) {
-              if (ts.isVariableStatement(s) && s.declarationList.declarations.some((d: any) => ts.isIdentifier(d.name) && d.name.text === idName)) {
+              if (ts.isVariableStatement(s) && s.declarationList.declarations.some((d) => d.name && ts.isIdentifier(d.name) && d.name.text === idName)) {
                 shadowed = true;
               }
             }
@@ -873,7 +1101,7 @@ export function collectMutations(
     return false;
   }
 
-  function isHalfStepMulOrDiv(argNode: any): boolean {
+  function isHalfStepMulOrDiv(argNode: TsNode): boolean {
     const inner = strip(argNode);
     if (!inner || !ts.isBinaryExpression(inner)) return false;
     const op = operatorOf(inner);
@@ -889,7 +1117,7 @@ export function collectMutations(
     return false;
   }
 
-  function findNonFalsyConstTableName(leftNode: any): string | null {
+  function findNonFalsyConstTableName(leftNode: TsNode): string | null {
     const inner = strip(leftNode);
     if (!inner || (!ts.isElementAccessExpression(inner) && !ts.isPropertyAccessExpression(inner))) return null;
     const base = strip(inner.expression);
@@ -897,41 +1125,41 @@ export function collectMutations(
     const name = base.text;
     // Bail if `name` is shadowed by any enclosing parameter or local variable binding.
     for (let cur = base.parent; cur && cur !== tree; cur = cur.parent) {
-      if (ts.isFunctionLike(cur) && cur.parameters?.some((p: any) => ts.isIdentifier(p.name) && p.name.text === name)) return null;
+      if (ts.isFunctionLike(cur) && cur.parameters?.some((p) => p.name && ts.isIdentifier(p.name) && p.name.text === name)) return null;
       if (ts.isBlock(cur)) {
         for (const s of cur.statements) {
-          if (ts.isVariableStatement(s) && s.declarationList.declarations.some((d: any) => ts.isIdentifier(d.name) && d.name.text === name)) {
+          if (ts.isVariableStatement(s) && s.declarationList.declarations.some((d) => d.name && ts.isIdentifier(d.name) && d.name.text === name)) {
             return null;
           }
         }
       }
     }
-    let tableDecl: any = null;
+    let tableDecl: TsNode | null = null;
     for (const stmt of tree.statements) {
       if (!ts.isVariableStatement(stmt) || !(stmt.declarationList.flags & ts.NodeFlags.Const)) continue;
-      if (stmt.modifiers?.some((m: any) => m.kind === K.ExportKeyword)) continue;
+      if (stmt.modifiers?.some((m) => m.kind === K.ExportKeyword)) continue;
       for (const decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name) && decl.name.text === name && decl.initializer) {
+        if (decl.name && ts.isIdentifier(decl.name) && decl.name.text === name && decl.initializer) {
           tableDecl = decl;
           break;
         }
       }
     }
-    if (!tableDecl) return null;
+    if (!tableDecl?.initializer) return null;
     let init = strip(tableDecl.initializer);
     while (init && (ts.isAsExpression(init) || ts.isSatisfiesExpression?.(init))) init = strip(init.expression);
     if (!init || !ts.isObjectLiteralExpression(init) || init.properties.length === 0) return null;
     for (const prop of init.properties) {
       if (!ts.isPropertyAssignment(prop)) return null;
-      const keyName = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : null;
+      const keyName = prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ? prop.name.text : null;
       if (keyName === '__proto__') return null;
-      const val = strip(prop.initializer);
+      const val = strip(prop.initializer!);
       if (!val || !written(val) || writtenFalsy(val) || (ts.isIdentifier(val) && val.text === 'NaN')) return null;
     }
     return name;
   }
 
-  function targetedEdits(node: any): void {
+  function targetedEdits(node: TsNode): void {
     const operator = operatorOf(node)!;
     const token = node.operatorToken;
     const left = source(node.left);
@@ -966,7 +1194,7 @@ export function collectMutations(
       const other = literalKind === 'null' ? 'undefined' : 'null';
       const subjectNode = strip(literalSide ? node.left : node.right);
       const subject = literalSide ? left : right;
-      const isNullishEqv = (target: string): boolean => Boolean(typeEquivalence?.isNullishEqualityEquivalent(begin(subjectNode), subjectNode.end, target));
+      const isNullishEqv = (target: string): boolean => Boolean(typeEquivalence?.isNullishEqualityEquivalent?.(begin(subjectNode), subjectNode.end, target));
       if (operator.length === 3) {
         if (!isShortCircuitNullishEquivalent(node, subjectNode, literalKind, 'loose', other) && !isNullishEqv(other)) {
           edit(targetedRules.nullish, 'loose', swapToken(node, token, operator.slice(0, 2)), { literalSide, differsFor: other, subject });
@@ -1008,7 +1236,7 @@ export function collectMutations(
         ? undefined
         : rawRightFalsy;
       const leftNode = strip(node.left);
-      if (typeEquivalence?.isNullishFallbackEquivalent(begin(leftNode), leftNode.end, rightFalsy)) return;
+      if (typeEquivalence?.isNullishFallbackEquivalent?.(begin(leftNode), leftNode.end, rightFalsy)) return;
       const possibleFalsy = typeEquivalence?.possibleNullishFallbackFalsy?.(begin(leftNode), leftNode.end) ?? null;
       const constTableName = operator === '??' ? findNonFalsyConstTableName(leftNode) : null;
       const fallbackMore = {
@@ -1028,14 +1256,14 @@ export function collectMutations(
     }
   }
 
-  const rename = (node: any, name: any, to: string): string => text.slice(begin(node), begin(name)) + to + text.slice(name.end, node.end);
+  const rename = (node: TsNode, name: TsNode, to: string): string => text.slice(begin(node), begin(name)) + to + text.slice(name.end, node.end);
 
   // A file that binds or reassigns a global name itself (a parameter, a variable, a function, an import,
   // or a bare assignment) is not guaranteed to be calling the built-in one.
   function bindsIdentifier(targetName: string, pattern: RegExp): boolean {
     if (!pattern.test(text) && !text.includes('\\u')) return false;
     let found = false;
-    (function look(inner: any): void {
+    (function look(inner: TsNode): void {
       if (found) return;
       if (ts.isIdentifier(inner) && inner.text === targetName &&
           !(ts.isPropertyAssignment(inner.parent) && inner.parent.name === inner) &&
@@ -1076,24 +1304,24 @@ export function collectMutations(
   }
   const isModuleFile = ts.isExternalModule(tree) || /\.(?:mjs|mts)$/i.test(file);
   let mayMentionUndefined: boolean | undefined;
-  function bindingNameContains(nameNode: any, target: string): boolean {
+  function bindingNameContains(nameNode: TsNode | undefined, target: string): boolean {
     if (!nameNode) return false;
     if (ts.isIdentifier(nameNode)) return nameNode.text === target;
     if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
-      return nameNode.elements.some((el: any) => ts.isBindingElement(el) && bindingNameContains(el.name, target));
+      return nameNode.elements.some((el) => ts.isBindingElement(el) && bindingNameContains(el.name, target));
     }
     return false;
   }
-  function isNodeInside(inner: any, outer: any): boolean {
+  function isNodeInside(inner: TsNode | undefined, outer: TsNode | undefined): boolean {
     return Boolean(inner && outer && inner.pos >= outer.pos && inner.end <= outer.end);
   }
-  function hasHoistedVarInScope(scopeRoot: any, target: string): boolean {
+  function hasHoistedVarInScope(scopeRoot: TsNode, target: string): boolean {
     let found = false;
-    (function walkVar(inner: any): void {
+    (function walkVar(inner: TsNode): void {
       if (found) return;
       if (inner !== scopeRoot && ts.isFunctionLike(inner)) return;
       if (ts.isVariableDeclarationList(inner) && (inner.flags & ts.NodeFlags.BlockScoped) === 0) {
-        if (inner.declarations.some((d: any) => bindingNameContains(d.name, target))) {
+        if (inner.declarations.some((d) => bindingNameContains(d.name, target))) {
           found = true;
           return;
         }
@@ -1102,11 +1330,11 @@ export function collectMutations(
     })(scopeRoot);
     return found;
   }
-  function resolveStatementsDeclaration(stmts: any[], target: string, refOffset: number, atScriptRoot: boolean): string | null {
+  function resolveStatementsDeclaration(stmts: TsNode[], target: string, refOffset: number, atScriptRoot: boolean): string | null {
     for (const stmt of stmts) {
       if (ts.isVariableStatement(stmt)) {
         const list = stmt.declarationList;
-        const decl = list.declarations.find((d: any) => bindingNameContains(d.name, target));
+        const decl = list.declarations.find((d) => bindingNameContains(d.name, target));
         if (!decl) continue;
         if ((list.flags & ts.NodeFlags.BlockScoped) === 0) {
           return atScriptRoot ? 'unsafe' : 'safe';
@@ -1123,12 +1351,12 @@ export function collectMutations(
         const clause = stmt.importClause;
         if (clause.name?.text === target) return 'unsafe';
         if (clause.namedBindings) {
-          if (ts.isNamespaceImport(clause.namedBindings) && clause.namedBindings.name.text === target) return 'unsafe';
+          if (ts.isNamespaceImport(clause.namedBindings) && clause.namedBindings.name?.text === target) return 'unsafe';
           if (ts.isNamedImports(clause.namedBindings) &&
-              clause.namedBindings.elements.some((el: any) => !el.isTypeOnly && el.name.text === target)) return 'unsafe';
+              clause.namedBindings.elements.some((el) => !el.isTypeOnly && el.name?.text === target)) return 'unsafe';
         }
       }
-      if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly && stmt.name.text === target) {
+      if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly && stmt.name?.text === target) {
         return 'unsafe';
       }
     }
@@ -1138,11 +1366,11 @@ export function collectMutations(
   // - `'safe'`: declarative local/parameter/module binding guaranteed initialized and free of global getters/TDZ
   // - `'unsafe'`: bound in scope, but potentially in TDZ, script global var, or live import binding
   // - `'unbound'`: no enclosing declaration (resolves against globalThis or throws ReferenceError)
-  function resolveIdentifierBinding(ident: any, targetName: string = ident.text): string {
+  function resolveIdentifierBinding(ident: TsNode, targetName: string = ident.text): string {
     const refOffset = begin(ident);
     for (let cur = ident?.parent; cur; cur = cur.parent) {
       if (ts.isFunctionLike(cur)) {
-        if (cur.parameters?.some((p: any) => bindingNameContains(p.name, targetName))) {
+        if (cur.parameters?.some((p) => bindingNameContains(p.name, targetName))) {
           return cur.body && isNodeInside(ident, cur.body) ? 'safe' : 'unsafe';
         }
         if (cur.body && hasHoistedVarInScope(cur.body, targetName)) return 'safe';
@@ -1160,7 +1388,7 @@ export function collectMutations(
         }
       } else if (ts.isForStatement(cur) || ts.isForInStatement(cur) || ts.isForOfStatement(cur)) {
         if (cur.initializer && ts.isVariableDeclarationList(cur.initializer) &&
-            cur.initializer.declarations.some((d: any) => bindingNameContains(d.name, targetName))) {
+            cur.initializer.declarations.some((d) => bindingNameContains(d.name, targetName))) {
           return (cur.initializer.flags & ts.NodeFlags.BlockScoped) !== 0 && !isNodeInside(ident, cur.initializer)
             ? 'safe'
             : 'unsafe';
@@ -1182,30 +1410,30 @@ export function collectMutations(
     }
     return 'unbound';
   }
-  function isUndefinedBoundAt(node: any): boolean {
+  function isUndefinedBoundAt(node: TsNode): boolean {
     if (mayMentionUndefined === undefined) {
       mayMentionUndefined = /\bundefined\b/.test(text) || text.includes('\\u');
     }
     if (!mayMentionUndefined) return false;
     return resolveIdentifierBinding(node, 'undefined') !== 'unbound';
   }
-  function isSafeGuardIdentifier(ident: any): boolean {
+  function isSafeGuardIdentifier(ident: TsNode): boolean {
     if (insideWith(ident)) return false;
     if (ident.text === 'undefined') return !isUndefinedBoundAt(ident);
     return resolveIdentifierBinding(ident, ident.text) === 'safe';
   }
-  function insideWith(node: any): boolean {
+  function insideWith(node: TsNode): boolean {
     for (let cur = node?.parent; cur; cur = cur.parent) {
       if (ts.isWithStatement(cur)) return true;
     }
     return false;
   }
 
-  function isMathCall(node: any, expectedName: string): boolean {
+  function isMathCall(node: TsNode, expectedName: string): boolean {
     if (!ts.isCallExpression(node) || ts.isOptionalChain(node) || node.arguments.length !== 2 || node.arguments.some(ts.isSpreadElement)) return false;
     const c = node.expression;
     return ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression) && c.expression.text === 'Math' &&
-      ts.isIdentifier(c.name) && c.name.text === expectedName;
+      Boolean(c.name && ts.isIdentifier(c.name) && c.name.text === expectedName);
   }
 
   function hasUnescapedTrailingDollar(pattern: string): boolean {
@@ -1219,7 +1447,7 @@ export function collectMutations(
     try { new RegExp(pattern, flags); return true; } catch { return false; }
   }
 
-  function literalPrimitiveValue(node: any): { ok: boolean; value?: any } {
+  function literalPrimitiveValue(node: TsNode): { ok: boolean; value?: string | number | bigint | boolean | null } {
     const inner = strip(node);
     if (ts.isNumericLiteral(inner)) return { ok: true, value: Number(inner.text) };
     if (ts.isPrefixUnaryExpression(inner) && inner.operator === K.MinusToken && ts.isNumericLiteral(inner.operand)) {
@@ -1236,11 +1464,11 @@ export function collectMutations(
     return { ok: false };
   }
 
-  const skippedMathCalls = new Set();
+  const skippedMathCalls = new Set<TsNode>();
 
-  function targetedCall(node: any): void {
+  function targetedCall(node: TsNode): void {
     const callee = node.expression;
-    if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.name) || ts.isOptionalChain(node) ||
+    if (!ts.isPropertyAccessExpression(callee) || !callee.name || !ts.isIdentifier(callee.name) || ts.isOptionalChain(node) ||
         callee.expression.kind === K.SuperKeyword || node.arguments.some(ts.isSpreadElement)) return;
     const name = callee.name.text;
     const args = node.arguments;
@@ -1278,10 +1506,10 @@ export function collectMutations(
         }
       } else if (roundingSwaps.has(name) && args.length === 1) {
         const edit = probed(node, name, [args[0]]);
-        const roundingEq = (name === 'floor' || name === 'trunc') ? classifyRoundingEquivalence(args[0], ts) : null;
+        const roundingEq = (name === 'floor' || name === 'trunc') ? classifyRoundingEquivalence(args[0], ts as unknown as Parameters<typeof classifyRoundingEquivalence>[1]) : null;
         const clampedNonNeg = (name === 'floor' || name === 'trunc') && isClampedNonNegativeMathCall(node);
         const halfStep = isHalfStepMulOrDiv(args[0]);
-        const nonNegativeArg = isProvablyNonNegativeNode(args[0], ts) || roundingEq?.kind === 'likely-equivalent';
+        const nonNegativeArg = isProvablyNonNegativeNode(args[0], ts as unknown as Parameters<typeof isProvablyNonNegativeNode>[1]) || roundingEq?.kind === 'likely-equivalent';
         for (const swap of roundingSwaps.get(name)!) {
           const isFloorTrunc = (name === 'floor' && swap === 'trunc') || (name === 'trunc' && swap === 'floor');
           const isRoundCeil = (name === 'round' && swap === 'ceil') || (name === 'ceil' && swap === 'round');
@@ -1331,17 +1559,17 @@ export function collectMutations(
     } else if (name === 'includes' && args.length === 1 && !staysInPlace(args[0])) {
       const recv = strip(callee.expression);
       if (ts.isArrayLiteralExpression(recv) && recv.elements.length >= 2 && recv.elements.length <= 16) {
-        const parsed = recv.elements.map((el: any) => ts.isSpreadElement(el) ? { ok: false } : literalPrimitiveValue(el));
-        if (parsed.every((entry: any) => entry.ok)) {
-          const elems = recv.elements.map((el: any) => source(el));
+        const parsed = recv.elements.map((el) => ts.isSpreadElement(el) ? { ok: false } : literalPrimitiveValue(el));
+        if (parsed.every((entry) => entry.ok)) {
+          const elems = recv.elements.map((el) => source(el));
           // SameValueZero duplicate values cannot change `includes` when only one copy is pruned.
-          const sameValueZero = (a: any, b: any): boolean => a === b || (a !== a && b !== b);
-          const counts = parsed.map((a: any) => parsed.filter((b: any) => sameValueZero(a.value, b.value)).length);
+          const sameValueZero = (a: unknown, b: unknown): boolean => a === b || (a !== a && b !== b);
+          const counts = parsed.map((a) => parsed.filter((b) => sameValueZero(a.value, b.value)).length);
           const prunable = counts.map((count: number, idx: number) => count === 1 ? idx : -1).filter((idx: number) => idx >= 0);
           if (prunable.length) {
             const edit = probed(node, 'literalIncludes', [args[0]], { setElems: elems, argName: source(args[0]) });
             for (const j of prunable) {
-              const kept = elems.filter((_: any, idx: number) => idx !== j);
+              const kept = elems.filter((_, idx) => idx !== j);
               edit(targetedRules.literalSetPrune, `prune:${j}`, `[${kept.join(', ')}].includes(${source(args[0])})`, { pruned: elems[j] });
             }
           }
@@ -1377,14 +1605,14 @@ export function collectMutations(
   }
 
   // `(a, b) => a - b`: the comparison that puts numbers in ascending order.
-  function ascending(node: any): boolean {
-    if (!ts.isArrowFunction(node) || node.parameters.length !== 2 || !node.parameters.every((parameter: any) => ts.isIdentifier(parameter.name) && !parameter.initializer)) return false;
+  function ascending(node: TsNode): boolean {
+    if (!ts.isArrowFunction(node) || node.parameters.length !== 2 || !node.parameters.every((parameter) => Boolean(parameter.name && ts.isIdentifier(parameter.name) && !parameter.initializer))) return false;
     const body = ts.isBlock(node.body) ? undefined : strip(node.body);
     return body !== undefined && ts.isBinaryExpression(body) && operatorOf(body) === '-' && ts.isIdentifier(strip(body.left)) && ts.isIdentifier(strip(body.right)) &&
-      strip(body.left).text === node.parameters[0].name.text && strip(body.right).text === node.parameters[1].name.text;
+      strip(body.left).text === node.parameters[0].name!.text && strip(body.right).text === node.parameters[1].name!.text;
   }
 
-  function insideFinallyBlock(node: any): boolean {
+  function insideFinallyBlock(node: TsNode): boolean {
     let cur = node.parent;
     let prev = node;
     while (cur) {
@@ -1397,7 +1625,7 @@ export function collectMutations(
   }
 
   // Edits that no recording can judge: they change when something happens or which object is which, not a value.
-  function unobservedEdits(node: any): void {
+  function unobservedEdits(node: TsNode): void {
     if (ts.isExpressionStatement(node)) {
       const expr = strip(node.expression);
       const isAwaited = ts.isAwaitExpression(expr);
@@ -1440,23 +1668,24 @@ export function collectMutations(
     if (!isArray && only.length >= 2 && ts.isSpreadAssignment(only[0])) {
       const rest = only.slice(1);
       const keys: string[] = [];
-      const values: any[] = [];
+      const values: TsNode[] = [];
       const pureProps: number[] = [];
       const seenKeys = new Set<string>();
       for (const prop of rest) {
         if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) return;
         const name = prop.name;
-        let key;
+        if (!name) return;
+        let key: string;
         if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) key = name.text;
         else return;
         if (key === '__proto__' || seenKeys.has(key)) return;
-        const valueNode = ts.isShorthandPropertyAssignment(prop) ? prop.name : prop.initializer;
+        const valueNode = ts.isShorthandPropertyAssignment(prop) ? name : prop.initializer!;
         if (staysInPlace(valueNode)) return;
         // Anonymous functions and classes receive inferred `.name` from their property key in an object literal,
         // including through erased TypeScript wrappers (`as`, `satisfies`, `<T>x`, `!`).
         let innerVal = valueNode;
         while (innerVal && (ts.isParenthesizedExpression(innerVal) || ts.isAsExpression(innerVal) ||
-            ts.isSatisfiesExpression(innerVal) || ts.isTypeAssertionExpression(innerVal) || ts.isNonNullExpression(innerVal))) {
+            ts.isSatisfiesExpression?.(innerVal) || ts.isTypeAssertionExpression(innerVal) || ts.isNonNullExpression(innerVal))) {
           innerVal = innerVal.expression;
         }
         if (ts.isArrowFunction(innerVal) || (ts.isFunctionExpression(innerVal) && !innerVal.name) ||
@@ -1468,32 +1697,32 @@ export function collectMutations(
       }
       const edit = probed(node, 'spreadUpdate', [only[0].expression, ...values], { spreadKeys: keys, pureProps });
       for (let j = 0; j < rest.length; j++) {
-        const kept = [only[0], ...rest.filter((_: any, idx: number) => idx !== j)];
-        edit(targetedRules.spreadDrop, `drop:${j}`, `{ ${kept.map((prop: any) => source(prop)).join(', ')} }`, { key: keys[j] });
+        const kept = [only[0], ...rest.filter((_, idx) => idx !== j)];
+        edit(targetedRules.spreadDrop, `drop:${j}`, `{ ${kept.map((prop) => source(prop)).join(', ')} }`, { key: keys[j] });
       }
     }
   }
 
   // A name or a chain of property names: reading it twice gives the same and does nothing else.
-  const plainReference = (node: any): boolean => ts.isIdentifier(node) || node.kind === K.ThisKeyword ||
-    (ts.isPropertyAccessExpression(node) && !node.questionDotToken && ts.isIdentifier(node.name) && plainReference(node.expression));
+  const plainReference = (node: TsNode): boolean => ts.isIdentifier(node) || node.kind === K.ThisKeyword ||
+    (ts.isPropertyAccessExpression(node) && !node.questionDotToken && Boolean(node.name && ts.isIdentifier(node.name)) && plainReference(node.expression));
 
   const MUTATING_ARRAY_METHODS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'fill', 'copyWithin', 'sort', 'reverse']);
 
-  function isLengthPropOf(expr: any, targetName: string): boolean {
+  function isLengthPropOf(expr: TsNode, targetName: string): boolean {
     const inner = strip(expr);
     if (!inner || !ts.isPropertyAccessExpression(inner) || inner.questionDotToken) return false;
-    if (inner.name.text !== 'length') return false;
+    if (inner.name?.text !== 'length') return false;
     const base = strip(inner.expression);
     return Boolean(base && ts.isIdentifier(base) && base.text === targetName);
   }
 
-  function isNumericOne(expr: any): boolean {
+  function isNumericOne(expr: TsNode): boolean {
     const inner = strip(expr);
     return Boolean(inner && ts.isNumericLiteral(inner) && Number(inner.text) === 1);
   }
 
-  function isLengthCheck(expr: any, targetName: string, negated: boolean): boolean {
+  function isLengthCheck(expr: TsNode, targetName: string, negated: boolean): boolean {
     const inner = strip(expr);
     if (!inner) return false;
     if (ts.isPrefixUnaryExpression(inner) && inner.operator === K.ExclamationToken) {
@@ -1516,7 +1745,7 @@ export function collectMutations(
     return false;
   }
 
-  function alwaysExits(stmt: any): boolean {
+  function alwaysExits(stmt: TsNode | undefined): boolean {
     if (!stmt) return false;
     if (ts.isThrowStatement(stmt) || ts.isReturnStatement(stmt) || ts.isBreakStatement(stmt) || ts.isContinueStatement(stmt)) {
       return true;
@@ -1528,16 +1757,16 @@ export function collectMutations(
     return false;
   }
 
-  function mayMutateOrShadowTarget(rootNode: any, targetName: string, beforeOffset: number = Infinity): boolean {
+  function mayMutateOrShadowTarget(rootNode: TsNode, targetName: string, beforeOffset: number = Infinity): boolean {
     let found = false;
-    const isMutatingTargetRef = (ref: any): boolean => {
+    const isMutatingTargetRef = (ref: TsNode): boolean => {
       const [p, child] = up(ref);
       if (isAssignmentTarget(child) ||
           ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && [K.PlusPlusToken, K.MinusMinusToken].includes(p.operator)) ||
           (isAssignment(p) && p.left === child)) {
         return true;
       }
-      if (ts.isPropertyAccessExpression(p) && p.expression === child && p.name.text === 'length') {
+      if (ts.isPropertyAccessExpression(p) && p.expression === child && p.name?.text === 'length') {
         const [gp, gchild] = up(p);
         if (isAssignmentTarget(gchild) ||
             ((ts.isPrefixUnaryExpression(gp) || ts.isPostfixUnaryExpression(gp)) && [K.PlusPlusToken, K.MinusMinusToken].includes(gp.operator)) ||
@@ -1554,7 +1783,7 @@ export function collectMutations(
           return true;
         }
       }
-      if (ts.isPropertyAccessExpression(p) && p.expression === child && MUTATING_ARRAY_METHODS.has(p.name.text)) {
+      if (ts.isPropertyAccessExpression(p) && p.expression === child && p.name && MUTATING_ARRAY_METHODS.has(p.name.text)) {
         const [gp, gchild] = up(p);
         if (ts.isCallExpression(gp) && gp.expression === gchild) return true;
       }
@@ -1570,14 +1799,14 @@ export function collectMutations(
       }
       return false;
     };
-    const walk = (cur: any): void => {
+    const walk = (cur: TsNode): void => {
       if (!cur || found) return;
       if (begin(cur) >= beforeOffset) return;
       if (ts.isAwaitExpression(cur) || ts.isYieldExpression(cur)) {
         found = true;
         return;
       }
-      if (ts.isFunctionLike(cur) && cur.parameters?.some((param: any) => bindingNameContains(param.name, targetName))) {
+      if (ts.isFunctionLike(cur) && cur.parameters?.some((param) => bindingNameContains(param.name, targetName))) {
         return;
       }
       if (ts.isVariableDeclaration(cur) && bindingNameContains(cur.name, targetName)) {
@@ -1603,7 +1832,7 @@ export function collectMutations(
     return found;
   }
 
-  function lengthOneGuardHint(receiverNode: any, accessNode: any): Record<string, string> | undefined {
+  function lengthOneGuardHint(receiverNode: TsNode, accessNode: TsNode): Record<string, string> | undefined {
     if (insideWith(accessNode)) return undefined;
     const recv = strip(receiverNode);
     if (!recv || !ts.isIdentifier(recv)) return undefined;
@@ -1615,9 +1844,9 @@ export function collectMutations(
       equivalenceReason: `likely equivalent: ${targetName}.length === 1 is guarded in scope, so first and last elements are identical`,
     };
 
-    const hasCallExpression = (exprNode: any): boolean => {
+    const hasCallExpression = (exprNode: TsNode): boolean => {
       let hasCall = false;
-      const scan = (cur: any): void => {
+      const scan = (cur: TsNode): void => {
         if (!cur || hasCall) return;
         if (ts.isCallExpression(cur) || ts.isNewExpression(cur)) {
           hasCall = true;
@@ -1638,10 +1867,10 @@ export function collectMutations(
       const body = ts.isFunctionLike(fnScope) ? fnScope.body : fnScope;
       if (!body) return false;
       let escaped = false;
-      const scan = (cur: any): void => {
+      const scan = (cur: TsNode): void => {
         if (!cur || escaped) return;
         if (begin(cur) >= guardStart) return;
-        if (ts.isFunctionLike(cur) && cur.parameters?.some((param: any) => bindingNameContains(param.name, targetName))) {
+        if (ts.isFunctionLike(cur) && cur.parameters?.some((param) => bindingNameContains(param.name, targetName))) {
           return;
         }
         if (ts.isIdentifier(cur) && cur.text === targetName) {
@@ -1719,10 +1948,10 @@ export function collectMutations(
     return undefined;
   }
 
-  function targetedElement(node: any): void {
+  function targetedElement(node: TsNode): void {
     // What the element is used for shows above its parentheses and erased TypeScript wrappers.
     let [parent, child] = up(node);
-    while (ts.isNonNullExpression(parent) || ts.isSatisfiesExpression(parent) ||
+    while (ts.isNonNullExpression(parent) || ts.isSatisfiesExpression?.(parent) ||
         ts.isTypeAssertionExpression(parent) || ts.isAsExpression(parent)) {
       [parent, child] = up(parent);
     }
@@ -1739,14 +1968,14 @@ export function collectMutations(
     if (ts.isNumericLiteral(index) && index.text === '0') {
       probed(node, 'idx0', [node.expression])(targetedRules.ends, 'at-1', `${receiver}.at(-1)`, lengthOneHint);
     } else if (ts.isBinaryExpression(index) && operatorOf(index) === '-' && ts.isNumericLiteral(strip(index.right)) && strip(index.right).text === '1' &&
-        ts.isPropertyAccessExpression(strip(index.left)) && strip(index.left).name.text === 'length' && plainReference(node.expression) &&
+        ts.isPropertyAccessExpression(strip(index.left)) && strip(index.left).name?.text === 'length' && plainReference(node.expression) &&
         source(strip(index.left).expression) === receiver) {
       probed(node, 'idxLast', [node.expression])(targetedRules.ends, 'idx0', `${receiver}[0]`, lengthOneHint);
       unprobed.push([begin(node.argumentExpression), node.argumentExpression.end]);
     }
   }
 
-  function condition(node: any): void {
+  function condition(node: TsNode): void {
     const [parent, child] = up(node);
     const truthMode = truthContextKind(node);
     const condExtra = (target: string) => ({
@@ -1771,7 +2000,7 @@ export function collectMutations(
     }
   }
 
-  function block(node: any): void {
+  function block(node: TsNode): void {
     if (ts.isClassStaticBlockDeclaration(node.parent)) return;
     let directives = 0;
     if (ts.isFunctionLike(node.parent)) {
@@ -1780,10 +2009,10 @@ export function collectMutations(
     }
     if (node.statements.length === directives) return;
     if (ts.isConstructorDeclaration(node.parent) && containsSuperCall(node)) {
-      const parameterProperty = node.parent.parameters.some((parameter: any) => parameter.modifiers?.some((modifier: any) =>
+      const parameterProperty = node.parent.parameters.some((parameter) => parameter.modifiers?.some((modifier) =>
         [K.PublicKeyword, K.PrivateKeyword, K.ProtectedKeyword, K.ReadonlyKeyword, K.OverrideKeyword].includes(modifier.kind)));
-      const initialized = node.parent.parent.members.some((member: any) => ts.isPropertyDeclaration(member) && member.initializer &&
-        !ts.isPrivateIdentifier(member.name));
+      const initialized = node.parent.parent.members.some((member) => ts.isPropertyDeclaration(member) && member.initializer &&
+        member.name && !ts.isPrivateIdentifier(member.name));
       if (parameterProperty || initialized) return;
     }
     const bodyStart = directives ? node.statements[directives - 1].end : begin(node) + 1;
@@ -1791,7 +2020,7 @@ export function collectMutations(
       functionBody: ts.isFunctionLike(node.parent) });
   }
 
-  function literal(node: any): void {
+  function literal(node: TsNode): void {
     const [parent] = up(node);
     if (ts.isCallExpression(parent) && isImportSource(ts, parent.expression)) return;
     if (ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) {
@@ -1811,13 +2040,13 @@ export function collectMutations(
     }
   }
 
-  function call(node: any): void {
+  function call(node: TsNode): void {
     const callee = strip(node.expression);
     if (ts.isIdentifier(callee) && callee.text === 'Array' && !ts.isOptionalChain(node)) {
       const prefix = ts.isNewExpression(node) ? 'new Array' : 'Array';
       add('ArrayDeclaration', node, node.arguments?.length ? `${prefix}()` : `${prefix}([])`);
     }
-    if (ts.isNewExpression(node) || !ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.name)) return;
+    if (ts.isNewExpression(node) || !ts.isPropertyAccessExpression(callee) || !callee.name || !ts.isIdentifier(callee.name)) return;
     const renamed = methods.get(callee.name.text);
     if (renamed === null) add('MethodExpression', node, source(callee.expression));
     else if (renamed !== undefined) {
@@ -1825,25 +2054,25 @@ export function collectMutations(
     }
   }
 
-  function stripTypeOnly(n: any): any {
+  function stripTypeOnly(n: TsNode): TsNode {
     while (n && (ts.isNonNullExpression(n) || ts.isAsExpression(n) ||
-        ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isExpressionWithTypeArguments(n))) {
+        ts.isSatisfiesExpression?.(n) || ts.isTypeAssertionExpression(n) || ts.isExpressionWithTypeArguments(n))) {
       n = n.expression;
     }
     return n;
   }
 
-  function stripTypeAndParens(n: any): any {
+  function stripTypeAndParens(n: TsNode): TsNode {
     while (n && (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) ||
-        ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) ||
+        ts.isAsExpression(n) || ts.isSatisfiesExpression?.(n) || ts.isTypeAssertionExpression(n) ||
         ts.isExpressionWithTypeArguments(n))) {
       n = n.expression;
     }
     return n;
   }
 
-  function withoutQuestionDot(node: any): void {
-    const token = node.questionDotToken;
+  function withoutQuestionDot(node: TsNode): void {
+    const token = node.questionDotToken!;
     const replacement = ts.isPropertyAccessExpression(node) ? '.' : '';
     let holder = node;
     while (!canHoldSwitch(holder)) holder = up(holder)[0];
@@ -1864,7 +2093,7 @@ export function collectMutations(
           left: source(node.expression),
           wrapSafe: true,
         },
-        optReceiverSpan: [begin(node.expression), node.expression.end],
+        optReceiverSpan: [begin(node.expression), node.expression.end] as ByteSpan,
         continuesChain,
       }
       : {};
@@ -1872,23 +2101,23 @@ export function collectMutations(
   }
 
   // A declaration in a case clause is visible in the clauses after it, so such a clause cannot move into a block.
-  const lexical = (statement: any): boolean => ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement) ||
+  const lexical = (statement: TsNode): boolean => ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement) ||
     (ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.BlockScoped) !== 0);
 
-  function statementMutation(node: any, replacement: string, mutated: string, from: any): void {
+  function statementMutation(node: TsNode, replacement: string, mutated: string, from: StrykerDirectiveRule | null): void {
     add('CallExpression', node, replacement, { kind: 'statement', placement: [begin(node), node.end], mutated }, undefined, from);
   }
 
   // StrykerJS keeps a statement removal beside inner mutations whenever the statement contains a node it skips
   // (a type annotation, type arguments, `as`, a decorator). The built-in set reproduces that so it stays a superset.
   let skips = 0;
-  (function visit(node: any): void {
+  (function visit(node: TsNode): void {
     readDirectives(node);
     // StrykerJS decides a statement's removal when it enters the statement, before comments inside it are read.
     const ruleOnEntry = rule;
     if (skipped(node)) {
       const parent = node.parent;
-      const direct = ts.isSatisfiesExpression(parent) || ts.isTypeAssertionExpression(parent) || ts.isHeritageClause(parent);
+      const direct = ts.isSatisfiesExpression?.(parent) || ts.isTypeAssertionExpression(parent) || ts.isHeritageClause(parent);
       // A type written directly after `satisfies` or in `<T>x` is traversed there; only its type arguments are skipped.
       if (!ts.isTypeNode(node) || (direct ? source(node).includes('<') : !ts.isTypeNode(parent))) skips++;
       return;
@@ -1931,7 +2160,7 @@ export function collectMutations(
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) call(node);
     if ((isMember(node) || ts.isCallExpression(node)) && node.questionDotToken) withoutQuestionDot(node);
     if (ts.isForStatement(node) && !node.condition && !ts.isLabeledStatement(node.parent)) {
-      const semicolon = node.getChildren(tree).find((child: any) => child.kind === K.SemicolonToken);
+      const semicolon = node.getChildren(tree).find((child) => child.kind === K.SemicolonToken)!;
       const mutated = text.slice(begin(node), semicolon.end) + ' false' + text.slice(semicolon.end, node.end);
       add('ConditionalExpression', node, mutated, { kind: 'statement', placement: [begin(node), node.end], mutated });
     } else if ((ts.isCaseClause(node) || ts.isDefaultClause(node)) && node.statements.length && !node.statements.some(lexical)) {
