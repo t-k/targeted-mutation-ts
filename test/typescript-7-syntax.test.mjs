@@ -6,10 +6,10 @@ import test from 'node:test';
 import { collectMutations } from '../src/builtin-mutations.mjs';
 import { planUndo } from '../src/change-undone.mjs';
 import { extract } from '../src/extract.mjs';
-import { needsProbePreload } from '../src/probe.mjs';
+import { instrument, needsProbePreload } from '../src/probe.mjs';
 import { comparisonThresholdSites } from '../src/prototype.mjs';
 import { createTypeScriptExtractor } from '../src/typescript-extraction.mjs';
-import { parseSourceFile } from '../src/typescript-source.mjs';
+import { isImportSource, parseSourceFile } from '../src/typescript-source.mjs';
 import { parseSource } from '../src/witness-rules.mjs';
 
 const require = createRequire(import.meta.url);
@@ -58,6 +58,7 @@ test('source imports bind only the default name and preserve the original runtim
   assert.equal(full(source, { file: 'case.ts', mode: 'module' }).path, 'fallback');
   const tree = parseSource('case.ts', source);
   assert.deepEqual(tree.parseDiagnostics, []);
+  assert.equal(tree.statements[0].importClause.name.parent, tree.statements[0].importClause);
   assert.equal(tree.statements[0].importClause.name.text, 'wasm');
   assert.equal(tree.statements[0].moduleSpecifier.text, './lib.wasm');
   assert.equal(tree.statements[0].attributes.elements[0].value.text, 'bytes');
@@ -169,10 +170,10 @@ test('multiple source imports preserve each binding and the correct module name'
 test('a dynamic source import needs a direct call with a specifier and at most one options argument', () => {
   const options = { file: 'case.ts', mode: 'module' };
   for (const parser of [full, projected]) {
-    for (const value of ['import.source("m")', 'import.source("m", { with: { type: "text" } })', 'import.source("a")?.then(x => x)', 'import.meta', 'obj.source()']) {
+    for (const value of ['import.source("m")', 'import.source("m", { with: { type: "text" } })', 'import.source("a")?.then(x => x)', 'import.source("x", { ...options })', 'import.meta', 'obj.source()']) {
       assert.equal(parser('const a = ' + value, options).path, 'fallback', value);
     }
-    for (const value of ['import()', 'import.source', 'fn(import.source)', 'import.source()', 'import.source(...args)', 'import.source("m", {}, 1)', '(import.source)("m")', 'import.source?.("m")', 'import.source<T>("m")']) {
+    for (const value of ['import()', 'import.source', 'fn(import.source)', 'import.source()', 'import.source(...args)', 'import.source("x", ...options)', 'import.s\\u006furce("m")', 'import.source("m", {}, 1)', '(import.source)("m")', 'import.source?.("m")', 'import.source<T>("m")']) {
       const result = parser('const a = ' + value, options);
       assert.equal(result.path, 'diagnostic', value);
       if (value === 'import.source') assert.match(result.diagnostics[0].message, /'import.source' requires a direct call/);
@@ -215,6 +216,8 @@ test('only exact declaration syntax is eligible for recovery', () => {
     'declare module "*" with { type = "text" } {}',
     'declare module "*" with { type: "text", type: "text" } {}',
     'declare module Foo with { type: "text" } {}',
+    'declare module "exact" with { type: "text" } {}',
+    'declare module "*.foo*" with { type: "text" } {}',
     'const jsx = <div>import source x from "y";</div>; const broken = ;',
     'const text = "declare module foo with {}"; /* import source x from "m" */ const broken = ;',
   ]) {
@@ -234,10 +237,10 @@ test('ordinary files keep the single parse path and avoid an extra scanner', () 
     },
   };
   let calls = 0;
-  for (const input of ['const source = "from"', 'import source from "from";', 'import { source } from "from";', 'import ordinary from "ordinary";']) {
+  for (const input of ['const source = "from"', 'import source from "from";', 'import { source } from "from";', 'import "side-effects";', 'import ordinary from "ordinary";']) {
     assert.equal(parseSourceFile(counted, 'file.ts', input).text, input);
   }
-  assert.equal(calls, 4);
+  assert.equal(calls, 5);
 });
 
 test('recovery retains line terminators and UTF-16 positions for downstream tools', () => {
@@ -251,4 +254,53 @@ test('recovery retains line terminators and UTF-16 positions for downstream tool
     const result = full(input, { file: 'file.ts', mode: 'module' });
     assert.equal(result.candidates[0].edit[0], Buffer.byteLength(prefix + compare.slice(0, compare.indexOf('>='))));
   }
+});
+
+test('a dynamic source import alone does not switch an implicit CommonJS file to ESM', () => {
+  const root = join(import.meta.dirname, 'no-package');
+  const name = 'implicit.ts';
+  const file = join(root, name);
+  const input = Buffer.from('module.exports = n => n >= 1; const load = () => import.source("./a.wasm");');
+  const sites = extract(input, { file: name, mode: 'script' }).candidates.map(candidate => ({ ...candidate, id: 'cmp' }));
+  assert.equal(sites.length, 1);
+  const binding = needsProbePreload(root, file, input) ? '__probe' : undefined;
+  const output = instrument(root, name, input, sites, binding);
+  assert.match(output, /__probe\.loaded/);
+  assert.doesNotMatch(output, /import \{/);
+  assert.ok(output.includes('import.source("./a.wasm")'));
+  assert.equal(needsProbePreload(root, file, Buffer.from('const m = await import.source("x");')), false);
+  assert.equal(needsProbePreload(root, file, Buffer.from('const u = import.meta.url;')), false);
+});
+
+test('only the source meta-property of import denotes a dynamic source import', () => {
+  const ts = require('typescript');
+  for (const [source, expected] of [['import.source("pkg")', true], ['import.meta', false], ['new.target', false], ['other.source', false]]) {
+    const tree = parseSource('case.ts', source);
+    const node = tree.statements[0].expression;
+    assert.equal(isImportSource(ts, ts.isCallExpression(node) ? node.expression : node), expected, source);
+  }
+});
+
+test('a multiline attribute list cannot insert a semicolon after its closing brace', () => {
+  for (const prefix of ['declare module "*"\nwith { type: "text" }', 'declare module "*" with {\ntype: "text"\n}']) {
+    const options = { file: 'formats.d.ts', mode: 'script' };
+    for (const parser of [full, projected]) {
+      assert.equal(parser(prefix + ' declare const x: number;', options).path, 'diagnostic');
+      assert.equal(parser(prefix + '\ndeclare const x: number;', options).path, 'fallback');
+    }
+  }
+});
+
+test('source imports in ambient module blocks preserve their bindings and export names', () => {
+  for (const header of ['declare module "wrapper"', 'declare module "*.data"', 'declare module "*.txt" with { type: "text" }']) {
+    for (const name of ['item', 'from']) {
+      const code = header + ' { import source ' + name + ' from\n"pkg"; import source other from "lib"; export { ' + name + ', other }; }';
+      const options = { file: 'index.d.ts', mode: 'script' };
+      for (const parser of [full, projected]) assert.equal(parser(code, options).path, 'fallback', code);
+      const body = parseSource('index.d.ts', code).statements[0].body;
+      assert.deepEqual(body.statements.slice(0, 2).map(n => n.importClause.name.text), [name, 'other']);
+    }
+  }
+  const ambiguous = 'declare module "wrapper" { import source from from\n"pkg"; export { from }; }';
+  assert.equal(parseSource('index.d.ts', ambiguous).statements[0].body.statements[0].importClause.name.text, 'from');
 });
