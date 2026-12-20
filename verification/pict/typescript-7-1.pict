@@ -1,0 +1,5 @@
+Syntax: Source, Dynamic, Ambient, Ordinary, BadSource, BadAttribute
+Dialect: TS, TSX
+Mode: Module, Script
+Trivia: Space, Unicode, Newline
+Suffix: Valid, Invalid

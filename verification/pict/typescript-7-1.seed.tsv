@@ -1,0 +1,11 @@
+Syntax	Dialect	Mode	Trivia	Suffix
+Source	TS	Module	Space	Valid
+Source	TSX	Module	Unicode	Valid
+Source	TS	Script	Newline	Valid
+Source	TS	Module	Unicode	Invalid
+Dynamic	TS	Module	Space	Valid
+Ambient	TS	Script	Space	Valid
+Ambient	TSX	Module	Newline	Valid
+Ordinary	TS	Module	Space	Valid
+BadSource	TS	Module	Space	Valid
+BadAttribute	TS	Script	Space	Valid
