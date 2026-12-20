@@ -73,6 +73,32 @@ test('an isolated parser exit preserves the cause of the child startup failure',
   assert.match(result.detail, /tmt-unsupported-argument/);
 });
 
+const exits = readFileSync(new URL('../verification/pict/parser-exit.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);
+for (const row of exits) {
+  const [transport, exit, detail] = row.split('\t');
+  test(`isolated parser failures: ${transport} / ${exit} / ${detail}`, () => {
+    const child = {
+      status: exit === 'Status' ? 9 : null,
+      signal: exit === 'Signal' ? 'SIGKILL' : null,
+      stderr: detail === 'Message' ? '  invalid option\n' : ' ',
+    };
+    const setup = `
+      const result = ${JSON.stringify(child)};
+      const code = ${JSON.stringify(transport)};
+      if (code !== 'None') result.error = Object.assign(new Error('spawnSync ' + code), { code });
+      process.getBuiltinModule('child_process').spawnSync = () => result;
+    `;
+    const result = runWorker('extractFallback', examples.Deep, 'module', setup);
+    if (transport === 'None' || (transport === 'EPIPE' && detail === 'Message')) {
+      assert.match(result.failure, exit === 'Status' ? /status 9/ : exit === 'Signal' ? /signal SIGKILL/ : /unknown exit status/);
+      assert.equal(result.detail, detail === 'Message' ? 'invalid option' : undefined);
+    } else {
+      assert.equal(result.code, transport);
+      assert.equal(result.detail, 'spawnSync ' + transport);
+    }
+  });
+}
+
 test('fallback output is separate from Node preload output and preserves the compatibility route', () => {
   const sample = { source: 'namespace Model { export type Value = number; } declare const values: Array<number>; for (let i = 0; i < values.length; i++) {}', file: 'values.ts' };
   const options = { file: sample.file, mode: 'script', logical: true };

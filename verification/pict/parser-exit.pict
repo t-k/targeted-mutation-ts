@@ -1,0 +1,6 @@
+Transport: None, EPIPE, ETIMEDOUT
+Exit: Status, Signal, Unknown
+Detail: Message, Empty
+
+IF [Transport] = "None" THEN [Exit] <> "Unknown";
+IF [Transport] = "ETIMEDOUT" THEN [Exit] = "Signal";

@@ -1,0 +1,6 @@
+Transport	Exit	Detail
+None	Status	Message
+EPIPE	Status	Message
+EPIPE	Unknown	Empty
+EPIPE	Status	Empty
+ETIMEDOUT	Signal	Message
