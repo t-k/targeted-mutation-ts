@@ -167,8 +167,9 @@ for (const { label, modulesDir } of activeModulesList()) {
         "for (const name of NAMES) it('case ' + name, () => expect(name.length).toBe(1));",
       ].join('\n') + '\n',
     }, root => {
+      // Budget for cold startup independently of the five-second mutant watchdog.
       const shared = spawnSync(process.execPath, [
-        cli, 'analyze', root, 'src/subject.ts', 'src/names.ts', '--mutators', 'full', '--concurrency', '2', '--verify-trials', '4', '--timeout', '5', '--format', 'json',
+        cli, 'analyze', root, 'src/subject.ts', 'src/names.ts', '--mutators', 'full', '--concurrency', '2', '--verify-trials', '4', '--baseline-timeout', '30', '--timeout', '5', '--format', 'json',
       ], { encoding: 'utf8', timeout: 120_000 });
       assert.equal(shared.status, 0, shared.stderr + shared.stdout);
       const sharedReport = JSON.parse(shared.stdout);
@@ -178,7 +179,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       assert.deepEqual(sharedReport.trials.verified, { sampled: 4, mismatches: [] });
 
       const isolated = spawnSync(process.execPath, [
-        cli, 'analyze', root, 'src/subject.ts', 'src/names.ts', '--mutators', 'full', '--isolated-trials', '--timeout', '5', '--format', 'json',
+        cli, 'analyze', root, 'src/subject.ts', 'src/names.ts', '--mutators', 'full', '--isolated-trials', '--baseline-timeout', '30', '--timeout', '5', '--format', 'json',
       ], { encoding: 'utf8', timeout: 120_000 });
       assert.equal(isolated.status, 0, isolated.stderr + isolated.stdout);
       const isolatedReport = JSON.parse(isolated.stdout);

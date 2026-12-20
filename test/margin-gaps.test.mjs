@@ -73,27 +73,35 @@ test('the margin-gaps PICT table has every required seed', () => {
   for (const seed of seeds) assert.ok(table.has(seed), seed);
 });
 
-for (const [opName, slack, rhsKind] of rows) {
+// Submit the full PICT table to Lean in one process, then compare every answer with the independent oracle.
+const requests = rows.map(([opName, slack, rhsKind]) => {
+  const op = opSymbols[opName];
+  const upper = op === '>' || op === '<=';
+  const min = Number.MIN_SAFE_INTEGER;
+  const max = Number.MAX_SAFE_INTEGER;
+  const rhsA = 50;
+  const rhsB = rhsKind === 'Constant' ? 50 : 80;
+  const pairs = {
+    BothWithSlack: [[rhsA - 10, rhsA], [rhsB + 10, rhsB]],
+    BelowOnly: [[rhsA - 10, rhsA], [rhsB - 5, rhsB]],
+    AboveOnly: [[rhsA + 10, rhsA], [rhsB + 5, rhsB]],
+    Tight: upper ? [[rhsA, rhsA], [rhsB + 1, rhsB]] : [[rhsA - 1, rhsA], [rhsB, rhsB]],
+    Empty: [],
+    UnsafeDiff: [[max, -10], [0, 10]],
+    UnsafeShift: upper ? [[max, max], [max - 1, max]] : [[min, min], [min + 1, min]],
+    Fraction: [[10.5, 10], [20, 15]],
+  }[slack];
+  return { operator: op, pairs };
+});
+const checked = checkedMarginGaps(requests);
+
+for (const [index, [opName, slack, rhsKind]] of rows.entries()) {
   test(`PICT margin: ${opName} / ${slack} / ${rhsKind}`, () => {
-    const op = opSymbols[opName];
-    const upper = op === '>' || op === '<=';
-    const min = Number.MIN_SAFE_INTEGER;
-    const max = Number.MAX_SAFE_INTEGER;
-    const rhsA = 50;
-    const rhsB = rhsKind === 'Constant' ? 50 : 80;
-    const pairs = {
-      BothWithSlack: [[rhsA - 10, rhsA], [rhsB + 10, rhsB]],
-      BelowOnly: [[rhsA - 10, rhsA], [rhsB - 5, rhsB]],
-      AboveOnly: [[rhsA + 10, rhsA], [rhsB + 5, rhsB]],
-      Tight: upper ? [[rhsA, rhsA], [rhsB + 1, rhsB]] : [[rhsA - 1, rhsA], [rhsB, rhsB]],
-      Empty: [],
-      UnsafeDiff: [[max, -10], [0, 10]],
-      UnsafeShift: upper ? [[max, max], [max - 1, max]] : [[min, min], [min + 1, min]],
-      Fraction: [[10.5, 10], [20, 15]],
-    }[slack];
+    const { operator: op, pairs } = requests[index];
     const expected = oracleMargin(pairs, op);
     assert.deepEqual(marginGap(pairs, op), expected);
-    assert.deepEqual(checkedMarginGaps([{ operator: op, pairs }]), [expected]);
+    assert.ok(checked, 'Lean did not return the complete margin batch');
+    assert.deepEqual(checked[index], expected);
 
     // Check planFocusedTrials integration for varying vs constant RHS.
     if (slack !== 'Fraction' && slack !== 'Empty' && slack !== 'UnsafeDiff' && slack !== 'UnsafeShift') {
