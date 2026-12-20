@@ -1,11 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
+
+### Added
+
+- With `--since`, changed SQL template text that may contain predicates outside mutation coverage now produces a warning and an `uncheckedSql` entry in the JSON report.
 
 ### Fixed
 
 - TypeScript 7.1 source imports and attributed ambient modules now preserve comparison locations, import bindings and changes detected by `--undo-changes`. String and template specifiers in `import.source()` are excluded from string mutations.
 - The npm package bundles its TypeScript 6.0.3 compiler so project-wide TypeScript 7 overrides keep working without a per-package exemption.
+- Source rewrites and reset commands respond to `SIGINT` and `SIGTERM` sent directly to the CLI. Interrupted runs retain settled verdicts and leave unfinished edits out of checkpoints.
+- Warm Vitest resets have an independent timeout and count successful and failed runs. POSIX hooks no longer wait for background jobs to close output streams.
+- Vitest uses the exact project and file pairs selected by `--related` when comparing old and current tests. Playwright preserves path case, attributes hits on reused pages to the current test, and includes derived survivors when choosing fresh verification trials.
+- Node Worker termination and partial child traces no longer justify missing-input claims. Combining suite reports preserves evidence of tested integer boundaries. Browser array probes avoid assuming an unverified receiver is a plain array.
+- Legacy comparison baselines use indexed matching, including sparse occurrence numbers. Locally shadowed built-ins no longer hide reachable edits. Function summaries recognize wrapped React components and assigned exports.
+- Nested logical mutations preserve the surrounding operator when changing between `??`, `&&` and `||`. Isolated parser startup errors retain the child's diagnostics if the input pipe closes early.
 
 ## 0.13.1
 
