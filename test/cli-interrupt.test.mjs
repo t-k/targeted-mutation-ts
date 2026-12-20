@@ -74,3 +74,15 @@ test('a PID-only SIGTERM stops the active node:test reset and retains its comple
   assert.ok(report.mutants.some(m => m.status === 'killed'));
   assert.ok(report.unevaluatedCount > 0);
 });
+
+test('a PID-only SIGINT stops a reset in a warm Vitest worker', { skip: !posix, timeout: 100_000 }, async t => {
+  const cwd = project(t);
+  writeFileSync(join(cwd, 'gate.test.mjs'), [
+    "import { test, expect } from 'vitest';",
+    "import { allow, deny } from './gate.mjs';",
+    "test('boundary', () => expect([allow(9), allow(10), deny(-1), deny(0)]).toEqual([false, true, true, false]));",
+  ].join('\n'));
+  const report = await interrupt(cwd, ['--test', 'gate.test.mjs', '--after-failed-trial',
+    'if [ "$TMT_FAILED_TRIAL_REASON" = failed ]; then echo $$ > ready.pid; exec sleep 9; fi'], 'SIGINT');
+  assert.ok(report.unevaluatedCount > 0);
+});

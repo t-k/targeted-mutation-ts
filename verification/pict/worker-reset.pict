@@ -1,0 +1,4 @@
+Stage: Trial, Hook, Control
+Timeout: Small, Default, Long
+Elapsed: Short, Exact, Over
+Baseline: Cold, Hot

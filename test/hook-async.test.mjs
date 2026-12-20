@@ -104,3 +104,18 @@ for (const api of ['runAfterFailedTrialHook', 'runAfterFailedTrialHookAsync']) {
     }
   });
 }
+
+test('a shell that ends on a signal is different from an interrupted supervisor', { skip: !posix }, async t => {
+  const result = await hooks.runAfterFailedTrialHookAsync('kill -TERM $$', { cwd: temporary(t) });
+  assert.equal(result.status, null);
+  assert.equal(result.interrupted, undefined);
+  assert.equal(result.timedOut, undefined);
+  assert.match(result.error, /killed by SIGTERM/);
+});
+
+test('an empty reset is skipped even with a pending interruption', async () => {
+  const signal = AbortSignal.abort('SIGTERM');
+  for (const command of [undefined, null, ' ', '', false, 0]) {
+    assert.deepEqual(await hooks.runAfterFailedTrialHookAsync(command, { signal }), { ran: false });
+  }
+});

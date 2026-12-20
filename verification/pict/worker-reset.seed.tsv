@@ -1,0 +1,6 @@
+Stage	Timeout	Elapsed	Baseline
+Trial	Default	Short	Hot
+Hook	Small	Over	Hot
+Hook	Long	Exact	Cold
+Control	Small	Over	Cold
+Trial	Small	Exact	Cold
