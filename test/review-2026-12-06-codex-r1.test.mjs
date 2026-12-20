@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -212,10 +213,10 @@ test('an isolated Playwright trial selects the reaching spec file by its exact p
   const { locations } = isolatedTrialSelection({ serverStatic: false, orderedTestIds: ['t1'] }, passedTests, [],
     files => exactTestFilters(workspace, files));
   assert.equal(locations.length, 1);
-  const filter = new RegExp(locations[0]);
-  const posix = path => path.replaceAll('\\', '/');
-  assert.ok(filter.test(posix(join(workspace, 'e2e/foo.spec.ts'))));
-  assert.equal(filter.test(posix(join(workspace, 'packages/app/e2e/foo.spec.ts'))), false);
+  const { fileFilter } = createRequire(import.meta.url)('playwright/lib/common').suiteUtils.createFiltersFromArguments(locations);
+  assert.ok(fileFilter(join(workspace, 'e2e/foo.spec.ts')));
+  assert.equal(fileFilter(join(workspace, 'e2e/Foo.spec.ts')), false);
+  assert.equal(fileFilter(join(workspace, 'packages/app/e2e/foo.spec.ts')), false);
   // The same filters the baseline is given for --test e2e/foo.spec.ts.
   assert.deepEqual(locations, exactTestFilters(workspace, ['e2e/foo.spec.ts']));
 }));

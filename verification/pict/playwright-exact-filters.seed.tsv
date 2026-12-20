@@ -1,0 +1,7 @@
+Name	Path	Count
+Plain	Exact	One
+Plain	Case	One
+Plain	Case	Two
+Brackets	Exact	Two
+Dash	Nested	One
+Unicode	Case	One
