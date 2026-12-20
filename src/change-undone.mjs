@@ -10,6 +10,7 @@ import { failedTests } from './vitest-reporter.mjs';
 import { selectScope } from './scope.mjs';
 import { byteOffsets } from './source-text.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 
 // With `--since REV`, the code as it was is an edit too: each change is put back alone and the suite runs
@@ -59,7 +60,7 @@ const apply = (current, { edit, replacement }) => Buffer.concat([current.subarra
 // spacing. A line end that ends a statement changes the tree, a space in a regular expression or a template
 // changes a token, and text between tags counts as JSX reads it, without the indentation of its lines.
 function code(ts, file, text) {
-  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
+  const tree = parseSourceFile(ts, file, text, false);
   const parts = [];
   (function walk(node) {
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
@@ -84,7 +85,7 @@ function code(ts, file, text) {
   return parts.join(' ');
 }
 
-const parses = (ts, file, text) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false).parseDiagnostics.length === 0;
+const parses = (ts, file, text) => parseSourceFile(ts, file, text, false).parseDiagnostics.length === 0;
 
 function nodeSignature(ts, tree, text, node) {
   const parts = [];
@@ -311,10 +312,10 @@ function subhunkEdits(ts, file, current, text, tree, curBytes, oldTree, oldText,
 export function planUndo(file, old, current, patch, selected = () => true, ts = loadTypeScript()) {
   const text = current.toString();
   const now = code(ts, file, text);
-  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const tree = parseSourceFile(ts, file, text);
   const sound = tree.parseDiagnostics.length === 0;
   const oldText = old.toString();
-  const oldTree = sound ? ts.createSourceFile(file, oldText, ts.ScriptTarget.Latest, true) : null;
+  const oldTree = sound ? parseSourceFile(ts, file, oldText) : null;
   const oldSound = oldTree && oldTree.parseDiagnostics.length === 0;
   const curBytes = sound ? byteOffsets(text) : null;
   const oldBytes = oldSound ? byteOffsets(oldText) : null;

@@ -8,6 +8,7 @@ import { applyAfterFailedTrialTotals } from './standard-plan.mjs';
 import { hookAfterFailedRunsAsync, sourceTrialsAsync } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 import { canonicalPath, copyEnvironment, inside, withCopy } from './vitest.mjs';
 
 // A test can make the very call that tells an edit from the original and still pass, because its assertion does
@@ -158,7 +159,7 @@ function exportsFromSubject(root, filePosix, subjectPosix, ts, cache, depth = 0,
   if (!tree) {
     try {
       const abs = inside(root, filePosix);
-      tree = ts.createSourceFile(filePosix, readFileSync(abs, 'utf8'), ts.ScriptTarget.Latest, true);
+      tree = parseSourceFile(ts, filePosix, readFileSync(abs, 'utf8'));
       cache.asts.set(filePosix, tree);
     } catch {
       return { all: false, excluded: new Set(), names: new Set(), defaultExport: false, namespaces: new Map() };
@@ -226,7 +227,7 @@ function exportsFromSubject(root, filePosix, subjectPosix, ts, cache, depth = 0,
 // tsconfig path aliases and barrel re-exports, optionally awaited) with written arguments that a test of the
 // given names makes directly in its body without pinning the result down.
 export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeScript(), context = {}) {
-  const tree = ts.createSourceFile(testFile, text, ts.ScriptTarget.Latest, true);
+  const tree = parseSourceFile(ts, testFile, text);
   const K = ts.SyntaxKind;
   const testPosix = testFile.split(sep).join('/');
   const subjectPosix = subjectFile.split(sep).join('/');
@@ -533,7 +534,7 @@ function isSafeReadExpr(node, ts) {
 // Weak `expect(<expr>).<matcher>(...)` expressions directly inside named tests, regardless of whether `<expr>` is
 // a direct subject call (covers Proxy properties, DOM queries, and non-literal bound variables).
 export function weakExpectations(text, testFile, testNames, ts = loadTypeScript()) {
-  const tree = ts.createSourceFile(testFile, text, ts.ScriptTarget.Latest, true);
+  const tree = parseSourceFile(ts, testFile, text);
   const blocks = collectTestBlocks(tree, testNames, ts);
   const found = [];
   for (const { title, body } of blocks) {
@@ -574,7 +575,7 @@ export function weakExpectations(text, testFile, testNames, ts = loadTypeScript(
 // Local variables declared at top-level of each named test body, for end-of-test side-effect state comparison
 // (Proxy stores, DOM elements, callback counters, event arrays) when direct call/expect wrapping finds nothing.
 export function testEndTargets(text, testFile, testNames, ts = loadTypeScript()) {
-  const tree = ts.createSourceFile(testFile, text, ts.ScriptTarget.Latest, true);
+  const tree = parseSourceFile(ts, testFile, text);
   const blocks = collectTestBlocks(tree, testNames, ts);
   const collectNames = (binding, out) => {
     if (!binding) return;

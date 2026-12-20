@@ -1,4 +1,5 @@
 import { loadTypeScript } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 
 function stripParens(node, ts) {
   while (node && ts.isParenthesizedExpression(node)) node = node.expression;
@@ -524,7 +525,7 @@ export function isBoundaryReachable(constraint, threshold, observations = []) {
 export function extractLoopCounterNonNegative(sourceText, siteOffset, lhsText, ts = loadTypeScript()) {
   if (typeof lhsText !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(lhsText.trim())) return null;
   const name = lhsText.trim();
-  const sf = ts.createSourceFile('loop.ts', sourceText, ts.ScriptTarget.Latest, true);
+  const sf = parseSourceFile(ts, 'loop.ts', sourceText);
   if (sf.parseDiagnostics.length) return null;
 
   function initNonNegative(forNode) {

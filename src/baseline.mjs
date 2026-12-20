@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadTypeScript } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 
 const BASELINE_VERSION = 2;
 const TMT_IGNORE_RE = /^\s*tmt:ignore(?:\[([^\]]+)\])?(?:\s+(.*))?$/i;
@@ -50,7 +51,7 @@ export function tmtIgnoreDirectives(text, ts = loadTypeScript(), file = 'source.
   if (!/tmt:ignore/i.test(text)) return ignored;
 
   const starts = computeLineStarts(text);
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const sf = parseSourceFile(ts, file, text);
   const seenRanges = new Set();
   const jsxTextRanges = [];
   (function collectJsxText(node) {

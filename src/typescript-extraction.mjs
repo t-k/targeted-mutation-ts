@@ -1,13 +1,14 @@
 import { byteOffsets, sourceDialect } from './source-text.mjs';
 import { createTypeScriptBindings } from './typescript-bindings.mjs';
 import { withTypeScriptSyntax } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 import { createTypeScriptGrammar } from './typescript-grammar.mjs';
 
 const extractors = new WeakMap();
 
 export function createTypeScriptExtractor(ts) {
   const {
-    LanguageVariant, ScriptKind, ScriptTarget, SyntaxKind, createScanner, createSourceFile,
+    LanguageVariant, ScriptKind, ScriptTarget, SyntaxKind, createScanner,
     flattenDiagnosticMessageText, forEachChild, isArrowFunction, isAsExpression, isBinaryExpression, isIdentifier,
     isJsxAttribute, isJsxClosingElement, isJsxElement, isJsxOpeningElement,
     isJsxSelfClosingElement, isParenthesizedExpression, isSatisfiesExpression, isTypeAssertionExpression,
@@ -226,7 +227,7 @@ export function createTypeScriptExtractor(ts) {
 
   function parse(source, file, dialect) {
     const scriptKind = dialect === 'tsx' ? ScriptKind.TSX : ScriptKind.TS;
-    const read = text => createSourceFile(file, text, ScriptTarget.Latest, false, scriptKind);
+    const read = text => parseSourceFile(ts, file, text, false, scriptKind);
     const tree = read(source);
     let result = { tree, originalOffset: offset => offset };
     if (!tree.parseDiagnostics.length) return result;

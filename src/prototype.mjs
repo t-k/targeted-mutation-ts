@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { dirname, relative, resolve } from 'node:path';
 import { thresholdGaps } from './threshold.mjs';
 import { withTypeScriptSyntax } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 import { inside, runVitest, withCopy } from './vitest.mjs';
 
 function readThresholdSites(ts, source, file, operators, { allowNonLiteral = false } = {}) {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const tree = parseSourceFile(ts, file, source);
   if (tree.parseDiagnostics.length) {
     return { error: ts.flattenDiagnosticMessageText(tree.parseDiagnostics[0].messageText, '\n') };
   }
@@ -94,7 +95,7 @@ function readThresholdSites(ts, source, file, operators, { allowNonLiteral = fal
 export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffset, leftExpr, witnessValue, testSources = [], ts = null) {
   if (typeof subjectSource !== 'string' || typeof leftExpr !== 'string' || witnessValue === undefined) return undefined;
   const run = tsInstance => {
-    const tree = tsInstance.createSourceFile(subjectFile || 'subject.ts', subjectSource, tsInstance.ScriptTarget.Latest, true);
+    const tree = parseSourceFile(tsInstance, subjectFile || 'subject.ts', subjectSource);
     if (tree.parseDiagnostics.length) return undefined;
     const cmpOffset = (cmpLineOrOffset && typeof cmpLineOrOffset === 'object' && typeof cmpLineOrOffset.line === 'number')
       ? tree.getPositionOfLineAndCharacter(Math.max(0, cmpLineOrOffset.line - 1), Math.max(0, (cmpLineOrOffset.column ?? 1) - 1))
@@ -203,7 +204,7 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
     if (params.length === 1) return `${fnName}(${formattedWitness})`;
     for (const testText of testSources) {
       if (typeof testText !== 'string' || !testText.includes(fnName)) continue;
-      const testTree = tsInstance.createSourceFile('test.ts', testText, tsInstance.ScriptTarget.Latest, true);
+      const testTree = parseSourceFile(tsInstance, 'test.ts', testText);
       let foundArgs = null;
       const walk = node => {
         if (foundArgs) return;
@@ -231,7 +232,7 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
 export function isZeroDiffBoundaryEquivalent(subjectSource, subjectFile, location, operator, ts = null) {
   if (typeof subjectSource !== 'string' || !location || (operator !== '<=' && operator !== '>=')) return false;
   const run = tsInstance => {
-    const tree = tsInstance.createSourceFile(subjectFile || 'subject.ts', subjectSource, tsInstance.ScriptTarget.Latest, true);
+    const tree = parseSourceFile(tsInstance, subjectFile || 'subject.ts', subjectSource);
     if (tree.parseDiagnostics.length) return false;
     const targetOffset = typeof location.line === 'number'
       ? tree.getPositionOfLineAndCharacter(Math.max(0, location.line - 1), Math.max(0, (location.column ?? 1) - 1))
@@ -363,7 +364,7 @@ function moduleSpecifier(from, to) {
 }
 
 function sourceIdentifiers(ts, source, target) {
-  const tree = ts.createSourceFile(target, source, ts.ScriptTarget.Latest, true);
+  const tree = parseSourceFile(ts, target, source);
   const identifiers = new Set();
   function visit(node) {
     if (ts.isIdentifier(node)) identifiers.add(node.text);

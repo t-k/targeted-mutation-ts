@@ -1,9 +1,10 @@
 import { loadTypeScript } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 import { orderRules } from './witness-order.mjs';
 
 const ts = loadTypeScript();
 
-export const parseSource = (file, source) => ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+export const parseSource = (file, source) => parseSourceFile(ts, file, source);
 
 export function bare(node) {
   while (node && ts.isParenthesizedExpression(node)) node = node.expression;

@@ -2,6 +2,7 @@ import { mutatePattern } from './regex-mutations.mjs';
 import { matchTmtIgnoreDetail, registerLineCandidateProvider, tmtIgnoreDirectives } from './baseline.mjs';
 import { classifyRoundingEquivalence, isProvablyNonNegativeNode } from './reachability.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 
 // The built-in mutation set follows the StrykerJS mutators, found here in the TypeScript syntax tree.
 // Each mutation names the node it replaces and the enclosing node where a runtime switch can be placed.
@@ -156,7 +157,7 @@ const ignoredValue = { '&&': 'true', '||': 'false', '??': 'undefined' };
 export function collectMutations(text, file, { dialect, selected = () => true, shifts = false, recordComparisons = false, targeted = false, excludeRules = [], typeEquivalence = null, skipTmtIgnore = false, ts = loadTypeScript() } = {}) {
   const excludedRuleSet = new Set((excludeRules ?? []).map(r => String(r).trim()).filter(Boolean));
   const kind = dialect === 'tsx' ? ts.ScriptKind.TSX : dialect === 'ts' ? ts.ScriptKind.TS : undefined;
-  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+  const tree = parseSourceFile(ts, file, text, true, kind);
   const K = ts.SyntaxKind;
   const starts = tree.getLineStarts();
   const lineOf = offset => {
@@ -1769,6 +1770,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
     const [parent] = up(node);
     const called = ts.isCallExpression(parent) && (parent.expression.kind === K.ImportKeyword ||
+      (ts.isMetaProperty(parent.expression) && parent.expression.keywordToken === K.ImportKeyword && parent.expression.name.text === 'source') ||
       (ts.isIdentifier(parent.expression) && ['require', 'Symbol'].includes(parent.expression.text)));
     const named = parent.name === node || parent.propertyName === node || ts.isComputedPropertyName(parent) || ts.isJsxAttribute(parent) || ts.isExpressionStatement(parent) ||
       ts.isExternalModuleReference(parent) || ts.isModuleDeclaration(parent) || ts.isExportAssignment(parent);

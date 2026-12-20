@@ -39,7 +39,7 @@ function compilerExports() {
       names.add(name.text);
     }
   }
-  for (const file of ['probe', 'prototype']) {
+  for (const file of ['probe', 'prototype', 'typescript-source']) {
     const code = readFileSync(new URL(`../src/${file}.mjs`, import.meta.url), 'utf8');
     const module = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
     visit(module, undefined, node => {
@@ -124,6 +124,8 @@ try {
   const small = createTypeScriptExtractor(require(pending));
   const full = createTypeScriptExtractor(ts);
   for (const [file, source] of [
+    ['check.ts', 'import source mod from "./file.wasm"; const result = left < right;'],
+    ['check.d.ts', 'declare module "*" with { type: "text" } { const value: string; export default value; }'],
     ['check.ts', 'const result = (n: number) => n >= 0;'],
     ['check.ts', 'const earlier = ;\nlet later = a > b;'],
     ['check.tsx', 'const cmp = <T>(n: T) => <input disabled={n < high || wait} />;'],

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadTypeScript } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 import { inside } from './vitest.mjs';
 
 const SCRIPT = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
@@ -69,7 +70,7 @@ export function summarizeByFunction(report, root, ts = loadTypeScript()) {
       if (SCRIPT.test(file)) {
         try {
           const text = readFileSync(inside(root, resolve(root, file)), 'utf8');
-          entry = { text, tree: ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true) };
+          entry = { text, tree: parseSourceFile(ts, file, text) };
         } catch {
           entry = null;
         }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, relative, resolve, sep } from 'node:path';
 import { withTypeScriptSyntax } from './typescript-compiler.mjs';
+import { parseSourceFile } from './typescript-source.mjs';
 
 export function rewrite(source, edit, replacement) {
   const [start, end] = edit;
@@ -46,7 +47,7 @@ function ambient(ts, node) {
 }
 
 function readRuntimeModuleSyntax(ts, file, source) {
-  const parsed = ts.createSourceFile(file, source.toString(), ts.ScriptTarget.Latest, false);
+  const parsed = parseSourceFile(ts, file, source.toString(), false);
   if (parsed.statements.some(statement => {
     if (ambient(ts, statement)) return false;
     if (ts.isImportDeclaration(statement)) return !statement.importClause?.isTypeOnly;
