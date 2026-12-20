@@ -53,15 +53,14 @@ export function tarballName(manifest: PackageManifest): string {
 export function publishOrder(manifests: PackageManifest[]): PackageManifest[] {
   const main = manifests.filter(manifest => manifest.optionalDependencies);
   if (main.length !== 1) throw new Error(`Expected one main package, found ${main.length}`);
-  const mainOptional = main[0].optionalDependencies!;
   const platforms = manifests.filter(manifest => !manifest.optionalDependencies);
-  const expected = Object.keys(mainOptional).sort();
+  const expected = Object.keys(main[0].optionalDependencies!).sort();
   const found = platforms.map(manifest => manifest.name).sort();
   if (JSON.stringify(found) !== JSON.stringify(expected)) {
     throw new Error(`Platform packages do not match the main package: expected ${expected.join(', ')}; found ${found.join(', ') || 'none'}`);
   }
   for (const manifest of platforms) {
-    if (manifest.version !== main[0].version || mainOptional[manifest.name] !== manifest.version) {
+    if (manifest.version !== main[0].version || main[0].optionalDependencies![manifest.name] !== manifest.version) {
       throw new Error(`${manifest.name}@${manifest.version} does not match ${main[0].name}@${main[0].version}`);
     }
   }

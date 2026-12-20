@@ -167,7 +167,7 @@ test('the standalone CLI extracts without Cargo, Oxc, or installed npm dependenc
   try {
     for (const dir of ['bin', 'src']) cpSync(new URL(`../${dir}/`, import.meta.url), join(root, dir), { recursive: true });
     mkdirSync(join(root, 'scripts'));
-    for (const script of ['build-native.mjs', 'native-simd-source.mjs']) {
+    for (const script of ['build-native.mts', 'native-simd-source.mts']) {
       cpSync(new URL('../scripts/' + script, import.meta.url), join(root, 'scripts', script));
     }
     cpSync(new URL('../native/', import.meta.url), join(root, 'native'), { recursive: true });

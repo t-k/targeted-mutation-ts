@@ -10,7 +10,7 @@ const supported = process.platform === 'darwin' || process.platform === 'linux';
 test('the native build only enables LTO when the selected compiler can link it', { skip: !supported }, () => {
   const root = mkdtempSync(join(tmpdir(), 'tmt-native-flags-'));
   try {
-    const build = join(root, 'scripts', 'build-native.mjs');
+    const build = join(root, 'scripts', 'build-native.mts');
     const compiler = join(root, 'fake-cc');
     const log = join(root, 'arguments.jsonl');
     mkdirSync(join(root, 'scripts'));
