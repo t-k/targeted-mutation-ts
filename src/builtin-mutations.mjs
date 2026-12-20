@@ -407,7 +407,12 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     } else if (isLogical(node)) {
       // A different precedence would regroup an unparenthesized operand, so operands keep their own group.
       const operand = side => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
-      add('LogicalOperator', node, `${operand(node.left)} ${logical.get(operator)} ${operand(node.right)}`);
+      const replacement = `${operand(node.left)} ${logical.get(operator)} ${operand(node.right)}`;
+      // The surrounding expression must also keep its grouping in a plain source rewrite.
+      // Mixing ?? and && is invalid, and swapping the first && in a chain would change the outer operand.
+      const parentOp = operatorOf(node.parent);
+      const group = parentOp === '??' || (parentOp === '&&' && operator === '&&');
+      add('LogicalOperator', node, group ? `(${replacement})` : replacement);
     } else if (assignment.has(operator) && !(isString(strip(node.right)) && !['&&=', '||=', '??='].includes(operator))) {
       add('AssignmentOperator', node, swapToken(node, token, assignment.get(operator)));
     }
