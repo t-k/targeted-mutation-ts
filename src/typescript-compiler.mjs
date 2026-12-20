@@ -33,9 +33,7 @@ function activateCompileCache() {
   enableCompileCache({ directory: bytecode, portable: true });
 }
 
-// TypeScript 7 publishes `typescript` without the JavaScript compiler API: the package root exports only `version`. An
-// override that forces one TypeScript release on every package can hand it to the tool, which then fails far from the
-// cause. Explain the cause where the package is loaded.
+// An unbundled installation can resolve the project's TypeScript 7 package root, which only exports its version.
 function requireCompilerApi() {
   const ts = require('typescript');
   if (typeof ts.createSourceFile === 'function') return ts;
@@ -44,7 +42,7 @@ function requireCompilerApi() {
   const location = dirname(require.resolve('typescript/package.json'));
   throw new Error(`targeted-mutation needs the JavaScript API of TypeScript 5.9 or 6, but its \`typescript\` dependency ` +
     `resolved to typescript@${version} at ${location}, which does not provide that API. Your project can keep ` +
-    'TypeScript 7: targeted-mutation installs its own TypeScript 6 unless an override replaces it. Exempt targeted-mutation ' +
+    'TypeScript 7. Reinstall the npm package to restore the bundled TypeScript 6 compiler. Exempt targeted-mutation ' +
     'from any override of `typescript` (see "TypeScript 7" in the README).');
 }
 

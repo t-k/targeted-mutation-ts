@@ -79,9 +79,11 @@ The tool copies the project to a temporary directory and runs the project's own 
 
 ### TypeScript 7
 
-The tool reads source files and types through the JavaScript API of TypeScript 5.9 or 6, which it installs as its own dependency. TypeScript 7 does not provide that API, but a project on TypeScript 7 needs no change: the package manager installs TypeScript 6 for the tool beside the project's TypeScript 7, and the type checks read the project's `tsconfig.json` with it.
+Projects using TypeScript 7.0 or 7.1 can install `targeted-mutation` alongside their existing `typescript`. The npm package bundles TypeScript 6.0.3 for its JavaScript compiler API. Your project's `tsc` stays on TypeScript 7, even with an npm override such as `"typescript": "$typescript"`.
 
-An override that forces one TypeScript release on every package also replaces the tool's copy, and the tool then stops with an error that names the resolved `typescript`. Exempt the tool from the override. With npm, where `$typescript` stands for the version of the project's own `typescript` dependency:
+The analyzer recognizes TypeScript 7.1 source imports (`import source wasm from "./lib.wasm"` and `import.source("./lib.wasm")`) and import attributes on ambient modules. The test runner still needs to support any syntax it executes. Type-based equivalence checks read your `tsconfig.json` and use the project's TypeScript version for the strictness default. They use the bundled checker, so results can differ for types or compiler options introduced in TypeScript 7. Use `--no-type-check` to keep edits that those checks would suppress.
+
+If an unbundled installation reports that its compiler resolved to TypeScript 7, reinstall the published npm package or exempt the tool from your override. For npm, use the following configuration.
 
 ```json
 {

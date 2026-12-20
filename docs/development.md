@@ -92,3 +92,5 @@ npm run test:package
 ```
 
 `pack:runtime` writes two archives to `build/packages/`: the platform-independent `targeted-mutation` package and the optional accelerator `@targeted-mutation/tmt-<os>-<cpu>` for the build machine, which holds the native parser and the Lean decision executable. `--only main` or `--only platform` builds one of them. `test:package` installs both into an empty project to run `targeted`, `full`, and `--witnesses`, and also verifies portable fallback (`targeted-mutation` without any platform package). Building another platform's package requires its C and pinned Lean toolchains. The checkout's `package.json` stays `private`; only the generated manifests are published. See [releasing](releasing.md).
+
+The main archive bundles the TypeScript 6.0.3 installation that produces the syntax parser. Use the locked dependencies for packaging. To check the main package alone, run `node scripts/pack-runtime.mjs --only main` followed by `node scripts/test-package.mjs --portable`. The installed-package tests check the project's `tsc` version, npm overrides, TypeScript 7.1 syntax, and mutation trials with the Node test runner.

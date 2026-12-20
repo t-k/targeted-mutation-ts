@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- TypeScript 7.1 source imports and attributed ambient modules now preserve comparison locations, import bindings and changes detected by `--undo-changes`. String and template specifiers in `import.source()` are excluded from string mutations.
+- The npm package bundles its TypeScript 6.0.3 compiler so project-wide TypeScript 7 overrides keep working without a per-package exemption.
+
 ## 0.13.1
 
 ### Fixed

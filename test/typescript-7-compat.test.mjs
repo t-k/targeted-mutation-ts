@@ -9,8 +9,7 @@ import { pathToFileURL } from 'node:url';
 const ROOT = resolve(import.meta.dirname, '..');
 const BIN = resolve(ROOT, 'bin/tmt.mjs');
 
-// TypeScript 7 publishes `typescript` with the same entry points as 7.0.2: the package root exports only the version, and
-// the compiler API lives under `typescript/unstable/*`. A package manager override can hand this package to the tool.
+// Simulate an unbundled installation resolving the 7.0.2 package root, which only exports the version.
 function withTypeScript7(run) {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-typescript-7-')));
   try {
@@ -51,7 +50,7 @@ Module._resolveFilename = function (request, parent, ...rest) {
 function assertExplains(stderr, fake) {
   assert.match(stderr, /needs the JavaScript API of TypeScript 5\.9 or 6/);
   assert.ok(stderr.includes(`resolved to typescript@7.0.2 at ${fake}, which does not provide that API.`), stderr);
-  assert.match(stderr, /Your project can keep TypeScript 7: targeted-mutation installs its own TypeScript 6 unless an override replaces it\./);
+  assert.match(stderr, /Your project can keep TypeScript 7\. Reinstall the npm package to restore the bundled TypeScript 6 compiler\./);
   assert.match(stderr, /Exempt targeted-mutation from any override of `typescript` \(see "TypeScript 7" in the README\)\./);
   assert.doesNotMatch(stderr, /TypeError|is not a function|\n\s+at /);
 }
