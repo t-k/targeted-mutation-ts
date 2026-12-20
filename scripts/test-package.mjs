@@ -329,8 +329,15 @@ registerHooks({ load(url, context, next) {
   checkVersions('7.1.2', '6.0.3');
   withOverrides({ typescript: '$typescript' });
   checkVersions('7.1.2', '7.1.2');
-  writeFileSync(join(typed, 'src/source.ts'), 'import source wasm from "./lib.wasm";\nexport const ready = (n: number) => n >= 18;\n');
-  writeFileSync(join(typed, 'src/formats.d.ts'), 'declare module "*.txt" with { type: "text" } { const text: string; export default text; }\n');
+  writeFileSync(join(typed, 'src/source.ts'), [
+    'import source wasm from "./lib.wasm";',
+    'export const load = () => import.source("./lib.wasm");',
+    'export const ready = (n: number) => n >= 18;',
+  ].join('\n'));
+  writeFileSync(join(typed, 'src/formats.d.ts'), [
+    'declare module "*.txt" with { type: "text" } { const text: string; export default text; }',
+    'declare module "wrapper" { import source wasm from "pkg"; export { wasm }; }',
+  ].join('\n'));
   tsc('-p', 'typed');
   const listed = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/source.ts', '--list', '--format', 'json']));
   assert.ok(listed.mutants.some(m => m.rule === 'comparison-boundary/v1'));

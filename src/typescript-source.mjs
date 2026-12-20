@@ -12,15 +12,14 @@ export function isImportSource(ts, node) {
 function readAttributes(scanner, kind) {
   if (scanner.scan() !== kind.OpenBraceToken) return;
   const entries = new Map();
-  let token = scanner.scan();
-  while (token !== kind.CloseBraceToken) {
-    if (token !== kind.StringLiteral && !scanner.isIdentifier() && !scanner.isReservedWord()) return;
-    const key = scanner.getTokenValue();
-    if (entries.has(key) || scanner.scan() !== kind.ColonToken || scanner.scan() !== kind.StringLiteral) return;
-    entries.set(key, scanner.getTokenValue());
-    token = scanner.scan();
-    if (token === kind.CommaToken) token = scanner.scan();
-    else if (token !== kind.CloseBraceToken) return;
+  for (let key = scanner.scan(); key !== kind.CloseBraceToken; key = scanner.scan()) {
+    if (key !== kind.StringLiteral && !scanner.isIdentifier() && !scanner.isReservedWord()) return;
+    const name = scanner.getTokenValue();
+    if (entries.has(name) || scanner.scan() !== kind.ColonToken || scanner.scan() !== kind.StringLiteral) return;
+    entries.set(name, scanner.getTokenValue());
+    const separator = scanner.scan();
+    if (separator === kind.CloseBraceToken) break;
+    if (separator !== kind.CommaToken) return;
   }
   return [...entries.keys()].sort().map(key => [key, entries.get(key)]);
 }
@@ -30,9 +29,11 @@ function readAttributes(scanner, kind) {
 export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
   const read = text => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, parents, scriptKind);
   const tree = read(source);
+  const stringModule = node => ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name);
+  const members = node => stringModule(node) ? node.body?.statements : undefined;
   // In 'import source from from\n"x"', automatic semicolon insertion lets older parsers accept the second 'from' as a module specifier.
   const ambiguous = node => ts.isImportDeclaration(node) && node.importClause?.name?.text === 'source' && ts.isIdentifier(node.moduleSpecifier);
-  if (!tree.parseDiagnostics.length && !tree.statements.some(ambiguous)) return tree;
+  if (!tree.parseDiagnostics.length && !tree.statements.some(node => ambiguous(node) || members(node)?.some(ambiguous))) return tree;
 
   const kind = ts.SyntaxKind;
   let scanError;
@@ -45,41 +46,61 @@ export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
     last = end;
   }
 
+  function sourceImport(statement) {
+    if (!ts.isImportEqualsDeclaration(statement) && !ts.isImportDeclaration(statement)) return;
+    const position = statement.getStart(tree);
+    scanner.setTextPos(position);
+    if (scanner.scan() !== kind.ImportKeyword) return;
+    scanner.scan();
+    if (scanner.getTokenText() !== 'source') return;
+    const start = scanner.getTokenStart();
+    const end = scanner.getTextPos();
+    // Only a single default binding can follow the source phase modifier. Leave "import source from" alone.
+    scanner.scan();
+    if (!scanner.isIdentifier() || scanner.scan() !== kind.FromKeyword || scanner.scan() !== kind.StringLiteral) return;
+    modifiers.set(position, 'source');
+    blank(start, end);
+  }
+
+  function moduleAttributes(statement) {
+    const pattern = statement.name.text;
+    if (pattern.indexOf('*') < 0 || pattern.indexOf('*') !== pattern.lastIndexOf('*')) return;
+    scanner.setTextPos(statement.name.end);
+    scanError = false;
+    scanner.scan();
+    if (scanner.getTokenText() !== 'with') return;
+    const start = scanner.getTokenStart();
+    const entries = readAttributes(scanner, kind);
+    if (scanError || !entries) return;
+    const end = scanner.getTextPos();
+    // A line break inside the attributes cannot terminate a shorthand declaration after the closing brace.
+    const next = scanner.scan();
+    if (![kind.OpenBraceToken, kind.SemicolonToken, kind.EndOfFileToken].includes(next) && !scanner.hasPrecedingLineBreak()) return;
+    if (entries.length) modifiers.set(statement.getStart(tree), entries);
+    blank(start, end);
+  }
+
   for (const node of tree.statements) {
-    // Without a semicolon, TypeScript 6 can parse the next declaration as the body of the preceding 'with'.
-    const statement = ts.isWithStatement(node) && node.getStart(tree) < last ? node.statement : node;
-    if (ts.isImportEqualsDeclaration(statement) || ts.isImportDeclaration(statement)) {
-      // Only a single default binding can follow the source phase modifier. In particular, leave "import source from" alone.
-      scanner.setTextPos(statement.getStart(tree));
-      if (scanner.scan() !== kind.ImportKeyword) continue;
-      scanner.scan();
-      if (scanner.getTokenText() !== 'source') continue;
-      const start = scanner.getTokenStart();
-      const end = scanner.getTextPos();
-      scanner.scan();
-      if (!scanner.isIdentifier()) continue;
-      if (scanner.scan() !== kind.FromKeyword || scanner.scan() !== kind.StringLiteral) continue;
-      modifiers.set(statement.getStart(tree), 'source');
-      blank(start, end);
-    } else if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name) && !statement.body) {
-      scanner.setTextPos(statement.name.end);
-      scanError = false;
-      scanner.scan();
-      if (scanner.getTokenText() !== 'with') continue;
-      const start = scanner.getTokenStart();
-      const entries = readAttributes(scanner, kind);
-      if (scanError || !entries) continue;
-      if (entries.length) modifiers.set(statement.getStart(tree), entries);
-      blank(start, scanner.getTextPos());
-    }
+    // TypeScript 6 parses the module body (or the next declaration after a line break) as the body of a 'with' statement.
+    const afterAttributes = ts.isWithStatement(node) && node.getStart(tree) < last;
+    const statement = afterAttributes ? node.statement : node;
+    if (afterAttributes && ts.isBlock(statement)) statement.statements.forEach(sourceImport);
+    else if (stringModule(statement)) {
+      if (statement.body) members(statement)?.forEach(sourceImport);
+      else moduleAttributes(statement);
+    } else sourceImport(statement);
   }
   if (!last) return tree;
   pieces.push(source.slice(last));
   const parsed = read(pieces.join(''));
   parsed[original] = source;
-  for (const statement of parsed.statements) {
+  function annotate(statement) {
     const modifier = modifiers.get(statement.getStart(parsed));
     if (modifier) statement[declarationModifier] = modifier;
+  }
+  for (const statement of parsed.statements) {
+    annotate(statement);
+    members(statement)?.forEach(annotate);
   }
   return parsed;
 }

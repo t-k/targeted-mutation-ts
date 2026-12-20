@@ -723,6 +723,7 @@ export function createTypeScriptGrammar(ts, bindings) {
       }
       if (isMetaProperty(node) && node.keywordToken === SyntaxKind.ImportKeyword) {
         if (!module && node.name.text === 'meta') report("'import.meta' is only valid in module code");
+        if (node.name.text === 'source' && node.name.getText(file) !== 'source') report('Keywords cannot contain escape characters.');
         if (node.name.text === 'source' && (!isCallExpression(parent) || parent.expression !== node || parent.questionDotToken || parent.typeArguments)) {
           report("'import.source' requires a direct call without type arguments");
         }
@@ -795,7 +796,7 @@ export function createTypeScriptGrammar(ts, bindings) {
       }
       if (isCallExpression(node) && (node.expression.kind === SyntaxKind.ImportKeyword || isImportSource(ts, node.expression))) {
         if (!node.arguments.length) report("Unexpected token ')'");
-        else if (isSpreadElement(node.arguments[0])) report("Unexpected token '...'");
+        else if (node.arguments.some(isSpreadElement)) report("Unexpected token '...'");
         else if (node.arguments.length > 2) report(`Expected ')' after import(), but found '${tokenAt(node.arguments[2].getStart(file))}'`);
       }
       if (isArrowFunction(node) && forInitializer && isBinaryExpression(node.body) &&

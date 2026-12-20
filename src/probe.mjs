@@ -64,7 +64,7 @@ function readRuntimeModuleSyntax(ts, file, source) {
   while (pending.length) {
     const [node, topLevel] = pending.pop();
     if (ambient(ts, node) || ts.isTypeNode(node)) continue;
-    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword) return true;
+    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword && node.name.text === 'meta') return true;
     if (topLevel && (ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier))) return true;
     const childTopLevel = topLevel && !ts.isFunctionLike(node) && !ts.isClassLike(node);
     ts.forEachChild(node, child => { pending.push([child, childTopLevel]); });
