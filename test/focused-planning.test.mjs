@@ -10,7 +10,7 @@ const hook = registerHooks({ load(url, context, next) {
   const result = next(url, context);
   if (url !== prototypeURL) return result;
   return { ...result, source: String(result.source).replace(
-    '  const tree = parseSourceFile(ts, file, source);',
+    /  const tree\s*=\s*parseSourceFile\(ts, file, source\)\s*;/,
     "  globalThis[Symbol.for('tmt-threshold-test-parse-count')]++;\n$&",
   ) };
 } });

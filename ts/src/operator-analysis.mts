@@ -208,7 +208,7 @@ const definitive = new Set(['killed', 'survived', 'timeout', 'unreached']);
 // How far a threshold or tightening trial moves the right side of its comparison, or nothing for other trials.
 function shiftOf(trial: OperatorTrial): number | undefined {
   if (trial.source || trial.rule === trial.site.rule) return undefined;
-  const shift = trial.adjustment ?? (trial.rule === 'comparison-threshold/v1' ? Number(trial.replacement) - trial.threshold!.meta.threshold : undefined);
+  const shift = trial.adjustment ?? (trial.rule === 'comparison-threshold/v1' && trial.threshold ? Number(trial.replacement) - trial.threshold.meta.threshold : undefined);
   return Number.isSafeInteger(shift) && shift !== 0 ? shift : undefined;
 }
 const shiftKey = (trial: OperatorTrial, shift: number): string => `${trial.site.location.file}:${(trial.site.operatorEdit ?? trial.site.edit)[0]}:${shift}`;
