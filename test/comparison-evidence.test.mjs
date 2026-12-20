@@ -69,3 +69,34 @@ test('only both adjacent integer outcomes pin the boundary before a reused kill'
     }
   }
 });
+
+test('boundary evidence requires a completed comparison trial and usable observations', t => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-closure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const unit = join(root, 'unit.json');
+  const integration = join(root, 'integration.json');
+  writeFileSync(unit, JSON.stringify({ mutants: [shift], diagnostics: [{ kind: 'INPUT GAP', location, mutations: [shift] }] }));
+  const yes = { ...boundary, integerBoundaryPinned: true };
+  const final = { evaluation: 'evaluated', mutants: [boundary], diagnostics: [] };
+  for (const [mutant, capabilities, remaining] of [
+    [yes, { thresholdSynthesis: true }, 0],
+    [{ ...yes, status: 'survived', evidence: 'reexecuted' }, {}, 0],
+    [yes, { thresholdSynthesis: false }, 1],
+    [{ ...yes, rule: 'comparison-tighten/v1' }, {}, 1],
+    [{ ...yes, status: 'unreached' }, {}, 1],
+    [{ ...yes, status: 'ignored' }, {}, 1],
+    [null, {}, 1],
+  ]) {
+    writeFileSync(integration, JSON.stringify({ evaluation: 'evaluated', mutants: [mutant], capabilities }));
+    const merged = carryPriorSurvivors(final, loadPriorSurvivorsFromReports([unit, integration]));
+    assert.equal(merged.diagnostics.length, remaining);
+    assert.equal(merged.mutants.length, 1 + remaining);
+  }
+  const rows = [{ operands: [9, 10] }, { operands: [10, 10] }];
+  for (const [rule, complete] of [[boundary.rule, false], [shift.rule, true]]) {
+    const trial = { ...boundary, rule, site: boundary, observation: { complete, rows } };
+    const result = completeAnalysis({ options: {}, report: { mutants: [], diagnostics: [] },
+      skips: new Set(), trials: [trial] }, () => boundary);
+    assert.equal(result.mutants[0].integerBoundaryPinned, undefined);
+  }
+});
