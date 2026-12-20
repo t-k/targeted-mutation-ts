@@ -235,7 +235,7 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
     assert.notEqual(c1.context, c2.context);
   });
 
-  it('prefers prior-report kill over --deterministic predicted survival in completeAnalysis', () => {
+  it('prefers prior-report kill over --deterministic predicted survival in completeAnalysis', async () => {
     const dir = makeTempProject({ 'src/a.js': 'export const f = x => x >= 10;\n' });
     try {
       const srcBuf = Buffer.from('export const f = x => x >= 10;\n');
@@ -260,7 +260,7 @@ describe('Wave 1-1: --skip-killed-from, fallback confirmation, and checkpoint is
         replacement: '>',
         observation: { rows: [], observed: new Map(), complete: true, loaded: true, tests: new Map() },
       };
-      const out = completeAnalysis({
+      const out = await completeAnalysis({
         root: dir,
         report: { mutants: [], diagnostics: [], instrumented: { status: 'passed', stable: true } },
         options: { deterministic: true, skipKilledMap },

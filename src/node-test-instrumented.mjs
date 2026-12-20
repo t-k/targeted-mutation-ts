@@ -426,7 +426,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     ? { ...focusedPrep, options: { ...focusedPrep.options, sampledPriorKeys } }
     : focusedPrep;
   const completedFocused = focusedPrepWithSampling.trials
-    ? completeAnalysis(focusedPrepWithSampling, trial => focusedVerdicts.get(trialIndexMap.get(trial)))
+    ? await completeAnalysis(focusedPrepWithSampling, trial => focusedVerdicts.get(trialIndexMap.get(trial)))
     : focusedPrepWithSampling.report;
 
   const nonCompMutantsFinal = [];

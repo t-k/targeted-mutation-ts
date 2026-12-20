@@ -16,7 +16,7 @@ import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { armExtendableDeadline, DEADLINE_EXTENSION_ENV } from './session-deadline.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
-import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy } from './vitest.mjs';
+import { canonicalPath, copyEnvironment, inside, runnerPackage, runSupervisedCommand, withCopy } from './vitest.mjs';
 
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
 const sessionEntry = fileURLToPath(new URL('./playwright-session.mjs', import.meta.url));
@@ -263,7 +263,7 @@ function extractPlaywrightCliError(output) {
   return [match ?? lines[0]].filter(Boolean);
 }
 
-export function runPlaywright(root, temp, { config, projects = [], tests = [], timeout = 60_000, original, wrapperOptions, extraEnv } = {}) {
+function playwrightCommand(root, temp, { config, projects = [], tests = [], timeout = 60_000, original, wrapperOptions, extraEnv } = {}) {
   const bin = resolve(dirname(runnerPackage(root, 'playwright')), 'cli.js');
   const pidsFile = resolve(temp, 'playwright-rewrite-pids.jsonl');
   const effectiveWrapperOptions = {
@@ -279,27 +279,41 @@ export function runPlaywright(root, temp, { config, projects = [], tests = [], t
   const pid = resolve(temp, 'playwright.pid');
   const server = resolve(temp, 'server.pid');
   const attempt = randomUUID();
-  let child;
+  const args = [supervisor, pid, String(timeout), bin, ...buildPlaywrightTestArgs({
+    wrapper, timeout, outputDir: resolve(temp, 'results'), projects, filters: exactTestFilters(root, tests),
+  })];
+  const options = {
+    cwd: root, encoding: 'utf8', timeout: timeout + 5000, maxBuffer: 4 * 1024 * 1024,
+    env: {
+      ...process.env, ...copyEnvironment(temp), CI: 'true', PLAYWRIGHT_JSON_OUTPUT_FILE: report, TMT_RUN_ID: attempt, TMT_SERVER_PID_FILE: server,
+      TMT_WORKSPACE: root, TMT_ORIGINAL: original ?? '',
+      ...(extraEnv ?? {}),
+    },
+  };
+  return { args, options, report, pid, server, timeout, attempt, pidsFile };
+}
+
+export function runPlaywright(root, temp, settings) {
+  const command = playwrightCommand(root, temp, settings);
   try {
-    child = spawnSync(process.execPath, [supervisor, pid, String(timeout), bin,
-      ...buildPlaywrightTestArgs({
-        wrapper,
-        timeout,
-        outputDir: resolve(temp, 'results'),
-        projects,
-        filters: exactTestFilters(root, tests),
-      }),
-    ], {
-      cwd: root, encoding: 'utf8', timeout: timeout + 5000, maxBuffer: 4 * 1024 * 1024,
-      env: {
-        ...process.env, ...copyEnvironment(temp), CI: 'true', PLAYWRIGHT_JSON_OUTPUT_FILE: report, TMT_RUN_ID: attempt, TMT_SERVER_PID_FILE: server,
-        TMT_WORKSPACE: root, TMT_ORIGINAL: original ?? '',
-        ...(extraEnv ?? {}),
-      },
-    });
+    return playwrightOutcome(root, command, spawnSync(process.execPath, command.args, command.options));
   } finally {
-    terminateRecordedPids(pidsFile);
+    terminateRecordedPids(command.pidsFile);
   }
+}
+
+export async function runPlaywrightAsync(root, temp, settings) {
+  if (settings?.signal?.aborted) return { status: 'error', tests: [], output: 'aborted' };
+  const command = playwrightCommand(root, temp, settings);
+  try {
+    const child = await runSupervisedCommand(command, settings?.signal, 'Playwright');
+    return playwrightOutcome(root, command, child);
+  } finally {
+    terminateRecordedPids(command.pidsFile);
+  }
+}
+
+function playwrightOutcome(root, { report, pid, server, timeout, attempt }, child) {
   const output = child.error?.message ?? child.stderr + child.stdout;
   // The supervisor renames the file of a runner it has already stopped.
   const pidRecord = [pid, pid + '.done'].find(path => existsSync(path));

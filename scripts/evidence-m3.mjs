@@ -12,7 +12,7 @@ const stryker = fileURLToPath(import.meta.resolve('@stryker-mutator/core/package
 if (!process.env.PORT) throw new Error('Assign PORT before running this fixture');
 mkdirSync(output, { recursive: true });
 
-const analysis = analyze(fixture, ['src/eligibility.tsx', 'src/save.tsx'], { runner: 'playwright', spec: 'spec.json', audit: true });
+const analysis = await analyze(fixture, ['src/eligibility.tsx', 'src/save.tsx'], { runner: 'playwright', spec: 'spec.json', audit: true });
 assert.equal(analysis.evaluation, 'evaluated', analysis.baseline?.output);
 assert.deepEqual(analysis.diagnostics.map(gap => gap.verification), [
   { baselineWithWitness: 'passed', rewriteWithWitness: 'failed' },

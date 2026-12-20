@@ -11,8 +11,8 @@ import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { analyzePlaywrightSession } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { computeShardSelection } from './shard.mjs';
-import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, mergeHookTrials, recordAfterFailedTrialResult, runAfterFailedTrialHook, shareAfterFailedTrialTracker } from './standard-plan.mjs';
-import { canonicalPath, inside, lastCopyEnvironment } from './vitest.mjs';
+import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, mergeHookTrials, shareAfterFailedTrialTracker } from './standard-plan.mjs';
+import { canonicalPath, inside } from './vitest.mjs';
 
 const order = (a, b) => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
   b.location.end - a.location.end;
@@ -194,12 +194,12 @@ async function besideSession(project, files, options, run, profile, stopsSession
   let prepared;
   if (serial) {
     try {
-      prepared = prepare();
+      prepared = await prepare();
     } catch (error) {
       options.signal?.removeEventListener('abort', onOuterAbort);
       throw error;
     }
-    if (!prepared.trials && stopsSession(prepared.report)) {
+    if (!prepared.trials && (options.signal?.aborted || stopsSession(prepared.report))) {
       options.signal?.removeEventListener('abort', onOuterAbort);
       return { prepared, ended: prepared.report, stopped: true, extras: [], derivedSampledPriorKeys: new Set() };
     }
@@ -215,7 +215,7 @@ async function besideSession(project, files, options, run, profile, stopsSession
   });
   if (!serial) {
     try {
-      prepared = prepare();
+      prepared = await prepare();
     } catch (error) {
       listExtras([]);
       stop.abort();
@@ -326,13 +326,14 @@ function relationalComplementDiagnostics(prepared, profile, sessionMutants, exis
 
 // `afterFailedRun(status, mutantId)` is told of every witness run that did not pass, so the caller can run the
 // `--after-failed-trial` hook before the next run.
-export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants, afterFailedRun = () => {}) {
+export async function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants, afterFailedRun = () => {}) {
   const pwSpecs = prepared?.specification?.playwright;
   if (!Array.isArray(pwSpecs) || !pwSpecs.length || !prepared?.attempt) return { diagnostics, plainBaseline: null };
 
   let plainBaseline = null;
-  const ensurePlainBaseline = () => {
-    if (!plainBaseline) plainBaseline = prepared.attempt({ isBaseline: true });
+  const signal = prepared.options?.signal;
+  const ensurePlainBaseline = async () => {
+    if (!plainBaseline && !signal?.aborted) plainBaseline = await prepared.attempt({ isBaseline: true });
     return plainBaseline;
   };
 
@@ -374,7 +375,7 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants,
     }
   }
 
-  const out = seededDiagnostics.map(gap => {
+  const verify = async gap => {
     const candidates = (Array.isArray(gap.mutations) && gap.mutations.length)
       ? gap.mutations
       : [{ rule: gap.rule, edit: undefined, replacement: undefined }];
@@ -421,16 +422,15 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants,
     const match = matchedSpec;
     const mutant = matchedMutant;
 
-    const base = ensurePlainBaseline();
-    const passedTest = base.tests?.find(t => t.status === 'passed');
-    if (base.status !== 'passed' || !passedTest) {
-      return {
-        ...gap,
-        requirement: match.requirement,
-        suggestedTestFile: match.witness,
-        verification: { baselineWithWitness: 'unconfirmed', rewriteWithWitness: 'unconfirmed' },
-      };
-    }
+    const unconfirmed = {
+      ...gap,
+      requirement: match.requirement,
+      suggestedTestFile: match.witness,
+      verification: { baselineWithWitness: 'unconfirmed', rewriteWithWitness: 'unconfirmed' },
+    };
+    const base = await ensurePlainBaseline();
+    const passedTest = base?.tests?.find(t => t.status === 'passed');
+    if (signal?.aborted || base?.status !== 'passed' || !passedTest) return unconfirmed;
 
     const witnessMutantId = mutant?.id ?? gap.site ?? '';
     const witness = {
@@ -449,10 +449,11 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants,
       replacement,
       ...(sourceEdit ? { source: sourceEdit } : {}),
     };
-    const origRun = prepared.attempt({ witness });
-    if (origRun.status !== 'passed') afterFailedRun(origRun.status, mutant?.id ?? gap.site ?? '');
-    const mutRun = prepared.attempt({ witness, trial });
-    if (mutRun.status !== 'passed') afterFailedRun(mutRun.status, mutant?.id ?? gap.site ?? '');
+    const origRun = await prepared.attempt({ witness });
+    if (!signal?.aborted && origRun.status !== 'passed') await afterFailedRun(origRun.status, witnessMutantId);
+    if (signal?.aborted) return unconfirmed;
+    const mutRun = await prepared.attempt({ witness, trial });
+    if (!signal?.aborted && mutRun.status !== 'passed') await afterFailedRun(mutRun.status, witnessMutantId);
     const isWitness = t => t.file === origRun.witnessFile && (!origRun.witnessName || t.name === origRun.witnessName);
     const checkWitness = run => {
       const wit = run.tests?.filter(isWitness);
@@ -476,7 +477,10 @@ export function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants,
         rewriteWithWitness: matching ? 'failed' : 'unconfirmed',
       },
     };
-  });
+  };
+  // Each witness owns the same managed server port. Finish its reset before starting the next one.
+  const out = [];
+  for (const gap of seededDiagnostics) out.push(await verify(gap));
   return { diagnostics: out, plainBaseline };
 }
 
@@ -581,10 +585,10 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
     }
     return verdictResult;
   };
-  const completed = prepared.trials ? completeFn(prepared, settled) : prepared.report;
+  const completed = prepared.trials ? await completeFn(prepared, settled) : prepared.report;
   if (runOptions.checkpointStore) {
     for (const mutant of completed.mutants ?? []) {
-      if (mutant.evidence === 'prior-report' || mutant.status === 'ignored') continue;
+      if (mutant.evidence === 'prior-report' || mutant.status === 'ignored' || mutant.status === 'unevaluated') continue;
       runOptions.checkpointStore.record(checkpointKeyForTrial(mutant), mutant);
     }
   }
@@ -595,7 +599,7 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
   const mergedMutants = [...focused.mutants, ...added.map(mutant => fromSession(mutant, profile))].sort(order);
   const combinedDiagnostics = [...(focused.diagnostics ?? []), ...(session.diagnostics ?? [])];
   const compDiags = relationalComplementDiagnostics(prepared, profile, session.mutants, combinedDiagnostics);
-  const { diagnostics: mergedDiagnostics, plainBaseline } = attachPlaywrightSpecWitnesses(
+  const { diagnostics: mergedDiagnostics, plainBaseline } = await attachPlaywrightSpecWitnesses(
     prepared,
     suppressEnclosingDiagnostics([...combinedDiagnostics, ...compDiags], mergedMutants),
     mergedMutants,
@@ -620,7 +624,7 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
     ...(session.sessionFailure ? { sessionFailure: session.sessionFailure } : {}),
     ...(session.unloadedFiles?.length ? { unloadedFiles: session.unloadedFiles } : {}),
     baseline: session.baseline?.status === 'skipped' ? session.baseline : (focused.baseline ?? session.baseline),
-    evaluation: session.evaluation === 'incomplete' || focused.evaluation === 'incomplete' ? 'incomplete' : 'evaluated',
+    evaluation: interrupted || session.evaluation === 'incomplete' || focused.evaluation === 'incomplete' ? 'incomplete' : 'evaluated',
     mutants: mergedMutants,
     diagnostics: mergedDiagnostics,
   }), focused);
@@ -719,7 +723,7 @@ export async function analyzeOperators(
     let out = shardSelection?.meta ? { ...report, shard: shardSelection.meta } : report;
     applyAfterFailedTrialTotals(out, runOptions);
     if (checkpointStore) {
-      if (out.evaluation === 'evaluated') checkpointStore.complete();
+      if (!runOptions.signal?.aborted && out.evaluation === 'evaluated') checkpointStore.complete();
       const raw = checkpointStore.summary();
       const publicApplied = Array.isArray(out.mutants)
         ? out.mutants.filter(m => Boolean(m?.[checkpointRestoredSymbol])).length
@@ -739,9 +743,9 @@ export async function analyzeOperators(
     }
     return out;
   };
-  const rewriting = (fallbackReason = undefined) => {
+  const rewriting = async (fallbackReason = undefined) => {
     const isPwFallback = runOptions.runner === 'playwright' && Boolean(fallbackReason);
-    const out = run.analyze(project, files, { ...runOptions, mutators: profile, ...(isPwFallback ? { deferCheckpointRecord: true } : {}) });
+    const out = await run.analyze(project, files, { ...runOptions, mutators: profile, ...(isPwFallback ? { deferCheckpointRecord: true } : {}) });
     // A timeout keeps its reported status, but restoring it would bypass source confirmation.
     const unconfirmed = new Set();
     const annotated = runOptions.runner === 'playwright'
@@ -817,7 +821,7 @@ export async function analyzeOperators(
     }
     return verdictResult;
   };
-  const completed = ended ?? run.completeAnalysis(preparedWithSampling, settled);
+  const completed = ended ?? await run.completeAnalysis(preparedWithSampling, settled);
   if (checkpointStore) {
     for (const mutant of completed.mutants ?? []) {
       if (mutant.evidence === 'prior-report' || mutant.status === 'ignored' || mutant.status === 'unevaluated') continue;

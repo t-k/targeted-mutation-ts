@@ -312,7 +312,7 @@ test('discount', () => {
   }
 });
 
-test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity without cross-attaching to sibling comparison-threshold/v1', () => {
+test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity without cross-attaching to sibling comparison-threshold/v1', async () => {
   const site = 'site-cmp-1';
   const loc = { file: 'src/price.ts', line: 10, column: 12, start: 100, end: 102 };
   const allMutants = [
@@ -349,7 +349,7 @@ test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity withou
       return { status: 'failed', witnessFile: 'e2e/w.spec.ts', tests: [baseTest, { id: 'w1', project: 'chromium', file: 'e2e/w.spec.ts', name: 'w', status: 'failed' }] };
     },
   };
-  const { diagnostics: out } = attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants);
+  const { diagnostics: out } = await attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants);
   assert.equal(out.length, 2);
   assert.equal(out[0].requirement, 'Boundary at 10 must be covered');
   assert.equal(out[0].verification.rewriteWithWitness, 'failed');
@@ -361,7 +361,7 @@ test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity withou
     ...prepared,
     specification: { playwright: [prepared.specification.playwright[0]] },
   };
-  const { diagnostics: singleOut } = attachPlaywrightSpecWitnesses(singleSpecPrepared, diagnostics, allMutants);
+  const { diagnostics: singleOut } = await attachPlaywrightSpecWitnesses(singleSpecPrepared, diagnostics, allMutants);
   assert.equal(singleOut[0].requirement, 'Boundary at 10 must be covered');
   assert.equal(singleOut[1].requirement, undefined);
 
@@ -375,7 +375,7 @@ test('O13: attachPlaywrightSpecWitnesses matches diagnostic rule identity withou
       return prepared.attempt(args);
     },
   };
-  const { diagnostics: seededOut } = attachPlaywrightSpecWitnesses(thresholdOnlySpec, [diagnostics[0]], allMutants);
+  const { diagnostics: seededOut } = await attachPlaywrightSpecWitnesses(thresholdOnlySpec, [diagnostics[0]], allMutants);
   assert.equal(seededOut.length, 2);
   assert.equal(seededOut[0].requirement, undefined);
   assert.equal(seededOut[1].rule, 'comparison-threshold/v1');

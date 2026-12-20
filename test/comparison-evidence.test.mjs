@@ -46,7 +46,7 @@ for (const row of rows) {
   });
 }
 
-test('only both adjacent integer outcomes pin the boundary before a reused kill', () => {
+test('only both adjacent integer outcomes pin the boundary before a reused kill', async () => {
   const operators = { '>=': [0, -1], '<': [0, -1], '>': [0, 1], '<=': [0, 1] };
   for (const [operator, [equal, neighbor]] of Object.entries(operators)) {
     for (const rhs of [10, -3, Number.MAX_SAFE_INTEGER - 2, Number.MIN_SAFE_INTEGER + 2]) {
@@ -59,7 +59,7 @@ test('only both adjacent integer outcomes pin the boundary before a reused kill'
                 result: ({ '<': delta < 0, '<=': delta <= 0, '>': delta > 0, '>=': delta >= 0 })[operator] };
             });
             const trial = { ...boundary, site: { ...boundary, operator }, observation: { complete: true, rows } };
-            const report = completeAnalysis({ options: {}, report: { mutants: [], diagnostics: [] },
+            const report = await completeAnalysis({ options: {}, report: { mutants: [], diagnostics: [] },
               observationsIncomplete: incomplete, skips: new Set(), trials: [trial] }, () => boundary);
             const pinned = deltas.includes(equal) && deltas.includes(neighbor) && !incomplete;
             assert.equal(report.mutants[0].integerBoundaryPinned, pinned ? true : undefined, JSON.stringify({ operator, rows, incomplete }));
@@ -70,7 +70,7 @@ test('only both adjacent integer outcomes pin the boundary before a reused kill'
   }
 });
 
-test('boundary evidence requires a completed comparison trial and usable observations', t => {
+test('boundary evidence requires a completed comparison trial and usable observations', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tmt-closure-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const unit = join(root, 'unit.json');
@@ -95,7 +95,7 @@ test('boundary evidence requires a completed comparison trial and usable observa
   const rows = [{ operands: [9, 10] }, { operands: [10, 10] }];
   for (const [rule, complete] of [[boundary.rule, false], [shift.rule, true]]) {
     const trial = { ...boundary, rule, site: boundary, observation: { complete, rows } };
-    const result = completeAnalysis({ options: {}, report: { mutants: [], diagnostics: [] },
+    const result = await completeAnalysis({ options: {}, report: { mutants: [], diagnostics: [] },
       skips: new Set(), trials: [trial] }, () => boundary);
     assert.equal(result.mutants[0].integerBoundaryPinned, undefined);
   }

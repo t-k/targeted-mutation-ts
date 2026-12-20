@@ -15,7 +15,7 @@ import { targetedGap } from '../src/targeted-gaps.mjs';
 const cli = new URL('../bin/tmt.mjs', import.meta.url).pathname;
 
 // A7: a run of plain source rewrites says whether the suite still passes, not whether it ran the edit.
-function unloadedFixture(callback) {
+async function unloadedFixture(callback) {
   const root = mkdtempSync(join(tmpdir(), 'tmt-reach-a7-'));
   try {
     mkdirSync(join(root, 'test'));
@@ -24,22 +24,22 @@ function unloadedFixture(callback) {
     writeFileSync(join(root, 'orphan.mjs'), 'export const other = (n) => n > 3 && n < 10;\n');
     writeFileSync(join(root, 'test/a.test.mjs'),
       "import {expect,it} from 'vitest'; import {yes} from '../used.mjs'; it('a', () => expect(yes(20)).toBe(true));\n");
-    return callback(root);
+    return await callback(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-test('A7: a source-rewrite analysis declares that it did not record reachability', () => unloadedFixture(root => {
-  const report = analyze(root, ['orphan.mjs'], { audit: true, mutators: 'targeted' });
+test('A7: a source-rewrite analysis declares that it did not record reachability', () => unloadedFixture(async root => {
+  const report = await analyze(root, ['orphan.mjs'], { audit: true, mutators: 'targeted' });
   assert.ok(report.mutants.some(mutant => mutant.status === 'survived'), JSON.stringify(report.mutants.map(m => m.status)));
   assert.equal(report.capabilities?.reachability, false);
   assert.equal(reportRecordsReachability(report), false);
   assert.equal(countExercisedMutants(report), 0);
 }));
 
-test('A7: the declared capabilities keep the recorded baseline run for the undo-changes phase', () => unloadedFixture(root => {
-  const report = analyze(root, ['used.mjs'], { audit: true, mutators: 'targeted' });
+test('A7: the declared capabilities keep the recorded baseline run for the undo-changes phase', () => unloadedFixture(async root => {
+  const report = await analyze(root, ['used.mjs'], { audit: true, mutators: 'targeted' });
   assert.equal(report.capabilities?.reachability, false);
   const baseline = report[baselineRunSymbol];
   assert.ok(baseline, 'the source-rewrite report lost its recorded baseline run');

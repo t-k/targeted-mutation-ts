@@ -182,7 +182,7 @@ test('PICT playwright-targeted matrix satisfies every cross-realm, synthesis, an
 
   for (const line of tableLines) {
     const [realm, ruleClass, testBehavior, executionMode] = line.split('\t');
-    const outcome = simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavior, executionMode });
+    const outcome = await simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavior, executionMode });
 
     if (realm === 'UnreachedCode') {
       if (executionMode === 'AuditRewrite') {
@@ -476,7 +476,7 @@ test('Round 2 review regressions: BigInt-free extrema, boot-time comparisons, mu
       deterministicCoverageByKey: {},
     });
     assert.equal(prepped.skips.size, 0, 'boot-evaluated comparison must never be predicted-skipped under --deterministic');
-    const finished = completeAnalysis(prepped, () => ({ status: 'survived' }));
+    const finished = await completeAnalysis(prepped, () => ({ status: 'survived' }));
     const bootMutant = finished.mutants.find(m => m.location.line === 1);
     assert.equal(bootMutant.status, 'survived', 'isolated survived serverStatic comparison must not be downgraded to unreached');
   } finally {

@@ -16,7 +16,7 @@ function mkdirSyncSafe(path) {
 
 // Deterministic harness driving the real instrumentation, baseline indexer, focused planner, Lean `tmt-decide` check,
 // warm-trial + post-trial control classifier, and targeted gap analyzer across all PICT combinations.
-export function simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavior, executionMode }) {
+export async function simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavior, executionMode }) {
   const dir = mkdtempSync(join(tmpdir(), 'tmt-pw-pict-'));
   try {
     let sourceText;
@@ -199,7 +199,7 @@ export function simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavior, ex
         return { status: 'unreached', warmRuns: 0, isolatedRuns: 0, warmSettled: false };
       }
       if (focusedPrep.skips.has(trialIndex)) {
-        const completed = completeAnalysis(focusedPrep, () => ({ status: 'survived' }));
+        const completed = await completeAnalysis(focusedPrep, () => ({ status: 'survived' }));
         const resMut = completed.mutants[trialIndex];
         const gap = completed.diagnostics.find(d => d.mutations?.some(m => m.rule === targetRule));
         return {
@@ -281,7 +281,7 @@ export function simulatePlaywrightMatrixRow({ realm, ruleClass, testBehavior, ex
         }
       }
 
-      const completed = completeAnalysis(focusedPrep, t => (t === trial ? {
+      const completed = await completeAnalysis(focusedPrep, t => (t === trial ? {
         status: trialStatus,
         ...(trialStatus === 'killed' ? { tests: [test1] } : {}),
       } : { status: 'killed', tests: [test1] }));

@@ -39,9 +39,9 @@ function leftDropFixture() {
   return { allMutants, diagnostics, prepared, trials };
 }
 
-test('session spec witness: jsx-disabled-drop-left/v1 matches an ignored-operand/v1 left drop that only names logicalOperator', () => {
+test('session spec witness: jsx-disabled-drop-left/v1 matches an ignored-operand/v1 left drop that only names logicalOperator', async () => {
   const { allMutants, diagnostics, prepared, trials } = leftDropFixture();
-  const { diagnostics: out } = attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants);
+  const { diagnostics: out } = await attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants);
   assert.equal(out.length, 1);
   assert.equal(out[0].requirement, 'A valid form cannot be submitted again while its first request is pending.');
   assert.equal(out[0].suggestedTestFile, 'variants/pending.ts');
@@ -50,29 +50,29 @@ test('session spec witness: jsx-disabled-drop-left/v1 matches an ignored-operand
   assert.equal(trials[0].replacement, '(saving, !valid)');
 });
 
-test('session spec witness: the right-operand drop of the same || is not matched to jsx-disabled-drop-left/v1', () => {
+test('session spec witness: the right-operand drop of the same || is not matched to jsx-disabled-drop-left/v1', async () => {
   const { allMutants, diagnostics, prepared, trials } = leftDropFixture();
   const right = { ...diagnostics[0], site: 'right', leftSpan: undefined, logicalOperator: '||',
     mutations: [{ rule: 'ignored-operand/v1', edit: [115, 131], replacement: '(saving || (!valid, false))' }] };
   delete right.leftSpan;
-  const { diagnostics: out } = attachPlaywrightSpecWitnesses(prepared, [right], allMutants);
+  const { diagnostics: out } = await attachPlaywrightSpecWitnesses(prepared, [right], allMutants);
   assert.equal(out[0].requirement, undefined);
   assert.equal(trials.length, 0);
 });
 
-test('session spec witness: a left drop of && is not matched to the || spec entry', () => {
+test('session spec witness: a left drop of && is not matched to the || spec entry', async () => {
   const { allMutants, diagnostics, prepared, trials } = leftDropFixture();
   const andGap = { ...diagnostics[0], logicalOperator: '&&', expression: 'saving && !valid' };
-  const { diagnostics: out } = attachPlaywrightSpecWitnesses(prepared, [andGap], allMutants);
+  const { diagnostics: out } = await attachPlaywrightSpecWitnesses(prepared, [andGap], allMutants);
   assert.equal(out[0].requirement, undefined);
   assert.equal(trials.length, 0);
 });
 
 // A witness run that does not pass is reported to the caller, which runs `--after-failed-trial` before the next run.
-test('session spec witness: every witness run that did not pass is reported, in order, with the edit it belongs to', () => {
+test('session spec witness: every witness run that did not pass is reported, in order, with the edit it belongs to', async () => {
   const { allMutants, diagnostics, prepared } = leftDropFixture();
   const failed = [];
-  attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants, (status, mutantId) => failed.push([status, mutantId]));
+  await attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants, (status, mutantId) => failed.push([status, mutantId]));
   // The witness passes on the original source and fails with the edit.
   assert.equal(failed.length, 1);
   assert.equal(failed[0][0], 'failed');
@@ -90,7 +90,7 @@ test('session spec witness: every witness run that did not pass is reported, in 
     },
   };
   const both = [];
-  attachPlaywrightSpecWitnesses(failingOnOriginal, diagnostics, allMutants, status => { both.push(status); order.push('hook'); });
+  await attachPlaywrightSpecWitnesses(failingOnOriginal, diagnostics, allMutants, status => { both.push(status); order.push('hook'); });
   assert.deepEqual(both, ['timeout', 'failed']);
   assert.deepEqual(order, ['original', 'hook', 'edited', 'hook']);
 });

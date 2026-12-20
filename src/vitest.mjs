@@ -1107,7 +1107,14 @@ export async function runVitestAsync(root, temp, settings) {
     return { status: 'error', tests: [], output: 'aborted' };
   }
   const command = vitestCommand(root, temp, settings);
-  const result = await new Promise(settle => {
+  const result = await runSupervisedCommand(command, settings?.signal, 'Vitest');
+  return vitestOutcome(root, command, result);
+}
+
+// Both source-rewrite runners start runner-process.mjs. Let it shut down the runner's process
+// group and flush the output before the caller disposes the copy.
+export function runSupervisedCommand(command, abortSignal, label) {
+  return new Promise(settle => {
     const child = spawn(process.execPath, command.args, { ...command.options, stdio: ['ignore', 'pipe', 'pipe'] });
     const output = { stdout: '', stderr: '' };
     for (const stream of ['stdout', 'stderr']) {
@@ -1117,19 +1124,19 @@ export async function runVitestAsync(root, temp, settings) {
     let failure;
     let killTimer;
     const onAbort = () => {
+      if (killTimer) return;
       try { child.kill('SIGTERM'); } catch {}
       killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, 1500);
       killTimer.unref?.();
     };
-    settings?.signal?.addEventListener('abort', onAbort, { once: true });
-    if (settings?.signal?.aborted) onAbort();
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+    if (abortSignal?.aborted) onAbort();
     child.once('error', error => { failure = error; });
     child.once('close', (status, signal) => {
       clearTimeout(killTimer);
-      settings?.signal?.removeEventListener('abort', onAbort);
+      abortSignal?.removeEventListener('abort', onAbort);
       settle({ status, signal, ...output,
-        error: failure ?? (signal && status === null ? Object.assign(new Error('Vitest did not finish in time'), { code: 'ETIMEDOUT' }) : undefined) });
+        error: failure ?? (signal && status === null ? Object.assign(new Error(label + ' did not finish in time'), { code: 'ETIMEDOUT' }) : undefined) });
     });
   });
-  return vitestOutcome(root, command, result);
 }

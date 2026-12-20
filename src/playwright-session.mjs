@@ -24,7 +24,7 @@ import {
 } from './playwright-plan.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
 import { createDeadlineGrant } from './session-deadline.mjs';
-import { runAfterFailedTrialHook } from './standard-plan.mjs';
+import { runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { sameObservations } from './trace-buffer.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { runnerPackage } from './vitest.mjs';
@@ -769,10 +769,10 @@ async function runSession() {
   const MAX_SERVER_RESTARTS = 4;
   const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], fallbackReasons: Object.create(null), afterFailedTrialRuns: 0, afterFailedTrialFailures: 0 };
 
-  const invokeAfterFailedTrial = (reason, mutantId) => {
+  const invokeAfterFailedTrial = async (reason, mutantId) => {
     if (!afterFailedTrial) return { ran: false, ok: true };
     const hookStartedAt = Date.now();
-    const res = runAfterFailedTrialHook(afterFailedTrial, {
+    const res = await runAfterFailedTrialHookAsync(afterFailedTrial, {
       cwd: originalRoot || workspace,
       reason,
       mutantId,
@@ -829,7 +829,7 @@ async function runSession() {
     if (started.status !== 'passed') {
       const startupBucket = createEmptyBucket();
       drainSpoolDirectory(spoolDir, startupBucket);
-      invokeAfterFailedTrial('startup-failed', mutant.id);
+      await invokeAfterFailedTrial('startup-failed', mutant.id);
       return noteRunnerBreakdown(mutant, classifyIsolatedStartupFailure({
         plan,
         started,
@@ -859,7 +859,7 @@ async function runSession() {
     const cleanupMs = Date.now() - cleanupStartedAt;
 
     if (isoPass.status !== 'passed') {
-      invokeAfterFailedTrial(isoPass.status, mutant.id);
+      await invokeAfterFailedTrial(isoPass.status, mutant.id);
     }
 
     const enrichedIsoPass = isoPass.timedOut
@@ -962,7 +962,7 @@ async function runSession() {
         });
 
         if (trialPass.status !== 'passed') {
-          const hook = invokeAfterFailedTrial(trialPass.status, mutant.id);
+          const hook = await invokeAfterFailedTrial(trialPass.status, mutant.id);
           if (hook.ran && !hook.ok) {
             serverRestarts++;
             const stoppedOk = await stopManagedServer();

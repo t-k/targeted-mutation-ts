@@ -16,7 +16,7 @@ import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { canonicalPath, inside, runVitest, runVitestAsync, hookEnvironment, lastCopyEnvironment, withCopy } from './vitest.mjs';
 import { createProbePreloadCheck, freshProbeBinding, instrument, installProbe, rewrite } from './probe.mjs';
-import { runPlaywright } from './playwright.mjs';
+import { runPlaywright, runPlaywrightAsync } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { checkReplay } from './lean-replay.mjs';
@@ -200,8 +200,14 @@ export function verdict(run, baseline) {
   return run.status === 'passed' ? 'survived' : 'killed';
 }
 
+// Synchronous adapters are used by direct callers. The CLI always awaits the runner, result
+// collection and reset in that order, including before a trace retry.
+const afterResult = (value, next) => typeof value?.then === 'function' ? value.then(next) : next(value);
+const abortedAttempt = () => ({ status: 'error', tests: [], output: 'aborted' });
+
 export function makeAttempt(root, subjects, runner, copyExclude, probeChecks, settings = {}, copyInclude = [], afterRun = null) {
-  const { tracing = false, activate, trial, witness, coverageSites, synchronousTrace, collect, isBaseline = false } = settings;
+  const { tracing = false, activate, trial, witness, coverageSites, synchronousTrace, collect, isBaseline = false, signal } = settings;
+  if (signal?.aborted) return abortedAttempt();
   const attempt = withCopy(root, (workspace, temp) => {
     const trace = tracing ? resolve(temp, 'trace.jsonl') : undefined;
     if (trace) mkdirSync(pendingTraceDirectory(trace));
@@ -231,77 +237,58 @@ export function makeAttempt(root, subjects, runner, copyExclude, probeChecks, se
       writeFileSync(path, readFileSync(inside(workspace, witness.content)), { flag: 'wx' });
       witnessFile = relative(workspace, path);
     }
-    const result = runner(workspace, temp, { trace, active: activate, product: true, probePreload, synchronousTrace, isBaseline, witnessFile });
-    if (!tracing && collect) {
-      const path = resolve(workspace, collect);
-      return { ...result, collected: existsSync(path) ? readFileSync(path, 'utf8') : '' };
-    }
-    if (!tracing) return { ...result, witnessFile, witnessName: witness?.testName };
-    const { rows, overlap } = inspectTrace(trace);
-    return { ...result, trace: rows, overlap, synchronousTrace };
+    const run = runner(workspace, temp, { trace, active: activate, product: true, probePreload, synchronousTrace, isBaseline, witnessFile, signal });
+    return afterResult(run, result => {
+      // Parallel attempts must carry the environment of their own copy through disposal.
+      const completed = typeof run?.then === 'function' ? { ...result, copyEnv: hookEnvironment(temp) } : result;
+      if (!tracing && collect) {
+        const path = resolve(workspace, collect);
+        return { ...completed, collected: existsSync(path) ? readFileSync(path, 'utf8') : '' };
+      }
+      if (!tracing) return { ...completed, witnessFile, witnessName: witness?.testName };
+      const { rows, overlap } = inspectTrace(trace);
+      return { ...completed, trace: rows, overlap, synchronousTrace };
+    });
   }, { exclude: copyExclude, include: copyInclude });
-  afterRun?.(attempt, settings);
-  if (attempt.overlap && !synchronousTrace && ['passed', 'failed'].includes(attempt.status)) {
-    return makeAttempt(root, subjects, runner, copyExclude, probeChecks, { ...settings, synchronousTrace: true }, copyInclude, afterRun);
-  }
-  return attempt;
+  return afterResult(attempt, result => {
+    const reset = signal?.aborted ? undefined : afterRun?.(result, settings);
+    return afterResult(reset, () => {
+      if (!signal?.aborted && result.overlap && !synchronousTrace && ['passed', 'failed'].includes(result.status)) {
+        return makeAttempt(root, subjects, runner, copyExclude, probeChecks, { ...settings, synchronousTrace: true }, copyInclude, afterRun);
+      }
+      return result;
+    });
+  });
 }
 
-// Runs of the suite against plain source edits, for analyses that record nothing: `attempt()` is the baseline
-// and `attempt({ trial })` one edit, each in a fresh copy of the project.
+// Runs of the suite against plain source edits, each in a fresh copy of the project.
+function plainTrials(root, subjects, options, asynchronous) {
+  const playwright = asynchronous ? runPlaywrightAsync : runPlaywright;
+  const node = asynchronous ? runNodeTestAsync : runNodeTest;
+  const vitest = asynchronous ? runVitestAsync : runVitest;
+  const runner = (workspace, temp, settings) => {
+    const { isBaseline, witnessFile, signal } = settings;
+    const timeout = ((isBaseline ? options['baseline-timeout'] : undefined) ?? options.timeout ?? 60) * 1000;
+    if (options.runner === 'playwright') {
+      const tests = options.test?.length && witnessFile ? [...options.test, witnessFile] : options.test;
+      return playwright(workspace, temp, { config: options.config, projects: options.project, original: root, tests, timeout, signal });
+    }
+    if (options.runner === 'node') return node(workspace, temp, { testFiles: options.test, timeout, signal });
+    return vitest(workspace, temp, {
+      ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs, timeout,
+    });
+  };
+  return settings => makeAttempt(root, subjects, runner, options['copy-exclude'], new Map(),
+    { ...settings, signal: options.signal }, options['copy-include']);
+}
+
 export function sourceTrials(root, subjects, options) {
-  const runner = options.runner === 'playwright'
-    ? (workspace, temp, settings) => {
-      const effectiveTimeout = settings?.isBaseline ? (options['baseline-timeout'] ?? options.timeout) : options.timeout;
-      const tests = options.test?.length && settings?.witnessFile ? [...options.test, settings.witnessFile] : options.test;
-      return runPlaywright(workspace, temp, {
-        config: options.config,
-        projects: options.project,
-        original: root,
-        tests,
-        ...(effectiveTimeout ? { timeout: effectiveTimeout * 1000 } : {}),
-      });
-    }
-    : options.runner === 'node'
-      ? (workspace, temp, settings) => runNodeTest(workspace, temp, {
-        testFiles: options.test,
-        timeout: ((settings?.isBaseline ? (options['baseline-timeout'] ?? options.timeout) : options.timeout) ?? 60) * 1000,
-      })
-      : (workspace, temp, settings) => runVitest(workspace, temp, {
-        ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs,
-        ...(options.timeout ? { timeout: options.timeout * 1000 } : {}) });
-  return settings => makeAttempt(root, subjects, runner, options['copy-exclude'], new Map(), settings, options['copy-include']);
+  return plainTrials(root, subjects, options, false);
 }
 
-// Asynchronous plain-source runs, so independent witness checks, undo trials, and Node trials can run side by side.
 export function sourceTrialsAsync(root, subjects, options) {
-  const runner = options.runner === 'node'
-    ? (workspace, temp, settings) => runNodeTestAsync(workspace, temp, {
-      testFiles: options.test,
-      timeout: ((settings?.isBaseline ? (options['baseline-timeout'] ?? options.timeout) : options.timeout) ?? 60) * 1000,
-      ...(options.signal ? { signal: options.signal } : {}),
-    })
-    : (workspace, temp, settings) => runVitestAsync(workspace, temp, {
-      ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs,
-      ...(options.timeout ? { timeout: options.timeout * 1000 } : {}),
-      ...(options.signal ? { signal: options.signal } : {}) });
-  // After an abort a trial neither copies the project nor starts the runner.
-  return settings => options.signal?.aborted ? Promise.resolve({ status: 'error', tests: [], output: 'aborted' }) : withCopy(root, async (workspace, temp) => {
-    const { trial, witness, collect, isBaseline } = settings ?? {};
-    for (const subject of subjects) {
-      const file = inside(workspace, subject.file);
-      if (sha(readFileSync(file)) !== subject.digest) throw new Error(`Source changed during analysis: ${subject.file}`);
-      if (trial?.site.location.file === subject.file) writeFileSync(file, rewrite(subject.input, trial.source?.edit ?? trial.edit, trial.source?.replacement ?? trial.replacement));
-    }
-    if (witness?.rewrite) writeFileSync(inside(workspace, witness.rewrite.file), witness.rewrite.content);
-    // Trials may run beside each other, so the result names the variables of its own copy for the hook.
-    const result = { ...await runner(workspace, temp, { product: true, isBaseline }), copyEnv: hookEnvironment(temp) };
-    if (collect) {
-      const path = resolve(workspace, collect);
-      return { ...result, collected: existsSync(path) ? readFileSync(path, 'utf8') : '' };
-    }
-    return result;
-  }, { exclude: options['copy-exclude'], include: options['copy-include'] });
+  const attempt = plainTrials(root, subjects, options, true);
+  return async (settings = { isBaseline: true }) => attempt(settings);
 }
 
 function indexObservations(trace, baseline) {
@@ -794,7 +781,7 @@ function diagnose(trial, result, root, runner = 'vitest', observationsIncomplete
   };
 }
 
-function verifyVitestWitness(root, attempt, baseline, trial, gap) {
+async function verifyVitestWitness(root, attempt, baseline, trial, gap, signal) {
   const testFile = baseline.tests.find(test => test.status === 'passed').file;
   try {
     inside(root, testFile);
@@ -815,8 +802,8 @@ import { ${functionName} as __tmtSubject_${key} } from ${JSON.stringify(modulePa
 __tmtIt_${key}(${JSON.stringify(testName)}, () => __tmtExpect_${key}(__tmtSubject_${key}(${input})).toBe(${original}));
 `,
   };
-  const originalRun = attempt({ witness });
-  const changedRun = attempt({ witness, trial });
+  const originalRun = signal?.aborted ? abortedAttempt() : await attempt({ witness });
+  const changedRun = signal?.aborted ? abortedAttempt() : await attempt({ witness, trial });
   return verifyWitnessRuns(baseline, originalRun, changedRun);
 }
 
@@ -847,28 +834,20 @@ function verifyWitnessRuns(baseline, original, changed) {
   };
 }
 
-function analyzePlaywright(root, subjects, report, options, specification) {
+async function analyzePlaywright(root, subjects, report, options, specification) {
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
-  const runner = (workspace, temp, settings) => runPlaywright(workspace, temp, {
-    config: options.config,
-    projects: options.project,
-    original: root,
-    tests: options.test?.length && settings?.witnessFile ? [...options.test, settings.witnessFile] : options.test,
-    timeout: (settings?.isBaseline ? baselineTimeoutSeconds : (options.timeout ?? 60)) * 1000,
-  });
-  const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
-  const attempt = settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks, settings, options['copy-include']);
+  const attempt = sourceTrialsAsync(root, subjects, options);
   // As on node:test, a run with an edit active that did not pass may leave external state (a database the
   // webServer writes) behind, so the reset hook runs before the next run starts.
-  const afterFailedTrial = (status, site) => {
-    if (!options['after-failed-trial'] || ['survived', 'ignored', 'unreached', 'passed'].includes(status)) return;
-    const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
+  const afterFailedTrial = async (status, site, run) => {
+    if (options.signal?.aborted || !options['after-failed-trial'] || ['survived', 'ignored', 'unreached', 'passed'].includes(status)) return;
+    const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
       cwd: root,
       reason: status,
       mutantId: site.id,
       workspace: root,
       originalRoot: root,
-      env: lastCopyEnvironment(),
+      env: run.copyEnv ?? lastCopyEnvironment(),
       timeoutMs: (options.timeout ?? 60) * 1000,
       signal: options.signal,
     });
@@ -943,10 +922,10 @@ function analyzePlaywright(root, subjects, report, options, specification) {
   if (needsExecution) {
     const baselineStartedAt = Date.now();
     options.onProgress?.('Running baseline tests...');
-    baseline = attempt({ isBaseline: true });
+    baseline = await attempt({ isBaseline: true });
     const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
     report.baseline = playwrightSummary(baseline);
-    if (baseline.status !== 'passed') {
+    if (baseline.status !== 'passed' && !cutBySignal(options.signal, baseline)) {
       return { ...report, evaluation: 'baseline_error', baseline: {
         ...report.baseline,
         ...(baseline.status === 'timeout' ? { timeoutSeconds: baselineTimeoutSeconds } : {}),
@@ -955,10 +934,12 @@ function analyzePlaywright(root, subjects, report, options, specification) {
         output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
       } };
     }
-    const runnableCount = planned.filter(item => item.kind === 'run').length;
-    const eta = formatInitialEta(baselineMs, runnableCount, 1);
-    options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
-    Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
+    if (baseline.status === 'passed') {
+      const runnableCount = planned.filter(item => item.kind === 'run').length;
+      const eta = formatInitialEta(baselineMs, runnableCount, 1);
+      options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
+      Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
+    }
   } else {
     const reason = planned.some(p => p.kind === 'cached') ? 'checkpoint'
       : planned.some(p => p.kind === 'prior') ? 'prior-report' : 'ignored';
@@ -1003,9 +984,13 @@ function analyzePlaywright(root, subjects, report, options, specification) {
     }
     const { ignored, auditIgnored } = item;
     const trial = { site, edit: site.edit, replacement: site.replacement, source: site.source };
-    const mutant = attempt({ trial });
+    const mutant = options.signal?.aborted ? null : await attempt({ trial });
+    if (cutBySignal(options.signal, mutant)) {
+      report.mutants.push(interruptedSiteResult(site, options.signal).result);
+      continue;
+    }
     const actualStatus = verdict(mutant, baseline);
-    afterFailedTrial(actualStatus, site);
+    await afterFailedTrial(actualStatus, site, mutant);
     if (auditIgnored) {
       report.mutants.push({
         id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
@@ -1028,12 +1013,16 @@ function analyzePlaywright(root, subjects, report, options, specification) {
     };
     if (result.status === 'killed') result.tests = mutant.tests.filter(test => test.status === 'failed').map(testcase);
     if (options.audit) {
-      const replay = attempt({ trial });
-      const replayed = verdict(replay, baseline);
-      afterFailedTrial(replayed, site);
-      const agrees = ['killed', 'survived'].includes(replayed) && replayed === result.status;
-      result.audit = { status: agrees ? 'agreed' : 'mismatch', source: replayed, run: playwrightSummary(replay) };
-      if (!agrees && ['killed', 'survived'].includes(result.status)) result.status = 'unstable';
+      const replay = options.signal?.aborted ? null : await attempt({ trial });
+      if (cutBySignal(options.signal, replay)) {
+        result.audit = { status: 'inconclusive', source: 'unevaluated' };
+      } else {
+        const replayed = verdict(replay, baseline);
+        await afterFailedTrial(replayed, site, replay);
+        const agrees = ['killed', 'survived'].includes(replayed) && replayed === result.status;
+        result.audit = { status: agrees ? 'agreed' : 'mismatch', source: replayed, run: playwrightSummary(replay) };
+        if (!agrees && ['killed', 'survived'].includes(result.status)) result.status = 'unstable';
+      }
     }
     report.mutants.push(result);
     if (result.status === 'error') report.evaluation = 'incomplete';
@@ -1048,11 +1037,11 @@ function analyzePlaywright(root, subjects, report, options, specification) {
           content: match.witness, name: 'tmt-witness-' + randomUUID() + '.spec.ts',
           directory: match.witnessDirectory ?? dirname(baseline.tests.find(test => test.status === 'passed').file),
         };
-        const original = attempt({ witness });
+        const original = options.signal?.aborted ? abortedAttempt() : await attempt({ witness });
         // A witness that fails on the original source may have left state behind, like any failed run.
-        afterFailedTrial(original.status, site);
-        const changed = attempt({ witness, trial });
-        afterFailedTrial(changed.status, site);
+        await afterFailedTrial(original.status, site, original);
+        const changed = options.signal?.aborted ? abortedAttempt() : await attempt({ witness, trial });
+        await afterFailedTrial(changed.status, site, changed);
         diagnostic = {
           kind: 'SURVIVED', site: site.id, location: site.location, requirement: match.requirement, suggestedTestFile: match.witness,
           verification: verifyWitnessRuns(baseline, original, changed),
@@ -1081,6 +1070,15 @@ function analyzePlaywright(root, subjects, report, options, specification) {
     if (options.checkpointStore && !options.deferCheckpointRecord) {
       options.checkpointStore.record(checkpointKeyForTrial(result), result, diagnostic ?? undefined);
     }
+  }
+  return finishRewrites(report, options);
+}
+
+function finishRewrites(report, options) {
+  if (options.signal?.aborted) {
+    report.interrupted = true;
+    report.evaluation = 'incomplete';
+    report.unevaluatedCount = report.mutants.filter(m => m.status === 'unevaluated').length;
   }
   return applyAfterFailedTrialTotals(report, options);
 }
@@ -1127,7 +1125,7 @@ export function cutBySignal(signal, run) {
 }
 
 // An edit whose trial the signal cut, or that never started: it says nothing about the tests.
-function interruptedNodeResult(site, signal) {
+function interruptedSiteResult(site, signal) {
   return {
     result: {
       id: site.id,
@@ -1182,7 +1180,7 @@ function buildNodeTrialResult(site, mutant, baseline) {
   return { result, diagnostic };
 }
 
-function collectNodeSites(subjects, options) {
+function collectSourceSites(subjects, options) {
   const entries = [];
   const directivesByFile = new Map();
   const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
@@ -1204,7 +1202,7 @@ function collectNodeSites(subjects, options) {
   return entries;
 }
 
-function buildNodeIgnoredResult(site, ignored) {
+function ignoredSiteResult(site, ignored) {
   return {
     result: {
       id: site.id,
@@ -1224,26 +1222,26 @@ function buildNodeIgnoredResult(site, ignored) {
   };
 }
 
-function createAfterRunHook(root, options) {
+function createAfterRunHook(root, options, runHook = runAfterFailedTrialHook) {
   if (!options?.['after-failed-trial']) return null;
   ensureAfterFailedTrialTracker(options);
   return (run, settings) => {
     const edited = settings?.trial || settings?.witness || settings?.activate;
-    if (edited && run.status !== 'passed') {
+    if (edited && run.status !== 'passed' && !options.signal?.aborted) {
       const reason = settings?.witness?.rawHookReason
         ? run.status
         : (run.status === 'failed' ? 'killed' : run.status);
-      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = runHook(options['after-failed-trial'], {
         cwd: root,
         reason,
         mutantId: settings.trial?.site?.id ?? settings.witness?.mutantId ?? settings.activate ?? '',
         workspace: root,
         originalRoot: root,
-        env: lastCopyEnvironment(),
+        env: run.copyEnv ?? lastCopyEnvironment(),
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
-      recordAfterFailedTrialResult(options, hookRes);
+      return afterResult(hookRes, result => recordAfterFailedTrialResult(options, result));
     }
   };
 }
@@ -1263,71 +1261,14 @@ export function hookAfterFailedRuns(attempt, root, options) {
 
 // The same for trials that run beside each other: each result names the variables of its own copy.
 export function hookAfterFailedRunsAsync(attempt, root, options) {
-  if (!options['after-failed-trial']) return attempt;
-  ensureAfterFailedTrialTracker(options);
+  const afterRun = createAfterRunHook(root, options, runAfterFailedTrialHookAsync);
+  if (!afterRun) return attempt;
   return async settings => {
+    if (options.signal?.aborted) return abortedAttempt();
     const run = await attempt(settings);
-    if ((settings?.trial || settings?.witness) && run.status !== 'passed' && !cutBySignal(options.signal, run)) {
-      const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
-        cwd: root,
-        reason: run.status === 'failed' ? 'killed' : run.status,
-        mutantId: settings.trial?.site?.id ?? '',
-        workspace: root,
-        originalRoot: root,
-        env: run.copyEnv ?? lastCopyEnvironment(),
-        timeoutMs: (options.timeout ?? 60) * 1000,
-        signal: options.signal,
-      });
-      recordAfterFailedTrialResult(options, hookRes);
-    }
+    await afterRun(run, settings);
     return run;
   };
-}
-
-function analyzeNode(root, subjects, report, options) {
-  const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
-  const attempt = hookAfterFailedRuns(sourceTrials(root, subjects, options), root, options);
-  const baselineStartedAt = Date.now();
-  options.onProgress?.('Running baseline tests...');
-  const baseline = attempt({ isBaseline: true });
-  const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
-  if (baseline.status !== 'passed') {
-    return { ...report, evaluation: 'baseline_error', baseline: nodeBaselineError(baseline, baselineTimeoutSeconds) };
-  }
-  report.baseline = { status: 'passed', tests: baseline.tests.length };
-  report.evaluation = 'evaluated';
-  report.capabilities = { operandRecording: false, thresholdSynthesis: false, reachability: false };
-  Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
-  const entries = collectNodeSites(subjects, options);
-  const runnableCount = entries.filter(({ site, ignored }) =>
-    ignored === undefined && !options.checkpointStore?.has(checkpointKeyForTrial({ ...site, location: site.location }))).length;
-  const eta = formatInitialEta(baselineMs, runnableCount, 1);
-  options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
-  let done = 0;
-  for (const { site, trial, ignored } of entries) {
-    if (ignored !== undefined) {
-      report.mutants.push(buildNodeIgnoredResult(site, ignored).result);
-      done++;
-      continue;
-    }
-    const cached = options.checkpointStore?.get(checkpointKeyForTrial({ ...site, location: site.location }));
-    if (cached) {
-      const { result, diagnostic } = restoreNodeCheckpointMutant(site, cached);
-      report.mutants.push(result);
-      if (diagnostic) report.diagnostics.push(diagnostic);
-      done++;
-      continue;
-    }
-    const mutant = attempt({ trial });
-    const { result, diagnostic } = buildNodeTrialResult(site, mutant, baseline);
-    report.mutants.push(result);
-    if (result.status === 'error') report.evaluation = 'incomplete';
-    if (diagnostic) report.diagnostics.push(diagnostic);
-    if (options.checkpointStore) options.checkpointStore.record(checkpointKeyForTrial(result), result, diagnostic ?? undefined);
-    done++;
-    options.onProgress?.(`Mutants: ${done}/${entries.length} completed`);
-  }
-  return applyAfterFailedTrialTotals(report, options);
 }
 
 export async function analyzeNodeAsync(project, files, options) {
@@ -1358,8 +1299,8 @@ export async function analyzeNodeAsync(project, files, options) {
   const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
   if (baseline.status !== 'passed' && options.signal?.aborted) {
     // A baseline the signal stopped says nothing about the project: the run is interrupted, not failing.
-    const mutants = collectNodeSites(subjects, options)
-      .map(({ site, ignored }) => (ignored !== undefined ? buildNodeIgnoredResult(site, ignored) : interruptedNodeResult(site, options.signal)).result);
+    const mutants = collectSourceSites(subjects, options)
+      .map(({ site, ignored }) => (ignored !== undefined ? ignoredSiteResult(site, ignored) : interruptedSiteResult(site, options.signal)).result);
     return {
       ...report, evaluation: 'incomplete', interrupted: true, mutants,
       unevaluatedCount: mutants.filter(mutant => mutant.status === 'unevaluated').length,
@@ -1373,7 +1314,7 @@ export async function analyzeNodeAsync(project, files, options) {
   report.capabilities = { operandRecording: false, thresholdSynthesis: false, reachability: false };
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
 
-  const entries = collectNodeSites(subjects, options);
+  const entries = collectSourceSites(subjects, options);
   const nodePriorMatches = [];
   if (!options.audit && options.skipKilledMap?.size) {
     for (const [idx, { site, ignored }] of entries.entries()) {
@@ -1412,7 +1353,7 @@ export async function analyzeNodeAsync(project, files, options) {
   const outcomes = await inParallel(indexedEntries, concurrency, async ({ site, trial, ignored, idx }) => {
     if (ignored !== undefined && !options['audit-ignores']) {
       done++;
-      return buildNodeIgnoredResult(site, ignored);
+      return ignoredSiteResult(site, ignored);
     }
     const prior = nodePriorByIndex.get(idx);
     const sampledPrior = sampledNodePriorByIndex.get(idx);
@@ -1443,13 +1384,13 @@ export async function analyzeNodeAsync(project, files, options) {
     }
     if (options.signal?.aborted) {
       done++;
-      return interruptedNodeResult(site, options.signal);
+      return interruptedSiteResult(site, options.signal);
     }
     const mutant = await attempt({ trial });
     // A runner the signal stopped mid-trial did not finish its tests; a trial that completed keeps its verdict.
     if (cutBySignal(options.signal, mutant)) {
       done++;
-      return interruptedNodeResult(site, options.signal);
+      return interruptedSiteResult(site, options.signal);
     }
     const built = buildNodeTrialResult(site, mutant, baseline);
     if (sampledPrior) {
@@ -1475,7 +1416,7 @@ export async function analyzeNodeAsync(project, files, options) {
       options.onProgress?.(`Mutants: ${done}/${entries.length} completed`);
       return {
         result: {
-          ...buildNodeIgnoredResult(site, ignored).result,
+          ...ignoredSiteResult(site, ignored).result,
           auditStatus,
           ...(auditStatus === 'killed' && built.result.tests ? { auditTests: built.result.tests } : {}),
         },
@@ -1517,9 +1458,9 @@ export function focusedAuditStatus(source, probe, predicted, status) {
 // Only the plain source-rewrite path calls this (the session runs prepareAnalysis and completeAnalysis itself).
 // One rewrite per edit says whether the suite still passes, not whether it ran the edit: an edit of a file no test
 // loads survives all the same, so the report says that it did not record reachability.
-export function analyze(project, files, options) {
-  const prepared = prepareAnalysis(project, files, options);
-  const report = prepared.trials ? completeAnalysis(prepared) : prepared.report;
+export async function analyze(project, files, options) {
+  const prepared = await prepareAnalysis(project, files, options);
+  const report = prepared.trials ? await completeAnalysis(prepared) : prepared.report;
   // Set on the report itself: a spread would drop the non-enumerable recorded baseline run that the undo-changes phase reuses.
   if (!report.capabilities) report.capabilities = { reachability: false };
   return report;
@@ -1527,7 +1468,8 @@ export function analyze(project, files, options) {
 
 // Everything up to the planned trials: extraction, the baseline and the recorded comparisons.
 // Returns { report } when the analysis already ended there.
-export function prepareAnalysis(project, files, options) {
+export async function prepareAnalysis(project, files, options) {
+  if (options.runner === 'node') return { report: await analyzeNodeAsync(project, files, options) };
   const root = canonicalPath(project);
   const { subjects, extraction } = collectComparisons(root, files, options);
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
@@ -1548,12 +1490,11 @@ export function prepareAnalysis(project, files, options) {
   if (!subjects.length) return { report };
 
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};
-  if (report.runner === 'playwright') return { report: analyzePlaywright(root, subjects, report, options, specification) };
-  if (report.runner === 'node') return { report: analyzeNode(root, subjects, report, options) };
+  if (report.runner === 'playwright') return { report: await analyzePlaywright(root, subjects, report, options, specification) };
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   // Keep single-worker trace ordering when --deterministic or --audit compares trace replay order index-by-index.
   const baselineWorkers = (options.deterministic || options.audit) ? 1 : (options['baseline-workers'] ?? 1);
-  const runner = (workspace, temp, settings) => runVitest(workspace, temp, {
+  const runner = (workspace, temp, settings) => runVitestAsync(workspace, temp, {
     ...settings,
     config: options.config,
     testFiles: options.test,
@@ -1563,16 +1504,24 @@ export function prepareAnalysis(project, files, options) {
     ...(settings?.isBaseline && baselineWorkers > 1 ? { workers: baselineWorkers } : {}),
   });
   const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
-  const afterRun = createAfterRunHook(root, options);
-  const attempt = settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks, settings, options['copy-include'], afterRun);
+  const afterRun = createAfterRunHook(root, options, runAfterFailedTrialHookAsync);
+  const attempt = settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks,
+    { ...settings, signal: options.signal }, options['copy-include'], afterRun);
+  const interrupted = () => {
+    report.mutants = collectSourceSites(subjects, options).map(({ site, ignored }) =>
+      (ignored !== undefined ? ignoredSiteResult(site, ignored) : interruptedSiteResult(site, options.signal)).result);
+    return { report: finishRewrites(report, options) };
+  };
   // Beside a session, which runs the suite on its own, the recording run stands for the baseline when it passes.
   // Otherwise the plain baseline runs first, so a failing suite is reported as before.
   const baselineStart = Date.now();
   if (!options.traceIsBaseline) options.onProgress?.('Running baseline tests...');
-  const recorded = options.traceIsBaseline ? attempt({ tracing: true, isBaseline: true }) : null;
+  const recorded = options.traceIsBaseline ? await attempt({ tracing: true, isBaseline: true }) : null;
+  if (options.signal?.aborted) return interrupted();
   // Do not re-run a plain baseline when the recording run already timed out under the same suite/limit.
-  const plainBaseline = recorded?.status === 'passed' || recorded?.status === 'timeout' ? null : attempt({ isBaseline: true });
+  const plainBaseline = recorded?.status === 'passed' || recorded?.status === 'timeout' ? null : await attempt({ isBaseline: true });
   const baseline = plainBaseline ?? (recorded?.status === 'passed' ? { status: 'passed', tests: recorded.tests } : recorded);
+  if (cutBySignal(options.signal, baseline)) return interrupted();
   if (baseline.status !== 'passed') {
     const timeoutSeconds = baselineTimeoutSeconds;
     return { report: { ...report, evaluation: 'baseline_error', baseline: {
@@ -1596,7 +1545,8 @@ export function prepareAnalysis(project, files, options) {
 
   const recordStart = Date.now();
   if (!(recorded?.status === 'passed')) options.onProgress?.('Recording comparison observations...');
-  const traced = recorded?.status === 'passed' ? recorded : attempt({ tracing: true, isBaseline: true });
+  const traced = recorded?.status === 'passed' ? recorded : await attempt({ tracing: true, isBaseline: true });
+  if (options.signal?.aborted) return interrupted();
   if (!(recorded?.status === 'passed')) {
     const recordElapsed = ((Date.now() - recordStart) / 1000).toFixed(1);
     options.onProgress?.(`Recording completed (${recordElapsed}s).`);
@@ -1645,7 +1595,8 @@ export function prepareAnalysis(project, files, options) {
   let coverage = new Map();
   if (trace && (options.deterministic || options.audit)) {
     const coverageSites = options.deterministic ? sitesForIndependentCoverage(subjects, trace, baseline) : new Set();
-    const replay = attempt({ tracing: true, isBaseline: true, coverageSites, synchronousTrace: traced.synchronousTrace });
+    const replay = await attempt({ tracing: true, isBaseline: true, coverageSites, synchronousTrace: traced.synchronousTrace });
+    if (options.signal?.aborted) return interrupted();
     report.instrumented.stable = verdict(replay, baseline) === 'survived' && sameObservations(trace, replay.trace);
     if (!report.instrumented.stable) trace = null;
     else if (coverageSites.size) coverage = indexFocusedCoverage(replay.trace, coverageSites);
@@ -1697,8 +1648,8 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
     const input = readFileSync(inside(root, file));
     return { file, input, digest: sha(input), sites: [] };
   });
-  const attempt = hookAfterFailedRuns(sourceTrials(root, allScopedSubjects, options), root, options);
-  if (!subjects.length) return { report, attempt, specification: options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {} };
+  const attempt = hookAfterFailedRunsAsync(sourceTrialsAsync(root, allScopedSubjects, options), root, options);
+  if (!subjects.length) return { report, options, attempt, specification: options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {} };
 
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};
   const deterministicStable = recordedBaseline.deterministicStable;
@@ -1760,7 +1711,7 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
 // { status, tests } for the same edit, or nothing when this analysis has to run the edit itself.
 // `observationsIncomplete`: part of the suite ran where nothing was recorded (a child or Worker without the preload),
 // so a comparison without recorded operands may still have run and a surviving trial stands as survived.
-export function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, serverStaticSites, observationsIncomplete = false }, settled = () => undefined) {
+export async function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, serverStaticSites, observationsIncomplete = false }, settled = () => undefined) {
   report.evaluation = 'evaluated';
   let plainFallbackBaseline = null;
   const inputByFile = new Map((subjects ?? []).map(subject => [subject.file, subject.input]));
@@ -1845,21 +1796,13 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
         completedTrials++;
         continue;
       }
-      if (!known && options.signal?.aborted) {
-        result.status = 'unevaluated';
-        result.statusReason = `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
-        report.evaluation = 'incomplete';
-        report.interrupted = true;
-        report.mutants.push(result);
-        completedTrials++;
-        continue;
-      }
-      const source = known ? null : attempt({ trial });
-      if (!known) rewriteCount++;
+      const source = known || options.signal?.aborted ? null : await attempt({ trial });
+      if (source) rewriteCount++;
       let referenceBaseline = baseline;
-      if (!known && report.runner === 'playwright' && report[baselineRunSymbol]?.plain === false) {
-        if (!plainFallbackBaseline) {
-          plainFallbackBaseline = attempt({ isBaseline: true });
+      let interrupted = !known && cutBySignal(options.signal, source);
+      if (!known && !interrupted && report.runner === 'playwright' && report[baselineRunSymbol]?.plain === false) {
+        if (!plainFallbackBaseline && !options.signal?.aborted) {
+          plainFallbackBaseline = await attempt({ isBaseline: true });
           if (plainFallbackBaseline?.status === 'passed') {
             Object.defineProperty(report, baselineRunSymbol, {
               value: { status: plainFallbackBaseline.status, tests: plainFallbackBaseline.tests, plain: true },
@@ -1868,7 +1811,15 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
             });
           }
         }
-        if (plainFallbackBaseline?.status === 'passed') referenceBaseline = plainFallbackBaseline;
+        interrupted = cutBySignal(options.signal, plainFallbackBaseline);
+      }
+      if (!known && plainFallbackBaseline?.status === 'passed') referenceBaseline = plainFallbackBaseline;
+      if (interrupted) {
+        result.status = 'unevaluated';
+        result.statusReason = `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
+        report.mutants.push(result);
+        completedTrials++;
+        continue;
       }
       const actual = known ? known.status : verdict(source, referenceBaseline);
       if (auditIgnored) {
@@ -1901,11 +1852,13 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
       }
 
       if (options.audit) {
-        const focused = trial.rule === site.rule && trace && trial.observation.rows.length
-          ? attempt({ tracing: true, activate: site.id, synchronousTrace: traced.synchronousTrace }) : null;
+        const needsProbe = trial.rule === site.rule && trace && trial.observation.rows.length;
+        const focused = needsProbe && !options.signal?.aborted
+          ? await attempt({ tracing: true, activate: site.id, synchronousTrace: traced.synchronousTrace }) : null;
         if (focused) auditProbeCount++;
         const activation = focused?.trace?.some(row => row.site === site.id && row.operator === site.replacement);
-        audit = { source: actual, probe: focused ? (activation ? verdict(focused, baseline) : 'unevaluated') : null };
+        const verified = activation && !cutBySignal(options.signal, focused);
+        audit = { source: actual, probe: needsProbe ? (verified ? verdict(focused, baseline) : 'unevaluated') : null };
       }
     }
 
@@ -1935,9 +1888,9 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
       options.checkpointStore.record(checkpointKeyForTrial(result), result, gap ?? undefined);
     }
     if (gap) {
-      if (options.audit && gap.suggestedTest) {
+      if (options.audit && gap.suggestedTest && !options.signal?.aborted) {
         witnessCount++;
-        gap.verification = verifyVitestWitness(root, attempt, baseline, trial, gap);
+        gap.verification = await verifyVitestWitness(root, attempt, baseline, trial, gap, options.signal);
       }
       const duplicate = trial.adjustment === undefined && report.diagnostics.find(other => other.site === gap.site && other.kind === gap.kind &&
         (gap.kind === 'ASSERTION GAP' || gap.witness.operands.every((value, index) => value === other.witness.operands[index])));
@@ -1970,5 +1923,5 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
     if (witnessCount > 0) parts.push(`${witnessCount} witness`);
     options.onProgress?.(`${phaseLabel} finished: ${completedTrials}/${totalTrials} settled (${parts.join(', ')}, ${elapsedSec}s).`);
   }
-  return applyAfterFailedTrialTotals(report, options);
+  return finishRewrites(report, options);
 }
