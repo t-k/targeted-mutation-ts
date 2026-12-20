@@ -41,7 +41,7 @@ function runWorker(entry, sample, mode, setup = '') {
     try {
       parentPort.postMessage(parse(${JSON.stringify(source)}, ${JSON.stringify(options)}));
     } catch (error) {
-      parentPort.postMessage({ failure: error.message, code: error.cause?.code, detail: error.cause?.message });
+      parentPort.postMessage({ failure: error.message, code: error.cause?.code, detail: error.cause?.message, transport: error.cause?.cause?.code });
     }
   `;
   const parent = `
@@ -92,12 +92,26 @@ for (const row of exits) {
     if (transport === 'None' || (transport === 'EPIPE' && detail === 'Message')) {
       assert.match(result.failure, exit === 'Status' ? /status 9/ : exit === 'Signal' ? /signal SIGKILL/ : /unknown exit status/);
       assert.equal(result.detail, detail === 'Message' ? 'invalid option' : undefined);
+      if (transport === 'EPIPE') assert.equal(result.transport, transport);
     } else {
       assert.equal(result.code, transport);
       assert.equal(result.detail, 'spawnSync ' + transport);
+      assert.equal(result.failure, 'The isolated parser failed with spawnSync ' + transport);
     }
   });
 }
+
+test('a successful child exit does not hide a pipe error and startup details stay bounded', () => {
+  const setup = status => `
+    process.getBuiltinModule('child_process').spawnSync = () => ({
+      status: ${status}, stderr: 'a'.repeat(2000), error: Object.assign(new Error('broken pipe'), { code: 'EPIPE' }),
+    });
+  `;
+  const success = runWorker('extractFallback', examples.Deep, 'module', setup(0));
+  assert.equal(success.code, 'EPIPE');
+  const failure = runWorker('extractFallback', examples.Deep, 'module', setup(9));
+  assert.equal(failure.detail, 'a'.repeat(1024));
+});
 
 test('fallback output is separate from Node preload output and preserves the compatibility route', () => {
   const sample = { source: 'namespace Model { export type Value = number; } declare const values: Array<number>; for (let i = 0; i < values.length; i++) {}', file: 'values.ts' };
