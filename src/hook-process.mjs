@@ -76,11 +76,22 @@ const parentWatch = setInterval(() => {
 // The handlers are in place before the hook starts: a signal that came between would otherwise end this
 // process and leave the hook holding tmt's output pipes.
 for (const [signal, number] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) {
-  process.once(signal, () => interrupt({ interrupted: signal }, 128 + number));
+  process.on(signal, () => interrupt({ interrupted: signal }, 128 + number));
 }
-hook = spawn(command, { shell: true, detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+// Only this supervisor inherits the caller's pipes. Drain stderr while the shell runs and limit how
+// much is forwarded. A successful background job can keep its copy open after the shell exits.
+hook = spawn(command, { shell: true, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+let remaining = 65_536;
+hook.stderr.on('data', chunk => {
+  if (!remaining) return;
+  const prefix = chunk.subarray(0, remaining);
+  remaining -= prefix.length;
+  process.stderr.write(prefix);
+});
 hook.once('exit', (status, signal) => {
   hookExited = true;
+  // Let already available diagnostics drain without waiting for handles inherited by background jobs.
+  setImmediate(() => hook.stderr.unref());
   settle({ status, signal }, status ?? 1);
 });
 hook.once('error', error => settle({ error: error.message }, 1));

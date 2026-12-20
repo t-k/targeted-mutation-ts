@@ -8,7 +8,7 @@ import { selectScope } from './scope.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { availableParallelism } from 'node:os';
 import { inParallel } from './in-parallel.mjs';
-import { applyAfterFailedTrialTotals, recordAfterFailedTrialResult, runAfterFailedTrialHook } from './standard-plan.mjs';
+import { applyAfterFailedTrialTotals, recordAfterFailedTrialResult, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { canonicalPath, hookEnvironment, inside, runVitestAsync, withCopy } from './vitest.mjs';
 import { parseSource, discoverWitnessRules } from './witness-rules.mjs';
 import { fixtureCalls, witnessProposals } from './witness-fixtures.mjs';
@@ -37,10 +37,10 @@ export function applyTextEdits(source, edits) {
 // After an abort an attempt neither copies the project nor starts Vitest.
 export function runAttempt(root, options, snapshots, edits = [], append, capture = false) {
   if (options.signal?.aborted) return Promise.resolve({ status: 'error', tests: [], output: 'aborted' });
-  return attemptInCopy(root, options, snapshots, edits, append, capture).then(({ copyEnv, ...result }) => {
+  return attemptInCopy(root, options, snapshots, edits, append, capture).then(async ({ copyEnv, ...result }) => {
     // A run with an edit or a candidate test in place that did not pass may have left external state behind.
     if (options['after-failed-trial'] && (edits.length || append) && result.status !== 'passed') {
-      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
         cwd: root, reason: result.status === 'failed' ? 'killed' : result.status, workspace: root, originalRoot: root,
         env: copyEnv, timeoutMs: (options.timeout ?? 60) * 1000, signal: options.signal,
       });

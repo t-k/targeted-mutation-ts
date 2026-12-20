@@ -9,7 +9,7 @@ import { extractLoopCounterNonNegative, subjectReachability, filterReachableThre
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
-import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, recordAfterFailedTrialResult, runAfterFailedTrialHook } from './standard-plan.mjs';
+import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, recordAfterFailedTrialResult, runAfterFailedTrialHook, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
@@ -1268,7 +1268,7 @@ export function hookAfterFailedRunsAsync(attempt, root, options) {
   return async settings => {
     const run = await attempt(settings);
     if ((settings?.trial || settings?.witness) && run.status !== 'passed' && !cutBySignal(options.signal, run)) {
-      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
         cwd: root,
         reason: run.status === 'failed' ? 'killed' : run.status,
         mutantId: settings.trial?.site?.id ?? '',
@@ -1457,7 +1457,7 @@ export async function analyzeNodeAsync(project, files, options) {
       if (built.diagnostic) built.diagnostic.priorKilled = priorProvenance(sampledPrior);
     }
     if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(built.result.status)) {
-      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
         cwd: root,
         reason: built.result.status,
         mutantId: site.id,

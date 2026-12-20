@@ -12,7 +12,7 @@ import { runNodeTestAsync } from './node-test.mjs';
 import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { selectScope } from './scope.mjs';
 import { candidateKey } from './shard.mjs';
-import { applyAfterFailedTrialTotals, indexAgreement, indexCoverage, recordAfterFailedTrialResult, runAfterFailedTrialHook } from './standard-plan.mjs';
+import { applyAfterFailedTrialTotals, indexAgreement, indexCoverage, recordAfterFailedTrialResult, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, inside, lastCopyEnvironment, withCopy } from './vitest.mjs';
@@ -342,7 +342,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
       ...(reachedTests.length ? { reachedTests } : {}),
     };
     if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(status)) {
-      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
         cwd: root,
         reason: status,
         mutantId: trial.site.id,
@@ -383,7 +383,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     const status = verdict(runResult, baseline);
     const failedList = status === 'killed' ? runResult.tests.filter(t => t.status === 'failed').map(testcase) : undefined;
     if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(status)) {
-      const hookRes = runAfterFailedTrialHook(options['after-failed-trial'], {
+      const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
         cwd: root,
         reason: status,
         mutantId: mutant.id,

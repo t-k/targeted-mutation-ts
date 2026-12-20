@@ -1,5 +1,6 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
 
 const hookSupervisor = fileURLToPath(new URL('./hook-process.mjs', import.meta.url));
@@ -461,13 +462,13 @@ export function sampleSettled(ids, count) {
 // Run a user-configured cleanup command after a failed/timed-out/errored trial (e.g. to reset external DB state).
 // Once the run is aborted no hook starts: there is no next trial for it to prepare.
 // `env`: the per-copy variables of the trial when tmt itself (not a session inside the copy's process) runs the hook.
-export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000, signal, env = {} } = {}) {
-  if (typeof command !== 'string' || !command.trim()) return { ran: false };
-  if (signal?.aborted) return { ran: false, skipped: 'aborted' };
+function hookCommand(command, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000, signal, env = {} } = {}) {
+  if (typeof command !== 'string' || !command.trim()) return { skip: { ran: false } };
+  if (signal?.aborted) return { skip: { ran: false, skipped: 'aborted' } };
   const effectiveTimeout = Math.max(1_000, Math.min(Number(timeoutMs) || 60_000, 60_000));
   const options = {
     cwd: cwd || originalRoot || workspace || process.cwd(),
-    encoding: 'utf8',
+    stdio: ['ignore', 'ignore', 'pipe'],
     env: {
       ...process.env,
       ...env,
@@ -478,24 +479,24 @@ export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutan
     },
   };
   if (process.platform === 'win32') {
-    const res = spawnSync(command, { ...options, shell: true, timeout: effectiveTimeout });
-    return { ran: true, status: res.status, error: res.error?.message, stderr: res.stderr ?? '' };
+    return { file: command, args: [], options: { ...options, shell: true }, deadline: effectiveTimeout };
   }
-  // On POSIX a supervisor in tmt's process group runs the hook in a group of its own (see hook-process.mjs), so
-  // the signals that stop tmt stop the hook, and a timeout stops everything the hook started. The outer timeout
-  // only guards against a supervisor that does not answer.
-  const res = spawnSync(process.execPath, [hookSupervisor, String(effectiveTimeout), command], {
-    ...options,
-    stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
-    timeout: effectiveTimeout + 10_000,
-  });
+  // The supervisor owns the POSIX hook group. Only the supervisor writes the outcome to fd 3.
+  return {
+    file: process.execPath, args: [hookSupervisor, String(effectiveTimeout), command],
+    options: { ...options, stdio: [...options.stdio, 'pipe'] }, effectiveTimeout, deadline: effectiveTimeout + 10_000,
+  };
+}
+
+function hookOutcome({ options, effectiveTimeout }, res) {
+  if (options.shell) return { ran: true, status: res.status, error: res.error?.message, stderr: res.stderr ?? '' };
   let outcome = {};
   try {
     outcome = JSON.parse(res.output?.[3] || '{}');
   } catch {
     // Reported below as a supervisor without an outcome.
   }
-  const error = outcome.timedOut ? `spawnSync /bin/sh ETIMEDOUT: the hook did not finish in ${effectiveTimeout} ms`
+  const error = outcome.timedOut ? `ETIMEDOUT: the hook did not finish in ${effectiveTimeout} ms`
     : outcome.interrupted ? `The hook was stopped (${outcome.interrupted})`
     : outcome.error ?? res.error?.message ?? (outcome.signal ? `The hook was killed by ${outcome.signal}` : undefined)
     ?? (Number.isInteger(outcome.status) || outcome.status === null ? undefined : 'The hook supervisor reported no outcome');
@@ -509,6 +510,55 @@ export function runAfterFailedTrialHook(command, { cwd, reason = 'failed', mutan
     ...(outcome.timedOut ? { timedOut: true } : {}),
     ...(outcome.killRefused ? { killRefused: outcome.killRefused } : {}),
   };
+}
+
+// Keep the synchronous adapter for direct callers. CLI paths await the supervisor so that a signal sent
+// only to the CLI can interrupt a reset while it is running.
+export function runAfterFailedTrialHook(command, settings) {
+  const task = hookCommand(command, settings);
+  if (task.skip) return task.skip;
+  const result = spawnSync(task.file, task.args, { ...task.options, encoding: 'utf8', timeout: task.deadline });
+  return hookOutcome(task, result);
+}
+
+export async function runAfterFailedTrialHookAsync(command, settings) {
+  const task = hookCommand(command, settings);
+  if (task.skip) return task.skip;
+  const signal = settings?.signal;
+  return new Promise(resolve => {
+    const child = spawn(task.file, task.args, task.options);
+    let error;
+    let stderr = Buffer.alloc(0);
+    let outcome = '';
+    let stopped = false;
+    let escalation;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      child.kill(signal?.reason === 'SIGINT' ? 'SIGINT' : 'SIGTERM');
+      // The POSIX supervisor retries its group cleanup for up to five seconds.
+      escalation = setTimeout(() => child.kill('SIGKILL'), 6_000);
+    };
+    const deadline = setTimeout(() => {
+      error = new Error('The hook supervisor did not finish in time');
+      stop();
+    }, task.deadline);
+    child.stderr.on('data', chunk => {
+      if (stderr.length < 65_536) stderr = Buffer.concat([stderr, chunk.subarray(0, 65_536 - stderr.length)]);
+    });
+    child.stdio[3]?.setEncoding('utf8').on('data', data => { outcome += data; });
+    child.once('error', failure => { error = failure; });
+    // On Windows only the shell is supervised. Its background jobs may still own the output pipe.
+    if (task.options.shell) child.once('exit', () => child.stderr.destroy());
+    child.once('close', status => {
+      clearTimeout(deadline);
+      clearTimeout(escalation);
+      signal?.removeEventListener('abort', stop);
+      resolve(hookOutcome(task, { status, error, stderr: stderr.toString(), output: { 3: outcome } }));
+    });
+    signal?.addEventListener('abort', stop, { once: true });
+    if (signal?.aborted) stop();
+  });
 }
 
 const afterFailedTrialTrackerSymbol = Symbol.for('targeted-mutation-ts/after-failed-trial-tracker');
