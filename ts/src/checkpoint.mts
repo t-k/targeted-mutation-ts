@@ -14,8 +14,8 @@ const CONTEXT_TOOL_STATE_DIRS = new Set([
 ]);
 const HASH_CHUNK_BYTES = 64 * 1024;
 
-let cachedToolVersion;
-function toolVersion() {
+let cachedToolVersion: string | undefined;
+function toolVersion(): string {
   if (cachedToolVersion === undefined) {
     try {
       cachedToolVersion = String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '');
@@ -24,14 +24,14 @@ function toolVersion() {
       cachedToolVersion = '';
     }
   }
-  return cachedToolVersion;
+  return cachedToolVersion!;
 }
 
-const normalizePathKey = value => (process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value);
+const normalizePathKey = (value: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value);
 const PROTECTED_INPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
 const SOURCE_OR_TEST_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
 
-function addProtectedPath(set, inodes, fullPath) {
+function addProtectedPath(set: Set<string>, inodes: Set<string>, fullPath: string): void {
   set.add(normalizePathKey(fullPath));
   const st = statSync(fullPath, { throwIfNoEntry: false });
   if (st?.isFile()) inodes.add(`${st.dev}:${st.ino}`);
@@ -44,9 +44,9 @@ function addProtectedPath(set, inodes, fullPath) {
   }
 }
 
-function resolveOutputPathKeys(options = {}, targets = [], root = null) {
-  const protectedKeys = new Set();
-  const protectedInodes = new Set();
+function resolveOutputPathKeys(options: Record<string, any> = {}, targets: any[] = [], root: string | null = null): Set<string> {
+  const protectedKeys = new Set<string>();
+  const protectedInodes = new Set<string>();
   if (root && existsSync(root)) {
     const canonicalRoot = canonicalPath(root);
     for (const target of targets ?? []) {
@@ -64,7 +64,7 @@ function resolveOutputPathKeys(options = {}, targets = [], root = null) {
       addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, extraFile));
     }
   }
-  const keys = new Set();
+  const keys = new Set<string>();
   for (const flag of ['checkpoint', 'json-out', 'sarif-out', 'write-baseline']) {
     const raw = options[flag];
     if (typeof raw !== 'string' || !raw.trim()) continue;
@@ -105,11 +105,11 @@ function resolveOutputPathKeys(options = {}, targets = [], root = null) {
   return keys;
 }
 
-function hashFileStreaming(hasher, fullPath) {
+function hashFileStreaming(hasher: ReturnType<typeof createHash>, fullPath: string): void {
   const fd = openSync(fullPath, 'r');
   try {
     const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
-    let bytesRead;
+    let bytesRead: number;
     while ((bytesRead = readSync(fd, buf, 0, buf.length, null)) > 0) {
       hasher.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
     }
@@ -118,7 +118,14 @@ function hashFileStreaming(hasher, fullPath) {
   }
 }
 
-function collectProjectContextFiles(root, dir = root, out = { source: [], fixture: [] }, exclusions = [], inclusions = [], ignoredOutputs = new Set()) {
+function collectProjectContextFiles(
+  root: string,
+  dir: string = root,
+  out: { source: string[]; fixture: string[] } = { source: [], fixture: [] },
+  exclusions: any[] = [],
+  inclusions: any[] = [],
+  ignoredOutputs: Set<string> = new Set(),
+): { source: string[]; fixture: string[] } {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     // What a trial copy holds can change what a test observes, so the context follows the copy
     // (`copyPathIsExcluded`): `src/build`, `.fixtures` and the like are part of it. The exceptions are the
@@ -127,9 +134,9 @@ function collectProjectContextFiles(root, dir = root, out = { source: [], fixtur
         (entry.name === 'coverage' && (dir === root || existsSync(resolve(dir, 'package.json')))))) continue;
     const full = resolve(dir, entry.name);
     if (ignoredOutputs.has(normalizePathKey(full))) continue;
-    if (copyPathIsExcluded(root, full, exclusions, inclusions)) continue;
+    if ((copyPathIsExcluded as any)(root, full, exclusions, inclusions)) continue;
     // Not in the copy either (see `nestedWorktreeOf`): work in another checkout does not change this campaign.
-    if (entry.isDirectory() && isLinkedWorktree(full) && nestedWorktreeOf(root, full, inclusions)) continue;
+    if (entry.isDirectory() && isLinkedWorktree(full) && (nestedWorktreeOf as any)(root, full, inclusions)) continue;
     if (entry.isDirectory()) {
       collectProjectContextFiles(root, full, out, exclusions, inclusions, ignoredOutputs);
     } else if (entry.isFile() || entry.isSymbolicLink()) {
@@ -145,12 +152,12 @@ function collectProjectContextFiles(root, dir = root, out = { source: [], fixtur
   return out;
 }
 
-function normalizeDeclaredList(raw) {
+function normalizeDeclaredList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   return [...new Set(raw.map(v => String(v ?? '').trim()).filter(Boolean))].sort();
 }
 
-function hashFileList(canonicalRoot, relFiles) {
+function hashFileList(canonicalRoot: string, relFiles: string[]): string {
   const hasher = createHash('sha256');
   for (const rel of relFiles) {
     hasher.update(rel.replaceAll(sep, '/'));
@@ -187,8 +194,8 @@ function hashFileList(canonicalRoot, relFiles) {
 
 // `--worker-env NAME=VALUE` entries as the name-template pairs in effect: the last entry for a name wins, and the
 // order of different names does not matter.
-function effectiveWorkerEnv(entries) {
-  const byName = new Map();
+function effectiveWorkerEnv(entries: unknown[]): Array<[string, string]> {
+  const byName = new Map<string, string>();
   for (const entry of entries) {
     const text = String(entry);
     const split = text.indexOf('=');
@@ -197,7 +204,7 @@ function effectiveWorkerEnv(entries) {
   return [...byName].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-function hashEnvKeys(envKeys, env = process.env) {
+function hashEnvKeys(envKeys: string[], env: NodeJS.ProcessEnv = process.env): string {
   const hasher = createHash('sha256');
   for (const key of envKeys) {
     hasher.update(key);
@@ -218,7 +225,12 @@ function hashEnvKeys(envKeys, env = process.env) {
 // options that decide outcomes, ignoring outputs owned by the same invocation. Nothing outside the project root is
 // read unless declared with --checkpoint-file: installed dependencies under node_modules, sibling workspace packages,
 // and a lockfile in a parent directory can change without invalidating stored outcomes.
-export function computeCampaignContextDetails(targets, options = {}, root = null, env = process.env) {
+export function computeCampaignContextDetails(
+  targets: any[],
+  options: Record<string, any> = {},
+  root: string | null = null,
+  env: NodeJS.ProcessEnv = process.env,
+): { context: string; filesHash: string; sourceHash: string; fixtureHash: string; envHash: string; optionsHash: string } {
   const ignoredOutputs = resolveOutputPathKeys(options, targets, root);
   const declaredFiles = normalizeDeclaredList(options['checkpoint-file'] ?? options.checkpointFiles);
   const declaredEnvKeys = normalizeDeclaredList(options['checkpoint-env'] ?? options.checkpointEnv);
@@ -303,11 +315,11 @@ export function computeCampaignContextDetails(targets, options = {}, root = null
   return { context, filesHash, sourceHash, fixtureHash, envHash, optionsHash };
 }
 
-export function computeCampaignContext(targets, options = {}, root = null) {
+export function computeCampaignContext(targets: any[], options: Record<string, any> = {}, root: string | null = null): string {
   return computeCampaignContextDetails(targets, options, root).context;
 }
 
-export function checkpointKeyForTrial(trial) {
+export function checkpointKeyForTrial(trial: any): string {
   const file = trial.site?.location?.file ?? trial.location?.file ?? '';
   const edit = trial.edit ?? [];
   const rule = trial.rule ?? trial.mutatorName ?? '';
@@ -315,16 +327,16 @@ export function checkpointKeyForTrial(trial) {
   return `${file}:${edit[0]}:${edit[1]}:${rule}:${replacement}`;
 }
 
-export function openCheckpoint(path, context, metadata = {}) {
+export function openCheckpoint(path: string, context: string, metadata: Record<string, any> = {}) {
   mkdirSync(dirname(path), { recursive: true });
-  const stored = new Map();
-  const appliedKeys = new Set();
-  const recordedKeys = new Set();
+  const stored = new Map<string, any>();
+  const appliedKeys = new Set<string>();
+  const recordedKeys = new Set<string>();
   let reused = 0;
   let recorded = 0;
   let matched = false;
-  let invalidationReason = null;
-  let invalidationCategories = [];
+  let invalidationReason: string | null = null;
+  let invalidationCategories: string[] = [];
 
   if (existsSync(path)) {
     const raw = readFileSync(path, 'utf8');
@@ -332,11 +344,11 @@ export function openCheckpoint(path, context, metadata = {}) {
       const lines = raw.split('\n');
       let validByteLength = 0;
       let sawFormat = false;
-      let logContext = null;
-      let logMetadata = null;
+      let logContext: string | null = null;
+      let logMetadata: Record<string, any> | null = null;
       let truncated = false;
       let missingTrailingNewline = !raw.endsWith('\n');
-      const candidateOutcomes = new Map();
+      const candidateOutcomes = new Map<string, any>();
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -382,10 +394,10 @@ export function openCheckpoint(path, context, metadata = {}) {
         }
         reused = stored.size;
       } else if (sawFormat && logContext !== null) {
-        const categories = [];
-        const labels = [];
+        const categories: string[] = [];
+        const labels: string[] = [];
         const hasGranular = Boolean(logMetadata?.sourceHash && metadata?.sourceHash && logMetadata?.fixtureHash && metadata?.fixtureHash);
-        if (hasGranular) {
+        if (hasGranular && logMetadata) {
           if (logMetadata.sourceHash !== metadata.sourceHash) {
             categories.push('source');
             labels.push('source/config files');
@@ -447,15 +459,15 @@ export function openCheckpoint(path, context, metadata = {}) {
     get reused() { return reused; },
     get applied() { return appliedKeys.size; },
     get recorded() { return recorded; },
-    has(key) {
+    has(key: string): boolean {
       return stored.has(key);
     },
-    get(key) {
+    get(key: string): any {
       const hit = stored.get(key);
       if (hit && !recordedKeys.has(key)) appliedKeys.add(key);
       return hit;
     },
-    record(key, outcome, diagnostic = undefined) {
+    record(key: string, outcome: any, diagnostic: any = undefined): boolean {
       if (!outcome || !REUSABLE_STATUSES.has(outcome.status)) return false;
       if (stored.has(key)) return false;
       const sanitized = {

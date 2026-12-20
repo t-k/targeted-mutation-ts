@@ -6,12 +6,12 @@ import { withTypeScriptSyntax } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
 import { inside, runVitest, withCopy } from './vitest.mjs';
 
-function readThresholdSites(ts, source, file, operators, { allowNonLiteral = false } = {}) {
-  const tree = parseSourceFile(ts, file, source);
+function readThresholdSites(ts: any, source: string, file: string, operators: Set<string>, { allowNonLiteral = false } = {}): { error?: string; sites?: any[] } {
+  const tree = (parseSourceFile as any)(ts, file, source);
   if (tree.parseDiagnostics.length) {
     return { error: ts.flattenDiagnosticMessageText(tree.parseDiagnostics[0].messageText, '\n') };
   }
-  const immutableIdentifiers = new Set();
+  const immutableIdentifiers = new Set<string>();
   for (const statement of tree.statements) {
     if (ts.isImportDeclaration(statement) && statement.importClause && !statement.importClause.isTypeOnly) {
       if (statement.importClause.name) immutableIdentifiers.add(statement.importClause.name.text);
@@ -27,16 +27,16 @@ function readThresholdSites(ts, source, file, operators, { allowNonLiteral = fal
       }
     }
   }
-  const sites = [];
-  const extractBody = fn => {
+  const sites: any[] = [];
+  const extractBody = (fn: any) => {
     if (!fn.body) return null;
     if (!ts.isBlock(fn.body)) return fn.body;
     const [only] = fn.body.statements;
     return fn.body.statements.length === 1 && ts.isReturnStatement(only) ? only.expression : null;
   };
-  const inspectFunction = (nameNode, fn) => {
+  const inspectFunction = (nameNode: any, fn: any) => {
     if (!ts.isIdentifier(nameNode) || fn.asteriskToken ||
-        fn.modifiers?.some(modifier => ![ts.SyntaxKind.ExportKeyword].includes(modifier.kind)) ||
+        fn.modifiers?.some((modifier: any) => ![ts.SyntaxKind.ExportKeyword].includes(modifier.kind)) ||
         fn.parameters.length !== 1) return;
 
     const parameter = fn.parameters[0];
@@ -47,13 +47,13 @@ function readThresholdSites(ts, source, file, operators, { allowNonLiteral = fal
     const operator = comparison.operatorToken.getText(tree);
     if (!operators.has(operator)) return;
 
-    const isConstantRef = node =>
+    const isConstantRef = (node: any) =>
       ts.isIdentifier(node) && node.text !== parameter.name.text && immutableIdentifiers.has(node.text);
     const literal = comparison.right;
     const numeric = ts.isNumericLiteral(literal)
       ? literal : ts.isPrefixUnaryExpression(literal) && literal.operator === ts.SyntaxKind.MinusToken &&
         ts.isNumericLiteral(literal.operand) ? literal.operand : undefined;
-    let threshold = null;
+    let threshold: number | null = null;
     let isLiteral = false;
     if (numeric) {
       const value = Number(numeric.text);
@@ -77,7 +77,7 @@ function readThresholdSites(ts, source, file, operators, { allowNonLiteral = fal
     });
   };
   for (const statement of tree.statements) {
-    if (!statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue;
+    if (!statement.modifiers?.some((modifier: any) => modifier.kind === ts.SyntaxKind.ExportKeyword)) continue;
     if (ts.isFunctionDeclaration(statement) && statement.name) {
       inspectFunction(statement.name, statement);
       continue;
@@ -92,21 +92,21 @@ function readThresholdSites(ts, source, file, operators, { allowNonLiteral = fal
   return { sites };
 }
 
-export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffset, leftExpr, witnessValue, testSources = [], ts = null) {
+export function synthesizeExampleCall(subjectSource: any, subjectFile: any, cmpLineOrOffset: any, leftExpr: any, witnessValue: any, testSources: any[] = [], ts: any = null): string | undefined {
   if (typeof subjectSource !== 'string' || typeof leftExpr !== 'string' || witnessValue === undefined) return undefined;
-  const run = tsInstance => {
-    const tree = parseSourceFile(tsInstance, subjectFile || 'subject.ts', subjectSource);
+  const run = (tsInstance: any): string | undefined => {
+    const tree = (parseSourceFile as any)(tsInstance, subjectFile || 'subject.ts', subjectSource);
     if (tree.parseDiagnostics.length) return undefined;
     const cmpOffset = (cmpLineOrOffset && typeof cmpLineOrOffset === 'object' && typeof cmpLineOrOffset.line === 'number')
       ? tree.getPositionOfLineAndCharacter(Math.max(0, cmpLineOrOffset.line - 1), Math.max(0, (cmpLineOrOffset.column ?? 1) - 1))
       : cmpLineOrOffset;
-    let fnName = null;
-    let params = null;
-    let enclosingFn = null;
+    let fnName: string | null = null;
+    let params: (string | null)[] | null = null;
+    let enclosingFn: any = null;
     for (const stmt of tree.statements) {
-      if (!stmt.modifiers?.some(m => m.kind === tsInstance.SyntaxKind.ExportKeyword)) continue;
-      let candidateName = null;
-      let candidateFn = null;
+      if (!stmt.modifiers?.some((m: any) => m.kind === tsInstance.SyntaxKind.ExportKeyword)) continue;
+      let candidateName: string | null = null;
+      let candidateFn: any = null;
       if (tsInstance.isFunctionDeclaration(stmt) && stmt.name) {
         candidateName = stmt.name.text;
         candidateFn = stmt;
@@ -124,7 +124,7 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
       if (candidateFn && candidateFn.pos <= cmpOffset && cmpOffset <= candidateFn.end) {
         fnName = candidateName;
         enclosingFn = candidateFn;
-        params = candidateFn.parameters.map(p => tsInstance.isIdentifier(p.name) ? p.name.text : null);
+        params = candidateFn.parameters.map((p: any) => tsInstance.isIdentifier(p.name) ? p.name.text : null);
         break;
       }
     }
@@ -133,7 +133,7 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
     // the same function can also return that exact literal (e.g. a downstream minimum-fee clamp returning 0),
     // synthesizing an unexecuted multi-arg call can produce a non-distinguishing example. Skip those cases.
     if (enclosingFn?.body && tsInstance.isBlock(enclosingFn.body)) {
-      const litKey = node => {
+      const litKey = (node: any) => {
         if (!node) return null;
         if (tsInstance.isNumericLiteral(node)) return `num:${Number(node.text)}`;
         if (tsInstance.isStringLiteral(node) || tsInstance.isNoSubstitutionTemplateLiteral(node)) return `str:${node.text}`;
@@ -143,7 +143,7 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
         return null;
       };
       const stmts = enclosingFn.body.statements;
-      const guardIdx = stmts.findIndex(s => tsInstance.isIfStatement(s) && s.expression.pos <= cmpOffset && cmpOffset <= s.expression.end);
+      const guardIdx = stmts.findIndex((s: any) => tsInstance.isIfStatement(s) && s.expression.pos <= cmpOffset && cmpOffset <= s.expression.end);
       if (guardIdx >= 0) {
         const thenStmt = stmts[guardIdx].thenStatement;
         const retExpr = tsInstance.isReturnStatement(thenStmt)
@@ -154,7 +154,7 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
         const guardLit = litKey(retExpr);
         if (guardLit) {
           let duplicateReturnLit = false;
-          const scanRest = node => {
+          const scanRest = (node: any) => {
             if (duplicateReturnLit || !node) return;
             if (tsInstance.isReturnStatement(node) && node.expression) {
               if (litKey(node.expression) === guardLit) { duplicateReturnLit = true; return; }
@@ -176,8 +176,8 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
     if (paramIndex < 0) return undefined;
     // Reject when `trimmedLeft` at `cmpOffset` is shadowed by an inner function/arrow/block binding
     // (e.g. `check(x, values) { return values.some(x => x <= 10); }`).
-    let cmpNode = null;
-    const findCmp = node => {
+    let cmpNode: any = null;
+    const findCmp = (node: any) => {
       if (node.pos <= cmpOffset && cmpOffset <= node.end) {
         if (tsInstance.isBinaryExpression(node)) cmpNode = node;
         tsInstance.forEachChild(node, findCmp);
@@ -186,12 +186,12 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
     findCmp(enclosingFn);
     if (cmpNode) {
       for (let cur = cmpNode.parent; cur && cur !== enclosingFn; cur = cur.parent) {
-        if (tsInstance.isFunctionLike(cur) && cur.parameters?.some(p => tsInstance.isIdentifier(p.name) && p.name.text === trimmedLeft)) {
+        if (tsInstance.isFunctionLike(cur) && cur.parameters?.some((p: any) => tsInstance.isIdentifier(p.name) && p.name.text === trimmedLeft)) {
           return undefined;
         }
         if (tsInstance.isBlock(cur)) {
           for (const s of cur.statements) {
-            if (tsInstance.isVariableStatement(s) && s.declarationList.declarations.some(d => tsInstance.isIdentifier(d.name) && d.name.text === trimmedLeft)) {
+            if (tsInstance.isVariableStatement(s) && s.declarationList.declarations.some((d: any) => tsInstance.isIdentifier(d.name) && d.name.text === trimmedLeft)) {
               return undefined;
             }
           }
@@ -204,14 +204,14 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
     if (params.length === 1) return `${fnName}(${formattedWitness})`;
     for (const testText of testSources) {
       if (typeof testText !== 'string' || !testText.includes(fnName)) continue;
-      const testTree = parseSourceFile(tsInstance, 'test.ts', testText);
-      let foundArgs = null;
-      const walk = node => {
+      const testTree = (parseSourceFile as any)(tsInstance, 'test.ts', testText);
+      let foundArgs: string[] | null = null;
+      const walk = (node: any) => {
         if (foundArgs) return;
         if (tsInstance.isCallExpression(node) && tsInstance.isIdentifier(node.expression) &&
             node.expression.text === fnName && node.arguments.length >= paramIndex + 1 && node.arguments.length <= params.length) {
-          const argTexts = node.arguments.map(a => testText.slice(a.getStart(testTree), a.end).trim());
-          if (argTexts.every(t => t && !/[\n\r]/.test(t) && t.length <= 40)) {
+          const argTexts = node.arguments.map((a: any) => testText.slice(a.getStart(testTree), a.end).trim());
+          if (argTexts.every((t: string) => t && !/[\n\r]/.test(t) && t.length <= 40)) {
             argTexts[paramIndex] = formattedWitness;
             foundArgs = argTexts;
             return;
@@ -220,7 +220,7 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
         tsInstance.forEachChild(node, walk);
       };
       walk(testTree);
-      if (foundArgs) return `${fnName}(${foundArgs.join(', ')})`;
+      if (foundArgs) return `${fnName}(${(foundArgs as string[]).join(', ')})`;
     }
     return undefined;
   };
@@ -229,30 +229,30 @@ export function synthesizeExampleCall(subjectSource, subjectFile, cmpLineOrOffse
 
 // Detect zero-difference boundary guards (`if (a <= b) return 0; ... a - b` or `a >= b ? 0 : b - a`),
 // where toggling `<=` <-> `<` or `>=` <-> `>` produces 0 in both branches when `a === b`.
-export function isZeroDiffBoundaryEquivalent(subjectSource, subjectFile, location, operator, ts = null) {
+export function isZeroDiffBoundaryEquivalent(subjectSource: any, subjectFile: any, location: any, operator: any, ts: any = null): boolean {
   if (typeof subjectSource !== 'string' || !location || (operator !== '<=' && operator !== '>=')) return false;
-  const run = tsInstance => {
-    const tree = parseSourceFile(tsInstance, subjectFile || 'subject.ts', subjectSource);
+  const run = (tsInstance: any): boolean => {
+    const tree = (parseSourceFile as any)(tsInstance, subjectFile || 'subject.ts', subjectSource);
     if (tree.parseDiagnostics.length) return false;
     const targetOffset = typeof location.line === 'number'
       ? tree.getPositionOfLineAndCharacter(Math.max(0, location.line - 1), Math.max(0, (location.column ?? 1) - 1))
       : null;
     if (targetOffset === null) return false;
 
-    const unwrap = node => {
+    const unwrap = (node: any) => {
       let cur = node;
       while (cur && tsInstance.isParenthesizedExpression(cur)) cur = cur.expression;
       return cur;
     };
-    const isZeroLit = node => {
+    const isZeroLit = (node: any) => {
       const n = unwrap(node);
       return Boolean(n && tsInstance.isNumericLiteral(n) && Number(n.text) === 0);
     };
-    const isSimpleId = node => {
+    const isSimpleId = (node: any) => {
       const n = unwrap(node);
       return n && tsInstance.isIdentifier(n) ? n.text : null;
     };
-    const isDiffOf = (node, a, b) => {
+    const isDiffOf = (node: any, a: string, b: string) => {
       const n = unwrap(node);
       if (!n || !tsInstance.isBinaryExpression(n) || n.operatorToken.kind !== tsInstance.SyntaxKind.MinusToken) return false;
       const l = isSimpleId(n.left);
@@ -261,7 +261,7 @@ export function isZeroDiffBoundaryEquivalent(subjectSource, subjectFile, locatio
     };
 
     let matched = false;
-    const visit = node => {
+    const visit = (node: any) => {
       if (matched) return;
       if (tsInstance.isBinaryExpression(node) && node.pos <= targetOffset && targetOffset <= node.end) {
         const opKind = node.operatorToken.kind;
@@ -300,7 +300,7 @@ export function isZeroDiffBoundaryEquivalent(subjectSource, subjectFile, locatio
                     // Verify subsequent statements in the block do not shift the 0-difference by an additive
                     // offset (e.g. `return d + 1`) or return a non-zero constant, preserving 0 -> 0.
                     let safeZeroChain = true;
-                    const scanZero = n => {
+                    const scanZero = (n: any) => {
                       if (!safeZeroChain || !n) return;
                       if (tsInstance.isBinaryExpression(n) &&
                           (n.operatorToken.kind === tsInstance.SyntaxKind.PlusToken ||
@@ -334,39 +334,39 @@ export function isZeroDiffBoundaryEquivalent(subjectSource, subjectFile, locatio
   return ts ? run(ts) : withTypeScriptSyntax(run);
 }
 
-function scanThresholdSites(source, file, operators, options) {
-  const { sites, error } = withTypeScriptSyntax(ts => readThresholdSites(ts, source, file, operators, options));
+function scanThresholdSites(source: string, file: string, operators: Set<string>, options?: { allowNonLiteral?: boolean }): any[] {
+  const { sites, error } = withTypeScriptSyntax((ts: any) => readThresholdSites(ts, source, file, operators, options));
   if (error !== undefined) throw new Error(error);
-  return sites;
+  return sites ?? [];
 }
 
 const comparisonOperators = new Set(['<', '<=', '>', '>=']);
 
-export function comparisonThresholdSites(source, file) {
+export function comparisonThresholdSites(source: string, file: string): any[] {
   return scanThresholdSites(source, file, comparisonOperators);
 }
 
-export function callableComparisonSites(source, file) {
+export function callableComparisonSites(source: string, file: string): any[] {
   return scanThresholdSites(source, file, comparisonOperators, { allowNonLiteral: true });
 }
 
-export function thresholdSites(source, file, operator = '>=') {
+export function thresholdSites(source: string, file: string, operator = '>='): any[] {
   return scanThresholdSites(source, file, new Set([operator])).map(({ operator: _, ...site }) => site);
 }
 
-function edit(source, start, end, replacement) {
+function edit(source: string, start: number, end: number, replacement: string): string {
   return source.slice(0, start) + replacement + source.slice(end);
 }
 
-function moduleSpecifier(from, to) {
+function moduleSpecifier(from: string, to: string): string {
   const path = relative(dirname(from), to);
   return JSON.stringify(path.startsWith('../') ? path : './' + path);
 }
 
-function sourceIdentifiers(ts, source, target) {
-  const tree = parseSourceFile(ts, target, source);
-  const identifiers = new Set();
-  function visit(node) {
+function sourceIdentifiers(ts: any, source: string, target: string): Set<string> {
+  const tree = (parseSourceFile as any)(ts, target, source);
+  const identifiers = new Set<string>();
+  function visit(node: any) {
     if (ts.isIdentifier(node)) identifiers.add(node.text);
     ts.forEachChild(node, visit);
   }
@@ -374,8 +374,8 @@ function sourceIdentifiers(ts, source, target) {
   return identifiers;
 }
 
-function instrument(source, sites, target, root) {
-  const identifiers = withTypeScriptSyntax(ts => sourceIdentifiers(ts, source, target));
+function instrument(source: string, sites: any[], target: string, root: string): string {
+  const identifiers = withTypeScriptSyntax((ts: any) => sourceIdentifiers(ts, source, target));
   let alias = '__tmtThreshold';
   while (identifiers.has(alias)) alias += '_';
 
@@ -395,11 +395,11 @@ export function record(site, value, threshold) {
   return result + `\nimport { record as ${alias} } from ${moduleSpecifier(target, runtime)};\n`;
 }
 
-function inventory(run, without) {
-  return run.tests?.filter(test => test.file !== without).map(test => JSON.stringify([test.file, test.name, test.status])).sort().join('\n');
+function inventory(run: any, without?: string): string {
+  return run.tests?.filter((test: any) => test.file !== without).map((test: any) => JSON.stringify([test.file, test.name, test.status])).sort().join('\n');
 }
 
-function verifyWitness(root, temp, target, site, gap, source, mutant, baseline) {
+function verifyWitness(root: string, temp: string, target: string, site: any, gap: any, source: string, mutant: string, baseline: any) {
   const dir = resolve(root, 'test');
   mkdirSync(dir, { recursive: true });
   const witnessFile = resolve(inside(root, dir), `tmt-witness-${randomUUID()}.test.ts`);
@@ -411,11 +411,11 @@ it(${JSON.stringify(name)}, () => expect(subject(${gap.witness})).toBe(${gap.exp
 `, { flag: 'wx' });
   try {
     writeFileSync(target, source);
-    const original = runVitest(root, temp);
+    const original = (runVitest as any)(root, temp);
     writeFileSync(target, mutant);
-    const rewritten = runVitest(root, temp);
-    function outcome(run, expected) {
-      const tests = run.tests?.filter(test => test.file === file);
+    const rewritten = (runVitest as any)(root, temp);
+    function outcome(run: any, expected: string) {
+      const tests = run.tests?.filter((test: any) => test.file === file);
       if (run.status === expected && tests?.length === 1 && tests[0].name === name && tests[0].status === expected &&
           inventory(run, file) === inventory(baseline)) return expected;
       return 'unconfirmed';
@@ -426,24 +426,24 @@ it(${JSON.stringify(name)}, () => expect(subject(${gap.witness})).toBe(${gap.exp
   }
 }
 
-function expectPassing(run, phase) {
+function expectPassing(run: any, phase: string): void {
   if (run.status !== 'passed') throw new Error(`${phase} Vitest run: ${run.status}\n${run.output}`);
 }
 
-function location(source, file, site) {
+function location(source: string, file: string, site: any) {
   const before = source.slice(0, site.literalFrom);
   const lines = before.split(/\r\n|[\n\r\u2028\u2029]/);
-  return { file, line: lines.length, column: lines.at(-1).length + 1,
+  return { file, line: lines.length, column: (lines.at(-1)?.length ?? 0) + 1,
     start: Buffer.byteLength(before), end: Buffer.byteLength(source.slice(0, site.literalTo)) };
 }
 
-function readTrace(path) {
+function readTrace(path: string): any[] {
   if (!existsSync(path)) return [];
   return readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 
-export function runPrototype(project, file, { spec } = {}) {
-  return withCopy(project, (root, temp) => {
+export function runPrototype(project: string, file: string, { spec }: { spec?: string } = {}): any {
+  return withCopy(project, (root: string, temp: string) => {
     const target = inside(root, file);
     const name = relative(root, target);
     const source = readFileSync(target, 'utf8');
@@ -451,7 +451,7 @@ export function runPrototype(project, file, { spec } = {}) {
     if (!sites.length) return { diagnostics: [] };
 
     const specification = spec ? JSON.parse(readFileSync(inside(root, spec), 'utf8')) : {};
-    const baseline = runVitest(root, temp);
+    const baseline = (runVitest as any)(root, temp);
     expectPassing(baseline, 'Baseline');
 
     const trace = resolve(temp, 'trace.jsonl');
@@ -460,7 +460,7 @@ export function runPrototype(project, file, { spec } = {}) {
     expectPassing(instrumented, 'Instrumented baseline');
     if (inventory(instrumented) !== inventory(baseline)) throw new Error('Instrumented baseline changed the test inventory');
     const observations = readTrace(trace);
-    const diagnostics = [];
+    const diagnostics: any[] = [];
 
     const candidates = sites.map(site => {
       const observed = observations.filter(([id]) => id === site.from).map(([, value]) => value);
@@ -478,7 +478,7 @@ export function runPrototype(project, file, { spec } = {}) {
 
       const mutant = edit(source, site.literalFrom, site.literalTo, String(gap.alternate));
       writeFileSync(target, mutant);
-      const rewrite = runVitest(root, temp);
+      const rewrite = (runVitest as any)(root, temp);
       if (rewrite.status !== 'passed' || inventory(rewrite) !== inventory(baseline)) continue;
 
       const verification = {
@@ -490,7 +490,7 @@ export function runPrototype(project, file, { spec } = {}) {
         kind: 'INPUT GAP',
         location: location(source, name, site),
         mutation: { original: source.slice(site.from, site.to), source: mutant.slice(site.from, site.to + String(gap.alternate).length - (site.literalTo - site.literalFrom)) },
-        observedInputs: [...new Set(observed)].sort((a, b) => a - b),
+        observedInputs: [...new Set(observed)].sort((a: any, b: any) => a - b),
         feasibleThresholds: gap.interval,
         witness: { input: gap.witness, original: gap.expected, mutant: gap.mutant, expectation: specified ? 'specification' : 'original' },
         suggestedTest: `expect(${site.functionName}(${gap.witness})).toBe(${gap.expected})`,

@@ -2,7 +2,7 @@
 // the edit would have given the same value as the original after evaluating the same operands.
 // No test in which it would not: the input that tells the two apart is missing. Otherwise the tests that had
 // such an input passed all the same, so an assertion is missing.
-const clip = text => {
+const clip = (text: unknown): string => {
   const line = String(text).replace(/\s+/g, ' ').trim();
   return line.length > 60 ? line.slice(0, 57) + '...' : line;
 };
@@ -13,7 +13,7 @@ const rules = { arithmetic: 'arithmetic-swap/v1', extreme: 'extreme-swap/v1', ro
   clampBound: 'clamp-bound/v1', literalSetPrune: 'literal-set-prune/v1', mergePrecedence: 'merge-precedence/v1',
   quantifierSwap: 'quantifier-swap/v1', regexAnchor: 'regex-anchor-slack/v1', cleanupDropped: 'cleanup-dropped/v1' };
 // What to assert where no recording can say which input is missing.
-const advice = {
+const advice: Record<string, string> = {
   [rules.awaited]: 'the tests pass when this call is not waited for: assert on what it has done before what follows it goes on',
   [rules.cleanupDropped]: 'the tests pass when this finally cleanup call is skipped: assert that the resource or state is cleaned up after the try block finishes or throws',
   [rules.copy]: 'the tests pass when this copy is the original itself: assert that the original is unchanged after the copy is changed, or that the two are not the same object',
@@ -21,13 +21,13 @@ const advice = {
   spreadCoercion: 'the tests pass when this object spread is replaced by its source directly: assert on the resulting plain object properties, prototype, or nullish handling',
 };
 // For which numbers two ways of rounding differ.
-const roundingDiffers = { 'floor trunc': 'negative and not a whole number (-0.5)', 'ceil trunc': 'positive and not a whole number (0.5)',
+const roundingDiffers: Record<string, string> = { 'floor trunc': 'negative and not a whole number (-0.5)', 'ceil trunc': 'positive and not a whole number (0.5)',
   'floor round': 'a number that rounds up (1.5, -1.5)', 'ceil round': 'a number that rounds down (1.4, -1.6)',
   'round trunc': 'a number that rounds away from zero (1.5, -1.6)', 'ceil floor': 'not a whole number (0.5)' };
-const roundingDiffersNonNeg = { 'floor round': 'a number that rounds up (1.5)', 'ceil round': 'a number that rounds down (1.4)',
+const roundingDiffersNonNeg: Record<string, string> = { 'floor round': 'a number that rounds up (1.5)', 'ceil round': 'a number that rounds down (1.4)',
   'round trunc': 'a number that rounds away from zero (1.5)' };
 
-function missingInput({ operator, form, boolean, left, right: rightExpr, rightText, differsFor, subject, pureRight, rightFalsy, possibleFalsy, key, boundKind, pruned, argName, nonNegativeArg }, expression, rule, replacement) {
+function missingInput({ operator, form, boolean, left, right: rightExpr, rightText, differsFor, subject, pureRight, rightFalsy, possibleFalsy, key, boundKind, pruned, argName, nonNegativeArg }: any, expression: any, rule: string, replacement: any): string {
   const side = '`' + clip(left) + '`';
   if (rule === rules.spreadDrop) return `a test in which \`${clip(left)}.${key}\` is missing or differs from its updated value`;
   if (rule === rules.prefixSubstring) {
@@ -58,8 +58,8 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
   if (form === 'loose' || form === 'strict' || form === 'other') return `a test in which \`${clip(subject)}\` is ${differsFor}`;
   if (form === 'or' || form === 'nullish') {
     const allFalsy = ['0', '0n', "''", 'false', 'NaN'];
-    const baseValues = Array.isArray(possibleFalsy) && possibleFalsy.length ? possibleFalsy : allFalsy;
-    const formatList = values => values.length === 1
+    const baseValues: string[] = Array.isArray(possibleFalsy) && possibleFalsy.length ? possibleFalsy : allFalsy;
+    const formatList = (values: string[]) => values.length === 1
       ? values[0]
       : `${values.slice(0, -1).join(', ')} or ${values.at(-1)}`;
     if (rightFalsy) {
@@ -73,18 +73,18 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
     }
     return `a test in which ${side} is ${formatList(baseValues)}${pureRight ? ' and not the right side\'s value' : ''}`;
   }
-  const takesRight = { '&&': 'truthy', '||': 'falsy', '??': 'null or undefined' }[operator];
-  if (form === 'left') return `a test in which ${side} is ${{ '&&': 'falsy', '||': 'truthy', '??': 'neither null nor undefined' }[operator]}`;
+  const takesRight = ({ '&&': 'truthy', '||': 'falsy', '??': 'null or undefined' } as Record<string, string>)[operator];
+  if (form === 'left') return `a test in which ${side} is ${({ '&&': 'falsy', '||': 'truthy', '??': 'neither null nor undefined' } as Record<string, string>)[operator]}`;
   if (operator === '??' && pureRight && rightText !== undefined && rightText.trim() !== 'undefined' &&
       !(boolean && ['false', '0', '0n', "''", '""', '``', 'null'].includes(rightText.trim()))) {
     return `a test in which ${side} is null or undefined so the fallback \`${clip(rightText)}\` is used`;
   }
-  const kept = { '&&': 'true', '||': 'false', '??': 'undefined' }[operator];
+  const kept = ({ '&&': 'true', '||': 'false', '??': 'undefined' } as Record<string, string>)[operator];
   const right = boolean ? (operator === '&&' ? 'falsy' : 'truthy') : `not ${kept}`;
   return `a test in which ${side} is ${takesRight} and the right side is ${right}`;
 }
 
-export function fullBuiltinGap(mutant, seen) {
+export function fullBuiltinGap(mutant: any, seen: any): any {
   if (!mutant.fullDiagnostic || mutant.status !== 'survived' || !seen) return null;
   const meta = mutant.fullDiagnostic;
   const common = {
@@ -141,7 +141,7 @@ export function fullBuiltinGap(mutant, seen) {
   return null;
 }
 
-export function targetedGap(mutant, seen) {
+export function targetedGap(mutant: any, seen: any): any {
   if (!mutant.targeted || mutant.status !== 'survived' || (!seen && !advice[mutant.mutatorName])) return null;
   const baseRule = String(mutant.mutatorName ?? '').replace(/\/v\d+$/, '');
   const colSuffix = Number.isInteger(mutant.location?.column) && mutant.location.column > 0

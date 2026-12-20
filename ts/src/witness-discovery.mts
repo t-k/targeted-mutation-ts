@@ -1,17 +1,54 @@
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { bare, functionParts, integer } from './witness-rules.mjs';
-import { importedBindings, importMatches, registeredTests } from './witness-fixtures.mjs';
+import { importedBindings, importMatches, registeredTests, type ImportedBinding } from './witness-fixtures.mjs';
 
-const ts = loadTypeScript();
+const ts: any = loadTypeScript();
 
-const named = (node, name) => !!node && ts.isIdentifier(node) && (name === undefined || node.text === name);
-const property = node => !!node && ts.isPropertyAccessExpression(node) && !node.questionDotToken;
-const invoked = node => !!node && ts.isCallExpression(node) && !node.questionDotToken;
-const returned = statement => statement && ts.isReturnStatement(statement) ? bare(statement.expression) : null;
-const expression = statement => statement && ts.isExpressionStatement(statement) ? bare(statement.expression) : null;
-const modifiers = (node, kind) => node.modifiers?.some(modifier => modifier.kind === kind);
+const named = (node: any, name?: string): boolean => !!node && ts.isIdentifier(node) && (name === undefined || node.text === name);
+const property = (node: any): boolean => !!node && ts.isPropertyAccessExpression(node) && !node.questionDotToken;
+const invoked = (node: any): boolean => !!node && ts.isCallExpression(node) && !node.questionDotToken;
+const returned = (statement: any): any => statement && ts.isReturnStatement(statement) ? bare(statement.expression) : null;
+const expression = (statement: any): any => statement && ts.isExpressionStatement(statement) ? bare(statement.expression) : null;
+const modifiers = (node: any, kind: number): boolean | undefined => node.modifiers?.some((modifier: any) => modifier.kind === kind);
 
-function constBinding(statement) {
+interface ConstBinding {
+  name: string;
+  value: any;
+}
+
+interface SourceEdit {
+  file: string;
+  line: number;
+  start: number;
+  original: string;
+  replacement: string;
+}
+
+interface EndianEndpoint {
+  name: string;
+  kind: 'encoder' | 'decoder';
+  bits: number;
+  little: boolean;
+  edit: SourceEdit;
+}
+
+interface StoreEndpoint {
+  file: string;
+  name: string;
+  writes: Map<string, SourceEdit>;
+  reads: Set<string>;
+}
+
+interface TestCase {
+  file: string;
+  title: string;
+  imports: Map<string, ImportedBinding>;
+  statements: any[] | null;
+  concise: any;
+  project?: string;
+}
+
+function constBinding(statement: any): ConstBinding | null {
   if (!statement || !ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const) ||
       statement.declarationList.declarations.length !== 1) return null;
   const [declaration] = statement.declarationList.declarations;
@@ -19,22 +56,22 @@ function constBinding(statement) {
     ? { name: declaration.name.text, value: bare(declaration.initializer) } : null;
 }
 
-function construct(node, name, count) {
+function construct(node: any, name: string | undefined, count: number): boolean {
   return !!node && ts.isNewExpression(node) && named(node.expression, name) && (node.arguments?.length ?? 0) === count;
 }
 
-function sourceEdit(tree, file, node, replacement, start = node.getStart(tree)) {
-  const original = tree.text.slice(start, node.getEnd());
+function sourceEdit(tree: any, file: string, node: any, replacement: string, start: number = node.getStart(tree)): SourceEdit | null {
+  const original: string = tree.text.slice(start, node.getEnd());
   if (/[\r\n\u2028\u2029]/.test(original)) return null;
   const { line } = tree.getLineAndCharacterOfPosition(start);
   return { file, line: line + 1, start, original, replacement };
 }
 
-function endianEndpoint(tree, file, name, fn) {
+function endianEndpoint(tree: any, file: string, name: string, fn: any): EndianEndpoint | null {
   if (!fn.body || !ts.isBlock(fn.body) || fn.parameters.length !== 1 ||
       !named(fn.parameters[0].name) || fn.parameters[0].initializer || fn.parameters[0].dotDotDotToken ||
-      fn.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword) || fn.asteriskToken) return null;
-  const parameter = fn.parameters[0].name.text;
+      fn.modifiers?.some((modifier: any) => modifier.kind === ts.SyntaxKind.AsyncKeyword) || fn.asteriskToken) return null;
+  const parameter: string = fn.parameters[0].name.text;
   const body = fn.body.statements;
   const allocation = body.length === 3 ? constBinding(body[0]) : null;
   const producer = !!allocation;
@@ -44,9 +81,9 @@ function endianEndpoint(tree, file, name, fn) {
   const bits = new RegExp('^' + (producer ? 'set' : 'get') + 'Uint(16|32)$').exec(method.text)?.[1];
   if (!bits || !construct(view, 'DataView', 1) || call.arguments.length !== (producer ? 3 : 2) || integer(call.arguments[0]) !== 0) return null;
   const buffer = view.arguments[0];
-  if (!property(buffer) || buffer.name.text !== 'buffer' || !named(buffer.expression, producer ? allocation.name : parameter)) return null;
-  if (producer && (!construct(allocation.value, 'Uint8Array', 1) || integer(allocation.value.arguments[0]) !== Number(bits) / 8 ||
-      !named(returned(body[2]), allocation.name) || !named(call.arguments[1], parameter))) return null;
+  if (!property(buffer) || buffer.name.text !== 'buffer' || !named(buffer.expression, producer ? allocation!.name : parameter)) return null;
+  if (producer && (!construct(allocation!.value, 'Uint8Array', 1) || integer(allocation!.value.arguments[0]) !== Number(bits) / 8 ||
+      !named(returned(body[2]), allocation!.name) || !named(call.arguments[1], parameter))) return null;
   const flag = call.arguments.at(-1);
   if (![ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(flag.kind)) return null;
   const little = flag.kind === ts.SyntaxKind.TrueKeyword;
@@ -56,21 +93,21 @@ function endianEndpoint(tree, file, name, fn) {
   return edit && { name, kind: producer ? 'encoder' : 'decoder', bits: Number(bits), little, edit };
 }
 
-function methodName(node) {
+function methodName(node: any): string | null {
   return ts.isMethodDeclaration(node) && named(node.name) && !node.questionToken && node.body &&
-    !node.modifiers?.some(modifier => [ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.StaticKeyword,
+    !node.modifiers?.some((modifier: any) => [ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.StaticKeyword,
       ts.SyntaxKind.AsyncKeyword, ts.SyntaxKind.AbstractKeyword].includes(modifier.kind)) ? node.name.text : null;
 }
 
-function storeEndpoint(tree, file, node) {
+function storeEndpoint(tree: any, file: string, node: any): StoreEndpoint | null {
   if (!ts.isClassDeclaration(node) || !node.name || !modifiers(node, ts.SyntaxKind.ExportKeyword) ||
       modifiers(node, ts.SyntaxKind.DefaultKeyword) || node.heritageClauses?.length ||
-      node.members.some(member => ts.isConstructorDeclaration(member))) return null;
-  const writes = new Map(), reads = new Set();
+      node.members.some((member: any) => ts.isConstructorDeclaration(member))) return null;
+  const writes = new Map<string, SourceEdit>(), reads = new Set<string>();
   for (const method of node.members) {
     const name = methodName(method);
     if (!name || method.parameters.length !== 1 || !named(method.parameters[0].name)) continue;
-    const parameter = method.parameters[0].name.text;
+    const parameter: string = method.parameters[0].name.text;
     const statements = method.body.statements;
     const read = statements.length === 1 ? returned(statements[0]) : null;
     if (invoked(read) && property(read.expression) && read.expression.name.text === 'get' &&
@@ -88,9 +125,9 @@ function storeEndpoint(tree, file, node) {
   return writes.size && reads.size ? { file, name: node.name.text, writes, reads } : null;
 }
 
-export function discoverySources(tree, selected, file = tree.fileName) {
+export function discoverySources(tree: any, selected: (line: number) => boolean, file: string = tree.fileName): { endpoints: EndianEndpoint[]; stores: StoreEndpoint[] } {
   if (tree.parseDiagnostics.length) return { endpoints: [], stores: [] };
-  const endpoints = [], stores = [];
+  const endpoints: EndianEndpoint[] = [], stores: StoreEndpoint[] = [];
   for (const statement of tree.statements) {
     for (const [name, fn] of functionParts(statement)) {
       const endpoint = endianEndpoint(tree, file, name.text, fn);
@@ -105,11 +142,11 @@ export function discoverySources(tree, selected, file = tree.fileName) {
   return { endpoints, stores };
 }
 
-function scalar(node) {
+function scalar(node: any): string | number | undefined {
   return ts.isStringLiteral(node) ? node.text : integer(node);
 }
 
-function assertion(node, imports) {
+function assertion(node: any, imports: Map<string, ImportedBinding>): { value: any; expected: any } | null {
   if (!invoked(node) || !property(node.expression) || node.expression.name.text !== 'toBe' || node.arguments.length !== 1) return null;
   const expect = node.expression.expression;
   if (!invoked(expect) || !named(expect.expression) || expect.arguments.length !== 1) return null;
@@ -118,9 +155,9 @@ function assertion(node, imports) {
     ? { value: bare(expect.arguments[0]), expected: bare(node.arguments[0]) } : null;
 }
 
-function testCases(fixtures, baseline, project) {
-  const result = [];
-  const inventory = new Map();
+function testCases(fixtures: any[], baseline: any, project?: string): TestCase[] {
+  const result: TestCase[] = [];
+  const inventory = new Map<string, any>();
   for (const test of baseline.tests) {
     const key = JSON.stringify([test.file, test.name]);
     inventory.set(key, inventory.has(key) ? null : test);
@@ -138,7 +175,7 @@ function testCases(fixtures, baseline, project) {
   return result;
 }
 
-function matchesBinding(test, expression, candidates, file) {
+function matchesBinding<T extends { name: string }>(test: TestCase, expression: any, candidates: T[], file: (candidate: T) => string): T | null {
   if (!named(expression)) return null;
   const binding = test.imports.get(expression.text);
   if (!binding) return null;
@@ -146,7 +183,7 @@ function matchesBinding(test, expression, candidates, file) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-function pairPlan(test, sources) {
+function pairPlan(test: TestCase, sources: EndianEndpoint[]): any {
   if (test.statements && (test.statements.length > 2 || !test.statements.length)) return null;
   const observed = assertion(test.concise ?? expression(test.statements?.at(-1)), test.imports);
   const outer = observed?.value;
@@ -155,12 +192,12 @@ function pairPlan(test, sources) {
   if (test.statements?.length === 2 && (!variable || !named(outer.arguments[0], variable.name))) return null;
   const inner = variable?.value ?? bare(outer.arguments[0]);
   if (!invoked(inner) || inner.arguments.length !== 1) return null;
-  const file = endpoint => endpoint.edit.file;
+  const file = (endpoint: EndianEndpoint) => endpoint.edit.file;
   const decoder = matchesBinding(test, outer.expression, sources.filter(item => item.kind === 'decoder'), file);
   const encoder = matchesBinding(test, inner.expression, sources.filter(item => item.kind === 'encoder'), file);
   const input = integer(inner.arguments[0]);
   if (!encoder || !decoder || encoder.bits !== decoder.bits || encoder.little !== decoder.little ||
-      input === undefined || input < 0 || input >= 2 ** encoder.bits || input !== integer(observed.expected)) return null;
+      input === undefined || input < 0 || input >= 2 ** encoder.bits || input !== integer(observed!.expected)) return null;
   const bytes = new Uint8Array(encoder.bits / 8);
   const data = new DataView(bytes.buffer);
   (encoder.bits === 16 ? data.setUint16 : data.setUint32).call(data, 0, input, encoder.little);
@@ -174,42 +211,42 @@ function pairPlan(test, sources) {
     expectation: 'original', connection: { producer: encoder.name, consumer: decoder.name } };
 }
 
-function storeTest(test, stores) {
+function storeTest(test: TestCase, stores: StoreEndpoint[]): { test: TestCase; store: StoreEndpoint; binding: ConstBinding } | null {
   const binding = constBinding(test.statements?.[0]);
   if (!binding || !construct(binding.value, undefined, 0)) return null;
   const store = matchesBinding(test, binding.value.expression, stores, candidate => candidate.file);
   return store && { test, store, binding };
 }
 
-function instanceCall(node, receiver) {
+function instanceCall(node: any, receiver: string): any {
   return invoked(node) && property(node.expression) && named(node.expression.expression, receiver) ? node : null;
 }
 
-function* statePlans(tests, stores) {
-  const cases = tests.map(test => storeTest(test, stores)).filter(Boolean);
+function* statePlans(tests: TestCase[], stores: StoreEndpoint[]): Generator<any> {
+  const cases = tests.map(test => storeTest(test, stores)).filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
   for (const { test, store, binding } of cases) {
-    if (test.statements.length !== 2) continue;
+    if (!test.statements || test.statements.length !== 2) continue;
     const observed = assertion(expression(test.statements[1]), test.imports);
     const operation = instanceCall(observed?.value, binding.name);
-    if (!operation || observed.expected.kind !== ts.SyntaxKind.FalseKeyword || operation.arguments.length !== 1) continue;
+    if (!operation || observed!.expected.kind !== ts.SyntaxKind.FalseKeyword || operation.arguments.length !== 1) continue;
     const edit = store.writes.get(operation.expression.name.text);
     const entries = operation.arguments[0];
     if (!edit || !ts.isArrayLiteralExpression(entries) || !entries.elements.length || entries.elements.length > 8 ||
-        entries.elements.some(entry => !ts.isArrayLiteralExpression(entry) || entry.elements.length !== 2 ||
+        entries.elements.some((entry: any) => !ts.isArrayLiteralExpression(entry) || entry.elements.length !== 2 ||
           !ts.isStringLiteral(entry.elements[0]) || scalar(entry.elements[1]) === undefined)) continue;
     for (const donor of cases) {
-      if (donor.store !== store || donor.test.file !== test.file || donor.test === test ||
-          !donor.test.statements.slice(1).every(statement => ts.isExpressionStatement(statement))) continue;
+      if (donor.store !== store || donor.test.file !== test.file || donor.test === test || !donor.test.statements ||
+          !donor.test.statements.slice(1).every((statement: any) => ts.isExpressionStatement(statement))) continue;
       for (const statement of donor.test.statements.slice(1)) {
         const verified = assertion(expression(statement), donor.test.imports);
         const read = instanceCall(verified?.value, donor.binding.name);
         if (!read || read.arguments.length !== 1 || !ts.isStringLiteral(read.arguments[0]) || !store.reads.has(read.expression.name.text)) continue;
-        const method = read.expression.name.text;
-        const constructor = binding.value.expression.text;
+        const method: string = read.expression.name.text;
+        const constructor: string = binding.value.expression.text;
         const instance = constructor === '__tmtInstance' ? '__tmtInstance_' : '__tmtInstance';
         for (const entry of entries.elements) {
           const [keyNode, valueNode] = entry.elements;
-          const key = keyNode.text;
+          const key: string = keyNode.text;
           const alternate = scalar(valueNode);
           if (alternate === '' || Object.is(alternate, -0)) continue;
           yield { name: `Automatic batch read ${method}(${JSON.stringify(key)}) in ${test.file} / ${test.title}`,
@@ -224,12 +261,12 @@ function* statePlans(tests, stores) {
   }
 }
 
-export function discoverContracts(fixtures, baseline, sources, { limit = 32, project } = {}) {
+export function discoverContracts(fixtures: any[], baseline: any, sources: any[], { limit = 32, project }: { limit?: number; project?: string } = {}): any[] {
   const tests = testCases(fixtures, baseline, project);
   const endpoints = sources.flatMap(source => source.endpoints);
   const stores = sources.flatMap(source => source.stores);
-  const plans = new Map();
-  for (const drafts of [tests.values().map(test => pairPlan(test, endpoints)), statePlans(tests, stores)]) {
+  const plans = new Map<string, any>();
+  for (const drafts of [(tests.values() as any).map((test: TestCase) => pairPlan(test, endpoints)), statePlans(tests, stores)]) {
     for (const plan of drafts) {
       if (plan && !plans.has(plan.name)) plans.set(plan.name, plan);
       if (plans.size >= limit) return [...plans.values()];

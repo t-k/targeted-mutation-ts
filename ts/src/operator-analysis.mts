@@ -14,12 +14,12 @@ import { computeShardSelection } from './shard.mjs';
 import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, mergeHookTrials, shareAfterFailedTrialTracker } from './standard-plan.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 
-const order = (a, b) => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
+const order = (a: any, b: any): number => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
   b.location.end - a.location.end;
 
 const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
 
-function fromSession(mutant, profile) {
+function fromSession(mutant: any, profile: string): any {
   const { source, operatorSwap: _swap, ...reported } = mutant;
   const sourceEdit = source ?? mutant[sourceEditSymbol];
   const out = profile === 'full'
@@ -42,14 +42,14 @@ function fromSession(mutant, profile) {
 const definitive = new Set(['killed', 'survived', 'timeout', 'unreached']);
 
 // How far a threshold or tightening trial moves the right side of its comparison, or nothing for other trials.
-function shiftOf(trial) {
+function shiftOf(trial: any): number | undefined {
   if (trial.source || trial.rule === trial.site.rule) return undefined;
   const shift = trial.adjustment ?? (trial.rule === 'comparison-threshold/v1' ? Number(trial.replacement) - trial.threshold?.meta.threshold : undefined);
   return Number.isSafeInteger(shift) && shift !== 0 ? shift : undefined;
 }
-const shiftKey = (trial, shift) => `${trial.site.location.file}:${(trial.site.operatorEdit ?? trial.site.edit)[0]}:${shift}`;
+const shiftKey = (trial: any, shift: number): string => `${trial.site.location.file}:${(trial.site.operatorEdit ?? trial.site.edit)[0]}:${shift}`;
 
-function trialPriorCandidate(trial, inputByFile = null) {
+function trialPriorCandidate(trial: any, inputByFile: Map<string, any> | null = null): any {
   const file = trial.site?.location?.file;
   const sourceBytes = file ? inputByFile?.get(file) : undefined;
   const original = sourceBytes && Array.isArray(trial.edit)
@@ -67,14 +67,14 @@ function trialPriorCandidate(trial, inputByFile = null) {
 
 // The trials the session can run through a comparison's shift switch, without the ones a recorded run,
 // prior report, or checkpoint already decided (except under audit modes that require fresh execution).
-export function shiftTrials(prepared, { sampledPriorKeys = null, remainingSampleBudget = 0 } = {}) {
-  const listed = new Map();
+export function shiftTrials(prepared: any, { sampledPriorKeys = null, remainingSampleBudget = 0 }: { sampledPriorKeys?: Set<string> | null; remainingSampleBudget?: number } = {}): Array<{ file: string; line?: number; at: number; shift: number }> {
+  const listed = new Map<string, { file: string; line?: number; at: number; shift: number }>();
   const auditIgnores = prepared.options?.['audit-ignores'] === true;
   const isAuditReplay = prepared.options?.audit === true;
   const skipKilledMap = prepared.options?.skipKilledMap;
   const checkpointStore = prepared.options?.checkpointStore;
-  const inputByFile = new Map((prepared.subjects ?? []).map(subject => [subject.file, subject.input]));
-  const priorDerivedMatches = [];
+  const inputByFile = new Map<string, any>((prepared.subjects ?? []).map((subject: any) => [subject.file, subject.input]));
+  const priorDerivedMatches: Array<{ id: number; sortKey: string; candidate: any }> = [];
   if (!isAuditReplay && skipKilledMap?.size && remainingSampleBudget > 0) {
     for (const [index, trial] of (prepared.trials ?? []).entries()) {
       const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
@@ -122,14 +122,14 @@ export function shiftTrials(prepared, { sampledPriorKeys = null, remainingSample
 
 // A comparison boundary is the same edit in both parts, so the session's run of it answers the focused trial.
 // A threshold or tightening trial is answered by the extra trial the session ran for the same comparison and shift.
-function sessionVerdicts(session, extras = [], { trustUnreached = false } = {}) {
-  const effectiveStatus = mutant => (mutant.status === 'ignored' && mutant.auditStatus ? mutant.auditStatus : mutant.status);
-  const effectiveTests = mutant => (mutant.status === 'ignored' && mutant.auditTests ? mutant.auditTests : mutant.tests);
-  const shifted = new Map(extras.map((extra, index) => [`${extra.file}:${extra.at}:${extra.shift}`,
-    (session.extras ?? []).find(result => result.extra === index)]));
-  const swaps = new Map(session.mutants.filter(mutant => mutant.operatorSwap && definitive.has(effectiveStatus(mutant)))
-    .map(mutant => [`${mutant.location.file}:${mutant.operatorSwap.join(':')}`, mutant]));
-  return trial => {
+function sessionVerdicts(session: any, extras: any[] = [], { trustUnreached = false }: { trustUnreached?: boolean } = {}) {
+  const effectiveStatus = (mutant: any) => (mutant.status === 'ignored' && mutant.auditStatus ? mutant.auditStatus : mutant.status);
+  const effectiveTests = (mutant: any) => (mutant.status === 'ignored' && mutant.auditTests ? mutant.auditTests : mutant.tests);
+  const shifted = new Map<string, any>(extras.map((extra, index) => [`${extra.file}:${extra.at}:${extra.shift}`,
+    (session.extras ?? []).find((result: any) => result.extra === index)]));
+  const swaps = new Map<string, any>(session.mutants.filter((mutant: any) => mutant.operatorSwap && definitive.has(effectiveStatus(mutant)))
+    .map((mutant: any) => [`${mutant.location.file}:${mutant.operatorSwap.join(':')}`, mutant]));
+  return (trial: any) => {
     const shift = shiftOf(trial);
     const mutant = shift !== undefined ? shifted.get(shiftKey(trial, shift))
       : trial.rule !== trial.site.rule || trial.source ? undefined
@@ -153,7 +153,7 @@ function sessionVerdicts(session, extras = [], { trustUnreached = false } = {}) 
   };
 }
 
-function carryBaseline(target, source) {
+function carryBaseline(target: any, source: any): any {
   if (source?.[baselineRunSymbol]) {
     Object.defineProperty(target, baselineRunSymbol, { value: source[baselineRunSymbol], enumerable: false, configurable: true });
   }
@@ -168,8 +168,8 @@ const SESSION_OPTIONS_WHEN_TRUTHY = [
 const SESSION_OPTIONS_WHEN_DEFINED = ['sample-prior-killed', 'baseline-timeout', 'baseline-workers', 'progressIntervalMs'];
 const SESSION_OPTIONS_WHEN_NOT_EMPTY = ['copy-include', 'exclude', 'testSpecs'];
 
-export function sessionPassThrough(options) {
-  const passed = {};
+export function sessionPassThrough(options: Record<string, any>): Record<string, any> {
+  const passed: Record<string, any> = {};
   for (const name of SESSION_OPTIONS_WHEN_TRUTHY) if (options[name]) passed[name] = options[name];
   for (const name of SESSION_OPTIONS_WHEN_DEFINED) if (options[name] !== undefined) passed[name] = options[name];
   for (const name of SESSION_OPTIONS_WHEN_NOT_EMPTY) if (options[name]?.length) passed[name] = options[name];
@@ -178,20 +178,20 @@ export function sessionPassThrough(options) {
 
 // Starts the session, prepares the focused analysis while it runs (or first, with --concurrency 1), and waits for both.
 // `ended` holds the focused report when that analysis finished in its preparation.
-async function besideSession(project, files, options, run, profile, stopsSession) {
+async function besideSession(project: string, files: string[], options: Record<string, any>, run: any, profile: string, stopsSession: (report: any) => boolean): Promise<any> {
   const stop = new AbortController();
   const onOuterAbort = () => stop.abort(options.signal?.reason);
   if (options.signal?.aborted) stop.abort(options.signal.reason);
   else options.signal?.addEventListener('abort', onOuterAbort, { once: true });
-  let listExtras;
-  const extras = new Promise(resolveList => { listExtras = resolveList; });
-  let resolveStaticSampled;
-  const staticSampledPromise = new Promise(res => { resolveStaticSampled = res; });
+  let listExtras!: (value: any[]) => void;
+  const extras = new Promise<any[]>(resolveList => { listExtras = resolveList; });
+  let resolveStaticSampled!: (value: number) => void;
+  const staticSampledPromise = new Promise<number>(res => { resolveStaticSampled = res; });
   const prepare = () => run.prepareAnalysis(project, files, shareAfterFailedTrialTracker(options, { ...options, mutators: undefined, traceIsBaseline: true }));
   // With --concurrency 1 nothing runs beside anything else: the recording run (the focused baseline) ends before
   // the session starts, so suites that bind fixed ports or shared resources never meet themselves.
   const serial = options.concurrency === 1;
-  let prepared;
+  let prepared: any;
   if (serial) {
     try {
       prepared = await prepare();
@@ -201,7 +201,7 @@ async function besideSession(project, files, options, run, profile, stopsSession
     }
     if (!prepared.trials && (options.signal?.aborted || stopsSession(prepared.report))) {
       options.signal?.removeEventListener('abort', onOuterAbort);
-      return { prepared, ended: prepared.report, stopped: true, extras: [], derivedSampledPriorKeys: new Set() };
+      return { prepared, ended: prepared.report, stopped: true, extras: [], derivedSampledPriorKeys: new Set<string>() };
     }
   }
   const started = run.analyzeConventional(project, files, shareAfterFailedTrialTracker(options, {
@@ -209,8 +209,8 @@ async function besideSession(project, files, options, run, profile, stopsSession
     'copy-exclude': options['copy-exclude'], dialect: options.dialect, 'isolated-trials': options['isolated-trials'],
     concurrency: options.concurrency, 'verify-trials': options['verify-trials'], timeout: options.timeout, signal: stop.signal, extras,
     ...sessionPassThrough(options),
-    ...(options['sample-prior-killed'] !== undefined ? { onStaticSampled: count => resolveStaticSampled(count) } : {}),
-  })).then(report => ({ report }), error => ({ error })).finally(() => {
+    ...(options['sample-prior-killed'] !== undefined ? { onStaticSampled: (count: number) => resolveStaticSampled(count) } : {}),
+  })).then((report: any) => ({ report }), (error: any) => ({ error })).finally(() => {
     options.signal?.removeEventListener('abort', onOuterAbort);
   });
   if (!serial) {
@@ -225,7 +225,7 @@ async function besideSession(project, files, options, run, profile, stopsSession
   }
   // Without planned trials the focused analysis ended in its preparation.
   const ended = prepared.trials ? null : prepared.report;
-  const derivedSampledPriorKeys = new Set();
+  const derivedSampledPriorKeys = new Set<string>();
   const sampleTarget = Number(options['sample-prior-killed']) || 0;
   let staticSampledCount = 0;
   if (sampleTarget > 0) {
@@ -248,16 +248,16 @@ async function besideSession(project, files, options, run, profile, stopsSession
   return { prepared, ended, extras: listed, derivedSampledPriorKeys, ...await started };
 }
 
-const RELATIONAL_COMPLEMENT = { '<': '>=', '<=': '>', '>': '<=', '>=': '<' };
+const RELATIONAL_COMPLEMENT: Record<string, string> = { '<': '>=', '<=': '>', '>': '<=', '>=': '<' };
 
-function relationalComplementDiagnostics(prepared, profile, sessionMutants, existingDiagnostics) {
+function relationalComplementDiagnostics(prepared: any, profile: string, sessionMutants: any[], existingDiagnostics: any[]): any[] {
   if (profile !== 'full' || !prepared?.subjects?.length || !Array.isArray(prepared?.trace)) return [];
-  const passedTestsByIdentity = new Map(
+  const passedTestsByIdentity = new Map<string, any>(
     (prepared.baseline?.tests ?? [])
-      .filter(test => test.status === 'passed')
-      .map(test => [JSON.stringify([test.project ?? '', test.file ?? '', test.id ?? test.name ?? '']), test]),
+      .filter((test: any) => test.status === 'passed')
+      .map((test: any) => [JSON.stringify([test.project ?? '', test.file ?? '', test.id ?? test.name ?? '']), test]),
   );
-  const siteBySwapKey = new Map();
+  const siteBySwapKey = new Map<string, any>();
   for (const subject of prepared.subjects) {
     for (const site of subject.sites ?? []) {
       const comp = RELATIONAL_COMPLEMENT[site.operator];
@@ -267,7 +267,7 @@ function relationalComplementDiagnostics(prepared, profile, sessionMutants, exis
     }
   }
   if (!siteBySwapKey.size) return [];
-  const rowsBySite = new Map();
+  const rowsBySite = new Map<string, any[]>();
   for (const row of prepared.trace) {
     if (typeof row?.site === 'string' && row.identity && Array.isArray(row.operands) &&
         row.operands.length === 2 && row.operands.every(Number.isSafeInteger)) {
@@ -277,7 +277,7 @@ function relationalComplementDiagnostics(prepared, profile, sessionMutants, exis
     }
   }
   const existingSites = new Set(existingDiagnostics.map(gap => gap.site));
-  const out = [];
+  const out: any[] = [];
   for (const mutant of sessionMutants ?? []) {
     if (mutant.status !== 'survived' || mutant.mutatorName !== 'EqualityOperator' || !mutant.operatorSwap || existingSites.has(mutant.id)) {
       continue;
@@ -286,8 +286,8 @@ function relationalComplementDiagnostics(prepared, profile, sessionMutants, exis
     if (!site) continue;
     const rows = rowsBySite.get(site.id);
     if (!rows?.length) continue;
-    const testsMap = new Map();
-    let examplePair = null;
+    const testsMap = new Map<string, any>();
+    let examplePair: any[] | null = null;
     for (const row of rows) {
       const idKey = JSON.stringify([row.identity.project ?? '', row.identity.file ?? '', row.identity.id ?? row.identity.name ?? '']);
       const matchedTest = passedTestsByIdentity.get(idKey);
@@ -326,11 +326,11 @@ function relationalComplementDiagnostics(prepared, profile, sessionMutants, exis
 
 // `afterFailedRun(status, mutantId)` is told of every witness run that did not pass, so the caller can run the
 // `--after-failed-trial` hook before the next run.
-export async function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMutants, afterFailedRun = () => {}) {
+export async function attachPlaywrightSpecWitnesses(prepared: any, diagnostics: any[], allMutants: any[], afterFailedRun: (status: any, mutantId: string) => any = () => {}): Promise<{ diagnostics: any[]; plainBaseline: any }> {
   const pwSpecs = prepared?.specification?.playwright;
   if (!Array.isArray(pwSpecs) || !pwSpecs.length || !prepared?.attempt) return { diagnostics, plainBaseline: null };
 
-  let plainBaseline = null;
+  let plainBaseline: any = null;
   const signal = prepared.options?.signal;
   const ensurePlainBaseline = async () => {
     if (!plainBaseline && !signal?.aborted) plainBaseline = await prepared.attempt({ isBaseline: true });
@@ -339,9 +339,9 @@ export async function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMu
 
   // Ensure surviving mutants matched by `specification.playwright` that lacked an operand-level diagnostic
   // (for example non-integer comparisons or a sibling threshold edit at the same site) still receive a `SURVIVED` witness diagnostic entry.
-  const editKeyOf = (site, rule, edit, replacement) =>
+  const editKeyOf = (site: any, rule: any, edit: any, replacement: any): string =>
     `${site ?? ''}|${rule ?? ''}|${Array.isArray(edit) ? `${edit[0]}:${edit[1]}` : ''}|${replacement ?? ''}`;
-  const diagnosedEdits = new Set();
+  const diagnosedEdits = new Set<string>();
   for (const gap of diagnostics) {
     if (Array.isArray(gap.mutations) && gap.mutations.length) {
       for (const m of gap.mutations) {
@@ -375,13 +375,13 @@ export async function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMu
     }
   }
 
-  const verify = async gap => {
+  const verify = async (gap: any): Promise<any> => {
     const candidates = (Array.isArray(gap.mutations) && gap.mutations.length)
       ? gap.mutations
       : [{ rule: gap.rule, edit: undefined, replacement: undefined }];
-    let matchedSpec = null;
-    let matchedMutation = null;
-    let matchedMutant = null;
+    let matchedSpec: any = null;
+    let matchedMutation: any = null;
+    let matchedMutant: any = null;
     for (const candidate of candidates) {
       const cRule = candidate.rule ?? gap.rule;
       const mutant = allMutants.find(m =>
@@ -429,7 +429,7 @@ export async function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMu
       verification: { baselineWithWitness: 'unconfirmed', rewriteWithWitness: 'unconfirmed' },
     };
     const base = await ensurePlainBaseline();
-    const passedTest = base?.tests?.find(t => t.status === 'passed');
+    const passedTest = base?.tests?.find((t: any) => t.status === 'passed');
     if (signal?.aborted || base?.status !== 'passed' || !passedTest) return unconfirmed;
 
     const witnessMutantId = mutant?.id ?? gap.site ?? '';
@@ -454,19 +454,19 @@ export async function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMu
     if (signal?.aborted) return unconfirmed;
     const mutRun = await prepared.attempt({ witness, trial });
     if (!signal?.aborted && mutRun.status !== 'passed') await afterFailedRun(mutRun.status, witnessMutantId);
-    const isWitness = t => t.file === origRun.witnessFile && (!origRun.witnessName || t.name === origRun.witnessName);
-    const checkWitness = run => {
+    const isWitness = (t: any): boolean => t.file === origRun.witnessFile && (!origRun.witnessName || t.name === origRun.witnessName);
+    const checkWitness = (run: any): any[] => {
       const wit = run.tests?.filter(isWitness);
-      const orig = run.tests?.filter(t => !isWitness(t));
-      if (!wit?.length || orig.some(t => !['passed', 'skipped'].includes(t.status)) ||
+      const orig = run.tests?.filter((t: any) => !isWitness(t));
+      if (!wit?.length || orig.some((t: any) => !['passed', 'skipped'].includes(t.status)) ||
           verdict({ status: 'passed', tests: orig }, base) !== 'survived') return [];
       return wit;
     };
     const passed = checkWitness(origRun);
     const failed = checkWitness(mutRun);
-    const baselineAccepted = origRun.status === 'passed' && passed.length > 0 && passed.every(t => t.status === 'passed');
+    const baselineAccepted = origRun.status === 'passed' && passed.length > 0 && passed.every((t: any) => t.status === 'passed');
     const matching = baselineAccepted && mutRun.status === 'failed' && failed.length === passed.length &&
-      failed.some(t => t.status === 'failed') &&
+      failed.some((t: any) => t.status === 'failed') &&
       verdict({ status: 'failed', tests: failed }, { tests: passed }) === 'killed';
     return {
       ...gap,
@@ -479,28 +479,28 @@ export async function attachPlaywrightSpecWitnesses(prepared, diagnostics, allMu
     };
   };
   // Each witness owns the same managed server port. Finish its reset before starting the next one.
-  const out = [];
+  const out: any[] = [];
   for (const gap of seededDiagnostics) out.push(await verify(gap));
   return { diagnostics: out, plainBaseline };
 }
 
-async function runPlaywrightTargetedSession(project, files, runOptions, run, profile, finalize) {
+async function runPlaywrightTargetedSession(project: string, files: string[], runOptions: Record<string, any>, run: any, profile: string, finalize: (report: any) => any): Promise<any> {
   const prepareFromTraceFn = run.prepareAnalysisFromTrace ?? prepareAnalysisFromTrace;
   const completeFn = run.completeAnalysis ?? completeAnalysis;
   const sessionFn = run.analyzePlaywrightSession ?? analyzePlaywrightSession;
 
-  let prepared = null;
-  let extras = [];
-  const sampledPriorKeys = new Set();
+  let prepared: any = null;
+  let extras: any[] = [];
+  const sampledPriorKeys = new Set<string>();
 
   const session = await sessionFn(project, files, {
     ...runOptions,
     mutators: profile,
-    onBaselineRecorded(baseEvent) {
+    onBaselineRecorded(baseEvent: any) {
       if (baseEvent.sampledPriorKeys) {
         for (const key of baseEvent.sampledPriorKeys) sampledPriorKeys.add(key);
       }
-      const passedMap = new Map(baseEvent.baseline.tests.filter(t => t.status === 'passed').map(t => [t.id, t]));
+      const passedMap = new Map<string, any>(baseEvent.baseline.tests.filter((t: any) => t.status === 'passed').map((t: any): [string, any] => [t.id, t]));
       const probePrep = prepareFromTraceFn(project, files, runOptions, {
         baseline: baseEvent.baseline,
         trace: [],
@@ -564,8 +564,8 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
   }
 
   const baseSettled = sessionVerdicts(session, extras, { trustUnreached: session.sourceApplication !== 'unconfirmed' });
-  const inputByFile = new Map((prepared.subjects ?? []).map(subject => [subject.file, subject.input]));
-  const settled = trial => {
+  const inputByFile = new Map<string, any>((prepared.subjects ?? []).map((subject: any) => [subject.file, subject.input]));
+  const settled = (trial: any): any => {
     const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
     const candidate = trialPriorCandidate(trial, inputByFile);
     const isSampled = isSampledPriorMutant(sampledPriorKeys, candidate);
@@ -593,15 +593,15 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
     }
   }
   const focused = carryBaseline({ ...completed, mutators: profile }, completed);
-  const boundaries = new Set(focused.mutants.map(mutant => `${mutant.location.file}:${mutant.edit[0]}:${mutant.replacement}`));
-  const added = session.mutants.filter(mutant => !(mutant.operatorSwap &&
+  const boundaries = new Set(focused.mutants.map((mutant: any) => `${mutant.location.file}:${mutant.edit[0]}:${mutant.replacement}`));
+  const added = session.mutants.filter((mutant: any) => !(mutant.operatorSwap &&
     boundaries.has(`${mutant.location.file}:${mutant.operatorSwap.join(':')}`)));
-  const mergedMutants = [...focused.mutants, ...added.map(mutant => fromSession(mutant, profile))].sort(order);
+  const mergedMutants = [...focused.mutants, ...added.map((mutant: any) => fromSession(mutant, profile))].sort(order);
   const combinedDiagnostics = [...(focused.diagnostics ?? []), ...(session.diagnostics ?? [])];
   const compDiags = relationalComplementDiagnostics(prepared, profile, session.mutants, combinedDiagnostics);
   const { diagnostics: mergedDiagnostics, plainBaseline } = await attachPlaywrightSpecWitnesses(
     prepared,
-    suppressEnclosingDiagnostics([...combinedDiagnostics, ...compDiags], mergedMutants),
+    (suppressEnclosingDiagnostics as any)([...combinedDiagnostics, ...compDiags], mergedMutants),
     mergedMutants,
   );
   if (plainBaseline?.status === 'passed') {
@@ -630,16 +630,16 @@ async function runPlaywrightTargetedSession(project, files, runOptions, run, pro
   }), focused);
 }
 
-export function annotatePlaywrightSourceRewriteFallback(report, fallbackReason, unconfirmed) {
+export function annotatePlaywrightSourceRewriteFallback(report: any, fallbackReason: string | undefined, unconfirmed?: Set<any>): any {
   if (!fallbackReason) return report;
   const withReason = { ...report, sessionFallbackReason: fallbackReason };
   if (fallbackReason !== 'no-runtime-switch-observations') return withReason;
-  const mutants = report.mutants ?? [];
+  const mutants: any[] = report.mutants ?? [];
   if (report.evaluation === 'baseline_error' || report.evaluation === 'no_sites' || !mutants.length) {
     return withReason;
   }
-  const confirmedFiles = new Set();
-  const confirmedSites = new Set();
+  const confirmedFiles = new Set<string>();
+  const confirmedSites = new Set<string>();
   for (const mutant of mutants) {
     // Only kills observed in THIS run's source-rewrite trials prove edits reached the running app;
     // prior-report kills and checkpoint-restored kills must never confirm other unconfirmed edits in the same file.
@@ -656,15 +656,15 @@ export function annotatePlaywrightSourceRewriteFallback(report, fallbackReason, 
       if (gap.site) confirmedSites.add(gap.site);
     }
   }
-  const isConfirmed = mutant => {
+  const isConfirmed = (mutant: any): boolean => {
     const key = mutant.site ?? mutant.id;
     const file = mutant.location?.file;
-    return (key && confirmedSites.has(key)) || (file && confirmedFiles.has(file));
+    return Boolean((key && confirmedSites.has(key)) || (file && confirmedFiles.has(file)));
   };
-  const isSettledExternally = mutant =>
+  const isSettledExternally = (mutant: any): boolean =>
     mutant.evidence === 'prior-report' || Boolean(mutant[checkpointRestoredSymbol]) || mutant.status === 'ignored';
   let hasUnconfirmedMutant = false;
-  const unconfirmedSites = new Set();
+  const unconfirmedSites = new Set<string>();
   const updatedMutants = mutants.map(mutant => {
     if (isConfirmed(mutant) || isSettledExternally(mutant)) return mutant;
     hasUnconfirmedMutant = true;
@@ -680,7 +680,7 @@ export function annotatePlaywrightSourceRewriteFallback(report, fallbackReason, 
     };
   });
   if (!hasUnconfirmedMutant) return withReason;
-  const updatedDiagnostics = (report.diagnostics ?? []).filter(gap => !unconfirmedSites.has(gap.site));
+  const updatedDiagnostics = (report.diagnostics ?? []).filter((gap: any) => !unconfirmedSites.has(gap.site));
   return {
     ...withReason,
     sourceApplication: 'unconfirmed',
@@ -693,14 +693,14 @@ export function annotatePlaywrightSourceRewriteFallback(report, fallbackReason, 
 // Vitest and Playwright (without --audit): built-in mutations and targeted rules run in one switched session
 // with per-test coverage and dual-realm comparison/probe recording, falling back to source rewrites when needed.
 export async function analyzeOperators(
-  project,
-  files,
-  options,
-  run = { analyze, analyzeNodeAsync, analyzePlaywrightSession, prepareAnalysis, prepareAnalysisFromTrace, completeAnalysis, analyzeConventional },
-) {
-  const profile = options.mutators ?? 'targeted';
+  project: string,
+  files: string[],
+  options: Record<string, any>,
+  run: Record<string, any> = { analyze, analyzeNodeAsync, analyzePlaywrightSession, prepareAnalysis, prepareAnalysisFromTrace, completeAnalysis, analyzeConventional },
+): Promise<any> {
+  const profile: string = options.mutators ?? 'targeted';
   const shardSelection = options.shard ? computeShardSelection(project, files, { ...options, mutators: profile }) : null;
-  let checkpointStore = null;
+  let checkpointStore: any = null;
   if (options.checkpoint) {
     const root = canonicalPath(project);
     const targets = selectScope(root, files, options).map(subject => ({
@@ -712,21 +712,21 @@ export async function analyzeOperators(
       options.onProgress?.(`Checkpoint invalidated (${checkpointStore.invalidationReason}); starting fresh.`);
     }
   }
-  const runOptions = {
+  const runOptions: Record<string, any> = {
     ...options,
     ...(shardSelection ? { shardKeys: shardSelection.keys } : {}),
     ...(shardSelection?.derivedKeys ? { derivedShardKeys: shardSelection.derivedKeys } : {}),
     ...(checkpointStore ? { checkpointStore } : {}),
   };
   ensureAfterFailedTrialTracker(runOptions);
-  const finalize = report => {
+  const finalize = (report: any): any => {
     let out = shardSelection?.meta ? { ...report, shard: shardSelection.meta } : report;
     applyAfterFailedTrialTotals(out, runOptions);
     if (checkpointStore) {
       if (!runOptions.signal?.aborted && out.evaluation === 'evaluated') checkpointStore.complete();
       const raw = checkpointStore.summary();
       const publicApplied = Array.isArray(out.mutants)
-        ? out.mutants.filter(m => Boolean(m?.[checkpointRestoredSymbol])).length
+        ? out.mutants.filter((m: any) => Boolean(m?.[checkpointRestoredSymbol])).length
         : raw.applied;
       out = {
         ...out,
@@ -743,16 +743,16 @@ export async function analyzeOperators(
     }
     return out;
   };
-  const rewriting = async (fallbackReason = undefined) => {
+  const rewriting = async (fallbackReason: string | undefined = undefined): Promise<any> => {
     const isPwFallback = runOptions.runner === 'playwright' && Boolean(fallbackReason);
     const out = await run.analyze(project, files, { ...runOptions, mutators: profile, ...(isPwFallback ? { deferCheckpointRecord: true } : {}) });
     // A timeout keeps its reported status, but restoring it would bypass source confirmation.
-    const unconfirmed = new Set();
+    const unconfirmed = new Set<any>();
     const annotated = runOptions.runner === 'playwright'
       ? annotatePlaywrightSourceRewriteFallback(out, fallbackReason, unconfirmed)
       : out;
     if (isPwFallback && checkpointStore) {
-      const diagBySite = new Map((annotated.diagnostics ?? []).map(gap => [gap.site, gap]));
+      const diagBySite = new Map((annotated.diagnostics ?? []).map((gap: any) => [gap.site, gap]));
       for (const mutant of annotated.mutants ?? []) {
         if (unconfirmed.has(mutant)) continue;
         if (mutant.evidence === 'prior-report' || mutant[checkpointRestoredSymbol] || mutant.status === 'ignored' || mutant.status === 'unevaluated') continue;
@@ -775,7 +775,7 @@ export async function analyzeOperators(
   }
   if (runOptions.audit) return rewriting();
   if (runOptions.runner === 'playwright') {
-    let fallbackReason;
+    let fallbackReason: string | undefined;
     if (run.analyzePlaywrightSession) {
       const sessionOut = await runPlaywrightTargetedSession(project, files, runOptions, run, profile, finalize);
       if (sessionOut && !sessionOut.unsupportedSession) return sessionOut;
@@ -784,11 +784,11 @@ export async function analyzeOperators(
     return rewriting(fallbackReason);
   }
   const { prepared, ended, stopped, extras, derivedSampledPriorKeys, report: session, error } = await besideSession(project, files, runOptions, run, profile,
-    report => report.evaluation === 'baseline_error' || report.extraction.some(file => file.path === 'diagnostic'));
+    report => report.evaluation === 'baseline_error' || report.extraction.some((file: any) => file.path === 'diagnostic'));
   if (stopped) return carryBaseline(finalize({ ...ended, mutators: profile }), ended);
   if (error) throw error;
   if (session.evaluation === 'baseline_error') return rewriting();
-  const vitestSampledPriorKeys = new Set([
+  const vitestSampledPriorKeys = new Set<string>([
     ...(session[sampledPriorKeysSymbol] ?? []),
     ...(derivedSampledPriorKeys ?? []),
   ]);
@@ -796,9 +796,9 @@ export async function analyzeOperators(
     ? { ...prepared, options: { ...prepared.options, sampledPriorKeys: vitestSampledPriorKeys } }
     : prepared;
   const baseSettled = sessionVerdicts(session, extras);
-  const vitestInputByFile = new Map((preparedWithSampling.subjects ?? []).map(subject => [subject.file, subject.input]));
+  const vitestInputByFile = new Map<string, any>((preparedWithSampling.subjects ?? []).map((subject: any) => [subject.file, subject.input]));
   const teardownOverran = Boolean(session.sessionFailure?.teardownOverran);
-  const settled = trial => {
+  const settled = (trial: any): any => {
     const isAuditIgnore = trial.ignored !== undefined && runOptions['audit-ignores'] === true;
     const candidate = trialPriorCandidate(trial, vitestInputByFile);
     const isSampled = isSampledPriorMutant(vitestSampledPriorKeys, candidate);
@@ -831,12 +831,12 @@ export async function analyzeOperators(
   const focused = carryBaseline({ ...completed, mutators: profile }, completed);
   if (session.evaluation === 'no_sites') return carryBaseline(finalize({ ...focused, operatorExecution: 'session' }), focused);
   // A comparison boundary appears in both parts. The focused result carries the missing input, so it is the one kept.
-  const boundaries = new Set(focused.mutants.map(mutant => `${mutant.location.file}:${mutant.edit[0]}:${mutant.replacement}`));
-  const added = session.mutants.filter(mutant => !(mutant.operatorSwap &&
+  const boundaries = new Set(focused.mutants.map((mutant: any) => `${mutant.location.file}:${mutant.edit[0]}:${mutant.replacement}`));
+  const added = session.mutants.filter((mutant: any) => !(mutant.operatorSwap &&
     boundaries.has(`${mutant.location.file}:${mutant.operatorSwap.join(':')}`)));
   const combinedDiagnostics = [...focused.diagnostics, ...(session.diagnostics ?? [])];
   const compDiags = relationalComplementDiagnostics(prepared, profile, session.mutants, combinedDiagnostics);
-  const mergedMutants = [...focused.mutants, ...added.map(mutant => fromSession(mutant, profile))].sort(order);
+  const mergedMutants = [...focused.mutants, ...added.map((mutant: any) => fromSession(mutant, profile))].sort(order);
   const interrupted = Boolean(session.interrupted || focused.interrupted || runOptions.signal?.aborted);
   const unevaluatedCount = mergedMutants.filter(m => m.status === 'unevaluated').length;
   const mergedTrials = mergeHookTrials(session.trials, focused.trials);
@@ -850,6 +850,6 @@ export async function analyzeOperators(
     baseline: session.baseline?.status === 'skipped' ? session.baseline : (focused.baseline ?? session.baseline),
     evaluation: interrupted || session.evaluation === 'incomplete' || focused.evaluation === 'incomplete' ? 'incomplete' : 'evaluated',
     mutants: mergedMutants,
-    diagnostics: suppressEnclosingDiagnostics([...combinedDiagnostics, ...compDiags], mergedMutants),
+    diagnostics: (suppressEnclosingDiagnostics as any)([...combinedDiagnostics, ...compDiags], mergedMutants),
   }), focused);
 }

@@ -2,33 +2,51 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-const chunkSize = 64 * 1024;
-const workerWriters = new Map();
+interface TraceTaskState {
+  marker: string | undefined;
+  closed: boolean;
+}
 
-export function pendingTraceDirectory(trace) {
+export interface TraceWriterOptions {
+  producer?: string;
+  immediate?: boolean;
+}
+
+export interface TraceWriter {
+  write: (row: unknown, task?: object | null) => void;
+}
+
+const chunkSize = 64 * 1024;
+const workerWriters = new Map<string, TraceWriter>();
+
+export function pendingTraceDirectory(trace: string): string {
   return trace + '.pending';
 }
 
-export function createTraceWriter(trace, onFinished, { producer, immediate } = {}) {
-  const tasks = new WeakMap();
+export function createTraceWriter(
+  trace: string,
+  onFinished: (task: object, finish: () => void) => void,
+  { producer, immediate }: TraceWriterOptions = {},
+): TraceWriter {
+  const tasks = new WeakMap<object, TraceTaskState>();
   const pending = pendingTraceDirectory(trace);
   const writerHeader = producer ? JSON.stringify({ traceWriter: producer }) + '\n' : '';
-  let active;
-  let lines = [];
+  let active: object | null | undefined;
+  let lines: string[] = [];
   let bytes = 0;
 
-  function publish(data) {
+  function publish(data: string): void {
     appendFileSync(trace, writerHeader + data);
   }
 
-  function flush() {
+  function flush(): void {
     if (!lines.length) return;
     publish(lines.join('') + (producer ? '{"traceBuffer":"closed"}\n' : ''));
     lines = [];
     bytes = 0;
   }
 
-  function begin(task, state) {
+  function begin(task: object, state: TraceTaskState): void {
     try {
       onFinished(task, () => {
         flush();
@@ -41,7 +59,7 @@ export function createTraceWriter(trace, onFinished, { producer, immediate } = {
     if (!state.closed) state.marker = mkdtempSync(join(pending, 'task-'));
   }
 
-  return { write(row, task) {
+  return { write(row: unknown, task?: object | null) {
     const line = JSON.stringify(row) + '\n';
     if (immediate) {
       publish(line);
@@ -72,7 +90,11 @@ export function createTraceWriter(trace, onFinished, { producer, immediate } = {
   } };
 }
 
-export function workerTraceWriter(trace, onFinished, immediate) {
+export function workerTraceWriter(
+  trace: string,
+  onFinished: (task: object, finish: () => void) => void,
+  immediate?: boolean,
+): TraceWriter {
   let writer = workerWriters.get(trace);
   if (!writer) {
     writer = createTraceWriter(trace, onFinished, { producer: randomUUID(), immediate });
@@ -81,12 +103,12 @@ export function workerTraceWriter(trace, onFinished, immediate) {
   return writer;
 }
 
-export function inspectTrace(trace) {
+export function inspectTrace(trace: string): { rows: any[] | null; overlap: boolean } {
   try {
     if (readdirSync(pendingTraceDirectory(trace)).length) return { rows: null, overlap: false };
-    const outstanding = new Set();
-    const rows = [];
-    let writer;
+    const outstanding = new Set<string | undefined>();
+    const rows: any[] = [];
+    let writer: string | undefined;
     let overlap = false;
     for (const line of readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean)) {
       const row = JSON.parse(line);
@@ -108,11 +130,11 @@ export function inspectTrace(trace) {
   }
 }
 
-export function readCompletedTrace(trace) {
+export function readCompletedTrace(trace: string): any[] | null {
   return inspectTrace(trace).rows;
 }
 
-export function sameObservations(reference, replay) {
+export function sameObservations(reference: any[] | null | undefined, replay: any[] | null | undefined): boolean {
   if (!reference || !replay) return reference === replay;
   let index = 0;
   for (const row of reference) {

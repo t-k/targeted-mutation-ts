@@ -5,15 +5,20 @@ import { changedReach, indexAgreement, indexCoverage, indexReach, sampleSettled 
 export const HIT_LIMIT_RE = /Mutation hit limit reached/;
 
 // Normalize Playwright per-test worker records into the shape consumed by `standard-plan.mjs` and `playwright-bridge.mjs`.
-export function indexPlaywrightBaseline(records, passedTests, comparisonSubjects = [], timingByTest = new Map()) {
-  const serverStaticIds = new Set();
+export function indexPlaywrightBaseline(
+  records: any[] | undefined,
+  passedTests: Map<string, any>,
+  comparisonSubjects: any[] = [],
+  timingByTest: Map<string, number> = new Map(),
+) {
+  const serverStaticIds = new Set<string>();
   // Edits the webServer process evaluated while a test ran: a warm survivor there may have been hidden by server state.
-  const serverSideIds = new Set();
-  const loadedFiles = new Set();
-  let serverCooperating = records?.length > 0;
+  const serverSideIds = new Set<string>();
+  const loadedFiles = new Set<string>();
+  let serverCooperating = (records?.length ?? 0) > 0;
   let anySwitchActivity = false;
-  const recordedTestIds = new Set();
-  const normalized = [];
+  const recordedTestIds = new Set<string>();
+  const normalized: any[] = [];
 
   for (const record of records ?? []) {
     if (record.testId) recordedTestIds.add(record.testId);
@@ -26,7 +31,7 @@ export function indexPlaywrightBaseline(records, passedTests, comparisonSubjects
       for (const id of record.serverCoverage) serverSideIds.add(id);
     }
     for (const [id, count] of Object.entries(record.serverBootStatic ?? {})) {
-      if (count > 0) {
+      if (Number(count) > 0) {
         serverStaticIds.add(id);
         anySwitchActivity = true;
       }
@@ -56,13 +61,13 @@ export function indexPlaywrightBaseline(records, passedTests, comparisonSubjects
   const reach = indexReach(normalized);
   const { rows: trace, overflowSites } = comparisonRecordsToTrace(normalized, passedTests, comparisonSubjects);
 
-  function planMutant(id) {
+  function planMutant(id: string | number) {
     const base = coverageOf(id);
     const serverStatic = serverStaticIds.has(String(id));
     const serverSide = serverStatic || serverSideIds.has(String(id));
     const orderedTestIds = [...base.covered]
-      .filter(testId => passedTests.has(testId))
-      .sort((a, b) => (timingByTest.get(a) ?? 0) - (timingByTest.get(b) ?? 0));
+      .filter((testId: string) => passedTests.has(testId))
+      .sort((a: string, b: string) => (timingByTest.get(a) ?? 0) - (timingByTest.get(b) ?? 0));
     return {
       ...base,
       hits: base.hits,
@@ -90,44 +95,49 @@ export function indexPlaywrightBaseline(records, passedTests, comparisonSubjects
   };
 }
 
-export function perTestSwitchHitsMap(records, switchId) {
-  const byTest = new Map();
+export function perTestSwitchHitsMap(records: any[] | undefined, switchId: string | number): Map<string, number> {
+  const byTest = new Map<string, number>();
   for (const record of records ?? []) {
     for (const [testId, counts] of Object.entries(record.coverage?.perTest ?? {})) {
-      const hits = Number(counts?.[switchId] ?? 0);
+      const hits = Number((counts as Record<string, unknown>)?.[switchId] ?? 0);
       if (hits > 0) byTest.set(testId, (byTest.get(testId) ?? 0) + hits);
     }
   }
   return byTest;
 }
 
-export function sumSwitchHitsForTests(records, switchId, expectedTestIds) {
+export function sumSwitchHitsForTests(records: any[] | undefined, switchId: string | number, expectedTestIds?: Iterable<string>): number {
   let total = 0;
   const allowed = expectedTestIds ? new Set(expectedTestIds) : null;
   for (const record of records ?? []) {
     for (const [testId, counts] of Object.entries(record.coverage?.perTest ?? {})) {
       if (allowed && !allowed.has(testId)) continue;
-      total += Number(counts?.[switchId] ?? 0);
+      total += Number((counts as Record<string, unknown>)?.[switchId] ?? 0);
     }
   }
   return total;
 }
 
-export function hasHitLimitFailure(pass) {
+export function hasHitLimitFailure(pass: any): boolean {
   if (!pass) return false;
-  if (pass.errors?.some(msg => HIT_LIMIT_RE.test(String(msg)))) return true;
+  if (pass.errors?.some((msg: unknown) => HIT_LIMIT_RE.test(String(msg)))) return true;
   for (const test of pass.tests ?? []) {
-    if (test.failures?.some(msg => HIT_LIMIT_RE.test(String(msg)))) return true;
+    if (test.failures?.some((msg: unknown) => HIT_LIMIT_RE.test(String(msg)))) return true;
   }
   return false;
 }
 
 // Verify post-trial control pass: every expected test must pass AND each individual test's switch hit count
 // must match its baseline `perTestHits` (preventing cross-test hit redistribution like [1, 1] -> [2, 0]).
-export function verifyPlaywrightControl(controlPass, expectedTestIds, switchId, baselinePerTestHits) {
+export function verifyPlaywrightControl(
+  controlPass: any,
+  expectedTestIds: string[],
+  switchId: string | number,
+  baselinePerTestHits: Map<string, number> | Record<string, number> | undefined,
+): boolean {
   if (!controlPass || controlPass.status !== 'passed') return false;
   if (controlPass.errors?.length || controlPass.timedOut || controlPass.unstable) return false;
-  const passedIds = new Set(controlPass.tests.filter(t => t.status === 'passed').map(t => t.id));
+  const passedIds = new Set(controlPass.tests.filter((t: any) => t.status === 'passed').map((t: any) => t.id));
   if (!expectedTestIds.every(id => passedIds.has(id))) return false;
   const actualByTest = perTestSwitchHitsMap(controlPass.records, switchId);
   for (const testId of expectedTestIds) {
@@ -141,7 +151,14 @@ export function verifyPlaywrightControl(controlPass, expectedTestIds, switchId, 
 }
 
 // Classify a warm Playwright trial combined with its mandatory post-trial control pass.
-export function classifyPlaywrightWarmTrial({ activeId, plan, trialPass, controlPass, executedTestIds, passedTests }) {
+export function classifyPlaywrightWarmTrial({ activeId, plan, trialPass, controlPass, executedTestIds, passedTests }: {
+  activeId: string | number;
+  plan: any;
+  trialPass: any;
+  controlPass: any;
+  executedTestIds: string[];
+  passedTests: Map<string, any>;
+}): any {
   const controlOk = verifyPlaywrightControl(controlPass, executedTestIds, activeId, plan.perTestHits);
 
   if (!controlOk) {
@@ -166,18 +183,18 @@ export function classifyPlaywrightWarmTrial({ activeId, plan, trialPass, control
     };
   }
 
-  const failed = (trialPass.tests ?? []).filter(t => t.status === 'failed' && passedTests.has(t.id));
+  const failed = (trialPass.tests ?? []).filter((t: any) => t.status === 'failed' && passedTests.has(t.id));
   if ((trialPass.totalHits ?? 0) > 0 && failed.length > 0 && !trialPass.unstable) {
     return {
       verdict: 'settled',
       result: {
         status: 'killed',
-        tests: failed.map(({ id, project, file, name }) => ({ id, project, file, name })),
+        tests: failed.map(({ id, project, file, name }: any) => ({ id, project, file, name })),
       },
     };
   }
 
-  const trialPassedIds = new Set((trialPass.tests ?? []).filter(t => t.status === 'passed').map(t => t.id));
+  const trialPassedIds = new Set((trialPass.tests ?? []).filter((t: any) => t.status === 'passed').map((t: any) => t.id));
   if ((trialPass.totalHits ?? 0) > 0 && trialPass.status === 'passed' && !trialPass.errors?.length &&
       executedTestIds.every(id => trialPassedIds.has(id))) {
     return {
@@ -196,7 +213,7 @@ export function classifyPlaywrightWarmTrial({ activeId, plan, trialPass, control
 
 // Choose the warm verdicts `--verify-trials` re-runs in fresh trials: warm server survivors first, since only a fresh
 // webServer can show a server-side cache hid the edit, then the rest spread evenly as before.
-export function sampleWarmVerdicts(entries, count) {
+export function sampleWarmVerdicts(entries: Array<{ id: string; warmServer?: boolean }>, count: number): string[] {
   if (!(count > 0)) return [];
   const server = entries.filter(entry => entry.warmServer).map(entry => entry.id);
   const chosen = server.slice(0, count);
@@ -204,36 +221,42 @@ export function sampleWarmVerdicts(entries, count) {
   return [...chosen, ...sampleSettled(rest, count - chosen.length)];
 }
 
-export function effectsFromPlaywrightRecords(reach, records, executedTestIds, passedTests) {
-  const byFile = new Map();
-  const seenTests = new Set();
+export function effectsFromPlaywrightRecords(
+  reach: any,
+  records: any[] | undefined,
+  executedTestIds: Iterable<string>,
+  passedTests: Map<string, any>,
+) {
+  const byFile = new Map<string, Record<string, string[]>>();
+  const seenTests = new Set<string>();
   for (const record of records ?? []) {
     const modKey = JSON.stringify([record.project ?? '', record.file ?? '']);
     let reached = byFile.get(modKey);
     if (!reached) byFile.set(modKey, reached = { '': [] });
     for (const [testId, counts] of Object.entries(record.coverage?.perTest ?? {})) {
       seenTests.add(testId);
-      const ids = Object.keys(counts ?? {}).filter(id => counts[id] > 0);
+      const c = (counts as Record<string, unknown>) ?? {};
+      const ids = Object.keys(c).filter(id => Number(c[id]) > 0);
       reached[testId] = [...new Set([...(reached[testId] ?? []), ...ids])];
     }
   }
-  const runs = [...byFile.entries()].map(([module, reached]) => ({ module, reached }));
+  const runs: Array<{ module: string | null; reached: Record<string, string[]> }> = [...byFile.entries()].map(([module, reached]) => ({ module, reached }));
   const untouched = [...executedTestIds].filter(id => !seenTests.has(id));
   if (untouched.length) {
     runs.push({ module: null, reached: Object.fromEntries(untouched.map(id => [id, []])) });
   }
   const { now, gone } = changedReach(reach, runs);
-  const named = list => list.map(({ test, id }) => ({
+  const named = (list: Array<{ test: string; id: unknown }>) => list.map(({ test, id }) => ({
     id,
     ...(passedTests.has(test) ? { test: passedTests.get(test).name } : {}),
   }));
   return { now: named(now), gone: named(gone) };
 }
 
-export function resolvePlaywrightTestTimeout(loadedConfig, activeProjects, trialTimeoutMs) {
+export function resolvePlaywrightTestTimeout(loadedConfig: any, activeProjects: any[] | undefined, trialTimeoutMs: number) {
   const trialCeilingMs = Math.max(500, trialTimeoutMs - 2_000);
   const projectList = activeProjects?.length ? activeProjects : (loadedConfig?.projects ?? []);
-  const rawTimeouts = [];
+  const rawTimeouts: unknown[] = [];
   for (const proj of projectList) {
     const pObj = proj?.project ?? proj;
     if (pObj && Object.hasOwn(pObj, 'timeout')) {
@@ -280,10 +303,10 @@ const PLAYWRIGHT_TIMEOUT_RES = [
   /^Fixture ".*" timeout of (\d+)ms exceeded\b/i,
 ];
 
-export function extractPlaywrightTimeoutMs(errors) {
+export function extractPlaywrightTimeoutMs(errors: unknown): number | null {
   if (!Array.isArray(errors)) return null;
   for (const err of errors) {
-    const msg = (typeof err === 'string' ? err : String(err?.message ?? '')).trim();
+    const msg = (typeof err === 'string' ? err : String((err as { message?: unknown })?.message ?? '')).trim();
     for (const re of PLAYWRIGHT_TIMEOUT_RES) {
       const match = re.exec(msg);
       if (match) {
@@ -295,14 +318,14 @@ export function extractPlaywrightTimeoutMs(errors) {
   return null;
 }
 
-function formatLimitDuration(ms, exactMs = false) {
+function formatLimitDuration(ms: number, exactMs = false): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0s';
   if (exactMs || ms < 1000) return `${Math.round(ms)}ms`;
   if (ms % 1000 === 0) return `${ms / 1000}s`;
   return `${(ms / 1000).toFixed(1).replace(/\.0$/, '')}s`;
 }
 
-function formatLimitPair(primaryMs, secondaryMs) {
+function formatLimitPair(primaryMs: number, secondaryMs: number): [string, string] {
   const a = formatLimitDuration(primaryMs);
   const b = formatLimitDuration(secondaryMs);
   if (primaryMs !== secondaryMs && a === b) {
@@ -311,14 +334,19 @@ function formatLimitPair(primaryMs, secondaryMs) {
   return [a, b];
 }
 
-export function resolveTimedOutTestBudget({ timedOutTestTimeoutMs, projectConfigTimeoutMs, trialCeilingMs, timeoutPlan }) {
+export function resolveTimedOutTestBudget({ timedOutTestTimeoutMs, projectConfigTimeoutMs, trialCeilingMs, timeoutPlan }: {
+  timedOutTestTimeoutMs?: number | null;
+  projectConfigTimeoutMs?: number | null;
+  trialCeilingMs?: number;
+  timeoutPlan?: any;
+}) {
   const effectiveMs = Number(timedOutTestTimeoutMs);
   if (Number.isFinite(effectiveMs) && effectiveMs > 0) {
     const projectCfgMs = Number(projectConfigTimeoutMs);
     if (Number.isFinite(projectCfgMs) && projectCfgMs > 0) {
       // Only attribute capping when the effective timeout actually equals the trial cap
       // (a shorter per-test override like `test.setTimeout(3000)` is not capped by the trial budget).
-      const capped = Number.isFinite(trialCeilingMs) && projectCfgMs > trialCeilingMs
+      const capped = Number.isFinite(trialCeilingMs) && projectCfgMs > trialCeilingMs!
         && effectiveMs === trialCeilingMs;
       return {
         testTimeoutMs: effectiveMs,
@@ -338,11 +366,11 @@ export function resolveTimedOutTestBudget({ timedOutTestTimeoutMs, projectConfig
   };
 }
 
-export function formatPlaywrightTimeoutReason(timeoutMs, timing = {}) {
+export function formatPlaywrightTimeoutReason(timeoutMs: number, timing: Record<string, any> = {}): string {
   const trialLabel = formatLimitDuration(timeoutMs);
   const source = timing.timeoutSource;
-  const parts = [];
-  let headline;
+  const parts: string[] = [];
+  let headline: string;
 
   if (source === 'test') {
     const hasTestTimeout = Number.isFinite(timing.testTimeoutMs) && timing.testTimeoutMs > 0;
@@ -414,11 +442,11 @@ export function formatPlaywrightTimeoutReason(timeoutMs, timing = {}) {
     : headline;
 }
 
-export function diffLocatorSnapshots(baselineSnap, mutantSnap, limit = 3) {
+export function diffLocatorSnapshots(baselineSnap: Record<string, unknown> | null | undefined, mutantSnap: Record<string, unknown> | null | undefined, limit = 3) {
   if (!baselineSnap || !mutantSnap || typeof baselineSnap !== 'object' || typeof mutantSnap !== 'object') {
     return [];
   }
-  const diffs = [];
+  const diffs: Array<{ locator: string; originalText: string; editedText: string }> = [];
   const keys = [...new Set([...Object.keys(baselineSnap), ...Object.keys(mutantSnap)])].sort();
   for (const locator of keys) {
     const orig = baselineSnap[locator] ?? '';
@@ -438,7 +466,7 @@ export function diffLocatorSnapshots(baselineSnap, mutantSnap, limit = 3) {
 // The last event of a session. A trial in which the managed server did not stop or start is an `error`: it says
 // nothing about its mutation, so the session ends without `complete` and the campaign is reported incomplete,
 // as it is for a Vitest session whose fresh run broke down. The first such trial is named as the reason.
-export function playwrightSessionEndEvent(outcomes) {
+export function playwrightSessionEndEvent(outcomes: Array<{ id: string; outcome: any }>) {
   const broken = outcomes.find(({ outcome }) => outcome?.status === 'error');
   if (!broken) return { complete: true };
   return {
@@ -447,18 +475,25 @@ export function playwrightSessionEndEvent(outcomes) {
   };
 }
 
-export function classifyIsolatedStartupFailure({ plan, started, startupHitCount, passedTests, fallbackReason, serverStartMs }) {
+export function classifyIsolatedStartupFailure({ plan, started, startupHitCount, passedTests, fallbackReason, serverStartMs }: {
+  plan?: any;
+  started?: any;
+  startupHitCount?: number;
+  passedTests: Map<string, any>;
+  fallbackReason?: string;
+  serverStartMs?: number;
+}) {
   if (plan?.serverStatic && Number(startupHitCount ?? 0) > 0) {
     return {
       status: 'killed',
       killedBy: 'server-startup-error',
-      tests: [...passedTests.values()].map(({ id, project, file, name }) => ({ id, project, file, name })),
+      tests: [...passedTests.values()].map(({ id, project, file, name }: any) => ({ id, project, file, name })),
       ...(fallbackReason ? { fallback: fallbackReason } : {}),
     };
   }
   const baseReason = started?.errors?.[0] ?? 'Playwright webServer failed to start for isolated trial';
-  const elapsedNote = Number.isFinite(serverStartMs) && serverStartMs >= 500
-    ? ` (webServer start: ${(serverStartMs / 1000).toFixed(1)}s)`
+  const elapsedNote = Number.isFinite(serverStartMs) && serverStartMs! >= 500
+    ? ` (webServer start: ${(serverStartMs! / 1000).toFixed(1)}s)`
     : '';
   return {
     status: 'error',
@@ -467,23 +502,28 @@ export function classifyIsolatedStartupFailure({ plan, started, startupHitCount,
   };
 }
 
-export function assessIsolatedPlaywrightPass({ isoPass, plan, expectedTestIds, passedTests }) {
+export function assessIsolatedPlaywrightPass({ isoPass, plan, expectedTestIds, passedTests }: {
+  isoPass: any;
+  plan: any;
+  expectedTestIds: string[];
+  passedTests: Map<string, any>;
+}) {
   if (hasHitLimitFailure(isoPass) || (isoPass.totalHits ?? 0) > plan.hitLimit || HIT_LIMIT_RE.test(isoPass.output ?? '')) {
     return { status: 'timeout', statusReason: 'Mutation hit limit reached' };
   }
   if (isoPass.status === 'timeout' || isoPass.timedOut) {
     return { status: 'timeout', statusReason: isoPass.statusReason ?? 'Playwright test timeout' };
   }
-  const failed = (isoPass.tests ?? []).filter(t => t.status === 'failed' && passedTests.has(t.id));
+  const failed = (isoPass.tests ?? []).filter((t: any) => t.status === 'failed' && passedTests.has(t.id));
   // Even `serverStatic` trials must prove the active switch fired (`totalHits > 0` harvested from boot/spool/request)!
   const haveHits = (isoPass.totalHits ?? 0) > 0;
   if (haveHits && failed.length > 0 && !isoPass.unstable && !isoPass.errors?.length) {
     return {
       status: 'killed',
-      tests: failed.map(({ id, project, file, name }) => ({ id, project, file, name })),
+      tests: failed.map(({ id, project, file, name }: any) => ({ id, project, file, name })),
     };
   }
-  const actualPassed = new Set((isoPass.tests ?? []).filter(t => t.status === 'passed').map(t => t.id));
+  const actualPassed = new Set((isoPass.tests ?? []).filter((t: any) => t.status === 'passed').map((t: any) => t.id));
   if (haveHits && isoPass.status === 'passed' && !isoPass.errors?.length && !failed.length &&
       expectedTestIds.length > 0 && expectedTestIds.every(id => actualPassed.has(id))) {
     return { status: 'survived' };
@@ -505,10 +545,10 @@ export function assessIsolatedPlaywrightPass({ isoPass, plan, expectedTestIds, p
 
 // Projects that some project depends on, transitively. Playwright runs their tests (such as a login setup) in
 // addition to the files a `--test` filter selects.
-function dependencyProjectNames(projects) {
-  const byName = new Map((projects ?? []).map(project => [project.name ?? '', project]));
-  const names = new Set();
-  const visit = name => {
+function dependencyProjectNames(projects: any[] | undefined): Set<string> {
+  const byName = new Map((projects ?? []).map((project: any) => [project.name ?? '', project]));
+  const names = new Set<string>();
+  const visit = (name: string) => {
     if (names.has(name)) return;
     names.add(name);
     for (const next of byName.get(name)?.dependencies ?? []) visit(next);
@@ -523,14 +563,18 @@ function dependencyProjectNames(projects) {
 
 // Checks that a `--test` selection ran exactly the selected files, apart from files whose tests all belong to
 // dependency projects.
-export function checkPlaywrightTestSelection({ expectedFiles, tests, projects }) {
+export function checkPlaywrightTestSelection({ expectedFiles, tests, projects }: {
+  expectedFiles: string[];
+  tests?: Array<{ file?: string; project?: string }>;
+  projects?: any[];
+}) {
   const expected = new Set(expectedFiles);
   const dependencies = dependencyProjectNames(projects);
-  const projectsByFile = new Map();
+  const projectsByFile = new Map<string, Set<string>>();
   for (const { file, project } of tests ?? []) {
     if (!file) continue;
     if (!projectsByFile.has(file)) projectsByFile.set(file, new Set());
-    projectsByFile.get(file).add(project ?? '');
+    projectsByFile.get(file)!.add(project ?? '');
   }
   const missing = [...expected].filter(file => !projectsByFile.has(file)).sort();
   const unexpected = [...projectsByFile]
@@ -552,8 +596,8 @@ export function checkPlaywrightTestSelection({ expectedFiles, tests, projects })
 // How long the configured `webServer` entries may take to come up: Playwright waits `timeout` (60 seconds unless
 // set) for each. The session reserves this before a start, so the overall limit cannot end a startup that the
 // project's own configuration still allows.
-export function webServerStartAllowanceMs(webServers) {
-  return (Array.isArray(webServers) ? webServers : []).reduce((sum, server) => {
+export function webServerStartAllowanceMs(webServers: unknown): number {
+  return (Array.isArray(webServers) ? webServers : []).reduce((sum: number, server: any) => {
     const timeout = Number(server?.timeout);
     return sum + (Number.isFinite(timeout) && timeout > 0 ? timeout : 60_000);
   }, 0);
@@ -563,11 +607,16 @@ export function webServerStartAllowanceMs(webServers) {
 // the earlier tests of its file that it may depend on (serial suites, shared pages, stored state). The reaching
 // tests remain the ones whose passing makes a survivor. `exactFilters` turns workspace-relative files into the
 // anchored filters the baseline uses, so a file is never joined by another one whose path ends the same way.
-export function isolatedTrialSelection(plan, passedTests, allLocations, exactFilters) {
+export function isolatedTrialSelection(
+  plan: any,
+  passedTests: Map<string, any>,
+  allLocations: string[],
+  exactFilters: (files: string[]) => string[],
+) {
   if (plan.serverStatic) {
     return { expectedTestIds: [...passedTests.keys()], locations: allLocations, testIds: undefined };
   }
-  const expectedTestIds = plan.orderedTestIds;
+  const expectedTestIds: string[] = plan.orderedTestIds;
   const locations = exactFilters([...new Set(expectedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean))]);
   return { expectedTestIds, locations, testIds: undefined };
 }

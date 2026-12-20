@@ -10,15 +10,16 @@ const token = process.env.TMT_PW_TOKEN;
 const spoolDir = process.env.TMT_PW_SPOOL_DIR;
 const pidsFile = process.env.TMT_PW_PIDS_FILE;
 const sessionKey = Symbol.for('targeted-mutation-ts/session');
+const g = globalThis as Record<PropertyKey, any>;
 
-function ensureNamespace() {
-  let ns = globalThis.__stryker__;
+function ensureNamespace(): Record<string, any> {
+  let ns = g.__stryker__;
   if (!ns) {
     ns = {};
     try {
       Object.defineProperty(globalThis, '__stryker__', { value: ns, enumerable: false, writable: true, configurable: true });
     } catch {
-      globalThis.__stryker__ = ns;
+      g.__stryker__ = ns;
     }
   }
   ns.mutantCoverage ??= { static: {}, perTest: {} };
@@ -32,7 +33,7 @@ function ensureNamespace() {
 
 let lastSeq = -1;
 
-function syncState() {
+function syncState(): void {
   const ns = ensureNamespace();
   if (!stateFile || !existsSync(stateFile)) return;
   try {
@@ -40,7 +41,7 @@ function syncState() {
     if (!parsed || typeof parsed !== 'object') return;
     if (typeof parsed.seq === 'number' && parsed.seq === lastSeq) return;
     if (typeof parsed.seq === 'number') lastSeq = parsed.seq;
-    globalThis[sessionKey] = { phase: parsed.phase ?? 'baseline' };
+    g[sessionKey] = { phase: parsed.phase ?? 'baseline' };
     ns.currentTestId = parsed.currentTestId || undefined;
     ns.activeMutant = parsed.activeMutant || undefined;
     ns.shift = Number.isSafeInteger(parsed.shift) ? parsed.shift : 0;
@@ -51,7 +52,7 @@ function syncState() {
 }
 
 let recordedSelf = false;
-function recordServerPid() {
+function recordServerPid(): void {
   if (!pidsFile || recordedSelf) return;
   recordedSelf = true;
   try {
@@ -61,11 +62,11 @@ function recordServerPid() {
   } catch {}
 }
 
-function wrapServerEmit(Proto) {
+function wrapServerEmit(Proto: any): void {
   if (!Proto || Proto.__tmtWrapped) return;
   const origEmit = Proto.emit;
   Object.defineProperty(Proto, '__tmtWrapped', { value: true });
-  Proto.emit = function tmtServerEmit(event, req, res, ...rest) {
+  Proto.emit = function tmtServerEmit(this: unknown, event: unknown, req: any, res: any, ...rest: unknown[]) {
     if (event === 'listening') {
       recordServerPid();
     }
@@ -87,18 +88,18 @@ function wrapServerEmit(Proto) {
       syncState();
       // Ignore Playwright's pre-baseline `webServer` readiness HTTP probe (`phase === 'boot'` inside an HTTP request)
       // while keeping true top-level module-load (`phase === 'boot'` outside HTTP requests) recorded!
-      if (globalThis[sessionKey]?.phase === 'boot') {
+      if (g[sessionKey]?.phase === 'boot') {
         const ns = ensureNamespace();
         const savedStatic = ns.mutantCoverage.static;
         const savedPerTest = ns.mutantCoverage.perTest;
-        const savedPhase = globalThis[sessionKey];
+        const savedPhase = g[sessionKey];
         ns.mutantCoverage = { static: {}, perTest: {} };
-        globalThis[sessionKey] = { phase: 'healthcheck' };
+        g[sessionKey] = { phase: 'healthcheck' };
         try {
           return origEmit.call(this, event, req, res, ...rest);
         } finally {
           ns.mutantCoverage = { static: savedStatic, perTest: savedPerTest };
-          globalThis[sessionKey] = savedPhase;
+          g[sessionKey] = savedPhase;
         }
       }
     }
@@ -118,7 +119,7 @@ if (stateFile && token) {
 
   process.on('exit', () => {
     if (!spoolDir || !existsSync(spoolDir)) return;
-    const ns = globalThis.__stryker__;
+    const ns = g.__stryker__;
     if (!ns) return;
     const snapshot = snapshotAndResetNamespace(ns, { keepLoaded: true });
     const hasData = snapshot.hitCount > 0 ||

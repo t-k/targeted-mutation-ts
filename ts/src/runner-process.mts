@@ -9,10 +9,10 @@ const parent = process.ppid;
 const { [DEADLINE_EXTENSION_ENV]: extensionFile, ...childEnv } = process.env;
 const child = spawn(process.execPath, [command, ...args], { detached: process.platform !== 'win32', stdio: 'inherit', env: childEnv });
 let closed = false;
-let status;
+let status: number | undefined;
 let interrupted = false;
 
-function signalChild(signal) {
+function signalChild(signal: NodeJS.Signals): boolean {
   if (!child.pid) return false;
   try {
     if (process.platform === 'win32') {
@@ -25,7 +25,8 @@ function signalChild(signal) {
     return process.kill(-child.pid, signal);
   } catch (error) {
     // macOS answers EPERM for a group whose only member has exited and is not reaped yet.
-    if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ESRCH' && code !== 'EPERM') throw error;
     return false;
   }
 }
@@ -41,11 +42,11 @@ function forgetChild() {
   }
 }
 
-function finish(code) {
+function finish(code: number): void {
   if (closed) return;
   closed = true;
   deadline.cancel();
-  clearInterval(parentWatch);
+  if (parentWatch) clearInterval(parentWatch);
   status = interrupted ? 124 : code;
   if (!signalChild('SIGTERM')) {
     forgetChild();

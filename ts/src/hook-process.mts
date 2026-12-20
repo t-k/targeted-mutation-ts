@@ -6,51 +6,54 @@
 // - tmt goes away (this process is handed to another parent).
 // A hook that finishes in time keeps the background processes it started.
 // The outcome is written as JSON to file descriptor 3.
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { writeSync } from 'node:fs';
+import type { Readable } from 'node:stream';
 import { clampTimerMs } from './timer-limit.mjs';
 
 const [timeout, command] = process.argv.slice(2);
 const parent = process.ppid;
-let outcome;
-let hook;
+let outcome: Record<string, any> | undefined;
+let hook: ChildProcessByStdio<null, null, Readable> | undefined;
 
 let hookExited = false;
-let stopping;
+let stopping: ReturnType<typeof setInterval> | undefined;
 
 // Returns the error code of a kill that reached nobody, for the outcome.
-function killOnce(target) {
+function killOnce(target: number): string | undefined {
   try {
     process.kill(target, 'SIGKILL');
     return undefined;
   } catch (error) {
     // macOS answers EPERM for a group whose only member has exited and is not reaped yet.
-    if (error.code !== 'ESRCH' && error.code !== 'EPERM') throw error;
-    return error.code;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ESRCH' && code !== 'EPERM') throw error;
+    return code;
   }
 }
 
 // Kills the hook's process group, and keeps at it until the hook's shell is gone: a group kill that reached nobody
 // (EPERM, or a member that joined the group a moment later) must not leave the hook to run out its time while tmt
 // waits for it.
-function stopHookGroup() {
+function stopHookGroup(): string | undefined {
   if (!hook?.pid || hookExited) return undefined;
-  const refused = killOnce(-hook.pid);
-  if (refused) killOnce(hook.pid);
+  const pid = hook.pid;
+  const refused = killOnce(-pid);
+  if (refused) killOnce(pid);
   if (!stopping) {
     // The shell's exit does not end this: a process that joined the group late outlives it. It ends when a kill
     // has gone through after the shell is gone, when the group is gone (ESRCH), or after five seconds.
     let left = 50;
     stopping = setInterval(() => {
-      const answer = killOnce(-hook.pid);
-      if (answer === 'EPERM' && !hookExited) killOnce(hook.pid);
+      const answer = killOnce(-pid);
+      if (answer === 'EPERM' && !hookExited) killOnce(pid);
       if (answer === 'ESRCH' || (answer === undefined && hookExited) || --left <= 0) clearInterval(stopping);
     }, 100);
   }
   return refused;
 }
 
-function settle(result, code) {
+function settle(result: Record<string, any>, code: number): void {
   if (outcome) return;
   outcome = result;
   clearTimeout(deadline);
@@ -63,7 +66,7 @@ function settle(result, code) {
   process.exitCode = code;
 }
 
-function interrupt(result, code) {
+function interrupt(result: Record<string, any>, code: number): void {
   if (outcome) return;
   const refused = stopHookGroup();
   settle(refused ? { ...result, killRefused: refused } : result, code);
@@ -75,7 +78,7 @@ const parentWatch = setInterval(() => {
 }, 200);
 // The handlers are in place before the hook starts: a signal that came between would otherwise end this
 // process and leave the hook holding tmt's output pipes.
-for (const [signal, number] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) {
+for (const [signal, number] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]] as const) {
   process.on(signal, () => interrupt({ interrupted: signal }, 128 + number));
 }
 // Only this supervisor inherits the caller's pipes. Drain stderr while the shell runs and limit how
@@ -91,7 +94,7 @@ hook.stderr.on('data', chunk => {
 hook.once('exit', (status, signal) => {
   hookExited = true;
   // Let already available diagnostics drain without waiting for handles inherited by background jobs.
-  setImmediate(() => hook.stderr.unref());
+  setImmediate(() => (hook!.stderr as Readable & { unref(): void }).unref());
   settle({ status, signal }, status ?? 1);
 });
 hook.once('error', error => settle({ error: error.message }, 1));

@@ -6,7 +6,7 @@ import { byteOffsets } from './source-text.mjs';
 // Runtime switches for the built-in mutation set. Expressions become `on(id) ? mutated : (cover(id), original)`;
 // blocks, case clauses and removable statements become `if (on(id)) mutated else { cover(id); original }`.
 // The helpers speak the test session's protocol: one active mutation and per-test hit counts.
-const helpers = (on, cover, shift, scope, cmp, loadedComparisons = [], fileId = '', opt = '', cond = '', rel = '', prop = '', mark = '') => `
+const helpers = (on: string, cover: string, shift: string, scope: string, cmp: string, loadedComparisons: string[] = [], fileId: string = '', opt: string = '', cond: string = '', rel: string = '', prop: string = '', mark: string = '') => `
 function ${shift}() {
   var scope = ${scope};
   return (scope.__stryker__ && scope.__stryker__.shift) || 0;
@@ -187,7 +187,7 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
 // function, and returns what the expression gives: with the active edit when one of the site's edits is on. While
 // the baseline is recorded it also notes, for every edit of the site and per test, whether the edit would have
 // given the same value after evaluating the same operands.
-const probe = (see, table, cover, scope, rows, mark) => `
+const probe = (see: string, table: string, cover: string, scope: string, rows: any[], mark: string) => `
 function ${table}(i) {
   return (${table}.rows || (${table}.rows = ${JSON.stringify(rows)}))[i];
 }
@@ -725,32 +725,32 @@ function ${see}(i, l, r, r2, g) {
   }
 }
 `;
-const outerFirst = { statement: 0, block: 0, case: 0, expression: 1, observed: 2 };
+const outerFirst: Record<string, number> = { statement: 0, block: 0, case: 0, expression: 1, observed: 2 };
 
-function unusedName(text, base) {
+function unusedName(text: string, base: string): string {
   let name = base;
   while (text.includes(name)) name += '_';
   return name;
 }
 
 // A plain edit at the start of a statement must not begin with a token that continues the previous line.
-function asStatementStart(mutant, text) {
+function asStatementStart(mutant: any, text: string): string {
   const edited = mutant.mutated.trimStart();
   const risky = (mutant.statement || mutant.leading) && '([`+-/'.includes(edited[0]) && edited[0] !== text[mutant.placement[0]];
   return risky ? ' void 0, ' + edited : mutant.mutated;
 }
 
-export function renderBuiltinSwitches(input, file, selected = () => true, options = {}) {
+export function renderBuiltinSwitches(input: any, file: string, selected: (line: number) => boolean = () => true, options: Record<string, any> = {}): { output: string; mutants: any[] } {
   const text = input.toString();
   const all = collectMutations(text, file, { ...options, selected });
-  const found = options.keep ? all.filter(mutation => options.keep(mutation, text)) : all;
+  const found = options.keep ? all.filter((mutation: any) => options.keep(mutation, text)) : all;
   if (!found.length) return { output: text, mutants: [] };
-  const shouldAuditIgnore = mutation => Boolean(options.auditIgnores && mutation.ignored !== undefined && mutation.ignoredSourceLine !== undefined);
-  const live = found.filter(mutation => mutation.ignored === undefined || shouldAuditIgnore(mutation));
+  const shouldAuditIgnore = (mutation: any): boolean => Boolean(options.auditIgnores && mutation.ignored !== undefined && mutation.ignoredSourceLine !== undefined);
+  const live = found.filter((mutation: any) => mutation.ignored === undefined || shouldAuditIgnore(mutation));
   const bytes = byteOffsets(text);
   const lineStarts = [0];
-  for (const match of text.matchAll(/\r\n|[\n\r\u2028\u2029]/g)) lineStarts.push(match.index + match[0].length);
-  const lineOf = offset => {
+  for (const match of text.matchAll(/\r\n|[\n\r\u2028\u2029]/g)) lineStarts.push(match.index! + match[0].length);
+  const lineOf = (offset: number): number => {
     let line = lineStarts.length - 1;
     while (lineStarts[line] > offset) line--;
     return line;
@@ -770,28 +770,28 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
   let usedCond = false;
   let usedRel = false;
   let usedProp = false;
-  const probed = [];
-  const loadedComparisons = [];
-  const identified = mutation => ({ ...mutation,
+  const probed: any[] = [];
+  const loadedComparisons: string[] = [];
+  const identified = (mutation: any): any => ({ ...mutation,
     id: createHash('sha256').update(JSON.stringify([file, mutation.name, mutation.start, mutation.end, mutation.replacement])).digest('hex').slice(0, 16) });
-  const rawMutants = live.map(identified).map(mutant => mutant.shift === undefined ? mutant
+  const rawMutants: any[] = live.map(identified).map((mutant: any) => mutant.shift === undefined ? mutant
     : { ...mutant, mutated: mutant.mutated.replace(shiftPlaceholder, `${shift}()`) });
   // Share execution between source-equivalent built-in mutations and their targeted probe counterparts in `full`:
   // both keep their original candidate IDs, while the targeted probe handles runtime activation and coverage for both.
-  const targetedInFile = rawMutants.filter(mutant => mutant.targeted !== undefined);
+  const targetedInFile = rawMutants.filter((mutant: any) => mutant.targeted !== undefined);
   for (const builtin of rawMutants) {
     if (builtin.targeted !== undefined || builtin.shift !== undefined) continue;
-    let matched = null;
+    let matched: any = null;
     if (builtin.name === 'ArithmeticOperator' && builtin.arithmeticSwap) {
-      matched = targetedInFile.find(t =>
+      matched = targetedInFile.find((t: any) =>
         t.name === 'arithmetic-swap/v1' && t.start === builtin.start && t.end === builtin.end &&
         t.targeted.form === builtin.arithmeticSwap);
     } else if (builtin.name === 'MethodExpression') {
-      matched = targetedInFile.find(t =>
+      matched = targetedInFile.find((t: any) =>
         ((t.name === 'extreme-swap/v1' && t.operands?.length === 3) || t.name === 'quantifier-swap/v1') &&
         t.start === builtin.start && t.end === builtin.end && t.replacement === builtin.replacement);
     } else if (builtin.name === 'Regex') {
-      matched = targetedInFile.find(t =>
+      matched = targetedInFile.find((t: any) =>
         t.name === 'regex-anchor-slack/v1' &&
         t.targeted.regexLiteralSpan?.[0] === builtin.start &&
         t.targeted.regexLiteralSpan?.[1] === builtin.end &&
@@ -802,22 +802,22 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
       (matched.sharedIds ??= []).push(builtin.id);
     }
   }
-  const switchCandidates = rawMutants.filter(mutant => !mutant.sharedWith);
+  const switchCandidates = rawMutants.filter((mutant: any) => !mutant.sharedWith);
   // When built-in expression mutations sit inside an observed probe's syntax but outside its rendered
   // operands (e.g. `arr.length - 1` inside `arr[arr.length - 1]`, `-1` inside `arr.at(-1)`, literals in
   // `['a', 'b'].includes(x)`), lift their switch placement to the enclosing observed expression so no
   // live mutant is dropped when the probe renders only its operands.
   const observedHosts = switchCandidates
-    .filter(mutant => mutant.kind === 'observed')
-    .sort((a, b) => (b.placement[1] - b.placement[0]) - (a.placement[1] - a.placement[0]));
+    .filter((mutant: any) => mutant.kind === 'observed')
+    .sort((a: any, b: any) => (b.placement[1] - b.placement[0]) - (a.placement[1] - a.placement[0]));
   const mutants = observedHosts.length
-    ? switchCandidates.map(mutant => {
+    ? switchCandidates.map((mutant: any) => {
       if (mutant.kind !== 'expression') return mutant;
       const [p0, p1] = mutant.placement;
-      const host = observedHosts.find(obs =>
+      const host = observedHosts.find((obs: any) =>
         obs.placement[0] <= p0 && p1 <= obs.placement[1] &&
         (obs.placement[0] !== p0 || obs.placement[1] !== p1) &&
-        !obs.operands.some(([o0, o1]) => o0 <= p0 && p1 <= o1));
+        !obs.operands.some(([o0, o1]: [number, number]) => o0 <= p0 && p1 <= o1));
       if (!host) return mutant;
       return {
         ...mutant,
@@ -830,27 +830,27 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
     })
     : rawMutants;
 
-  const groups = new Map();
+  const groups = new Map<string, any>();
   for (const mutant of mutants) {
     const key = `${mutant.placement[0]}:${mutant.placement[1]}:${mutant.kind}`;
     if (!groups.has(key)) groups.set(key, { ...mutant, mutants: [] });
     groups.get(key).mutants.push(mutant);
   }
-  const ordered = [...groups.values()].sort((a, b) => a.placement[0] - b.placement[0] || b.placement[1] - a.placement[1] ||
+  const ordered = [...groups.values()].sort((a: any, b: any) => a.placement[0] - b.placement[0] || b.placement[1] - a.placement[1] ||
     outerFirst[a.kind] - outerFirst[b.kind]);
   let index = 0;
 
-  function render(start, end) {
+  function render(start: number, end: number): string {
     let out = '';
     let from = start;
     while (index < ordered.length && ordered[index].placement[0] < end) {
       const group = ordered[index++];
       const [first, last] = group.placement;
       out += text.slice(from, first);
-      const ids = group.mutants.map(mutant => JSON.stringify(mutant.id));
+      const ids = group.mutants.map((mutant: any) => JSON.stringify(mutant.id));
       if (group.kind === 'expression') {
-        const cmpMutant = group.mutants.find(mutant => mutant.compareSpan !== undefined);
-        let inner;
+        const cmpMutant = group.mutants.find((mutant: any) => mutant.compareSpan !== undefined);
+        let inner: string;
         if (cmpMutant && first === cmpMutant.compareSpan[0] && last === cmpMutant.compareSpan[3]) {
           const [l0, l1, r0, r1, cmpOp] = cmpMutant.compareSpan;
           const cmpKey = `${file}:${bytes[cmpMutant.shift]}`;
@@ -860,8 +860,8 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
           while (index < ordered.length && ordered[index].placement[0] < last) index++;
           inner = `${cmp}(${JSON.stringify(cmpKey)}, ${JSON.stringify(cmpOp)}, (${leftExpr}), (${rightExpr}))`;
         } else {
-          const allOpts = group.named ? [] : group.mutants.filter(m => m.name === 'OptionalChaining').sort((a, b) => a.end - b.end);
-          const safeOpts = [];
+          const allOpts: any[] = group.named ? [] : group.mutants.filter((m: any) => m.name === 'OptionalChaining').sort((a: any, b: any) => a.end - b.end);
+          const safeOpts: any[] = [];
           for (const m of allOpts) {
             if (!m.optReceiverSpan) break;
             if (safeOpts.length > 0) {
@@ -903,9 +903,9 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
           }
         }
         if (!group.named) {
-          const trueCond = group.mutants.find(m =>
+          const trueCond = group.mutants.find((m: any) =>
             m.fullDiagnostic?.kind === 'condition' && m.fullDiagnostic.target === 'true' && m.start === first && m.end === last);
-          const falseCond = group.mutants.find(m =>
+          const falseCond = group.mutants.find((m: any) =>
             m.fullDiagnostic?.kind === 'condition' && m.fullDiagnostic.target === 'false' && m.start === first && m.end === last);
           if (trueCond || falseCond) {
             usedCond = true;
@@ -915,8 +915,8 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
         }
         // An arrow function bound to a variable keeps the variable's name through an inner binding.
         // A property initializer names the function without adding a binding the function body could see.
-        const keepName = body => group.named ? `({ ${group.named}: ${body} }).${group.named}` : body;
-        const choice = group.mutants.map(mutant => `${on}(${JSON.stringify(mutant.id)}) ? ${keepName(mutant.mutated)} : `).join('') +
+        const keepName = (body: string): string => group.named ? `({ ${group.named}: ${body} }).${group.named}` : body;
+        const choice = group.mutants.map((mutant: any) => `${on}(${JSON.stringify(mutant.id)}) ? ${keepName(mutant.mutated)} : `).join('') +
           `(${cover}(${ids.join(', ')}), ${keepName(inner)})`;
         // A statement that starts with `(` could continue the previous line as a call.
         // The leading space separates the switch from a keyword such as `do` or `else`.
@@ -924,10 +924,10 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
       } else if (group.kind === 'observed') {
         // The operands are rendered in source order; what stands between them is the operation the probe performs.
         // Each in parentheses of its own: a probe inside may begin with `void 0,`, which must stay one argument.
-        const operands = group.operands.map(([start, end]) => `(${render(start, end)})`);
+        const operands = group.operands.map(([start, end]: [number, number]) => `(${render(start, end)})`);
         const { operator, boolean, thunk, spreadKeys, pureProps, clampMeta, setElems, regexMeta, pureMerge, guardSteps, guardTruthMode, nullishSafeLoose, rawRightSpan, rawRightRendered } = group.targeted;
         // Only the edits beside a written null or undefined say on which side it stands.
-        const literalSide = group.mutants.find(mutant => mutant.targeted.literalSide !== undefined)?.targeted.literalSide ?? 0;
+        const literalSide = group.mutants.find((mutant: any) => mutant.targeted.literalSide !== undefined)?.targeted.literalSide ?? 0;
         const kind = thunk ? 'l' : ['===', '!==', '==', '!='].includes(operator) ? 'e' : operator.length === 1 ? 'a'
           : (['floor', 'ceil', 'round', 'trunc'].includes(operator) || (['max', 'min'].includes(operator) && operands.length === 2)) ? 'm'
             : operator === 'copyArray' || operator === 'copyObject' ? 'c'
@@ -937,12 +937,12 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
                     : operator === 'mergeSpread' ? 'g'
                       : operator === 'regexTest' ? 'x'
                         : ['startsWith', 'endsWith', 'replace', 'replaceAll', 'every', 'some', 'max', 'min'].includes(operator) ? 'r' : 's';
-        const allEdits = group.mutants.flatMap(mutant => [
+        const allEdits = group.mutants.flatMap((mutant: any) => [
           [mutant.id, mutant.targeted.form],
-          ...(mutant.sharedIds ?? []).map(sharedId => [sharedId, mutant.targeted.form]),
+          ...(mutant.sharedIds ?? []).map((sharedId: string) => [sharedId, mutant.targeted.form]),
         ]);
-        const allCoverIds = group.mutants.flatMap(mutant => [mutant.id, ...(mutant.sharedIds ?? [])]);
-        const row = [operator, boolean ? 1 : 0, allEdits, literalSide,
+        const allCoverIds = group.mutants.flatMap((mutant: any) => [mutant.id, ...(mutant.sharedIds ?? [])]);
+        const row: any[] = [operator, boolean ? 1 : 0, allEdits, literalSide,
           allCoverIds, group.targeted.pureRight ? 1 : 0, kind, operands.length];
         if (spreadKeys) row.push(spreadKeys, pureProps);
         else if (clampMeta) row.push(clampMeta);
@@ -950,17 +950,17 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
         else if (pureMerge !== undefined) row.push(pureMerge);
         else if (guardSteps) row.push(guardTruthMode ?? 0, nullishSafeLoose ? 1 : 0);
         probed.push(row);
-        let callArgs;
+        let callArgs: string;
         let argCount = operands.length;
         if (thunk) {
           operands[1] = `() => ${operands[1]}`;
           callArgs = operands.join(', ');
           argCount = 2;
         } else if (kind === 'p') {
-          callArgs = `${operands[0]}, [${operands.slice(1).map(opExpr => `() => ${opExpr}`).join(', ')}]`;
+          callArgs = `${operands[0]}, [${operands.slice(1).map((opExpr: string) => `() => ${opExpr}`).join(', ')}]`;
           argCount = 2;
         } else if (kind === 'k') {
-          callArgs = `[${operands.map(opExpr => `() => ${opExpr}`).join(', ')}]`;
+          callArgs = `[${operands.map((opExpr: string) => `() => ${opExpr}`).join(', ')}]`;
           argCount = 1;
         } else if (kind === 'u') {
           callArgs = `[${setElems.join(', ')}], () => ${operands[0]}`;
@@ -976,7 +976,7 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
           callArgs = `{ ${litEntries.join(', ')} }, () => ${operands[0]}`;
           argCount = 2;
         } else if (kind === 'r') {
-          callArgs = `${operands[0]}, ${operands.slice(1).map(opExpr => `() => ${opExpr}`).join(', ')}`;
+          callArgs = `${operands[0]}, ${operands.slice(1).map((opExpr: string) => `() => ${opExpr}`).join(', ')}`;
           argCount = operands.length;
         } else {
           callArgs = operands.join(', ');
@@ -988,7 +988,7 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
         const hasRawR = Boolean(thunk && (rawRightSpan || pureRightHasNestedSwitch));
         if ((guardSteps || hasRawR) && argCount <= 3) {
           const pad = ', void 0'.repeat(3 - argCount);
-          const bindRel = srcText => {
+          const bindRel = (srcText: string): string => {
             let outSrc = srcText;
             if (outSrc.includes(relPlaceholder)) {
               usedRel = true;
@@ -1039,7 +1039,7 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
         // The case expression can hold switches of its own, so the head is rendered too.
         out += `${render(first, group.bodyStart)} if (${on}(${ids[0]})) {} else { ${cover}(${ids[0]});${render(group.bodyStart, last)}\n}`;
       } else {
-        out += ' { ' + group.mutants.map(mutant => `if (${on}(${JSON.stringify(mutant.id)})) { ${mutant.mutated} } else `).join('') +
+        out += ' { ' + group.mutants.map((mutant: any) => `if (${on}(${JSON.stringify(mutant.id)})) { ${mutant.mutated} } else `).join('') +
           `{ ${cover}(${ids.join(', ')}); ${render(first, last)}\n} }`;
       }
       from = last;
@@ -1057,9 +1057,9 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
       usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark) + (probed.length ? probe(see, table, cover, scope, probed, mark) : '')
     : text;
   // Ignored mutations are reported in source order with the others and get no switch unless auditing tmt:ignore.
-  const reported = [...rawMutants, ...found.filter(mutation => mutation.ignored !== undefined && !shouldAuditIgnore(mutation)).map(identified)]
-    .sort((a, b) => a.start - b.start || b.end - a.end);
-  return { output, mutants: reported.map(mutant => {
+  const reported = [...rawMutants, ...found.filter((mutation: any) => mutation.ignored !== undefined && !shouldAuditIgnore(mutation)).map(identified)]
+    .sort((a: any, b: any) => a.start - b.start || b.end - a.end);
+  return { output, mutants: reported.map((mutant: any) => {
     const reportStart = mutant.reportOffset ?? mutant.start;
     const line = lineOf(reportStart);
     const edit = [bytes[mutant.start], bytes[mutant.end]];
@@ -1090,11 +1090,11 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
 }
 
 // The swaps the focused analysis makes at a comparison boundary: `>=` with `>` and `<=` with `<`.
-export const boundarySwap = (mutation, text) => mutation.shift !== undefined || (mutation.operator !== undefined &&
+export const boundarySwap = (mutation: any, text: string): boolean => mutation.shift !== undefined || (mutation.operator !== undefined &&
   ['>', '>=', '<', '<='].includes(mutation.operator[1]) && text[mutation.operator[0]] === mutation.operator[1][0]);
 
 // The boundary swaps that a `// Stryker disable` or `// tmt:ignore` comment covers, as `offset:replacement` keys in UTF-8 bytes.
-export function ignoredSwaps(input, file, options = {}) {
+export function ignoredSwaps(input: any, file: string, options: Record<string, any> = {}): Set<string> {
   const text = Buffer.isBuffer(input) ? input.toString('utf8') : String(input);
   if (options.strykerOnly) {
     if (!text.includes('Stryker ')) return new Set();
@@ -1106,15 +1106,15 @@ export function ignoredSwaps(input, file, options = {}) {
     skipTmtIgnore: options.strykerOnly === true,
     keep: boundarySwap,
   }).mutants
-    .filter(mutant => mutant.status === 'ignored' && mutant.operatorSwap).map(mutant => mutant.operatorSwap.join(':')));
+    .filter((mutant: any) => mutant.status === 'ignored' && mutant.operatorSwap).map((mutant: any) => mutant.operatorSwap.join(':')));
 }
 
 // The targeted profile: its own rules, and the comparison boundaries the focused analysis asks about.
-export const targetedOrBoundary = (mutation, text) => mutation.targeted !== undefined || boundarySwap(mutation, text);
+export const targetedOrBoundary = (mutation: any, text: string): boolean => mutation.targeted !== undefined || boundarySwap(mutation, text);
 
-export function prepareBuiltinSwitches(subjects, options = {}) {
-  const sources = [];
-  const mutants = [];
+export function prepareBuiltinSwitches(subjects: any[], options: Record<string, any> = {}): { sources: any[]; mutants: any[] } {
+  const sources: any[] = [];
+  const mutants: any[] = [];
   const { typeContext, ...restOptions } = options;
   for (const { file, input, selected } of subjects) {
     const typeEquivalence = typeContext?.forFile(file) ?? null;

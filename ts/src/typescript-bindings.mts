@@ -1,6 +1,6 @@
 import { declarationModifier } from './typescript-source.mjs';
 
-const conflicts = {
+const conflicts: Record<string, string[]> = {
   Lexical: ['Lexical', 'Var', 'Function', 'Class', 'Enum', 'ConstEnum', 'Namespace', 'AmbientClass'],
   Var: ['Lexical', 'Function', 'Class', 'Enum', 'ConstEnum', 'Namespace', 'AmbientClass'],
   Function: ['Lexical', 'Var', 'Class', 'Enum', 'ConstEnum'],
@@ -14,7 +14,7 @@ const conflicts = {
   AmbientClass: ['Lexical', 'Var', 'Class', 'Type', 'Enum', 'ConstEnum', 'AmbientClass'],
 };
 
-export function createTypeScriptBindings(ts) {
+export function createTypeScriptBindings(ts: any) {
   const {
     ModifierFlags, NodeFlags, SyntaxKind, forEachChild, getCombinedModifierFlags, isArrayBindingPattern,
     isBindingElement, isCaseBlock, isCaseOrDefaultClause, isCatchClause, isClassDeclaration, isClassLike,
@@ -23,11 +23,11 @@ export function createTypeScriptBindings(ts) {
     isModuleBlock, isModuleDeclaration, isNamedExports, isNamedImports, isNamespaceExport, isNamespaceImport,
     isObjectBindingPattern, isStatement, isTypeAliasDeclaration, isVariableDeclarationList, isVariableStatement,
   } = ts;
-  const hasModifier = (node, flags) => (getCombinedModifierFlags(node) & flags) !== 0;
+  const hasModifier = (node: any, flags: number): boolean => (getCombinedModifierFlags(node) & flags) !== 0;
 
-  function namesIn(pattern) {
-    const pending = [pattern];
-    const names = [];
+  function namesIn(pattern: any): any[] {
+    const pending: any[] = [pattern];
+    const names: any[] = [];
     while (pending.length) {
       const node = pending.pop();
       if (isIdentifier(node)) {
@@ -42,8 +42,8 @@ export function createTypeScriptBindings(ts) {
     return names;
   }
 
-  function hasRuntimeMembers(namespace) {
-    const pending = [namespace];
+  function hasRuntimeMembers(namespace: any): boolean {
+    const pending: any[] = [namespace];
     while (pending.length) {
       const node = pending.pop();
       if (isModuleDeclaration(node)) {
@@ -57,11 +57,11 @@ export function createTypeScriptBindings(ts) {
     return false;
   }
 
-  function declaration(statement, ambient = false) {
+  function declaration(statement: any, ambient: boolean = false): { kind: string; names: any[] } | undefined {
     if (isVariableStatement(statement)) {
       const { declarationList } = statement;
       const kind = (declarationList.flags & NodeFlags.BlockScoped) === 0 ? 'Var' : 'Lexical';
-      return { kind, names: declarationList.declarations.flatMap(node => namesIn(node.name)) };
+      return { kind, names: declarationList.declarations.flatMap((node: any) => namesIn(node.name)) };
     }
     if (isFunctionDeclaration(statement)) return { kind: 'Function', names: statement.name ? [statement.name] : [] };
     if (isClassDeclaration(statement)) {
@@ -90,13 +90,13 @@ export function createTypeScriptBindings(ts) {
     if (isImportEqualsDeclaration(statement)) return { kind: 'Import', names: [statement.name] };
   }
 
-  function duplicate(name, previous, report) {
+  function duplicate(name: any, previous: any, report: (node: any, message: string, previous?: any) => void): void {
     report(name, `Identifier '${name.text}' has already been declared`, previous);
   }
 
-  function nestedVarsIn(statement) {
-    const pending = [statement];
-    const names = [];
+  function nestedVarsIn(statement: any): any[] {
+    const pending: any[] = [statement];
+    const names: any[] = [];
     while (pending.length) {
       const node = pending.pop();
       if (isFunctionLike(node) || isClassLike(node) || isModuleDeclaration(node)) continue;
@@ -106,7 +106,7 @@ export function createTypeScriptBindings(ts) {
         }
         continue;
       }
-      forEachChild(node, child => {
+      forEachChild(node, (child: any) => {
         if (isStatement(child) || isVariableDeclarationList(child) ||
             isCaseBlock(child) || isCaseOrDefaultClause(child) || isCatchClause(child)) {
           pending.push(child);
@@ -116,24 +116,33 @@ export function createTypeScriptBindings(ts) {
     return names;
   }
 
-  function checkScope(statements, report, { parameters = [], catchPattern = false, nestedVars = [], ambient = false } = {}) {
-    const seen = new Map();
+  function checkScope(
+    statements: any[],
+    report: (node: any, message: string, previous?: any) => void,
+    { parameters = [], catchPattern = false, nestedVars = [], ambient = false }: {
+      parameters?: any[];
+      catchPattern?: boolean;
+      nestedVars?: any[];
+      ambient?: boolean;
+    } = {},
+  ): void {
+    const seen = new Map<string, Map<string, any>>();
     for (const name of parameters) {
       const previous = seen.get(name.text);
       if (previous) duplicate(name, previous.values().next().value, report);
       seen.set(name.text, new Map([[catchPattern ? 'PatternParameter' : 'Parameter', name]]));
     }
-    const entries = statements.map(statement => declaration(statement, ambient));
+    const entries: ({ kind: string; names: any[] } | undefined)[] = statements.map(statement => declaration(statement, ambient));
     if (nestedVars.length) entries.push({ kind: 'Var', names: nestedVars });
     for (const entry of entries) {
       if (!entry) continue;
       for (const name of entry.names) {
-        const already = seen.get(name.text) ?? new Map();
-        const collision = conflicts[entry.kind].find(kind => already.has(kind));
+        const already = seen.get(name.text) ?? new Map<string, any>();
+        const collision = conflicts[entry.kind].find((kind: string) => already.has(kind));
         const hasValue = entry.kind !== 'Type' && entry.kind !== 'Interface';
         const parameter = hasValue && (already.get('PatternParameter') ||
           (entry.kind === 'Var' ? undefined : already.get('Parameter')));
-        const earlier = already.get(collision) ?? parameter;
+        const earlier = (collision !== undefined ? already.get(collision) : undefined) ?? parameter;
         if (earlier) duplicate(name, earlier, report);
         if (!already.has(entry.kind)) already.set(entry.kind, name);
         seen.set(name.text, already);
@@ -141,16 +150,16 @@ export function createTypeScriptBindings(ts) {
     }
   }
 
-  function checkExports(file, report, nestedVars) {
-    const locals = new Set(nestedVars.map(name => name.text));
+  function checkExports(file: any, report: (node: any, message: string, previous?: any) => void, nestedVars: any[]): void {
+    const locals = new Set<string>(nestedVars.map(name => name.text));
     for (const statement of file.statements) {
       for (const name of declaration(statement)?.names ?? []) locals.add(name.text);
       if (isModuleDeclaration(statement) && isIdentifier(statement.name)) locals.add(statement.name.text);
     }
 
-    const exported = new Map();
-    let implicitDefault;
-    function record(name, node) {
+    const exported = new Map<string, any>();
+    let implicitDefault: any;
+    function record(name: string, node: any): void {
       if (exported.has(name)) report(node, `Duplicate export of '${name}'`, exported.get(name));
       else exported.set(name, node);
     }
@@ -179,7 +188,7 @@ export function createTypeScriptBindings(ts) {
         continue;
       }
       if (!hasModifier(statement, ModifierFlags.Export)) continue;
-      const defaultToken = statement.modifiers?.find(modifier => modifier.kind === SyntaxKind.DefaultKeyword);
+      const defaultToken = statement.modifiers?.find((modifier: any) => modifier.kind === SyntaxKind.DefaultKeyword);
       if (isInterfaceDeclaration(statement) || isTypeAliasDeclaration(statement) ||
           (isFunctionDeclaration(statement) && !statement.body)) {
         implicitDefault ??= defaultToken;
@@ -196,10 +205,12 @@ export function createTypeScriptBindings(ts) {
     }
   }
 
-  function checkNamespaceExports(file, report) {
-    const pending = [{ statements: file.statements, namespaces: new Map(), ambient: false, shared: false }];
+  function checkNamespaceExports(file: any, report: (node: any, message: string, previous?: any) => void): void {
+    const pending: { statements: any[]; namespaces: Map<string, any>; ambient: boolean; shared: boolean }[] = [
+      { statements: file.statements, namespaces: new Map(), ambient: false, shared: false },
+    ];
     while (pending.length) {
-      const { statements, namespaces, ambient, shared } = pending.pop();
+      const { statements, namespaces, ambient, shared } = pending.pop()!;
       for (const statement of statements) {
         if (!isModuleDeclaration(statement)) continue;
         const ambientNamespace = ambient || hasModifier(statement, ModifierFlags.Ambient);
@@ -209,26 +220,26 @@ export function createTypeScriptBindings(ts) {
         while (part && isModuleDeclaration(part) && part.body) {
           const key = JSON.stringify([part.name.kind, part.name.text, part[declarationModifier]]);
           const previous = joinsNamespace ? scope.get(key) : undefined;
-          const joined = previous ?? { namespaces: new Map(), exports: new Map() };
+          const joined = previous ?? { namespaces: new Map<string, any>(), exports: new Map<string, Map<string, any>>() };
           if (joinsNamespace && !previous) scope.set(key, joined);
           if (isModuleBlock(part.body)) {
             const children = part.body.statements;
-            const current = new Map();
+            const current = new Map<string, Map<string, any>>();
             for (const child of children) {
               if (!ambientNamespace && !hasModifier(child, ModifierFlags.Export)) continue;
               const entry = declaration(child, ambientNamespace);
               if (!entry) continue;
               for (const name of entry.names) {
                 const already = joined.exports.get(name.text);
-                const collision = already && conflicts[entry.kind].find(kind => already.has(kind));
+                const collision = already && conflicts[entry.kind].find((kind: string) => already.has(kind));
                 if (collision) duplicate(name, already.get(collision), report);
-                const kinds = current.get(name.text) ?? new Map();
+                const kinds = current.get(name.text) ?? new Map<string, any>();
                 if (!kinds.has(entry.kind)) kinds.set(entry.kind, name);
                 current.set(name.text, kinds);
               }
             }
             for (const [name, kinds] of current) {
-              const merged = joined.exports.get(name) ?? new Map();
+              const merged = joined.exports.get(name) ?? new Map<string, any>();
               for (const [kind, token] of kinds) if (!merged.has(kind)) merged.set(kind, token);
               joined.exports.set(name, merged);
             }

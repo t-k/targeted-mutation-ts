@@ -13,7 +13,7 @@ const equality = new Map([['<', ['<=', '>=']], ['<=', ['<', '>']], ['>', ['>=', 
   ['==', ['!=']], ['!=', ['==']], ['===', ['!==']], ['!==', ['===']]]);
 const logical = new Map([['&&', '||'], ['||', '&&'], ['??', '&&']]);
 const booleanOperators = new Set(['!=', '!==', '&&', '<', '<=', '==', '===', '>', '>=', '||']);
-const methods = new Map([['charAt', null], ['endsWith', 'startsWith'], ['every', 'some'], ['filter', null], ['reverse', null],
+const methods = new Map<string, string | null>([['charAt', null], ['endsWith', 'startsWith'], ['every', 'some'], ['filter', null], ['reverse', null],
   ['slice', null], ['sort', null], ['substr', null], ['substring', null], ['toLocaleLowerCase', 'toLocaleUpperCase'],
   ['toLowerCase', 'toUpperCase'], ['trim', null], ['trimEnd', 'trimStart'], ['min', 'max'], ['setDate', 'setTime'],
   ['setFullYear', 'setMonth'], ['setHours', 'setMinutes'], ['setSeconds', 'setMilliseconds'], ['setUTCDate', 'setTime'],
@@ -88,14 +88,14 @@ export const KNOWN_MUTATION_RULES = new Set([
   ...witnessRules,
 ]);
 
-const KNOWN_RULE_CANONICAL = new Map();
+const KNOWN_RULE_CANONICAL = new Map<string, string>();
 for (const rule of KNOWN_MUTATION_RULES) {
   KNOWN_RULE_CANONICAL.set(rule.toLowerCase(), rule);
   const base = rule.replace(/\/v\d+$/, '');
   if (base !== rule) KNOWN_RULE_CANONICAL.set(base.toLowerCase(), rule);
 }
 
-function editDistance(a, b) {
+function editDistance(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
   const dp = Array.from({ length: n + 1 }, (_, j) => j);
@@ -112,9 +112,9 @@ function editDistance(a, b) {
   return dp[n];
 }
 
-function suggestRuleName(input) {
+function suggestRuleName(input: string): string | null {
   const query = input.toLowerCase();
-  let best = null;
+  let best: string | null = null;
   let bestDist = Infinity;
   for (const rule of KNOWN_MUTATION_RULES) {
     const full = rule.toLowerCase();
@@ -131,8 +131,8 @@ function suggestRuleName(input) {
 
 export const KNOWN_RULE_NAMES_LOWER = new Set(KNOWN_RULE_CANONICAL.keys());
 
-export function validateExcludeRules(rules = []) {
-  const normalized = [];
+export function validateExcludeRules(rules: any[] = []): string[] {
+  const normalized: string[] = [];
   for (const raw of rules) {
     const trimmed = String(raw ?? '').trim();
     if (!trimmed) continue;
@@ -152,15 +152,39 @@ const arithmeticSwaps = new Map([['+', ['-', '*']], ['-', ['+', '/']], ['*', ['/
 const roundingSwaps = new Map([['floor', ['ceil', 'round', 'trunc']], ['ceil', ['floor', 'round']], ['round', ['floor', 'ceil']], ['trunc', ['floor', 'round']]]);
 const endSwaps = new Map([['find', 'findLast'], ['findLast', 'find'], ['findIndex', 'findLastIndex'], ['findLastIndex', 'findIndex'],
   ['indexOf', 'lastIndexOf'], ['lastIndexOf', 'indexOf']]);
-const ignoredValue = { '&&': 'true', '||': 'false', '??': 'undefined' };
+const ignoredValue: Record<string, string> = { '&&': 'true', '||': 'false', '??': 'undefined' };
 
-export function collectMutations(text, file, { dialect, selected = () => true, shifts = false, recordComparisons = false, targeted = false, excludeRules = [], typeEquivalence = null, skipTmtIgnore = false, ts = loadTypeScript() } = {}) {
+export function collectMutations(
+  text: string,
+  file: string,
+  {
+    dialect,
+    selected = () => true,
+    shifts = false,
+    recordComparisons = false,
+    targeted = false,
+    excludeRules = [],
+    typeEquivalence = null,
+    skipTmtIgnore = false,
+    ts = loadTypeScript(),
+  }: {
+    dialect?: string;
+    selected?: (line: number) => boolean;
+    shifts?: boolean;
+    recordComparisons?: boolean;
+    targeted?: boolean;
+    excludeRules?: string[];
+    typeEquivalence?: any;
+    skipTmtIgnore?: boolean;
+    ts?: any;
+  } = {},
+): any[] {
   const excludedRuleSet = new Set((excludeRules ?? []).map(r => String(r).trim()).filter(Boolean));
   const kind = dialect === 'tsx' ? ts.ScriptKind.TSX : dialect === 'ts' ? ts.ScriptKind.TS : undefined;
   const tree = parseSourceFile(ts, file, text, true, kind);
   const K = ts.SyntaxKind;
-  const starts = tree.getLineStarts();
-  const lineOf = offset => {
+  const starts: number[] = tree.getLineStarts();
+  const lineOf = (offset: number): number => {
     let low = 0;
     let high = starts.length - 1;
     while (low < high) {
@@ -170,32 +194,32 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
     return low;
   };
-  const begin = node => node.getStart(tree);
-  const source = node => text.slice(begin(node), node.end);
-  const strip = node => {
+  const begin = (node: any): number => node.getStart(tree);
+  const source = (node: any): string => text.slice(begin(node), node.end);
+  const strip = (node: any): any => {
     while (node && ts.isParenthesizedExpression(node)) node = node.expression;
     return node;
   };
   // The parent as a parser without parenthesis nodes sees it, with the child that parent holds.
-  const up = node => {
+  const up = (node: any): [any, any] => {
     let child = node;
     while (ts.isParenthesizedExpression(child.parent)) child = child.parent;
     return [child.parent, child];
   };
-  const operatorOf = node => ts.isBinaryExpression(node) ? text.slice(begin(node.operatorToken), node.operatorToken.end) : undefined;
-  const isAssignment = node => ts.isBinaryExpression(node) &&
+  const operatorOf = (node: any): string | undefined => ts.isBinaryExpression(node) ? text.slice(begin(node.operatorToken), node.operatorToken.end) : undefined;
+  const isAssignment = (node: any): boolean => ts.isBinaryExpression(node) &&
     node.operatorToken.kind >= K.FirstAssignment && node.operatorToken.kind <= K.LastAssignment;
-  const isLogical = node => ts.isBinaryExpression(node) && logical.has(operatorOf(node));
-  const isBinary = node => ts.isBinaryExpression(node) && !isAssignment(node) && !isLogical(node) &&
+  const isLogical = (node: any): boolean => ts.isBinaryExpression(node) && logical.has(operatorOf(node)!);
+  const isBinary = (node: any): boolean => ts.isBinaryExpression(node) && !isAssignment(node) && !isLogical(node) &&
     node.operatorToken.kind !== K.CommaToken;
-  const isString = node => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node);
-  const isMember = node => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
-  const merges = unit => '+-*/=&|?!<>%'.includes(text[unit] ?? ' ');
-  const swapToken = (node, token, replacement) => text.slice(begin(node), begin(token)) + (merges(begin(token) - 1) ? ' ' : '') +
+  const isString = (node: any): boolean => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node);
+  const isMember = (node: any): boolean => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+  const merges = (unit: number): boolean => '+-*/=&|?!<>%'.includes(text[unit] ?? ' ');
+  const swapToken = (node: any, token: any, replacement: string): string => text.slice(begin(node), begin(token)) + (merges(begin(token) - 1) ? ' ' : '') +
     replacement + (merges(token.end) ? ' ' : '') + text.slice(token.end, node.end);
 
   // Array and object literals on the left of an assignment are patterns, not values.
-  function isAssignmentTarget(node) {
+  function isAssignmentTarget(node: any): boolean {
     const [parent, child] = up(node);
     if (isAssignment(parent) && parent.left === child) return true;
     if ((ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === child) return true;
@@ -206,7 +230,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function canHoldSwitch(node) {
+  function canHoldSwitch(node: any): boolean {
     const [parent, child] = up(node);
     const chained = (isMember(node) || ts.isCallExpression(node) || ts.isNonNullExpression(node)) && (
       (isMember(parent) && parent.expression === child) || ts.isNonNullExpression(parent) ||
@@ -215,9 +239,9 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       !(isAssignment(parent) && parent.left === child);
   }
 
-  function containsSuperCall(node) {
+  function containsSuperCall(node: any): boolean {
     let found = false;
-    (function look(inner) {
+    (function look(inner: any): void {
       if (found) return;
       if (ts.isCallExpression(inner) && inner.expression.kind === K.SuperKeyword) found = true;
       else ts.forEachChild(inner, look);
@@ -231,22 +255,22 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   const directive = /^\s?Stryker (disable|restore)(?: (next-line))? ([a-zA-Z, ]+)(?::(.+)?)?/;
   const hasDirectives = text.includes('Stryker ');
   const tmtIgnored = skipTmtIgnore ? new Map() : tmtIgnoreDirectives(text, ts, file);
-  let rule = null;
+  let rule: any = null;
   let directivesReadTo = 0;
-  function readDirectives(node) {
+  function readDirectives(node: any): void {
     if (!hasDirectives || node.pos < directivesReadTo) return;
     directivesReadTo = begin(node);
     const comments = [...ts.getTrailingCommentRanges(text, node.pos) ?? [], ...ts.getLeadingCommentRanges(text, node.pos) ?? []];
-    for (const comment of comments.sort((a, b) => a.pos - b.pos)) {
+    for (const comment of comments.sort((a: any, b: any) => a.pos - b.pos)) {
       const value = text.slice(comment.pos + 2, comment.kind === K.MultiLineCommentTrivia ? comment.end - 2 : comment.end);
       const match = directive.exec(value);
       if (!match) continue;
       const [, type, scope, names, reason] = match;
-      rule = { names: names.split(',').map(name => name.trim().toLowerCase()), line: scope ? lineOf(begin(node)) : undefined,
+      rule = { names: names.split(',').map((name: string) => name.trim().toLowerCase()), line: scope ? lineOf(begin(node)) : undefined,
         reason: type === 'disable' ? (reason ?? 'Ignored using a comment').trim() : undefined, previous: rule };
     }
   }
-  function strykerIgnoreReason(name, line, from = rule) {
+  function strykerIgnoreReason(name: string, line: number, from: any = rule): string | undefined {
     for (let current = from; current; current = current.previous) {
       if ((current.line === undefined || current.line === line) && (current.names.includes(name.toLowerCase()) || current.names.includes('all'))) {
         return current.reason;
@@ -254,10 +278,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
     return undefined;
   }
-  function ignoreReason(name, line, from = rule) {
+  function ignoreReason(name: string, line: number, from: any = rule): string | undefined {
     return matchTmtIgnoreDetail(tmtIgnored, line, name)?.reason ?? strykerIgnoreReason(name, line, from);
   }
-  function tmtIgnoreMatch(name, line, context = {}, extraRuleNames = []) {
+  function tmtIgnoreMatch(name: string, line: number, context: Record<string, any> = {}, extraRuleNames: string[] = []): any {
     const direct = matchTmtIgnoreDetail(tmtIgnored, line, name, context);
     if (direct !== undefined) return direct;
     for (const extraRule of extraRuleNames) {
@@ -267,11 +291,11 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return undefined;
   }
 
-  const mutations = [];
+  const mutations: any[] = [];
   let live = 0;
   // Code that a probe does not evaluate again (the index in `list[list.length - 1]`) holds no edit of its own.
-  const unprobed = [];
-  function add(name, node, replacement, placement, extra, from) {
+  const unprobed: [number, number][] = [];
+  function add(name: string, node: any, replacement: string, placement?: any, extra?: any, from?: any): void {
     if (excludedRuleSet.has(name)) return;
     const start = begin(node);
     if (extra?.targeted && unprobed.some(([from, to]) => from <= start && node.end <= to)) return;
@@ -293,13 +317,13 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const reportCol = reportStart - starts[reportLine] + 1;
     const opOffset = extra?.operator?.[0];
     const opLine = opOffset !== undefined ? lineOf(opOffset) : undefined;
-    const opCol = opOffset !== undefined ? opOffset - starts[opLine] + 1 : undefined;
+    const opCol = opOffset !== undefined ? opOffset - starts[opLine!] + 1 : undefined;
     const columns = [reportCol];
     const offsets = [reportStart];
     if (extra?.reportOffset === undefined && reportLine === exprLine && !columns.includes(exprCol)) columns.push(exprCol);
     if (extra?.targeted?.form !== 'right' && reportLine === exprLine && !offsets.includes(start)) offsets.push(start);
     if (opOffset !== undefined && opLine === reportLine) {
-      if (!columns.includes(opCol)) columns.push(opCol);
+      if (!columns.includes(opCol!)) columns.push(opCol!);
       if (!offsets.includes(opOffset)) offsets.push(opOffset);
     }
     const ignoreContext = {
@@ -313,11 +337,11 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     };
     const extraRuleNames = extra?.boundaryRule ? [extra.boundaryRule] : [];
     let ignored = extra?.ignored;
-    let ignoredSourceLine;
+    let ignoredSourceLine: any;
     if (ignored === undefined) {
       let tmtMatch = tmtIgnoreMatch(name, reportLine, ignoreContext, extraRuleNames);
       if (!tmtMatch && opOffset !== undefined && opLine !== reportLine) {
-        tmtMatch = tmtIgnoreMatch(name, opLine, {
+        tmtMatch = tmtIgnoreMatch(name, opLine!, {
           ...ignoreContext,
           column: opCol,
           columns: [opCol],
@@ -352,8 +376,8 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       ...(ignoredSourceLine === undefined ? {} : { ignoredSourceLine }) });
   }
 
-  let statementStart;
-  function expressionPlacement(node, replacement) {
+  let statementStart: number | undefined;
+  function expressionPlacement(node: any, replacement: string): any {
     let holder = node;
     while (!canHoldSwitch(holder)) holder = up(holder)[0];
     const start = begin(holder);
@@ -370,24 +394,24 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     };
   }
 
-  function skipped(node) {
+  function skipped(node: any): boolean {
     // StrykerJS leaves `x as T` alone: a switch inside it would change what the assertion is checked against.
     return ts.isTypeNode(node) || ts.isAsExpression(node) || ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node) || ts.isExportDeclaration(node) ||
       ts.isDecorator(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node) ||
-      ts.isTypeParameterDeclaration(node) || node.modifiers?.some(modifier => modifier.kind === K.DeclareKeyword);
+      ts.isTypeParameterDeclaration(node) || node.modifiers?.some((modifier: any) => modifier.kind === K.DeclareKeyword);
   }
 
-  function binary(node) {
-    const operator = operatorOf(node);
+  function binary(node: any): void {
+    const operator = operatorOf(node)!;
     const token = node.operatorToken;
     if (isBinary(node)) {
       const left = strip(node.left);
       const leftKind = isBinary(left) ? strip(left.right) : left;
       if (arithmetic.has(operator) && !isString(strip(node.right)) && !isString(leftKind)) {
-        const swappedOp = arithmetic.get(operator);
+        const swappedOp = arithmetic.get(operator)!;
         add('ArithmeticOperator', node, swapToken(node, token, swappedOp), undefined, { arithmeticSwap: swappedOp });
       }
-      const boundarySwap = { '<': '<=', '<=': '<', '>': '>=', '>=': '>' }[operator];
+      const boundarySwap = ({ '<': '<=', '<=': '<', '>': '>=', '>=': '>' } as Record<string, string>)[operator];
       for (const replacement of equality.get(operator) ?? []) {
         if (replacement === boundarySwap && excludedRuleSet.has('comparison-boundary/v1')) continue;
         add('EqualityOperator', node, swapToken(node, token, replacement), undefined, {
@@ -406,7 +430,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       }
     } else if (isLogical(node)) {
       // A different precedence would regroup an unparenthesized operand, so operands keep their own group.
-      const operand = side => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
+      const operand = (side: any): string => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
       const replacement = `${operand(node.left)} ${logical.get(operator)} ${operand(node.right)}`;
       // The surrounding expression must also keep its grouping in a plain source rewrite.
       // Mixing ?? and && is invalid, and swapping the first && in a chain would change the outer operand.
@@ -414,7 +438,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const group = parentOp === '??' || (parentOp === '&&' && operator === '&&');
       add('LogicalOperator', node, group ? `(${replacement})` : replacement);
     } else if (assignment.has(operator) && !(isString(strip(node.right)) && !['&&=', '||=', '??='].includes(operator))) {
-      add('AssignmentOperator', node, swapToken(node, token, assignment.get(operator)));
+      add('AssignmentOperator', node, swapToken(node, token, assignment.get(operator)!));
     }
   }
 
@@ -423,7 +447,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   // Returns 1 for syntactic truthiness contexts (`if`, `while`, `do`, `for`, `?:`, `!`),
   // 2 when truthiness comes from an unshadowed `Boolean(expr)` call (which could be monkey-patched at runtime),
   // or 0 when the expression's value itself is used.
-  function truthContextKind(node) {
+  function truthContextKind(node: any): number {
     for (let [parent, child] = up(node); ; [parent, child] = up(parent)) {
       if (ts.isPrefixUnaryExpression(parent) && parent.operator === K.ExclamationToken) return 1;
       if ((ts.isIfStatement(parent) || ts.isWhileStatement(parent) || ts.isDoStatement(parent)) && parent.expression === child) return 1;
@@ -437,15 +461,15 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
   }
 
-  function onlyTruthUsed(node) {
+  function onlyTruthUsed(node: any): boolean {
     return truthContextKind(node) !== 0;
   }
 
   // A right operand that awaits or yields cannot be evaluated inside the function a probe wraps it in, and a
   // direct eval there would declare its variables in that function.
-  function staysInPlace(node) {
+  function staysInPlace(node: any): boolean {
     let found = false;
-    (function look(inner) {
+    (function look(inner: any): void {
       if (found) return;
       if (ts.isAwaitExpression(inner) || ts.isYieldExpression(inner) ||
           (ts.isCallExpression(inner) && ts.isIdentifier(strip(inner.expression)) && strip(inner.expression).text === 'eval')) found = true;
@@ -457,13 +481,13 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   }
 
   // A written value: evaluating it has no effect and always gives the same.
-  function written(node) {
+  function written(node: any): boolean {
     const inner = strip(node);
     return ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner) || ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner) ||
       [K.TrueKeyword, K.FalseKeyword, K.NullKeyword].includes(inner.kind) || (ts.isIdentifier(inner) && inner.text === 'undefined' && !isUndefinedBoundAt(inner)) ||
       (ts.isPrefixUnaryExpression(inner) && inner.operator === K.MinusToken && (ts.isNumericLiteral(inner.operand) || ts.isBigIntLiteral(inner.operand)));
   }
-  const writtenFalsy = node => {
+  const writtenFalsy = (node: any): boolean => {
     const inner = strip(node);
     const number = ts.isPrefixUnaryExpression(inner) ? inner.operand : inner;
     return written(node) && (['false', 'null', 'undefined'].includes(source(inner)) ||
@@ -471,7 +495,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       ((ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner)) && inner.text === ''));
   };
 
-  const falsyLiteralLabel = node => {
+  const falsyLiteralLabel = (node: any): string | undefined => {
     const inner = strip(node);
     const number = ts.isPrefixUnaryExpression(inner) && inner.operator === K.MinusToken ? inner.operand : inner;
     if (inner.kind === K.FalseKeyword) return 'false';
@@ -482,17 +506,17 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return undefined;
   };
 
-  const nullishLiteral = node => {
+  const nullishLiteral = (node: any): string | undefined => {
     const inner = strip(node);
     return inner.kind === K.NullKeyword ? 'null' : ts.isIdentifier(inner) && inner.text === 'undefined' ? 'undefined' : undefined;
   };
 
-  const safeNullishLiteral = node => {
+  const safeNullishLiteral = (node: any): string | undefined => {
     const kind = nullishLiteral(node);
     return kind === 'undefined' && isUndefinedBoundAt(node) ? undefined : kind;
   };
 
-  function isSimplePath(node) {
+  function isSimplePath(node: any): boolean {
     node = strip(node);
     // Restrict to bare identifiers so property getters that may return different values on
     // re-evaluation (e.g. `typeof o.value === "object" && o.value !== null`) are never skipped.
@@ -500,7 +524,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   }
 
   // Expressions guaranteed by ECMA-262 not to invoke getters, Proxy traps, functions, ReferenceErrors, or ToPrimitive coercions.
-  function isPureGuardExpr(node) {
+  function isPureGuardExpr(node: any): boolean {
     const inner = strip(node);
     if (!inner) return false;
     if (written(inner)) return true;
@@ -526,7 +550,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function isBooleanPureGuardExpr(node) {
+  function isBooleanPureGuardExpr(node: any): boolean {
     const inner = strip(node);
     if (!inner || !isPureGuardExpr(inner)) return false;
     if (inner.kind === K.TrueKeyword || inner.kind === K.FalseKeyword) return true;
@@ -542,7 +566,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function isTypeofObjectTerm(term, targetText, negated) {
+  function isTypeofObjectTerm(term: any, targetText: string, negated: boolean): boolean {
     term = strip(term);
     if (ts.isPrefixUnaryExpression(term) && term.operator === K.ExclamationToken) {
       return isTypeofObjectTerm(term.operand, targetText, !negated);
@@ -552,7 +576,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const eq = op === '===' || op === '==';
     const neq = op === '!==' || op === '!=';
     if (negated ? !neq : !eq) return false;
-    const check = (typeNode, strNode) => {
+    const check = (typeNode: any, strNode: any): boolean => {
       typeNode = strip(typeNode);
       strNode = strip(strNode);
       return ts.isTypeOfExpression(typeNode) &&
@@ -562,14 +586,14 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return check(term.left, term.right) || check(term.right, term.left);
   }
 
-  function isStrictNullishTerm(term, targetText, expectedOp, expectedLiteral) {
+  function isStrictNullishTerm(term: any, targetText: string, expectedOp: string, expectedLiteral: string): boolean {
     term = strip(term);
     if (!ts.isBinaryExpression(term) || operatorOf(term) !== expectedOp) return false;
-    const check = (subj, lit) => isSimplePath(subj) && source(strip(subj)) === targetText && safeNullishLiteral(lit) === expectedLiteral;
+    const check = (subj: any, lit: any): boolean => isSimplePath(subj) && source(strip(subj)) === targetText && safeNullishLiteral(lit) === expectedLiteral;
     return check(term.left, term.right) || check(term.right, term.left);
   }
 
-  function flattenLogicalChain(node, chainOp) {
+  function flattenLogicalChain(node: any, chainOp: string): { terms: any[]; idx: number } | null {
     let top = node;
     let [parent] = up(top);
     while (parent && isLogical(parent) && operatorOf(parent) === chainOp) {
@@ -577,8 +601,8 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       [parent] = up(top);
     }
     if (top === node) return null;
-    const terms = [];
-    (function collectTerms(expr) {
+    const terms: any[] = [];
+    (function collectTerms(expr: any): void {
       expr = strip(expr);
       if (isLogical(expr) && operatorOf(expr) === chainOp && expr !== node) {
         collectTerms(expr.left);
@@ -591,17 +615,17 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return idx === -1 ? null : { terms, idx };
   }
 
-  function isShortCircuitNullishEquivalent(node, subjectNode, literalKind, form, differsFor) {
+  function isShortCircuitNullishEquivalent(node: any, subjectNode: any, literalKind: string, form: string, differsFor: string): boolean {
     if (insideWith(node) || isUndefinedBoundAt(node) || !isSimplePath(subjectNode) || !isSafeGuardIdentifier(subjectNode)) return false;
     const targetText = source(subjectNode);
     const op = operatorOf(node);
-    const pureSideEffectFreeBetween = (terms, from, to) => {
+    const pureSideEffectFreeBetween = (terms: any[], from: number, to: number): boolean => {
       for (let k = from; k < to; k++) {
         if (!isPureGuardExpr(terms[k])) return false;
       }
       return true;
     };
-    const pureBooleanBetween = (terms, from, to) => {
+    const pureBooleanBetween = (terms: any[], from: number, to: number): boolean => {
       for (let k = from; k < to; k++) {
         if (!isBooleanPureGuardExpr(terms[k])) return false;
       }
@@ -655,13 +679,13 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function isTypeofNotObjectTerm(term, targetText) {
+  function isTypeofNotObjectTerm(term: any, targetText: string): boolean {
     return isTypeofObjectTerm(term, targetText, true);
   }
 
   // Runtime-guarded pure expressions for short-circuit absorption: also allows `<`, `<=`, `>`, `>=`
   // when rendered through `relPlaceholder`, which aborts on non-primitives so `valueOf`/`toPrimitive` never runs.
-  function isPureRuntimeGuardExpr(node) {
+  function isPureRuntimeGuardExpr(node: any): boolean {
     const inner = strip(node);
     if (!inner) return false;
     if (written(inner)) return true;
@@ -691,7 +715,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function renderPureRuntimeGuard(node) {
+  function renderPureRuntimeGuard(node: any): string {
     const inner = strip(node);
     if (written(inner) || ts.isIdentifier(inner)) return source(inner);
     if (ts.isPropertyAccessExpression(inner) && !inner.questionDotToken && ts.isIdentifier(inner.name)) {
@@ -720,9 +744,9 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   // Build forward-only pure guard evaluation steps above `node`. When `cur` is the right-hand operand of an
   // enclosing `&&`, `||`, or `??`, reaching `node` guarantees the left-hand operand already passed without
   // short-circuiting, so `L op v === v` identically and `L` is never re-evaluated.
-  function enclosingPureGuard(node, canAbsorb) {
+  function enclosingPureGuard(node: any, canAbsorb: boolean): Record<string, any> | null {
     if (!canAbsorb || insideWith(node)) return null;
-    const steps = [];
+    const steps: any[] = [];
     let cur = node;
     for (;;) {
       const [parent, child] = up(cur);
@@ -758,7 +782,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   }
 
   // An edit of one expression that a probe can stand for. `operands` are the parts the probe evaluates, in order.
-  function probed(node, operator, operands, shared = {}) {
+  function probed(node: any, operator: string, operands: any[], shared: Record<string, any> = {}) {
     // The probe stands where the expression stands, inside its own parentheses: what encloses them (a template
     // tag, `delete`) still applies to what the probe gives.
     const statement = ts.isExpressionStatement(node.parent);
@@ -766,7 +790,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const spans = operands.map(operand => [begin(operand), operand.end]);
     const canAbsorb = ['===', '!==', '==', '!='].includes(operator) || Boolean(shared.pureRightGuard);
     const guardInfo = enclosingPureGuard(node, canAbsorb);
-    return (rule, form, replacement, more) => {
+    return (rule: string, form: string, replacement: string, more?: Record<string, any>): void => {
       const { ignored, reportOffset, selectionSpan, ...targetedMore } = more ?? {};
       return add(rule, node, replacement, { kind: 'observed', placement: [begin(node), node.end], statement,
         leading: !statement && begin(node) === statementStart, mutated: ` ${replacement} ` },
@@ -778,14 +802,14 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   }
 
   // A different precedence would regroup an unparenthesized operand, so operands keep their own group.
-  const grouped = side => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
+  const grouped = (side: any): string => ts.isBinaryExpression(side) ? `(${source(side)})` : source(side);
 
-  function isNonNegativeNumericLiteral(expr) {
+  function isNonNegativeNumericLiteral(expr: any): boolean {
     const inner = strip(expr);
     return Boolean(inner && ts.isNumericLiteral(inner) && Number.isFinite(Number(inner.text)) && Number(inner.text) >= 0);
   }
 
-  function isMathMaxWithNonNeg(callNode, targetArg) {
+  function isMathMaxWithNonNeg(callNode: any, targetArg: any): boolean {
     if (!callNode || !ts.isCallExpression(callNode) || ts.isOptionalChain(callNode)) return false;
     const callee = strip(callNode.expression);
     if (!callee || !ts.isPropertyAccessExpression(callee) || callee.questionDotToken ||
@@ -797,7 +821,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function isClampedNonNegativeMathCall(node) {
+  function isClampedNonNegativeMathCall(node: any): boolean {
     if (insideWith(node)) return false;
     const [parent, child] = up(node);
     if (isMathMaxWithNonNeg(parent, child)) return true;
@@ -810,18 +834,18 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const idx = block.statements.indexOf(stmt);
       if (idx < 0) return false;
       const idName = parent.name.text;
-      const refs = [];
-      const collectRefs = cur => {
+      const refs: any[] = [];
+      const collectRefs = (cur: any): void => {
         if (!cur) return;
         // Stop descending into inner blocks/functions that re-declare the same identifier.
         if (cur !== block && (ts.isBlock(cur) || ts.isFunctionLike(cur))) {
           let shadowed = false;
-          if (ts.isFunctionLike(cur) && cur.parameters?.some(p => ts.isIdentifier(p.name) && p.name.text === idName)) {
+          if (ts.isFunctionLike(cur) && cur.parameters?.some((p: any) => ts.isIdentifier(p.name) && p.name.text === idName)) {
             shadowed = true;
           }
           if (ts.isBlock(cur)) {
             for (const s of cur.statements) {
-              if (ts.isVariableStatement(s) && s.declarationList.declarations.some(d => ts.isIdentifier(d.name) && d.name.text === idName)) {
+              if (ts.isVariableStatement(s) && s.declarationList.declarations.some((d: any) => ts.isIdentifier(d.name) && d.name.text === idName)) {
                 shadowed = true;
               }
             }
@@ -849,7 +873,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function isHalfStepMulOrDiv(argNode) {
+  function isHalfStepMulOrDiv(argNode: any): boolean {
     const inner = strip(argNode);
     if (!inner || !ts.isBinaryExpression(inner)) return false;
     const op = operatorOf(inner);
@@ -865,7 +889,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function findNonFalsyConstTableName(leftNode) {
+  function findNonFalsyConstTableName(leftNode: any): string | null {
     const inner = strip(leftNode);
     if (!inner || (!ts.isElementAccessExpression(inner) && !ts.isPropertyAccessExpression(inner))) return null;
     const base = strip(inner.expression);
@@ -873,19 +897,19 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     const name = base.text;
     // Bail if `name` is shadowed by any enclosing parameter or local variable binding.
     for (let cur = base.parent; cur && cur !== tree; cur = cur.parent) {
-      if (ts.isFunctionLike(cur) && cur.parameters?.some(p => ts.isIdentifier(p.name) && p.name.text === name)) return null;
+      if (ts.isFunctionLike(cur) && cur.parameters?.some((p: any) => ts.isIdentifier(p.name) && p.name.text === name)) return null;
       if (ts.isBlock(cur)) {
         for (const s of cur.statements) {
-          if (ts.isVariableStatement(s) && s.declarationList.declarations.some(d => ts.isIdentifier(d.name) && d.name.text === name)) {
+          if (ts.isVariableStatement(s) && s.declarationList.declarations.some((d: any) => ts.isIdentifier(d.name) && d.name.text === name)) {
             return null;
           }
         }
       }
     }
-    let tableDecl = null;
+    let tableDecl: any = null;
     for (const stmt of tree.statements) {
       if (!ts.isVariableStatement(stmt) || !(stmt.declarationList.flags & ts.NodeFlags.Const)) continue;
-      if (stmt.modifiers?.some(m => m.kind === K.ExportKeyword)) continue;
+      if (stmt.modifiers?.some((m: any) => m.kind === K.ExportKeyword)) continue;
       for (const decl of stmt.declarationList.declarations) {
         if (ts.isIdentifier(decl.name) && decl.name.text === name && decl.initializer) {
           tableDecl = decl;
@@ -907,8 +931,8 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return name;
   }
 
-  function targetedEdits(node) {
-    const operator = operatorOf(node);
+  function targetedEdits(node: any): void {
+    const operator = operatorOf(node)!;
     const token = node.operatorToken;
     const left = source(node.left);
     const right = source(node.right);
@@ -928,7 +952,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const leftKind = isBinary(strip(node.left)) ? strip(strip(node.left).right) : strip(node.left);
       // Text is joined with `+`; another operator there is a type error and not a wrong program.
       if (isString(strip(node.right)) || isString(leftKind)) return;
-      for (const swap of arithmeticSwaps.get(operator)) edit(targetedRules.arithmetic, swap, `(${grouped(node.left)} ${swap} ${grouped(node.right)})`);
+      for (const swap of arithmeticSwaps.get(operator)!) edit(targetedRules.arithmetic, swap, `(${grouped(node.left)} ${swap} ${grouped(node.right)})`);
       return;
     }
     if (isBinary(node) && ['===', '!==', '==', '!='].includes(operator)) {
@@ -938,11 +962,11 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       // Beside a written null or undefined, the strict and the loose comparison differ for the other of the two.
       if ((written[0] === undefined) === (written[1] === undefined)) return;
       const literalSide = written[0] === undefined ? 1 : 0;
-      const literalKind = written[literalSide];
+      const literalKind = written[literalSide]!;
       const other = literalKind === 'null' ? 'undefined' : 'null';
       const subjectNode = strip(literalSide ? node.left : node.right);
       const subject = literalSide ? left : right;
-      const isNullishEqv = target => Boolean(typeEquivalence?.isNullishEqualityEquivalent(begin(subjectNode), subjectNode.end, target));
+      const isNullishEqv = (target: string): boolean => Boolean(typeEquivalence?.isNullishEqualityEquivalent(begin(subjectNode), subjectNode.end, target));
       if (operator.length === 3) {
         if (!isShortCircuitNullishEquivalent(node, subjectNode, literalKind, 'loose', other) && !isNullishEqv(other)) {
           edit(targetedRules.nullish, 'loose', swapToken(node, token, operator.slice(0, 2)), { literalSide, differsFor: other, subject });
@@ -1004,14 +1028,14 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
   }
 
-  const rename = (node, name, to) => text.slice(begin(node), begin(name)) + to + text.slice(name.end, node.end);
+  const rename = (node: any, name: any, to: string): string => text.slice(begin(node), begin(name)) + to + text.slice(name.end, node.end);
 
   // A file that binds or reassigns a global name itself (a parameter, a variable, a function, an import,
   // or a bare assignment) is not guaranteed to be calling the built-in one.
-  function bindsIdentifier(targetName, pattern) {
+  function bindsIdentifier(targetName: string, pattern: RegExp): boolean {
     if (!pattern.test(text) && !text.includes('\\u')) return false;
     let found = false;
-    (function look(inner) {
+    (function look(inner: any): void {
       if (found) return;
       if (ts.isIdentifier(inner) && inner.text === targetName &&
           !(ts.isPropertyAssignment(inner.parent) && inner.parent.name === inner) &&
@@ -1040,36 +1064,36 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     })(tree);
     return found;
   }
-  let bindsMath;
-  function ownMath() {
+  let bindsMath: boolean | undefined;
+  function ownMath(): boolean {
     if (bindsMath === undefined) bindsMath = bindsIdentifier('Math', /\bMath\b(?!\s*(?:\.|\?\.|\[))/);
     return bindsMath;
   }
-  let bindsBoolean;
-  function ownBoolean() {
+  let bindsBoolean: boolean | undefined;
+  function ownBoolean(): boolean {
     if (bindsBoolean === undefined) bindsBoolean = bindsIdentifier('Boolean', /\bBoolean\b/);
     return bindsBoolean;
   }
   const isModuleFile = ts.isExternalModule(tree) || /\.(?:mjs|mts)$/i.test(file);
-  let mayMentionUndefined;
-  function bindingNameContains(nameNode, target) {
+  let mayMentionUndefined: boolean | undefined;
+  function bindingNameContains(nameNode: any, target: string): boolean {
     if (!nameNode) return false;
     if (ts.isIdentifier(nameNode)) return nameNode.text === target;
     if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
-      return nameNode.elements.some(el => ts.isBindingElement(el) && bindingNameContains(el.name, target));
+      return nameNode.elements.some((el: any) => ts.isBindingElement(el) && bindingNameContains(el.name, target));
     }
     return false;
   }
-  function isNodeInside(inner, outer) {
+  function isNodeInside(inner: any, outer: any): boolean {
     return Boolean(inner && outer && inner.pos >= outer.pos && inner.end <= outer.end);
   }
-  function hasHoistedVarInScope(scopeRoot, target) {
+  function hasHoistedVarInScope(scopeRoot: any, target: string): boolean {
     let found = false;
-    (function walkVar(inner) {
+    (function walkVar(inner: any): void {
       if (found) return;
       if (inner !== scopeRoot && ts.isFunctionLike(inner)) return;
       if (ts.isVariableDeclarationList(inner) && (inner.flags & ts.NodeFlags.BlockScoped) === 0) {
-        if (inner.declarations.some(d => bindingNameContains(d.name, target))) {
+        if (inner.declarations.some((d: any) => bindingNameContains(d.name, target))) {
           found = true;
           return;
         }
@@ -1078,11 +1102,11 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     })(scopeRoot);
     return found;
   }
-  function resolveStatementsDeclaration(stmts, target, refOffset, atScriptRoot) {
+  function resolveStatementsDeclaration(stmts: any[], target: string, refOffset: number, atScriptRoot: boolean): string | null {
     for (const stmt of stmts) {
       if (ts.isVariableStatement(stmt)) {
         const list = stmt.declarationList;
-        const decl = list.declarations.find(d => bindingNameContains(d.name, target));
+        const decl = list.declarations.find((d: any) => bindingNameContains(d.name, target));
         if (!decl) continue;
         if ((list.flags & ts.NodeFlags.BlockScoped) === 0) {
           return atScriptRoot ? 'unsafe' : 'safe';
@@ -1101,7 +1125,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         if (clause.namedBindings) {
           if (ts.isNamespaceImport(clause.namedBindings) && clause.namedBindings.name.text === target) return 'unsafe';
           if (ts.isNamedImports(clause.namedBindings) &&
-              clause.namedBindings.elements.some(el => !el.isTypeOnly && el.name.text === target)) return 'unsafe';
+              clause.namedBindings.elements.some((el: any) => !el.isTypeOnly && el.name.text === target)) return 'unsafe';
         }
       }
       if (ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly && stmt.name.text === target) {
@@ -1114,11 +1138,11 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   // - `'safe'`: declarative local/parameter/module binding guaranteed initialized and free of global getters/TDZ
   // - `'unsafe'`: bound in scope, but potentially in TDZ, script global var, or live import binding
   // - `'unbound'`: no enclosing declaration (resolves against globalThis or throws ReferenceError)
-  function resolveIdentifierBinding(ident, targetName = ident.text) {
+  function resolveIdentifierBinding(ident: any, targetName: string = ident.text): string {
     const refOffset = begin(ident);
     for (let cur = ident?.parent; cur; cur = cur.parent) {
       if (ts.isFunctionLike(cur)) {
-        if (cur.parameters?.some(p => bindingNameContains(p.name, targetName))) {
+        if (cur.parameters?.some((p: any) => bindingNameContains(p.name, targetName))) {
           return cur.body && isNodeInside(ident, cur.body) ? 'safe' : 'unsafe';
         }
         if (cur.body && hasHoistedVarInScope(cur.body, targetName)) return 'safe';
@@ -1136,7 +1160,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         }
       } else if (ts.isForStatement(cur) || ts.isForInStatement(cur) || ts.isForOfStatement(cur)) {
         if (cur.initializer && ts.isVariableDeclarationList(cur.initializer) &&
-            cur.initializer.declarations.some(d => bindingNameContains(d.name, targetName))) {
+            cur.initializer.declarations.some((d: any) => bindingNameContains(d.name, targetName))) {
           return (cur.initializer.flags & ts.NodeFlags.BlockScoped) !== 0 && !isNodeInside(ident, cur.initializer)
             ? 'safe'
             : 'unsafe';
@@ -1158,44 +1182,44 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
     return 'unbound';
   }
-  function isUndefinedBoundAt(node) {
+  function isUndefinedBoundAt(node: any): boolean {
     if (mayMentionUndefined === undefined) {
       mayMentionUndefined = /\bundefined\b/.test(text) || text.includes('\\u');
     }
     if (!mayMentionUndefined) return false;
     return resolveIdentifierBinding(node, 'undefined') !== 'unbound';
   }
-  function isSafeGuardIdentifier(ident) {
+  function isSafeGuardIdentifier(ident: any): boolean {
     if (insideWith(ident)) return false;
     if (ident.text === 'undefined') return !isUndefinedBoundAt(ident);
     return resolveIdentifierBinding(ident, ident.text) === 'safe';
   }
-  function insideWith(node) {
+  function insideWith(node: any): boolean {
     for (let cur = node?.parent; cur; cur = cur.parent) {
       if (ts.isWithStatement(cur)) return true;
     }
     return false;
   }
 
-  function isMathCall(node, expectedName) {
+  function isMathCall(node: any, expectedName: string): boolean {
     if (!ts.isCallExpression(node) || ts.isOptionalChain(node) || node.arguments.length !== 2 || node.arguments.some(ts.isSpreadElement)) return false;
     const c = node.expression;
     return ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression) && c.expression.text === 'Math' &&
       ts.isIdentifier(c.name) && c.name.text === expectedName;
   }
 
-  function hasUnescapedTrailingDollar(pattern) {
+  function hasUnescapedTrailingDollar(pattern: string): boolean {
     if (!pattern.endsWith('$')) return false;
     let slashes = 0;
     for (let i = pattern.length - 2; i >= 0 && pattern[i] === '\\'; i--) slashes++;
     return slashes % 2 === 0;
   }
 
-  function compilesRegex(pattern, flags) {
+  function compilesRegex(pattern: string, flags: string): boolean {
     try { new RegExp(pattern, flags); return true; } catch { return false; }
   }
 
-  function literalPrimitiveValue(node) {
+  function literalPrimitiveValue(node: any): { ok: boolean; value?: any } {
     const inner = strip(node);
     if (ts.isNumericLiteral(inner)) return { ok: true, value: Number(inner.text) };
     if (ts.isPrefixUnaryExpression(inner) && inner.operator === K.MinusToken && ts.isNumericLiteral(inner.operand)) {
@@ -1214,7 +1238,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
 
   const skippedMathCalls = new Set();
 
-  function targetedCall(node) {
+  function targetedCall(node: any): void {
     const callee = node.expression;
     if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.name) || ts.isOptionalChain(node) ||
         callee.expression.kind === K.SuperKeyword || node.arguments.some(ts.isSpreadElement)) return;
@@ -1258,7 +1282,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         const clampedNonNeg = (name === 'floor' || name === 'trunc') && isClampedNonNegativeMathCall(node);
         const halfStep = isHalfStepMulOrDiv(args[0]);
         const nonNegativeArg = isProvablyNonNegativeNode(args[0], ts) || roundingEq?.kind === 'likely-equivalent';
-        for (const swap of roundingSwaps.get(name)) {
+        for (const swap of roundingSwaps.get(name)!) {
           const isFloorTrunc = (name === 'floor' && swap === 'trunc') || (name === 'trunc' && swap === 'floor');
           const isRoundCeil = (name === 'round' && swap === 'ceil') || (name === 'ceil' && swap === 'round');
           const baseExtra = nonNegativeArg ? { nonNegativeArg: true } : {};
@@ -1288,7 +1312,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       // Without its comparison a sort orders numbers as text: 10 before 9.
       probed(node, name, [callee.expression, args[0]])(targetedRules.order, 'default', text.slice(begin(node), args.pos) + ')');
     } else if (endSwaps.has(name) && args.length === 1) {
-      probed(node, name, [callee.expression, args[0]])(targetedRules.ends, endSwaps.get(name), rename(node, callee.name, endSwaps.get(name)));
+      probed(node, name, [callee.expression, args[0]])(targetedRules.ends, endSwaps.get(name)!, rename(node, callee.name, endSwaps.get(name)!));
     } else if (name === 'at' && args.length === 1 && ['0', '-1'].includes(source(args[0]).replace(/\s/g, ''))) {
       const first = source(args[0]) === '0';
       const lengthOneHint = lengthOneGuardHint(callee.expression, node);
@@ -1307,17 +1331,17 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     } else if (name === 'includes' && args.length === 1 && !staysInPlace(args[0])) {
       const recv = strip(callee.expression);
       if (ts.isArrayLiteralExpression(recv) && recv.elements.length >= 2 && recv.elements.length <= 16) {
-        const parsed = recv.elements.map(el => ts.isSpreadElement(el) ? { ok: false } : literalPrimitiveValue(el));
-        if (parsed.every(entry => entry.ok)) {
-          const elems = recv.elements.map(el => source(el));
+        const parsed = recv.elements.map((el: any) => ts.isSpreadElement(el) ? { ok: false } : literalPrimitiveValue(el));
+        if (parsed.every((entry: any) => entry.ok)) {
+          const elems = recv.elements.map((el: any) => source(el));
           // SameValueZero duplicate values cannot change `includes` when only one copy is pruned.
-          const sameValueZero = (a, b) => a === b || (a !== a && b !== b);
-          const counts = parsed.map(a => parsed.filter(b => sameValueZero(a.value, b.value)).length);
-          const prunable = counts.map((count, idx) => count === 1 ? idx : -1).filter(idx => idx >= 0);
+          const sameValueZero = (a: any, b: any): boolean => a === b || (a !== a && b !== b);
+          const counts = parsed.map((a: any) => parsed.filter((b: any) => sameValueZero(a.value, b.value)).length);
+          const prunable = counts.map((count: number, idx: number) => count === 1 ? idx : -1).filter((idx: number) => idx >= 0);
           if (prunable.length) {
             const edit = probed(node, 'literalIncludes', [args[0]], { setElems: elems, argName: source(args[0]) });
             for (const j of prunable) {
-              const kept = elems.filter((_, idx) => idx !== j);
+              const kept = elems.filter((_: any, idx: number) => idx !== j);
               edit(targetedRules.literalSetPrune, `prune:${j}`, `[${kept.join(', ')}].includes(${source(args[0])})`, { pruned: elems[j] });
             }
           }
@@ -1330,7 +1354,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
         const close = raw.lastIndexOf('/');
         const pattern = raw.slice(1, close);
         const flags = raw.slice(close + 1);
-        const alts = [];
+        const alts: [string, string][] = [];
         if (pattern.startsWith('^') && compilesRegex(pattern.slice(1), flags)) {
           alts.push(['dropStart', pattern.slice(1)]);
         }
@@ -1353,14 +1377,14 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   }
 
   // `(a, b) => a - b`: the comparison that puts numbers in ascending order.
-  function ascending(node) {
-    if (!ts.isArrowFunction(node) || node.parameters.length !== 2 || !node.parameters.every(parameter => ts.isIdentifier(parameter.name) && !parameter.initializer)) return false;
+  function ascending(node: any): boolean {
+    if (!ts.isArrowFunction(node) || node.parameters.length !== 2 || !node.parameters.every((parameter: any) => ts.isIdentifier(parameter.name) && !parameter.initializer)) return false;
     const body = ts.isBlock(node.body) ? undefined : strip(node.body);
     return body !== undefined && ts.isBinaryExpression(body) && operatorOf(body) === '-' && ts.isIdentifier(strip(body.left)) && ts.isIdentifier(strip(body.right)) &&
       strip(body.left).text === node.parameters[0].name.text && strip(body.right).text === node.parameters[1].name.text;
   }
 
-  function insideFinallyBlock(node) {
+  function insideFinallyBlock(node: any): boolean {
     let cur = node.parent;
     let prev = node;
     while (cur) {
@@ -1373,7 +1397,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   }
 
   // Edits that no recording can judge: they change when something happens or which object is which, not a value.
-  function unobservedEdits(node) {
+  function unobservedEdits(node: any): void {
     if (ts.isExpressionStatement(node)) {
       const expr = strip(node.expression);
       const isAwaited = ts.isAwaitExpression(expr);
@@ -1415,10 +1439,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     // `{ ...base, k1: v1, k2: v2 }`: drop one explicit static property at a time.
     if (!isArray && only.length >= 2 && ts.isSpreadAssignment(only[0])) {
       const rest = only.slice(1);
-      const keys = [];
-      const values = [];
-      const pureProps = [];
-      const seenKeys = new Set();
+      const keys: string[] = [];
+      const values: any[] = [];
+      const pureProps: number[] = [];
+      const seenKeys = new Set<string>();
       for (const prop of rest) {
         if (!ts.isPropertyAssignment(prop) && !ts.isShorthandPropertyAssignment(prop)) return;
         const name = prop.name;
@@ -1444,19 +1468,19 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       }
       const edit = probed(node, 'spreadUpdate', [only[0].expression, ...values], { spreadKeys: keys, pureProps });
       for (let j = 0; j < rest.length; j++) {
-        const kept = [only[0], ...rest.filter((_, idx) => idx !== j)];
-        edit(targetedRules.spreadDrop, `drop:${j}`, `{ ${kept.map(prop => source(prop)).join(', ')} }`, { key: keys[j] });
+        const kept = [only[0], ...rest.filter((_: any, idx: number) => idx !== j)];
+        edit(targetedRules.spreadDrop, `drop:${j}`, `{ ${kept.map((prop: any) => source(prop)).join(', ')} }`, { key: keys[j] });
       }
     }
   }
 
   // A name or a chain of property names: reading it twice gives the same and does nothing else.
-  const plainReference = node => ts.isIdentifier(node) || node.kind === K.ThisKeyword ||
+  const plainReference = (node: any): boolean => ts.isIdentifier(node) || node.kind === K.ThisKeyword ||
     (ts.isPropertyAccessExpression(node) && !node.questionDotToken && ts.isIdentifier(node.name) && plainReference(node.expression));
 
   const MUTATING_ARRAY_METHODS = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'fill', 'copyWithin', 'sort', 'reverse']);
 
-  function isLengthPropOf(expr, targetName) {
+  function isLengthPropOf(expr: any, targetName: string): boolean {
     const inner = strip(expr);
     if (!inner || !ts.isPropertyAccessExpression(inner) || inner.questionDotToken) return false;
     if (inner.name.text !== 'length') return false;
@@ -1464,12 +1488,12 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return Boolean(base && ts.isIdentifier(base) && base.text === targetName);
   }
 
-  function isNumericOne(expr) {
+  function isNumericOne(expr: any): boolean {
     const inner = strip(expr);
     return Boolean(inner && ts.isNumericLiteral(inner) && Number(inner.text) === 1);
   }
 
-  function isLengthCheck(expr, targetName, negated) {
+  function isLengthCheck(expr: any, targetName: string, negated: boolean): boolean {
     const inner = strip(expr);
     if (!inner) return false;
     if (ts.isPrefixUnaryExpression(inner) && inner.operator === K.ExclamationToken) {
@@ -1492,7 +1516,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function alwaysExits(stmt) {
+  function alwaysExits(stmt: any): boolean {
     if (!stmt) return false;
     if (ts.isThrowStatement(stmt) || ts.isReturnStatement(stmt) || ts.isBreakStatement(stmt) || ts.isContinueStatement(stmt)) {
       return true;
@@ -1504,9 +1528,9 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return false;
   }
 
-  function mayMutateOrShadowTarget(rootNode, targetName, beforeOffset = Infinity) {
+  function mayMutateOrShadowTarget(rootNode: any, targetName: string, beforeOffset: number = Infinity): boolean {
     let found = false;
-    const isMutatingTargetRef = ref => {
+    const isMutatingTargetRef = (ref: any): boolean => {
       const [p, child] = up(ref);
       if (isAssignmentTarget(child) ||
           ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && [K.PlusPlusToken, K.MinusMinusToken].includes(p.operator)) ||
@@ -1546,14 +1570,14 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       }
       return false;
     };
-    const walk = cur => {
+    const walk = (cur: any): void => {
       if (!cur || found) return;
       if (begin(cur) >= beforeOffset) return;
       if (ts.isAwaitExpression(cur) || ts.isYieldExpression(cur)) {
         found = true;
         return;
       }
-      if (ts.isFunctionLike(cur) && cur.parameters?.some(param => bindingNameContains(param.name, targetName))) {
+      if (ts.isFunctionLike(cur) && cur.parameters?.some((param: any) => bindingNameContains(param.name, targetName))) {
         return;
       }
       if (ts.isVariableDeclaration(cur) && bindingNameContains(cur.name, targetName)) {
@@ -1579,7 +1603,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return found;
   }
 
-  function lengthOneGuardHint(receiverNode, accessNode) {
+  function lengthOneGuardHint(receiverNode: any, accessNode: any): Record<string, string> | undefined {
     if (insideWith(accessNode)) return undefined;
     const recv = strip(receiverNode);
     if (!recv || !ts.isIdentifier(recv)) return undefined;
@@ -1591,9 +1615,9 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       equivalenceReason: `likely equivalent: ${targetName}.length === 1 is guarded in scope, so first and last elements are identical`,
     };
 
-    const hasCallExpression = exprNode => {
+    const hasCallExpression = (exprNode: any): boolean => {
       let hasCall = false;
-      const scan = cur => {
+      const scan = (cur: any): void => {
         if (!cur || hasCall) return;
         if (ts.isCallExpression(cur) || ts.isNewExpression(cur)) {
           hasCall = true;
@@ -1605,7 +1629,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       return hasCall;
     };
 
-    const hasPriorAliasOrEscape = guardStart => {
+    const hasPriorAliasOrEscape = (guardStart: number): boolean => {
       let fnScope = accessNode.parent;
       while (fnScope && !ts.isFunctionLike(fnScope) && !ts.isSourceFile(fnScope)) {
         fnScope = fnScope.parent;
@@ -1614,10 +1638,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       const body = ts.isFunctionLike(fnScope) ? fnScope.body : fnScope;
       if (!body) return false;
       let escaped = false;
-      const scan = cur => {
+      const scan = (cur: any): void => {
         if (!cur || escaped) return;
         if (begin(cur) >= guardStart) return;
-        if (ts.isFunctionLike(cur) && cur.parameters?.some(param => bindingNameContains(param.name, targetName))) {
+        if (ts.isFunctionLike(cur) && cur.parameters?.some((param: any) => bindingNameContains(param.name, targetName))) {
           return;
         }
         if (ts.isIdentifier(cur) && cur.text === targetName) {
@@ -1695,7 +1719,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return undefined;
   }
 
-  function targetedElement(node) {
+  function targetedElement(node: any): void {
     // What the element is used for shows above its parentheses and erased TypeScript wrappers.
     let [parent, child] = up(node);
     while (ts.isNonNullExpression(parent) || ts.isSatisfiesExpression(parent) ||
@@ -1722,10 +1746,10 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
   }
 
-  function condition(node) {
+  function condition(node: any): void {
     const [parent, child] = up(node);
     const truthMode = truthContextKind(node);
-    const condExtra = target => ({
+    const condExtra = (target: string) => ({
       fullDiagnostic: {
         kind: 'condition',
         target,
@@ -1740,14 +1764,14 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     else if (ts.isIfStatement(parent) && parent.expression === child) {
       add('ConditionalExpression', node, 'true', undefined, condExtra('true'));
       add('ConditionalExpression', node, 'false', undefined, condExtra('false'));
-    } else if ((isBinary(node) || isLogical(node)) && booleanOperators.has(operatorOf(node))) {
+    } else if ((isBinary(node) || isLogical(node)) && booleanOperators.has(operatorOf(node)!)) {
       const outer = isLogical(parent) ? operatorOf(parent) : undefined;
       if (outer !== '&&') add('ConditionalExpression', node, 'false', undefined, condExtra('false'));
       if (outer !== '||') add('ConditionalExpression', node, 'true', undefined, condExtra('true'));
     }
   }
 
-  function block(node) {
+  function block(node: any): void {
     if (ts.isClassStaticBlockDeclaration(node.parent)) return;
     let directives = 0;
     if (ts.isFunctionLike(node.parent)) {
@@ -1756,9 +1780,9 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
     if (node.statements.length === directives) return;
     if (ts.isConstructorDeclaration(node.parent) && containsSuperCall(node)) {
-      const parameterProperty = node.parent.parameters.some(parameter => parameter.modifiers?.some(modifier =>
+      const parameterProperty = node.parent.parameters.some((parameter: any) => parameter.modifiers?.some((modifier: any) =>
         [K.PublicKeyword, K.PrivateKeyword, K.ProtectedKeyword, K.ReadonlyKeyword, K.OverrideKeyword].includes(modifier.kind)));
-      const initialized = node.parent.parent.members.some(member => ts.isPropertyDeclaration(member) && member.initializer &&
+      const initialized = node.parent.parent.members.some((member: any) => ts.isPropertyDeclaration(member) && member.initializer &&
         !ts.isPrivateIdentifier(member.name));
       if (parameterProperty || initialized) return;
     }
@@ -1767,7 +1791,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
       functionBody: ts.isFunctionLike(node.parent) });
   }
 
-  function literal(node) {
+  function literal(node: any): void {
     const [parent] = up(node);
     if (ts.isCallExpression(parent) && isImportSource(ts, parent.expression)) return;
     if (ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) {
@@ -1787,7 +1811,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
   }
 
-  function call(node) {
+  function call(node: any): void {
     const callee = strip(node.expression);
     if (ts.isIdentifier(callee) && callee.text === 'Array' && !ts.isOptionalChain(node)) {
       const prefix = ts.isNewExpression(node) ? 'new Array' : 'Array';
@@ -1801,7 +1825,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     }
   }
 
-  function stripTypeOnly(n) {
+  function stripTypeOnly(n: any): any {
     while (n && (ts.isNonNullExpression(n) || ts.isAsExpression(n) ||
         ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) || ts.isExpressionWithTypeArguments(n))) {
       n = n.expression;
@@ -1809,7 +1833,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return n;
   }
 
-  function stripTypeAndParens(n) {
+  function stripTypeAndParens(n: any): any {
     while (n && (ts.isParenthesizedExpression(n) || ts.isNonNullExpression(n) ||
         ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) ||
         ts.isExpressionWithTypeArguments(n))) {
@@ -1818,7 +1842,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     return n;
   }
 
-  function withoutQuestionDot(node) {
+  function withoutQuestionDot(node: any): void {
     const token = node.questionDotToken;
     const replacement = ts.isPropertyAccessExpression(node) ? '.' : '';
     let holder = node;
@@ -1848,17 +1872,17 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   }
 
   // A declaration in a case clause is visible in the clauses after it, so such a clause cannot move into a block.
-  const lexical = statement => ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement) ||
+  const lexical = (statement: any): boolean => ts.isClassDeclaration(statement) || ts.isFunctionDeclaration(statement) ||
     (ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.BlockScoped) !== 0);
 
-  function statementMutation(node, replacement, mutated, from) {
+  function statementMutation(node: any, replacement: string, mutated: string, from: any): void {
     add('CallExpression', node, replacement, { kind: 'statement', placement: [begin(node), node.end], mutated }, undefined, from);
   }
 
   // StrykerJS keeps a statement removal beside inner mutations whenever the statement contains a node it skips
   // (a type annotation, type arguments, `as`, a decorator). The built-in set reproduces that so it stays a superset.
   let skips = 0;
-  (function visit(node) {
+  (function visit(node: any): void {
     readDirectives(node);
     // StrykerJS decides a statement's removal when it enters the statement, before comments inside it are read.
     const ruleOnEntry = rule;
@@ -1907,7 +1931,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) call(node);
     if ((isMember(node) || ts.isCallExpression(node)) && node.questionDotToken) withoutQuestionDot(node);
     if (ts.isForStatement(node) && !node.condition && !ts.isLabeledStatement(node.parent)) {
-      const semicolon = node.getChildren(tree).find(child => child.kind === K.SemicolonToken);
+      const semicolon = node.getChildren(tree).find((child: any) => child.kind === K.SemicolonToken);
       const mutated = text.slice(begin(node), semicolon.end) + ' false' + text.slice(semicolon.end, node.end);
       add('ConditionalExpression', node, mutated, { kind: 'statement', placement: [begin(node), node.end], mutated });
     } else if ((ts.isCaseClause(node) || ts.isDefaultClause(node)) && node.statements.length && !node.statements.some(lexical)) {
@@ -1933,7 +1957,7 @@ export function collectMutations(text, file, { dialect, selected = () => true, s
   return mutations.sort((a, b) => a.start - b.start || b.end - a.end);
 }
 
-registerLineCandidateProvider((text, file, targetLine1) => {
+registerLineCandidateProvider((text: string, file: string, targetLine1: number) => {
   const muts = collectMutations(text, file, {
     selected: () => true,
     targeted: true,
@@ -1941,7 +1965,7 @@ registerLineCandidateProvider((text, file, targetLine1) => {
   });
   const starts = [0];
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
-  const lineOfOffset = offset => {
+  const lineOfOffset = (offset: number): number => {
     let low = 0;
     let high = starts.length - 1;
     while (low < high) {

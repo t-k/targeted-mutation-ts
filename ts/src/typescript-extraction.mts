@@ -6,7 +6,7 @@ import { createTypeScriptGrammar } from './typescript-grammar.mjs';
 
 const extractors = new WeakMap();
 
-export function createTypeScriptExtractor(ts) {
+export function createTypeScriptExtractor(ts: any) {
   const {
     LanguageVariant, ScriptKind, ScriptTarget, SyntaxKind, createScanner,
     flattenDiagnosticMessageText, forEachChild, isArrowFunction, isAsExpression, isBinaryExpression, isIdentifier,
@@ -22,14 +22,14 @@ export function createTypeScriptExtractor(ts) {
     [kind.GreaterThanToken, ['>', '>=']],
     [kind.GreaterThanEqualsToken, ['>=', '>']],
   ]);
-  const isName = token => token === kind.Identifier || token >= kind.FirstKeyword && token <= kind.LastKeyword;
-  const scannerFor = source => createScanner(ScriptTarget.Latest, true, LanguageVariant.Standard, source);
+  const isName = (token: number): boolean => token === kind.Identifier || token >= kind.FirstKeyword && token <= kind.LastKeyword;
+  const scannerFor = (source: string): any => createScanner(ScriptTarget.Latest, true, LanguageVariant.Standard, source);
 
-  function jsxTagMarkers(source, diagnostics) {
+  function jsxTagMarkers(source: string, diagnostics: any[]): number[] {
     const errors = new Set(diagnostics.filter(diagnostic => diagnostic.code === 1003).map(diagnostic => diagnostic.start));
     if (!errors.size) return [];
     const scanner = scannerFor(source);
-    const markers = [];
+    const markers: number[] = [];
     for (let start = source.indexOf('<'); start >= 0; start = source.indexOf('<', start + 1)) {
       scanner.setTextPos(start);
       if (scanner.scan() !== kind.LessThanToken) continue;
@@ -39,7 +39,7 @@ export function createTypeScriptExtractor(ts) {
       if (!isName(token)) continue;
       let member = false;
       let affected = false;
-      const edits = [];
+      const edits: number[] = [];
       while (isName(token) || member && token === kind.PrivateIdentifier) {
         if (token === kind.PrivateIdentifier) edits.push(scanner.getTokenStart());
         affected ||= errors.has(scanner.getTextPos());
@@ -66,10 +66,10 @@ export function createTypeScriptExtractor(ts) {
     return markers;
   }
 
-  function repairJsxTags(source, tree, read) {
+  function repairJsxTags(source: string, tree: any, read: (text: string) => any): any {
     const markers = jsxTagMarkers(source, tree.parseDiagnostics);
     if (!markers.length) return tree;
-    const available = [];
+    const available: string[] = [];
     for (let code = 0x416; code <= 0x42f && available.length < 2; code++) {
       const char = String.fromCharCode(code);
       if (!source.includes(char)) available.push(char);
@@ -78,8 +78,8 @@ export function createTypeScriptExtractor(ts) {
     const text = source.split('');
     for (const position of markers) text[position] = source[position] === '#' ? available[0] : available[1];
     let repaired = read(text.join(''));
-    const confirmed = new Set();
-    const pending = [repaired];
+    const confirmed = new Set<number>();
+    const pending: any[] = [repaired];
     while (pending.length) {
       const node = pending.pop();
       if (isJsxOpeningElement(node) || isJsxClosingElement(node) || isJsxSelfClosingElement(node)) {
@@ -88,7 +88,7 @@ export function createTypeScriptExtractor(ts) {
           if (text[index] !== source[index]) confirmed.add(index);
         }
       }
-      forEachChild(node, child => { pending.push(child); });
+      forEachChild(node, (child: any) => { pending.push(child); });
     }
     if (!confirmed.size) return tree;
     if (markers.some(position => !confirmed.has(position))) {
@@ -100,9 +100,9 @@ export function createTypeScriptExtractor(ts) {
     return repaired;
   }
 
-  function insertSyntax(source, edits) {
-    const pieces = [];
-    const inserted = [];
+  function insertSyntax(source: string, edits: [number, string][]): { text: string; inserted: number[]; originalOffset: (offset: number) => number } {
+    const pieces: string[] = [];
+    const inserted: number[] = [];
     let previous = 0;
     for (const [index, [offset, char]] of edits.entries()) {
       pieces.push(source.slice(previous, offset), char);
@@ -110,7 +110,7 @@ export function createTypeScriptExtractor(ts) {
       previous = offset;
     }
     pieces.push(source.slice(previous));
-    const originalOffset = offset => {
+    const originalOffset = (offset: number): number => {
       let low = 0;
       let high = inserted.length;
       while (low < high) {
@@ -123,20 +123,20 @@ export function createTypeScriptExtractor(ts) {
     return { text: pieces.join(''), inserted, originalOffset };
   }
 
-  function locateArrowRepairs(tree, source) {
+  function locateArrowRepairs(tree: any, source: string): number[] {
     // A comma may disambiguate a single bare type parameter in TSX. The reparsed
     // AST must consume each inserted comma in an actual arrow type-parameter list.
-    const matchedTags = new Set();
-    const pending = [tree];
+    const matchedTags = new Set<number>();
+    const pending: any[] = [tree];
     while (pending.length) {
       const node = pending.pop();
       if (isJsxElement(node) && node.openingElement.tagName.getText(tree) === node.closingElement.tagName.getText(tree)) {
         matchedTags.add(node.openingElement.getStart(tree));
       }
-      forEachChild(node, child => { pending.push(child); });
+      forEachChild(node, (child: any) => { pending.push(child); });
     }
     const scanner = scannerFor(source);
-    const offsets = [];
+    const offsets: number[] = [];
     for (let start = source.indexOf('<'); start >= 0; start = source.indexOf('<', start + 1)) {
       if (matchedTags.has(start)) continue;
       scanner.setTextPos(start);
@@ -150,29 +150,29 @@ export function createTypeScriptExtractor(ts) {
     return offsets;
   }
 
-  function arrowCommas(tree) {
-    const confirmed = new Set();
-    const pending = [tree];
+  function arrowCommas(tree: any): Set<number> {
+    const confirmed = new Set<number>();
+    const pending: any[] = [tree];
     while (pending.length) {
       const node = pending.pop();
       if (isArrowFunction(node) && node.typeParameters?.length === 1 && node.typeParameters.hasTrailingComma &&
           node.equalsGreaterThanToken.getWidth(tree) > 0) {
         confirmed.add(node.typeParameters.end - 1);
       }
-      forEachChild(node, child => { pending.push(child); });
+      forEachChild(node, (child: any) => { pending.push(child); });
     }
     return confirmed;
   }
 
-  function repairTsx(source, tree, read) {
-    const identity = offset => offset;
+  function repairTsx(source: string, tree: any, read: (text: string) => any): { tree: any; originalOffset: (offset: number) => number } {
+    const identity = (offset: number): number => offset;
     tree = repairJsxTags(source, tree, read);
     if (!tree.parseDiagnostics.length) return { tree, originalOffset: identity };
     const patched = unmaskedText(tree);
     const offsets = locateArrowRepairs(tree, patched);
     if (!offsets.length) return { tree, originalOffset: identity };
 
-    const withCommas = positions => insertSyntax(patched, positions.map(position => [position, ',']));
+    const withCommas = (positions: number[]) => insertSyntax(patched, positions.map(position => [position, ',']));
     const trial = withCommas(offsets);
     const alternative = read(trial.text);
     const confirmed = arrowCommas(alternative);
@@ -187,15 +187,15 @@ export function createTypeScriptExtractor(ts) {
     return { tree: repairedTree, originalOffset: repaired.originalOffset };
   }
 
-  function repairAssertedAssignments(result, read) {
+  function repairAssertedAssignments(result: { tree: any; originalOffset: (offset: number) => number }, read: (text: string) => any): { tree: any; originalOffset: (offset: number) => number } {
     const { tree, originalOffset } = result;
-    const expected = new Set(tree.parseDiagnostics.filter(diagnostic => diagnostic.code === 1005).map(diagnostic => diagnostic.start));
+    const expected = new Set(tree.parseDiagnostics.filter((diagnostic: any) => diagnostic.code === 1005).map((diagnostic: any) => diagnostic.start));
     if (!expected.size) return result;
     const scanner = scannerFor(tree.text);
-    const isAssignment = token => token >= kind.FirstAssignment && token <= kind.LastAssignment;
-    const isAssertion = node => isAsExpression(node) || isSatisfiesExpression(node) || isTypeAssertionExpression(node);
-    const edits = [];
-    const pending = [tree];
+    const isAssignment = (token: number): boolean => token >= kind.FirstAssignment && token <= kind.LastAssignment;
+    const isAssertion = (node: any): boolean => isAsExpression(node) || isSatisfiesExpression(node) || isTypeAssertionExpression(node);
+    const edits: [number, string][] = [];
+    const pending: any[] = [tree];
     while (pending.length) {
       const node = pending.pop();
       if (isAssertion(node)) {
@@ -204,13 +204,13 @@ export function createTypeScriptExtractor(ts) {
           edits.push([node.getStart(tree), '('], [node.end, ')']);
         }
       }
-      forEachChild(node, child => { pending.push(child); });
+      forEachChild(node, (child: any) => { pending.push(child); });
     }
     if (!edits.length) return result;
     edits.sort((a, b) => a[0] - b[0]);
     const repair = insertSyntax(unmaskedText(tree), edits);
     const repaired = read(repair.text);
-    const confirmed = new Set();
+    const confirmed = new Set<number>();
     pending.push(repaired);
     while (pending.length) {
       const node = pending.pop();
@@ -219,23 +219,23 @@ export function createTypeScriptExtractor(ts) {
         confirmed.add(node.left.getStart(repaired));
         confirmed.add(node.left.end - 1);
       }
-      forEachChild(node, child => { pending.push(child); });
+      forEachChild(node, (child: any) => { pending.push(child); });
     }
     if (repair.inserted.some(position => !confirmed.has(position))) return result;
-    return { tree: repaired, originalOffset: offset => originalOffset(repair.originalOffset(offset)) };
+    return { tree: repaired, originalOffset: (offset: number) => originalOffset(repair.originalOffset(offset)) };
   }
 
-  function parse(source, file, dialect) {
+  function parse(source: string, file: string, dialect: string): { tree: any; originalOffset: (offset: number) => number } {
     const scriptKind = dialect === 'tsx' ? ScriptKind.TSX : ScriptKind.TS;
-    const read = text => parseSourceFile(ts, file, text, false, scriptKind);
+    const read = (text: string): any => parseSourceFile(ts, file, text, false, scriptKind);
     const tree = read(source);
-    let result = { tree, originalOffset: offset => offset };
+    let result: { tree: any; originalOffset: (offset: number) => number } = { tree, originalOffset: offset => offset };
     if (!tree.parseDiagnostics.length) return result;
     if (scriptKind === ScriptKind.TSX) result = repairTsx(source, tree, read);
     return repairAssertedAssignments(result, read);
   }
 
-  function materializeCandidates(sites, tree, source, span, originalOffset) {
+  function materializeCandidates(sites: any[], tree: any, source: string, span: (node: any) => [number, number], originalOffset: (offset: number) => number): any[] {
     const candidates = sites.map(node => {
       const boundary = comparison.get(node.operatorToken.kind);
       if (boundary) {
@@ -251,26 +251,26 @@ export function createTypeScriptExtractor(ts) {
         edit: span(node), left: span(node.left), right: span(node.right),
       };
     });
-    candidates.sort((a, b) => (a.operatorEdit ?? a.edit)[0] - (b.operatorEdit ?? b.edit)[0]);
+    candidates.sort((a: any, b: any) => (a.operatorEdit ?? a.edit)[0] - (b.operatorEdit ?? b.edit)[0]);
     return candidates;
   }
 
-  return function extract(source, options) {
+  return function extract(source: string, options: Record<string, any>) {
     const path = options.file ?? null;
     const { tree, originalOffset } = parse(source, path ?? 'input.ts', options.dialect ?? sourceDialect(path));
-    let offsets;
-    const bytes = unit => {
+    let offsets: Uint32Array | null | undefined;
+    const bytes = (unit: number): number => {
       if (offsets === undefined) offsets = Buffer.byteLength(source) === source.length ? null : byteOffsets(source);
       return offsets === null ? unit : offsets[unit];
     };
-    const insideCodePoint = unit => {
+    const insideCodePoint = (unit: number): boolean => {
       const code = source.charCodeAt(unit);
       return code >= 0xdc00 && code <= 0xdfff;
     };
-    const span = node => [bytes(originalOffset(node.getStart(tree))), bytes(originalOffset(node.end))];
-    const diagnostics = new Map();
-    const syntaxErrors = [];
-    function record(start, end, message, labels = []) {
+    const span = (node: any): [number, number] => [bytes(originalOffset(node.getStart(tree))), bytes(originalOffset(node.end))];
+    const diagnostics = new Map<string, any>();
+    const syntaxErrors: { start: number; end: number }[] = [];
+    function record(start: number, end: number, message: string, labels: any[] = []): void {
       const diagnostic = { severity: 'error', message, path, start, end, labels, help: null };
       diagnostics.set(JSON.stringify([start, end, message]), diagnostic);
     }
@@ -287,22 +287,22 @@ export function createTypeScriptExtractor(ts) {
       syntaxErrors.push({ start: at, end: at + (diagnostic.length ?? 0) });
       record(bytes(first), bytes(last), flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
     }
-    function overlapsSyntaxError(node) {
+    function overlapsSyntaxError(node: any): boolean {
       if (!syntaxErrors.length) return false;
       const start = node.getStart(tree);
       return start >= node.end || syntaxErrors.some(error => start <= error.end && error.start < node.end);
     }
-    const sites = [];
-    function visitBinary(node, attribute) {
+    const sites: any[] = [];
+    function visitBinary(node: any, attribute: any): void {
       const token = node.operatorToken.kind;
       if (comparison.has(token) || (options.logical && token === kind.BarBarToken && attribute && isJsxAttribute(attribute) &&
           isIdentifier(attribute.name) && attribute.name.text === 'disabled')) sites.push(node);
     }
     const scanCandidates = source.includes('<') || source.includes('>') || (options.logical && source.includes('||'));
-    checkGrammar(tree, options.mode, (node, message, previous) => {
+    checkGrammar(tree, options.mode, (node: any, message: string, previous?: any) => {
       if (overlapsSyntaxError(node)) return;
       const [start, end] = span(node);
-      const labels = [];
+      const labels: any[] = [];
       if (previous && !overlapsSyntaxError(previous)) {
         const [priorStart, priorEnd] = span(previous);
         labels.push({ start: priorStart, end: priorEnd, message: 'Previously declared here' });
@@ -310,13 +310,13 @@ export function createTypeScriptExtractor(ts) {
       record(start, end, message, labels);
     }, scanCandidates ? visitBinary : undefined);
     if (diagnostics.size) {
-      return { path: 'diagnostic', candidates: [], diagnostics: [...diagnostics.values()].sort((a, b) => a.start - b.start) };
+      return { path: 'diagnostic', candidates: [], diagnostics: [...diagnostics.values()].sort((a: any, b: any) => a.start - b.start) };
     }
     return { path: 'fallback', fallback: 'typescript', candidates: materializeCandidates(sites, tree, source, span, originalOffset) };
   };
 }
 
-export function extractTypeScript(source, options = {}) {
+export function extractTypeScript(source: string, options: Record<string, any> = {}): Record<string, any> {
   return withTypeScriptSyntax(ts => {
     let extract = extractors.get(ts);
     if (!extract) {

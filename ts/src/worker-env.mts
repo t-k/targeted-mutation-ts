@@ -9,8 +9,8 @@ const PLACEHOLDER_START = /\{worker/g;
 const TMPDIR_PLACEHOLDER = /\{tmpdir\}/g;
 
 // Parses `NAME=VALUE` entries into [name, template] pairs. A later entry for the same name wins.
-export function parseWorkerEnv(entries = []) {
-  const parsed = new Map();
+export function parseWorkerEnv(entries: Iterable<unknown> = []): Array<[string, string]> {
+  const parsed = new Map<string, string>();
   for (const entry of entries) {
     const text = String(entry);
     const at = text.indexOf('=');
@@ -34,10 +34,10 @@ export function parseWorkerEnv(entries = []) {
 }
 
 // The variables for the copy with worker index `index` and temporary directory `tmp`.
-export function expandWorkerEnv(templates, index, tmp = '') {
-  const env = {};
+export function expandWorkerEnv(templates: Iterable<[string, string]>, index: number, tmp = ''): Record<string, string> {
+  const env: Record<string, string> = {};
   for (const [name, template] of templates) {
-    env[name] = template.replace(PLACEHOLDER, (_, step, base) =>
+    env[name] = template.replace(PLACEHOLDER, (_: string, step?: string, base?: string) =>
       String(index * (step === undefined ? 1 : Number(step)) + (base === undefined ? 0 : Number(base))))
       .replace(TMPDIR_PLACEHOLDER, () => tmp);
   }
@@ -45,7 +45,7 @@ export function expandWorkerEnv(templates, index, tmp = '') {
 }
 
 // `"workerEnv"` in the config is an object of NAME: VALUE strings; it becomes the CLI form.
-export function workerEnvFromConfig(value, sourceName = 'project config') {
+export function workerEnvFromConfig(value: unknown, sourceName = 'project config'): string[] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`Invalid "workerEnv" in ${sourceName}: expected an object of NAME: VALUE strings`);
   }

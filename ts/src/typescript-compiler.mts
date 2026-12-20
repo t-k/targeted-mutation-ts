@@ -11,8 +11,8 @@ const [major, minor] = process.versions.node.split('.', 2).map(Number);
 export const supportsPortableCompileCache = major >= 25 || (major === 24 && minor >= 12);
 const preload = /^(?:-r.*|--(?:require|import|loader|experimental-loader|experimental-config-file|experimental-default-config-file)(?:=.*)?)$/;
 let prepareOnLoad = false;
-let compilerPath;
-let projected;
+let compilerPath: string | undefined;
+let projected: Record<string, any> | null | undefined;
 
 export function enablePreparedTypeScript() {
   const environment = (process.env.NODE_OPTIONS ?? '').split(/\s+/).map(flag => flag.replace(/^["']|["']$/g, ''));
@@ -23,7 +23,7 @@ export function enablePreparedTypeScript() {
 
 function activateCompileCache() {
   if (!existsSync(bytecode) || getCompileCacheDir() || require.cache[require.resolve('typescript')]) return;
-  let metadata;
+  let metadata: { node?: string } | undefined;
   try {
     metadata = JSON.parse(readFileSync(new URL('engine.json', cacheRoot), 'utf8'));
   } catch {
@@ -54,7 +54,7 @@ export function loadTypeScript() {
   return requireCompilerApi();
 }
 
-export function withTypeScriptSyntax(read) {
+export function withTypeScriptSyntax<T = any>(read: (ts: any) => T): T {
   compilerPath ??= require.resolve('typescript');
   if (!require.cache[compilerPath]) {
     try {

@@ -20,20 +20,20 @@ const toolDependencies = [
 const excluded = new Set(['.git', '.worktree', '.worktrees', 'node_modules', '.stryker-tmp']);
 const excludedAtRoot = new Set(['docs.local', 'reports']);
 
-export function isReservedCopyPath(components) {
+export function isReservedCopyPath(components: string[]): boolean {
   return excludedAtRoot.has(components[0]) || components.some(part => excluded.has(part));
 }
 const toolRequire = createRequire(import.meta.url);
 
-export function resolveOptional(require, id) {
+export function resolveOptional(require: NodeRequire, id: string): string | undefined {
   try {
     return require.resolve(id);
   } catch (error) {
-    if (error.code !== 'MODULE_NOT_FOUND') throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') throw error;
   }
 }
 
-export function canonicalPath(path) {
+export function canonicalPath(path: string): string {
   const resolved = realpathSync(path);
   if (process.platform !== 'win32') return resolved;
   try {
@@ -44,7 +44,7 @@ export function canonicalPath(path) {
   }
 }
 
-export function runnerPackage(root, runner) {
+export function runnerPackage(root: string, runner: string): string {
   const name = runner === 'vitest' ? 'vitest' : '@playwright/test';
   const manifest = resolveOptional(createRequire(resolve(root, 'package.json')), name + '/package.json');
   if (!manifest) {
@@ -54,7 +54,7 @@ export function runnerPackage(root, runner) {
   return canonicalPath(manifest);
 }
 
-export function inside(root, path) {
+export function inside(root: string, path: string): string {
   const canonicalRoot = canonicalPath(root);
   const target = canonicalPath(resolve(canonicalRoot, path));
   const fromRoot = relative(canonicalRoot, target);
@@ -64,13 +64,13 @@ export function inside(root, path) {
   return target;
 }
 
-const normalizeExclusionKey = value => (process.platform === 'win32' ? value.toLowerCase() : value);
+const normalizeExclusionKey = (value: string): string => (process.platform === 'win32' ? value.toLowerCase() : value);
 
-function resolveCopyPaths(rawSource, paths = [], { onMissing, label = 'Copy exclusion', rejectBuiltIns = false } = {}) {
+function resolveCopyPaths(rawSource: string, paths: string[] = [], { onMissing, label = 'Copy exclusion', rejectBuiltIns = false }: { onMissing?: (path: string, candidate: string) => void; label?: string; rejectBuiltIns?: boolean } = {}): string[] {
   const source = canonicalPath(rawSource);
-  const resolved = [];
-  const seenResolved = new Set();
-  const seenMissing = new Set();
+  const resolved: string[] = [];
+  const seenResolved = new Set<string>();
+  const seenMissing = new Set<string>();
   const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
   for (const path of paths) {
     const candidate = resolve(source, path);
@@ -122,7 +122,7 @@ function resolveCopyPaths(rawSource, paths = [], { onMissing, label = 'Copy excl
 
 // A linked git worktree has a `.git` file that points into the main repository's `worktrees` directory. A submodule's
 // `.git` file points into `modules` and is project source.
-export function isLinkedWorktree(directory) {
+export function isLinkedWorktree(directory: string): boolean {
   const pointer = resolve(directory, '.git');
   try {
     // ENOTDIR when `directory` is a file.
@@ -142,7 +142,7 @@ export function isLinkedWorktree(directory) {
 // The git worktree checked out below `source` that holds `path`, unless `--copy-include` names it or something in it.
 // Such a worktree is a second checkout of the repository, with its own dependencies and build output, and is not
 // part of the project the tests run in. `source` itself may be a worktree: that is the project.
-export function nestedWorktreeOf(source, path, inclusions = []) {
+export function nestedWorktreeOf(source: string, path: string, inclusions: string[] = []): string | null {
   for (let directory = path; directory.startsWith(source + sep); directory = dirname(directory)) {
     if (!isLinkedWorktree(directory)) continue;
     const normalized = normalizeExclusionKey(directory);
@@ -155,15 +155,15 @@ export function nestedWorktreeOf(source, path, inclusions = []) {
   return null;
 }
 
-export function resolveCopyExclusions(rawSource, exclude = [], { onMissing } = {}) {
+export function resolveCopyExclusions(rawSource: string, exclude: string[] = [], { onMissing }: { onMissing?: (path: string, candidate: string) => void } = {}): string[] {
   return resolveCopyPaths(rawSource, exclude, { onMissing, label: 'Copy exclusion', rejectBuiltIns: false });
 }
 
-export function resolveCopyInclusions(rawSource, include = [], { onMissing } = {}) {
+export function resolveCopyInclusions(rawSource: string, include: string[] = [], { onMissing }: { onMissing?: (path: string, candidate: string) => void } = {}): string[] {
   return resolveCopyPaths(rawSource, include, { onMissing, label: 'Copy inclusion', rejectBuiltIns: true });
 }
 
-export function copyPathIsExcluded(source, path, exclusions, inclusions = []) {
+export function copyPathIsExcluded(source: string, path: string, exclusions: string[], inclusions: string[] = []): boolean {
   if (isReservedCopyPath(relative(source, path).split(sep))) return true;
   const normalizedPath = normalizeExclusionKey(path);
   if (inclusions.length) {
@@ -181,7 +181,7 @@ export function copyPathIsExcluded(source, path, exclusions, inclusions = []) {
   });
 }
 
-function collectModuleEntries(modulesDir, mergedDirectories) {
+function collectModuleEntries(modulesDir: string, mergedDirectories: Set<string>): { entry: any; name: string; baseDir: string }[] {
   return readdirSync(modulesDir, { withFileTypes: true }).flatMap(entry => {
     const fullEntry = resolve(modulesDir, entry.name);
     const expandDir = (entry.name.startsWith('@') || mergedDirectories.has(entry.name)) &&
@@ -193,11 +193,11 @@ function collectModuleEntries(modulesDir, mergedDirectories) {
   });
 }
 
-function linkInstalledModules(source, root, projectModules, installed, tools, ancestorModulesList = []) {
+function linkInstalledModules(source: string, root: string, projectModules: string | null, installed: string, tools: { name: string; target: string; type: string }[], ancestorModulesList: string[] = []): void {
   const mergedDirectories = new Set(tools.map(({ name }) => dirname(name)));
   const seenNames = new Set(tools.map(({ name }) => name));
-  const rawEntries = [];
-  for (const dir of [projectModules, ...ancestorModulesList].filter(Boolean)) {
+  const rawEntries: { entry: any; name: string; baseDir: string }[] = [];
+  for (const dir of [projectModules, ...ancestorModulesList].filter((d): d is string => Boolean(d))) {
     for (const item of collectModuleEntries(dir, mergedDirectories)) {
       if (seenNames.has(item.name)) continue;
       seenNames.add(item.name);
@@ -220,21 +220,21 @@ function linkInstalledModules(source, root, projectModules, installed, tools, an
   linkModules(installed, [...modules, ...tools]);
 }
 
-function linkModules(installed, modules) {
+function linkModules(installed: string, modules: { name: string; target: string; type: string }[]): void {
   for (const { name, target, type } of modules) {
     const destination = resolve(installed, name);
     mkdirSync(dirname(destination), { recursive: true });
-    symlinkSync(target, destination, type);
+    symlinkSync(target, destination, type as 'file' | 'dir');
   }
 }
 
-function toolLinks(source, projectModules, hasLocalModules) {
+function toolLinks(source: string, projectModules: string, hasLocalModules: boolean): { name: string; target: string; type: string }[] {
   const projectRequire = createRequire(resolve(source, 'package.json'));
-  const links = [];
-  const canLink = name => {
+  const links: { name: string; target: string; type: string }[] = [];
+  const canLink = (name: string): boolean => {
     const destination = resolve(projectModules, name);
     const parent = dirname(destination);
-    return (!lstatSync(parent, { throwIfNoEntry: false }) || statSync(parent, { throwIfNoEntry: false })?.isDirectory()) &&
+    return (!lstatSync(parent, { throwIfNoEntry: false }) || Boolean(statSync(parent, { throwIfNoEntry: false })?.isDirectory())) &&
       !lstatSync(destination, { throwIfNoEntry: false });
   };
   for (const { name, bin, command } of toolDependencies) {
@@ -244,20 +244,20 @@ function toolLinks(source, projectModules, hasLocalModules) {
     if (!manifest) continue;
     const target = dirname(manifest);
     links.push({ name, target, type: 'dir' });
-    if (bin && canLink(join('.bin', command))) {
+    if (bin && command && canLink(join('.bin', command))) {
       links.push({ name: join('.bin', command), target: resolve(target, bin), type: 'file' });
     }
   }
   return links;
 }
 
-function rebaseCopiedLinks(source, workspace) {
+function rebaseCopiedLinks(source: string, workspace: string): void {
   for (const entry of readdirSync(workspace, { withFileTypes: true, recursive: true })) {
     if (!entry.isSymbolicLink()) continue;
     const path = resolve(entry.parentPath, entry.name);
     const target = resolve(entry.parentPath, readlinkSync(path));
     let within = relative(source, target);
-    const outside = value => isAbsolute(value) || value === '..' || value.startsWith('..' + sep);
+    const outside = (value: string): boolean => isAbsolute(value) || value === '..' || value.startsWith('..' + sep);
     if (outside(within) && existsSync(target)) within = relative(source, canonicalPath(target));
     if (outside(within)) continue;
     unlinkSync(path);
@@ -265,16 +265,16 @@ function rebaseCopiedLinks(source, workspace) {
   }
 }
 
-const activeCopies = new Map();
+const activeCopies = new Map<string, ((root?: string, temp?: string) => void) | null>();
 let signalHandlersRegistered = false;
 
-function stopCopyProcesses(dir) {
+function stopCopyProcesses(dir: string): void {
   try {
     for (const entry of readdirSync(dir)) {
       if (!entry.endsWith('.pid')) continue;
       const pid = Number(readFileSync(resolve(dir, entry), 'utf8').trim());
       if (!Number.isSafeInteger(pid) || pid <= 0) continue;
-      for (const sig of ['SIGTERM', 'SIGKILL']) {
+      for (const sig of ['SIGTERM', 'SIGKILL'] as const) {
         try {
           if (process.platform === 'win32') process.kill(pid, sig);
           else process.kill(-pid, sig);
@@ -307,9 +307,9 @@ function cleanupActiveCopies() {
   }
 }
 
-let gracefulSignalHandler = null;
+let gracefulSignalHandler: ((signal: NodeJS.Signals, code: number) => boolean | void) | null = null;
 
-export function setGracefulSignalHandler(handler) {
+export function setGracefulSignalHandler(handler: ((signal: NodeJS.Signals, code: number) => boolean | void) | null): () => void {
   const prev = gracefulSignalHandler;
   gracefulSignalHandler = typeof handler === 'function' ? handler : null;
   return () => {
@@ -317,7 +317,7 @@ export function setGracefulSignalHandler(handler) {
   };
 }
 
-function handleSignal(signal, code) {
+function handleSignal(signal: NodeJS.Signals, code: number): void {
   if (gracefulSignalHandler) {
     try {
       if (gracefulSignalHandler(signal, code) === true) return;
@@ -346,7 +346,7 @@ function handleSigterm() {
   handleSignal('SIGTERM', 143);
 }
 
-function registerActiveCopy(dir, onBeforeCleanup = null) {
+function registerActiveCopy(dir: string, onBeforeCleanup: ((root?: string, temp?: string) => void) | null = null): void {
   activeCopies.set(dir, onBeforeCleanup);
   if (!signalHandlersRegistered) {
     signalHandlersRegistered = true;
@@ -356,11 +356,11 @@ function registerActiveCopy(dir, onBeforeCleanup = null) {
   }
 }
 
-function setActiveCopyCleanupHook(dir, onBeforeCleanup) {
+function setActiveCopyCleanupHook(dir: string, onBeforeCleanup: ((root?: string, temp?: string) => void) | null): void {
   if (activeCopies.has(dir)) activeCopies.set(dir, onBeforeCleanup);
 }
 
-function unregisterActiveCopy(dir) {
+function unregisterActiveCopy(dir: string): void {
   activeCopies.delete(dir);
   // Defer listener removal to the next turn so a signal queued during a synchronous
   // `withCopy` call (e.g. `spawnSync`) is still delivered and exits with 130/143.
@@ -378,10 +378,10 @@ function unregisterActiveCopy(dir) {
 
 // Every copy alive at the same time holds a distinct worker index, the lowest one free, so that suites which
 // bind fixed ports or shared resources can tell concurrently running copies apart (TMT_WORKER_INDEX).
-const copySlots = new Map();
-let workerEnvTemplates = [];
+const copySlots = new Map<string, number>();
+let workerEnvTemplates: any[] = [];
 
-function acquireCopySlot(temp) {
+function acquireCopySlot(temp: string): number {
   const used = new Set(copySlots.values());
   let slot = 0;
   while (used.has(slot)) slot++;
@@ -390,12 +390,12 @@ function acquireCopySlot(temp) {
 }
 
 // The parsed `--worker-env` templates (see worker-env.mjs) applied to every copy made from now on.
-export function setWorkerEnv(templates = []) {
+export function setWorkerEnv(templates: any[] = []): void {
   workerEnvTemplates = templates;
 }
 
 // Whether `--worker-env` (or `"workerEnv"`) gave any variable: the suite then holds per-copy resources.
-export function workerEnvGiven() {
+export function workerEnvGiven(): boolean {
   return workerEnvTemplates.length > 0;
 }
 
@@ -404,7 +404,7 @@ export function workerEnvGiven() {
 // TMPDIR itself is left alone unless `--worker-env TMPDIR={tmpdir}` asks for it: on macOS a nested TMPDIR pushes
 // the Unix socket paths browsers create there past the 104-byte limit. Callers put these before their own
 // variables, so the ones the tool needs always win.
-export function copyEnvironment(temp) {
+export function copyEnvironment(temp: string): Record<string, string> {
   const slot = copySlots.get(temp);
   if (slot === undefined) return {};
   const scratch = resolve(temp, 'tmp');
@@ -414,24 +414,24 @@ export function copyEnvironment(temp) {
 // The variables of the copy released last: a source-rewrite trial's copy is gone when its `--after-failed-trial`
 // hook runs, and the hook must reach the same per-copy resources (a database named by `--worker-env`) as the trial.
 // Trials that run beside each other (`--runner node`) take theirs from the trial result instead (`hookEnvironment`).
-let lastCopyEnv = {};
-export function lastCopyEnvironment() {
+let lastCopyEnv: Record<string, string> = {};
+export function lastCopyEnvironment(): Record<string, string> {
   return lastCopyEnv;
 }
 
 // The variables of the copy at `temp` for a hook that runs once the copy is removed: those that name a path in the
 // copy's own temporary directory (TMT_WORKER_TMPDIR, `TMPDIR={tmpdir}`) are left out, so the hook keeps tmt's own.
-export function hookEnvironment(temp) {
+export function hookEnvironment(temp: string): Record<string, string> {
   const scratch = resolve(temp, 'tmp');
   return Object.fromEntries(Object.entries(copyEnvironment(temp)).filter(([, value]) => !String(value).includes(scratch)));
 }
 
 // Where copies are made: TMT_TMPDIR (set by --temp-dir) when given, else the system temporary directory.
-export function copyParentDirectory() {
+export function copyParentDirectory(): string {
   return process.env.TMT_TMPDIR || tmpdir();
 }
 
-function formatBytes(bytes) {
+function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)}GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(0)}MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)}KB`;
@@ -448,7 +448,7 @@ export function resetLargeCopyWarnings() {
   warnedLargeCopies.clear();
 }
 
-function recordCopyStats(statsByKey, dirsWithSubdirs, source, filePath, size) {
+function recordCopyStats(statsByKey: Map<string, { bytes: number; files: number; topDir: string }>, dirsWithSubdirs: Set<string>, source: string, filePath: string, size: number): void {
   const parts = relative(source, filePath).split(sep).filter(Boolean);
   const key = parts.slice(0, 2).join('/');
   if (parts.length >= 3) dirsWithSubdirs.add(parts[0]);
@@ -461,12 +461,12 @@ function recordCopyStats(statsByKey, dirsWithSubdirs, source, filePath, size) {
   entry.files++;
 }
 
-function compareCodeUnit(a, b) {
+function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function selectTopCopiedPaths(statsByKey, dirsWithSubdirs, prioritizeFiles) {
-  const merged = new Map();
+function selectTopCopiedPaths(statsByKey: Map<string, { bytes: number; files: number; topDir: string }>, dirsWithSubdirs: Set<string>, prioritizeFiles: boolean) {
+  const merged = new Map<string, { path: string; bytes: number; files: number }>();
   for (const [key, stats] of statsByKey) {
     // Roll up direct files of a top-level directory only when it has no deeper subdirectories,
     // so every reported path reflects the true total of everything under that path.
@@ -493,7 +493,7 @@ function selectTopCopiedPaths(statsByKey, dirsWithSubdirs, prioritizeFiles) {
   return entries.slice(0, MAX_TOP_COPIED_PATHS);
 }
 
-function formatWarningPath(value) {
+function formatWarningPath(value: string): string {
   return value.replace(/[\\\x00-\x1f\x7f]/g, ch => {
     if (ch === '\\') return '\\\\';
     if (ch === '\n') return '\\n';
@@ -503,14 +503,14 @@ function formatWarningPath(value) {
   });
 }
 
-function formatLargeCopyWarning(copiedBytes, copiedFiles, topPaths) {
+function formatLargeCopyWarning(copiedBytes: number, copiedFiles: number, topPaths: { path: string; bytes: number; files: number }[]): string {
   const topSummary = ` Top copied paths: ${topPaths.map(entry => `${formatWarningPath(entry.path)} (${formatBytes(entry.bytes)}, ${entry.files === 1 ? '1 file' : `${entry.files} files`})`).join(', ')}.`;
   return `Warning: Copying a large project (${formatBytes(copiedBytes)}, ${copiedFiles} files) into a temporary directory. ` +
     'Consider passing --copy-exclude-gitignore (or setting "copyExcludeGitignore": true), excluding large directories with --copy-exclude <PATH>, or setting "copyExclude" in targeted-mutation.config.json.' +
     topSummary;
 }
 
-function largeCopyWarningKey(source, exclusions, inclusions, largeCopyBytes, largeCopyFiles) {
+function largeCopyWarningKey(source: string, exclusions: string[], inclusions: string[], largeCopyBytes: number, largeCopyFiles: number): string {
   return JSON.stringify([
     normalizeExclusionKey(source),
     exclusions.map(normalizeExclusionKey).sort(compareCodeUnit),
@@ -520,9 +520,9 @@ function largeCopyWarningKey(source, exclusions, inclusions, largeCopyBytes, lar
   ]);
 }
 
-function snapshotWorkspaceTree(root) {
-  const entries = new Map();
-  const walk = (dir, insideNodeModules = false) => {
+function snapshotWorkspaceTree(root: string): Map<string, string> {
+  const entries = new Map<string, string>();
+  const walk = (dir: string, insideNodeModules = false): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = resolve(dir, entry.name);
       const rel = relative(root, full);
@@ -543,7 +543,7 @@ function snapshotWorkspaceTree(root) {
   return entries;
 }
 
-function workspaceTreeChanged(before, root) {
+function workspaceTreeChanged(before: Map<string, string>, root: string): boolean {
   const after = snapshotWorkspaceTree(root);
   if (after.size !== before.size) return true;
   for (const [rel, sig] of before) {
@@ -552,9 +552,9 @@ function workspaceTreeChanged(before, root) {
   return false;
 }
 
-function findAncestorModulesList(source) {
-  const out = [];
-  const seen = new Set();
+function findAncestorModulesList(source: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
   let cursor = dirname(source);
   for (;;) {
     const candidate = resolve(cursor, 'node_modules');
@@ -571,14 +571,28 @@ function findAncestorModulesList(source) {
   }
 }
 
-export function createCopy(project, {
+export interface CopyOptions {
+  exclude?: string[];
+  include?: string[];
+  onProgress?: (message: string) => void;
+  onLargeCopy?: (info: { bytes: number; files: number; topPaths: { path: string; bytes: number; files: number }[]; message: string }) => void;
+  largeCopyBytes?: number;
+  largeCopyFiles?: number;
+}
+
+export interface WithCopyOptions extends CopyOptions {
+  reuseCopy?: any;
+  onBeforeCleanup?: (root: string, temp: string) => void;
+}
+
+export function createCopy(project: string, {
   exclude = [],
   include = [],
   onProgress,
   onLargeCopy,
   largeCopyBytes = DEFAULT_LARGE_COPY_BYTES,
   largeCopyFiles = DEFAULT_LARGE_COPY_FILES,
-} = {}) {
+}: CopyOptions = {}) {
   const source = canonicalPath(project);
   const exclusions = resolveCopyExclusions(source, exclude);
   const inclusions = resolveCopyInclusions(source, include);
@@ -619,9 +633,9 @@ export function createCopy(project, {
   try {
     const root = resolve(temp, 'project');
     mkdirSync(resolve(temp, 'tmp'));
-    const moduleTrees = [];
-    const statsByKey = new Map();
-    const dirsWithSubdirs = new Set();
+    const moduleTrees: string[] = [];
+    const statsByKey = new Map<string, { bytes: number; files: number; topDir: string }>();
+    const dirsWithSubdirs = new Set<string>();
     let copiedFiles = 0;
     let copiedBytes = 0;
     const copyStarted = Date.now();
@@ -701,7 +715,7 @@ export function createCopy(project, {
   }
 }
 
-export function withCopy(project, action, {
+export function withCopy<T>(project: string, action: (root: string, temp: string) => T, {
   reuseCopy,
   exclude = [],
   include = [],
@@ -710,7 +724,7 @@ export function withCopy(project, action, {
   onBeforeCleanup,
   largeCopyBytes = DEFAULT_LARGE_COPY_BYTES,
   largeCopyFiles = DEFAULT_LARGE_COPY_FILES,
-} = {}) {
+}: WithCopyOptions = {}): T {
   const copy = reuseCopy?.claim?.()
     ? reuseCopy
     : createCopy(project, { exclude, include, onProgress, onLargeCopy, largeCopyBytes, largeCopyFiles });
@@ -719,7 +733,7 @@ export function withCopy(project, action, {
   }
   let pending = false;
   try {
-    const result = action(copy.root, copy.temp);
+    const result: any = action(copy.root, copy.temp);
     // An action that is still running keeps its copy until it settles.
     pending = typeof result?.then === 'function';
     return pending ? result.finally(copy.dispose) : result;
@@ -728,15 +742,15 @@ export function withCopy(project, action, {
   }
 }
 
-export function vitestVersionString(manifestPath) {
+export function vitestVersionString(manifestPath: string): string {
   return JSON.parse(readFileSync(manifestPath, 'utf8')).version ?? '';
 }
 
-export function vitestMajorVersion(manifestPath) {
+export function vitestMajorVersion(manifestPath: string): number {
   return Number.parseInt(vitestVersionString(manifestPath).split('.')[0], 10);
 }
 
-function parseVitestVersion(versionOrMajor) {
+function parseVitestVersion(versionOrMajor: string | number | undefined) {
   if (typeof versionOrMajor === 'number') {
     return { major: versionOrMajor, minor: versionOrMajor === 4 ? 1 : 0, patch: 0 };
   }
@@ -747,11 +761,11 @@ function parseVitestVersion(versionOrMajor) {
   return { major, minor, patch };
 }
 
-function hasExperimentalFsModuleCache(major, minor, patch) {
+function hasExperimentalFsModuleCache(major: number, minor: number, patch: number): boolean {
   return major === 4 && (minor > 0 || patch >= 11);
 }
 
-export function vitestCacheCliArgs(versionOrMajor, fsModuleCacheDir) {
+export function vitestCacheCliArgs(versionOrMajor: string | number | undefined, fsModuleCacheDir?: string): string[] {
   const { major, minor, patch } = parseVitestVersion(versionOrMajor);
   if (major >= 5) {
     return [
@@ -770,7 +784,7 @@ export function vitestCacheCliArgs(versionOrMajor, fsModuleCacheDir) {
   return ['--no-cache'];
 }
 
-export function vitestServerCacheOptions(versionOrMajor, fsModuleCacheDir) {
+export function vitestServerCacheOptions(versionOrMajor: string | number | undefined, fsModuleCacheDir?: string): Record<string, any> {
   const { major, minor, patch } = parseVitestVersion(versionOrMajor);
   if (major >= 5) {
     return {
@@ -791,7 +805,7 @@ export function vitestServerCacheOptions(versionOrMajor, fsModuleCacheDir) {
   return { cache: false };
 }
 
-function sanitizeInlineTestConfig(major, minor, patch, testConfig, fsModuleCacheDir) {
+function sanitizeInlineTestConfig(major: number, minor: number, patch: number, testConfig: any, fsModuleCacheDir?: string): void {
   if (!testConfig || typeof testConfig !== 'object') return;
   if (major >= 5) {
     testConfig.fsModuleCache = false;
@@ -805,12 +819,12 @@ function sanitizeInlineTestConfig(major, minor, patch, testConfig, fsModuleCache
   }
 }
 
-export function vitestDisableFsCachePlugin(versionOrMajor, fsModuleCacheDir) {
+export function vitestDisableFsCachePlugin(versionOrMajor: string | number | undefined, fsModuleCacheDir?: string) {
   const { major, minor, patch } = parseVitestVersion(versionOrMajor);
   return {
     name: 'tmt:disable-fs-module-cache',
     enforce: 'post',
-    config(userConfig) {
+    config(userConfig: any) {
       if (!userConfig || typeof userConfig !== 'object') return;
       sanitizeInlineTestConfig(major, minor, patch, userConfig.test, fsModuleCacheDir);
       if (Array.isArray(userConfig.test?.projects)) {
@@ -824,7 +838,7 @@ export function vitestDisableFsCachePlugin(versionOrMajor, fsModuleCacheDir) {
   };
 }
 
-export function disableProjectFsModuleCache(versionOrMajor, projectConfig, vitestInstance) {
+export function disableProjectFsModuleCache(versionOrMajor: string | number | undefined, projectConfig: any, vitestInstance: any): void {
   const { major, minor, patch } = parseVitestVersion(versionOrMajor);
   if (projectConfig) {
     if (major >= 5) projectConfig.fsModuleCache = false;
@@ -836,23 +850,23 @@ export function disableProjectFsModuleCache(versionOrMajor, projectConfig, vites
   if (vitestInstance?.cache?._modules) vitestInstance.cache._modules.getMemoryCachePath = () => null;
 }
 
-export function invalidateVitestSessionModules(instance, files = []) {
+export function invalidateVitestSessionModules(instance: any, files: string[] = []): void {
   for (const file of files) {
     if (file) instance?.invalidateFile?.(file.replaceAll('\\', '/'));
   }
   instance?.vite?.moduleGraph?.invalidateAll?.();
-  for (const environment of Object.values(instance?.vite?.environments ?? {})) {
+  for (const environment of Object.values(instance?.vite?.environments ?? {}) as any[]) {
     environment?.moduleGraph?.invalidateAll?.();
   }
   for (const project of instance?.projects ?? []) {
     project.vite?.moduleGraph?.invalidateAll?.();
-    for (const environment of Object.values(project.vite?.environments ?? {})) {
+    for (const environment of Object.values(project.vite?.environments ?? {}) as any[]) {
       environment?.moduleGraph?.invalidateAll?.();
     }
   }
 }
 
-export function resolveVitestRunnerEntry(vitestManifestPath) {
+export function resolveVitestRunnerEntry(vitestManifestPath: string): string {
   const version = vitestVersionString(vitestManifestPath);
   const vitestRequire = createRequire(vitestManifestPath);
   const resolved = version.startsWith('4.')
@@ -861,12 +875,12 @@ export function resolveVitestRunnerEntry(vitestManifestPath) {
   return pathToFileURL(canonicalPath(resolved)).href;
 }
 
-export function classifyVitestSessionSupport(version, projectConfigs = [], { allowGlobalSetup = true, rootGlobalSetup } = {}) {
+export function classifyVitestSessionSupport(version: unknown, projectConfigs: any[] = [], { allowGlobalSetup = true, rootGlobalSetup }: { allowGlobalSetup?: boolean; rootGlobalSetup?: any } = {}) {
   if (typeof version !== 'string' || !/^[45]\./.test(version)) {
     return { supported: false, supportsIds: false, reason: `The Vitest session requires Vitest 4 or 5, found ${version}` };
   }
   const supportsIds = !version.startsWith('4.0.');
-  if (!allowGlobalSetup && (rootGlobalSetup?.length || projectConfigs.some(config => config?.globalSetup?.length))) {
+  if (!allowGlobalSetup && (rootGlobalSetup?.length || projectConfigs.some((config: any) => config?.globalSetup?.length))) {
     return {
       supported: false,
       supportsIds,
@@ -887,9 +901,9 @@ export function classifyVitestSessionSupport(version, projectConfigs = [], { all
 }
 
 // Filtering project names and filenames separately can run their entire Cartesian product.
-export function selectVitestSpecs(workspace, specs, selected) {
+export function selectVitestSpecs(workspace: string, specs: any[], selected?: any[]): any[] {
   if (!selected?.length) return specs;
-  const key = (project, file) => JSON.stringify([project ?? '', inside(workspace, file)]);
+  const key = (project: string | undefined, file: string) => JSON.stringify([project ?? '', inside(workspace, file)]);
   const missing = new Set(selected.map(({ project, file }) => key(project, file)));
   const chosen = specs.filter(spec => missing.delete(key(spec.project.name, spec.moduleId)));
   if (missing.size) throw new Error(`Vitest test selection mismatch (missing: ${[...missing].join(', ')})`);
@@ -897,13 +911,13 @@ export function selectVitestSpecs(workspace, specs, selected) {
 }
 
 // How one Vitest run is started, shared by the blocking and the concurrent form.
-function vitestCommand(root, temp, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1 } = {}) {
+function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1 }: Record<string, any> = {}) {
   const manifestPath = runnerPackage(root, 'vitest');
   const vitest = resolve(dirname(manifestPath), 'vitest.mjs');
   const vitestVersion = vitestVersionString(manifestPath);
-  const testsToRun = [...new Set(testFiles.map(file => inside(root, file)))];
+  const testsToRun = [...new Set<string>(testFiles.map((file: string) => inside(root, file)))];
   const cliTestsToRun = testsToRun.map(file => relative(root, file).replaceAll('\\', '/'));
-  const projectArgs = [...new Set(testProjects.filter(Boolean))].flatMap(name => ['--project', name]);
+  const projectArgs = [...new Set<string>(testProjects.filter(Boolean))].flatMap(name => ['--project', name]);
   const configuration = config === undefined ? [] : ['--config', inside(root, config)];
   const report = resolve(temp, 'vitest.json');
   rmSync(report, { force: true });
@@ -939,7 +953,7 @@ function vitestCommand(root, temp, { trace, config, testFiles = [], testProjects
   } };
 }
 
-function vitestOutcome(root, { report, testsToRun, product, timeout = 60_000 }, result) {
+function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60_000 }: { report: string; testsToRun: string[]; product: boolean; timeout?: number }, result: any) {
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
     return { status: 'timeout', statusReason: `Vitest timed out after ${Math.round(timeout / 1000)}s`, output: result.stderr ?? '' };
   }
@@ -949,8 +963,8 @@ function vitestOutcome(root, { report, testsToRun, product, timeout = 60_000 }, 
   const data = JSON.parse(readFileSync(report, 'utf8'));
   if (product) {
     if (testsToRun.length) {
-      const expected = new Set(testsToRun.map(file => relative(root, file)));
-      const actual = new Set(data.modules);
+      const expected = new Set<string>(testsToRun.map(file => relative(root, file)));
+      const actual = new Set<string>(data.modules);
       const missing = [...expected].filter(file => !actual.has(file));
       const unexpected = [...actual].filter(file => !expected.has(file));
       if (missing.length || unexpected.length) {
@@ -959,11 +973,11 @@ function vitestOutcome(root, { report, testsToRun, product, timeout = 60_000 }, 
           files: data.modules ?? [], errors: data.errors, fileErrors: data.fileErrors ?? [] };
       }
     }
-    const failed = data.tests.filter(test => test.status === 'failed');
-    const passedCount = data.tests.filter(test => test.status === 'passed').length;
-    const skippedCount = data.tests.filter(test => ['skipped', 'skip', 'todo', 'pending'].includes(test.status)).length;
+    const failed = data.tests.filter((test: any) => test.status === 'failed');
+    const passedCount = data.tests.filter((test: any) => test.status === 'passed').length;
+    const skippedCount = data.tests.filter((test: any) => ['skipped', 'skip', 'todo', 'pending'].includes(test.status)).length;
     const complete = data.reason === 'passed' || data.reason === 'failed';
-    const isTimeout = Boolean(data.timeout || failed.some(test => test.timeout));
+    const isTimeout = Boolean(data.timeout || failed.some((test: any) => test.timeout));
     const status = isTimeout ? 'timeout'
       : !complete || data.errors.length ? 'error'
         : result.status === 1 && failed.length ? 'failed'
@@ -987,27 +1001,27 @@ function vitestOutcome(root, { report, testsToRun, product, timeout = 60_000 }, 
       output: result.stderr + result.stdout,
     };
   }
-  const tests = data.testResults.flatMap(file => file.assertionResults.map(assertion => ({
+  const tests = data.testResults.flatMap((file: any) => file.assertionResults.map((assertion: any) => ({
     file: relative(root, file.name),
     name: assertion.fullName,
     status: assertion.status,
     failures: assertion.failureMessages,
   })));
-  const failed = tests.filter(test => test.status === 'failed');
+  const failed = tests.filter((test: any) => test.status === 'failed');
   const status = result.status === 0 && data.success && data.numPassedTests > 0 ? 'passed'
     : result.status === 1 && !data.success && failed.length > 0 &&
-      data.testResults.every(file => file.status !== 'failed' || file.assertionResults.some(test => test.status === 'failed'))
+      data.testResults.every((file: any) => file.status !== 'failed' || file.assertionResults.some((test: any) => test.status === 'failed'))
       ? 'failed' : 'error';
   return { status, tests, output: result.stderr + result.stdout };
 }
 
-export async function resolveRelatedVitestSpecs(project, targetFiles = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy } = {}) {
+export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: Record<string, any> = {}) {
   const root = canonicalPath(project);
   const relTargets = [...new Set(targetFiles.map(file => relative(root, inside(root, file))))];
   if (!relTargets.length) return { tests: [], specs: [] };
   // Validate Vitest availability up front before copying.
   runnerPackage(root, 'vitest');
-  const resolveInWorkspace = async (workspace, temp) => {
+  const resolveInWorkspace = async (workspace: string, temp: string) => {
     onProgress?.('Resolving related Vitest test files...');
     const cache = resolve(temp, 'vite-cache');
     mkdirSync(cache, { recursive: true });
@@ -1021,7 +1035,7 @@ export async function resolveRelatedVitestSpecs(project, targetFiles = [], { con
       output: outputPath,
     }), 'utf8');
     const maxBuffer = 4 * 1024 * 1024;
-    let run;
+    let run: any;
     try {
       run = await new Promise(settle => {
         const child = spawn(process.execPath, [
@@ -1036,15 +1050,15 @@ export async function resolveRelatedVitestSpecs(project, targetFiles = [], { con
           stdio: ['ignore', 'pipe', 'pipe'],
         });
         const out = { stdout: '', stderr: '' };
-        for (const stream of ['stdout', 'stderr']) {
+        for (const stream of ['stdout', 'stderr'] as const) {
           child[stream].setEncoding('utf8');
-          child[stream].on('data', chunk => { if (out[stream].length < maxBuffer) out[stream] += chunk; });
+          child[stream].on('data', (chunk: string) => { if (out[stream].length < maxBuffer) out[stream] += chunk; });
         }
         const killTimer = setTimeout(() => {
           try { child.kill('SIGKILL'); } catch { /* ignore */ }
         }, timeout + 5_000);
         killTimer.unref?.();
-        let failure;
+        let failure: Error | undefined;
         child.once('error', error => { failure = error; });
         child.once('close', (status, signal) => {
           clearTimeout(killTimer);
@@ -1068,7 +1082,7 @@ export async function resolveRelatedVitestSpecs(project, targetFiles = [], { con
       throw new Error(detail || 'Failed to resolve related Vitest tests');
     }
     const { specs = [] } = JSON.parse(readFileSync(outputPath, 'utf8'));
-    const tests = [...new Set(specs.map(spec => spec.file))].sort();
+    const tests = [...new Set<string>(specs.map((spec: any) => spec.file))].sort();
     if (!tests.length) {
       const shown = targetFiles.slice(0, 5).join(', ') + (targetFiles.length > 5 ? `, ... (${targetFiles.length} files)` : '');
       throw new Error(`No Vitest test files are related to ${shown}. Specify test files explicitly with --test <FILE>.`);
@@ -1091,18 +1105,18 @@ export async function resolveRelatedVitestSpecs(project, targetFiles = [], { con
   return withCopy(root, resolveInWorkspace, { exclude: copyExclude, include: copyInclude, onProgress, onLargeCopy });
 }
 
-export async function resolveRelatedVitestTests(project, targetFiles = [], options = {}) {
+export async function resolveRelatedVitestTests(project: string, targetFiles: string[] = [], options: Record<string, any> = {}) {
   const { tests } = await resolveRelatedVitestSpecs(project, targetFiles, options);
   return tests;
 }
 
-export function runVitest(root, temp, settings) {
+export function runVitest(root: string, temp: string, settings?: Record<string, any>) {
   const command = vitestCommand(root, temp, settings);
-  return vitestOutcome(root, command, spawnSync(process.execPath, command.args, command.options));
+  return vitestOutcome(root, command, spawnSync(process.execPath, command.args, command.options as any));
 }
 
 // The same run without blocking, so several project copies can run their suites side by side.
-export async function runVitestAsync(root, temp, settings) {
+export async function runVitestAsync(root: string, temp: string, settings?: Record<string, any>) {
   if (settings?.signal?.aborted) {
     return { status: 'error', tests: [], output: 'aborted' };
   }
@@ -1113,16 +1127,16 @@ export async function runVitestAsync(root, temp, settings) {
 
 // Both source-rewrite runners start runner-process.mjs. Let it shut down the runner's process
 // group and flush the output before the caller disposes the copy.
-export function runSupervisedCommand(command, abortSignal, label) {
+export function runSupervisedCommand(command: any, abortSignal: AbortSignal | undefined, label: string): Promise<any> {
   return new Promise(settle => {
     const child = spawn(process.execPath, command.args, { ...command.options, stdio: ['ignore', 'pipe', 'pipe'] });
     const output = { stdout: '', stderr: '' };
-    for (const stream of ['stdout', 'stderr']) {
+    for (const stream of ['stdout', 'stderr'] as const) {
       child[stream].setEncoding('utf8');
-      child[stream].on('data', chunk => { if (output[stream].length < command.options.maxBuffer) output[stream] += chunk; });
+      child[stream].on('data', (chunk: string) => { if (output[stream].length < command.options.maxBuffer) output[stream] += chunk; });
     }
-    let failure;
-    let killTimer;
+    let failure: Error | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
     const onAbort = () => {
       if (killTimer) return;
       try { child.kill('SIGTERM'); } catch {}

@@ -1,12 +1,12 @@
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
 
-export function isLikelyEquivalentDiagnostic(diagnostic) {
+export function isLikelyEquivalentDiagnostic(diagnostic: any): boolean {
   return diagnostic?.equivalenceHint === 'likely-equivalent' &&
     !diagnostic?.weakened &&
     (!Array.isArray(diagnostic?.mutations) || diagnostic.mutations.length <= 1);
 }
 
-export function countGateGaps(diagnostics, { ignoreLikelyEquivalent = false } = {}) {
+export function countGateGaps(diagnostics: any, { ignoreLikelyEquivalent = false }: { ignoreLikelyEquivalent?: boolean } = {}): number {
   const list = Array.isArray(diagnostics) ? diagnostics : [];
   if (!ignoreLikelyEquivalent) return list.length;
   return list.filter(d => !isLikelyEquivalentDiagnostic(d)).length;
@@ -133,7 +133,7 @@ Output & Baselines:
   -h, --help                    Show this help.
   -v, --version                 Show the version.`;
 
-export function chooseFormat(requested, terminal) {
+export function chooseFormat(requested: string | undefined, terminal: boolean): string {
   if (requested === undefined) return terminal ? 'text' : 'json';
   if (!['text', 'json', 'jsonl', 'sarif', 'markdown'].includes(requested)) {
     throw new Error('Expected --format text|json|jsonl|sarif|markdown');
@@ -142,53 +142,53 @@ export function chooseFormat(requested, terminal) {
 }
 
 // Test names and runner output come from the analyzed project and can carry terminal control sequences.
-const printable = value => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
-const firstLine = value => printable(value).split('\n').find(line => line.trim())?.trim() ?? '';
-const compactSnippet = (value, maxLength = 48) => {
+const printable = (value: unknown): string => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
+const firstLine = (value: unknown): string => printable(value).split('\n').find(line => line.trim())?.trim() ?? '';
+const compactSnippet = (value: unknown, maxLength = 48): string => {
   const flat = printable(value).replace(/\s+/g, ' ').trim();
   return flat.length > maxLength ? flat.slice(0, maxLength - 3) + '...' : flat;
 };
 const STUB_REPLACEMENTS = new Set(['() => undefined', '{}', '[]', '""', "''", '``', 'true', 'false']);
 
-function countLeadingChar(text, ch) {
+function countLeadingChar(text: string, ch: string): number {
   let i = 0;
   while (i < text.length && text[i] === ch) i++;
   return i;
 }
 
-function countTrailingChar(text, ch) {
+function countTrailingChar(text: string, ch: string): number {
   let i = 0;
   while (i < text.length && text[text.length - 1 - i] === ch) i++;
   return i;
 }
 
-function commonPrefixLength(a, aOffset, b, bOffset) {
+function commonPrefixLength(a: string, aOffset: number, b: string, bOffset: number): number {
   const limit = Math.min(a.length - aOffset, b.length - bOffset);
   let i = 0;
   while (i < limit && a[aOffset + i] === b[bOffset + i]) i++;
   return i;
 }
 
-function commonSuffixLength(a, aMin, aEnd, b, bMin, bEnd) {
+function commonSuffixLength(a: string, aMin: number, aEnd: number, b: string, bMin: number, bEnd: number): number {
   const limit = Math.min(aEnd - aMin, bEnd - bMin);
   let i = 0;
   while (i < limit && a[aEnd - 1 - i] === b[bEnd - 1 - i]) i++;
   return i;
 }
 
-function middleClip(text, maxLength = 68) {
+function middleClip(text: string, maxLength = 68): string {
   if (text.length <= maxLength) return text;
   const keepEnd = Math.max(12, Math.floor((maxLength - 3) * 0.45));
   const keepStart = Math.max(12, maxLength - 3 - keepEnd);
   return text.slice(0, keepStart).trimEnd() + '...' + text.slice(text.length - keepEnd).trimStart();
 }
 
-const flattenLines = value => printable(value).replace(/\s*(?:\r\n|[\n\r\u2028\u2029])\s*/g, ' ').trim();
+const flattenLines = (value: unknown): string => printable(value).replace(/\s*(?:\r\n|[\n\r\u2028\u2029])\s*/g, ' ').trim();
 
-function windowAroundDiff(a, b, maxLength = 68) {
+function windowAroundDiff(a: string, b: string, maxLength = 68): [string, string] {
   const p = commonPrefixLength(a, 0, b, 0);
   const lead = Math.max(0, p - Math.floor((maxLength - 12) / 2));
-  const sliceOne = text => {
+  const sliceOne = (text: string): string => {
     const start = Math.min(lead, Math.max(0, text.length - (maxLength - 6)));
     const prefix = start > 0 ? '...' : '';
     const budget = maxLength - prefix.length;
@@ -198,7 +198,7 @@ function windowAroundDiff(a, b, maxLength = 68) {
   return [sliceOne(a), sliceOne(b)];
 }
 
-function formatEditPair(original, replacement, maxLength = 68) {
+function formatEditPair(original: unknown, replacement: unknown, maxLength = 68): [string, string] {
   const origStr = String(original ?? '');
   const replStr = String(replacement ?? '');
   const origFirst = firstLine(origStr);
@@ -284,7 +284,7 @@ function formatEditPair(original, replacement, maxLength = 68) {
     }
   }
 
-  const buildWithHead = headCut => [
+  const buildWithHead = (headCut: number): [string, string] => [
     headCut > 0 ? `${rawOrig.slice(0, aStart)}...${rawOrig.slice(aStart + headCut)}` : rawOrig,
     headCut > 0 ? `${rawRepl.slice(0, bStart)}...${rawRepl.slice(bStart + headCut)}` : rawRepl,
   ];
@@ -312,12 +312,12 @@ function formatEditPair(original, replacement, maxLength = 68) {
   return [clippedOrig, clippedRepl];
 }
 
-function headCutSlice(text, wrapperStart, cutHead, end) {
+function headCutSlice(text: string, wrapperStart: number, cutHead: number, end: number): string {
   if (cutHead > 0) return `${text.slice(0, wrapperStart)}...${text.slice(wrapperStart + cutHead, end)}`;
   return text.slice(0, end);
 }
 
-const at = location => {
+const at = (location: any): string => {
   if (!location) return '(unknown location)';
   const file = printable(location.file);
   if (location.line !== undefined && location.column !== undefined) return `${file}:${location.line}:${location.column}`;
@@ -325,7 +325,7 @@ const at = location => {
   return file;
 };
 
-function describeEdit(mutant) {
+function describeEdit(mutant: any): string {
   const name = mutant.mutatorName ?? mutant.rule ?? 'edit';
   if (mutant.since !== undefined) {
     const rev = printable(mutant.since.slice(0, 12));
@@ -343,14 +343,14 @@ function describeEdit(mutant) {
   return `${name}: replace with ${firstLine(mutant.replacement)}`;
 }
 
-function formatCollectedFiles(files, limit = 10) {
+function formatCollectedFiles(files: unknown, limit = 10): string | null {
   if (!Array.isArray(files) || !files.length) return null;
   const shown = files.slice(0, limit).map(printable);
   const more = files.length - shown.length;
   return `  Collected test files (${files.length}): ${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}`;
 }
 
-function describeBaseline(baseline = {}) {
+function describeBaseline(baseline: any = {}): string[] {
   const collectedLine = formatCollectedFiles(baseline.files);
   if (baseline.status === 'timeout') {
     const limit = baseline.timeoutSeconds !== undefined ? ` after ${baseline.timeoutSeconds}s` : '';
@@ -384,7 +384,7 @@ function describeBaseline(baseline = {}) {
     lines.push(`  ERROR ${msg}`);
   }
   const hasOpaqueWebServerError = Boolean(baseline.errors?.length) &&
-    baseline.errors.every(error => /config\.webServer/i.test(firstLine(error)));
+    baseline.errors.every((error: unknown) => /config\.webServer/i.test(firstLine(error)));
   if (!baseline.failedTests?.length && !baseline.fileErrors?.length &&
       (!baseline.errors?.length || hasOpaqueWebServerError) && baseline.output?.trim()) {
     const outputLines = printable(baseline.output).trim().split('\n')
@@ -400,9 +400,9 @@ function describeBaseline(baseline = {}) {
   return lines;
 }
 
-function formatAssertionDetails(gap) {
-  const lines = [];
-  const shown = (gap.tests ?? []).slice(0, 3).map(test => `${printable(test.file)} > ${printable(test.name)}`);
+function formatAssertionDetails(gap: any): string[] {
+  const lines: string[] = [];
+  const shown = (gap.tests ?? []).slice(0, 3).map((test: any) => `${printable(test.file)} > ${printable(test.name)}`);
   const more = (gap.tests?.length ?? 0) - shown.length;
   const where = [...shown, ...(more > 0 ? [`${more} more`] : []), ...(gap.outsideTests ? ['code outside the tests'] : []), ...(gap.concurrentTests ? ['concurrent tests'] : [])].join('; ');
   const operands = gap.example?.operands ? ` (operands ${gap.example.operands.map(printable).join(', ')})` : '';
@@ -415,7 +415,7 @@ function formatAssertionDetails(gap) {
   return lines;
 }
 
-function describeGap(gap, { grouped = false } = {}) {
+function describeGap(gap: any, { grouped = false }: { grouped?: boolean } = {}): string[] {
   const ruleLabel = gap.rule ?? (gap.comparison ? gap.mutations?.[0]?.rule : undefined);
   const idTag = gap.findingId ? `  [${printable(gap.findingId)}]` : '';
   const header = grouped
@@ -508,12 +508,12 @@ function describeGap(gap, { grouped = false } = {}) {
     lines.push(`${indent}UI diff (${printable(ui.locator)}): "${printable(ui.originalText)}" -> "${printable(ui.editedText)}"`);
   }
   if (gap.kind === 'INPUT GAP' && gap.reachedTests?.length) {
-    const names = gap.reachedTests.slice(0, 3).map(t => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
+    const names = gap.reachedTests.slice(0, 3).map((t: any) => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
     const extra = gap.reachedTests.length > 3 ? ` (+${gap.reachedTests.length - 3} more)` : '';
     lines.push(`${indent}reached by: ${names.join(', ')}${extra}`);
   }
   if (gap.priorKilled) {
-    const priorTests = (gap.priorKilled.tests ?? []).slice(0, 2).map(t => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
+    const priorTests = (gap.priorKilled.tests ?? []).slice(0, 2).map((t: any) => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
     const suffix = priorTests.length ? ` (${priorTests.join(', ')})` : '';
     lines.push(`${indent}prior report: killed${suffix} (disagreed with current runner)`);
   }
@@ -543,9 +543,9 @@ function describeGap(gap, { grouped = false } = {}) {
   return lines;
 }
 
-function dedupeRenderedGaps(gaps) {
-  const seen = new Set();
-  const out = [];
+function dedupeRenderedGaps(gaps: any[]): any[] {
+  const seen = new Set<string>();
+  const out: any[] = [];
   for (const gap of gaps) {
     if (gap.kind === 'INPUT GAP' && gap.site && Array.isArray(gap.witness?.operands)) {
       const key = JSON.stringify([gap.site, gap.witness.operands, gap.witness.original, gap.witness.mutant]);
@@ -557,10 +557,10 @@ function dedupeRenderedGaps(gaps) {
   return out;
 }
 
-function editSpanOf(gap) {
+function editSpanOf(gap: any): [number, number] | null {
   const edit = gap?.mutations?.[0]?.edit;
   if (Array.isArray(edit) && Number.isInteger(edit[0]) && Number.isInteger(edit[1]) && edit[1] >= edit[0]) {
-    return edit;
+    return edit as [number, number];
   }
   if (Number.isInteger(gap?.location?.start) && Number.isInteger(gap?.location?.end) && gap.location.end >= gap.location.start) {
     return [gap.location.start, gap.location.end];
@@ -568,12 +568,12 @@ function editSpanOf(gap) {
   return null;
 }
 
-function groupGapsByLocation(gaps) {
-  const order = [];
-  const byLoc = new Map();
+function groupGapsByLocation(gaps: any[]): Array<{ loc: string; gaps: any[] }> {
+  const order: string[] = [];
+  const byLoc = new Map<string, any[]>();
   // Group overlapping sub-hunk UNTESTED CHANGE diagnostics under their enclosing whole-hunk location
   // while keeping every individual diagnostic intact in JSON output.
-  const wholeHunkRanges = [];
+  const wholeHunkRanges: Array<{ file: string; start: number; end: number; loc: string }> = [];
   for (const gap of gaps) {
     if (gap.kind === 'UNTESTED CHANGE' && !gap.subhunk && gap.location?.file) {
       const span = editSpanOf(gap);
@@ -597,12 +597,23 @@ function groupGapsByLocation(gaps) {
     }
     list.push(gap);
   }
-  return order.map(loc => ({ loc, gaps: byLoc.get(loc) }));
+  return order.map(loc => ({ loc, gaps: byLoc.get(loc)! }));
 }
 
-function buildFileSummaryRows(mutants, gaps) {
-  const rows = new Map();
-  const getRow = file => {
+interface FileSummaryRow {
+  file: string;
+  edits: number;
+  killed: number;
+  priorKilled: number;
+  gaps: number;
+  timeout: number;
+  unreached: number;
+  other: number;
+}
+
+function buildFileSummaryRows(mutants: any[], gaps: any[]): FileSummaryRow[] {
+  const rows = new Map<string, FileSummaryRow>();
+  const getRow = (file: unknown): FileSummaryRow => {
     const key = printable(file || '(unknown)');
     let row = rows.get(key);
     if (!row) {
@@ -631,8 +642,8 @@ function buildFileSummaryRows(mutants, gaps) {
   return [...rows.values()];
 }
 
-function formatTally(mutants) {
-  const counts = new Map();
+function formatTally(mutants: any[]): string {
+  const counts = new Map<string, number>();
   for (const mutant of mutants) {
     const key = mutant.status === 'killed' && mutant.evidence === 'prior-report'
       ? 'skipped (prior report)'
@@ -644,11 +655,11 @@ function formatTally(mutants) {
   return [...counts].map(([status, count]) => `${count} ${status}`).join(', ') || 'none';
 }
 
-const plural = (count, singular, pluralForm = singular + 's') => `${count} ${count === 1 ? singular : pluralForm}`;
+const plural = (count: number, singular: string, pluralForm = singular + 's'): string => `${count} ${count === 1 ? singular : pluralForm}`;
 
-export function summarizeReport(report) {
-  const mutants = report?.mutants ?? [];
-  const gaps = report?.diagnostics ?? [];
+export function summarizeReport(report: any): { edits: number; gaps: number; otherSurvivors: number } {
+  const mutants: any[] = report?.mutants ?? [];
+  const gaps: any[] = report?.diagnostics ?? [];
   const gapSites = new Set(gaps.map(gap => gap.site).filter(Boolean));
   const otherSurvivors = report?.mutators === 'full'
     ? mutants.filter(mutant =>
@@ -661,7 +672,7 @@ export function summarizeReport(report) {
   return { edits: mutants.length, gaps: gaps.length, otherSurvivors };
 }
 
-export function formatSessionFailure({ runnerLabel = 'Session', events = [], run = {} } = {}) {
+export function formatSessionFailure({ runnerLabel = 'Session', events = [], run = {} }: { runnerLabel?: string; events?: any[]; run?: Record<string, any> } = {}) {
   const lastErrorEvent = events.findLast(event => event.error);
   const explicitError = lastErrorEvent?.error;
   const fallbackReason = `${runnerLabel} session stopped (exit ${run.status ?? run.signal ?? 'unknown'})`;
@@ -686,7 +697,7 @@ export function formatSessionFailure({ runnerLabel = 'Session', events = [], run
   };
 }
 
-export function formatDurationEstimate(ms) {
+export function formatDurationEstimate(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '';
   if (ms < 1000) return '<1s';
   const totalSec = Math.round(ms / 1000);
@@ -701,7 +712,7 @@ export function formatDurationEstimate(ms) {
   return minutes === 0 ? `~${hours}h` : `~${hours}h ${minutes}m`;
 }
 
-export function formatInitialEta(baselineMs, runnableCount, concurrency = 1) {
+export function formatInitialEta(baselineMs: number, runnableCount: number, concurrency = 1): string {
   if (!Number.isFinite(baselineMs) || baselineMs < 0) return '';
   if (!Number.isFinite(runnableCount) || runnableCount <= 0) return '';
   const requestedWorkers = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 1;
@@ -712,12 +723,12 @@ export function formatInitialEta(baselineMs, runnableCount, concurrency = 1) {
   return effectiveWorkers > 1 ? ` (est. ${est} with ${effectiveWorkers} workers)` : ` (est. ${est})`;
 }
 
-export function formatBaselineElapsed(ms) {
+export function formatBaselineElapsed(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '';
   return `, ${(ms / 1000).toFixed(1)}s`;
 }
 
-export function formatProgressSummary(report) {
+export function formatProgressSummary(report: any): string {
   const { edits, gaps, otherSurvivors } = summarizeReport(report);
   const gapPart = otherSurvivors > 0
     ? `${plural(gaps, 'targeted gap')}, ${plural(otherSurvivors, 'other survivor')}`
@@ -726,15 +737,15 @@ export function formatProgressSummary(report) {
   return `Completed (${report.evaluation}, ${plural(edits, 'edit')}${tally}, ${gapPart}).`;
 }
 
-function formatReachedHint(reachedTests) {
+function formatReachedHint(reachedTests: unknown): string {
   if (!Array.isArray(reachedTests) || !reachedTests.length) return '';
-  const shown = reachedTests.slice(0, 2).map(test => `${printable(test.file)} > ${printable(test.name)}`);
+  const shown = reachedTests.slice(0, 2).map((test: any) => `${printable(test.file)} > ${printable(test.name)}`);
   const more = reachedTests.length - shown.length;
   return `  (reached by: ${shown.join('; ')}${more > 0 ? `, +${more} more` : ''})`;
 }
 
-export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
-  const lines = [];
+export function renderText(report: any, { verbose = false, onlyGaps = false }: { verbose?: boolean; onlyGaps?: boolean } = {}): string {
+  const lines: string[] = [];
   for (const file of report.extraction ?? []) {
     if (file.path !== 'diagnostic') continue;
     lines.push(`SKIPPED ${printable(file.file)}: ${file.reason ?? 'not analyzed'}`);
@@ -744,12 +755,12 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     lines.push(...describeBaseline(report.baseline));
     return lines.join('\n');
   }
-  const mutants = report.mutants ?? [];
-  const gaps = annotateFindingIds(report.diagnostics ?? []);
+  const mutants: any[] = report.mutants ?? [];
+  const gaps: any[] = annotateFindingIds(report.diagnostics ?? []);
   const diagnosedSites = new Set(gaps.map(gap => gap.site).filter(Boolean));
   const isListed = report.evaluation === 'listed';
-  const unloadedSet = new Set(!verbose && !isListed && Array.isArray(report.unloadedFiles) ? report.unloadedFiles : []);
-  const unloadedCounts = new Map();
+  const unloadedSet = new Set<string>(!verbose && !isListed && Array.isArray(report.unloadedFiles) ? report.unloadedFiles : []);
+  const unloadedCounts = new Map<string, number>();
   if (!onlyGaps || isListed) {
     for (const mutant of mutants) {
       const isBaselineSuppressed = Boolean(mutant[baselineSuppressedSymbol]);
@@ -868,12 +879,12 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   const hasFallbackBreakdown = report.trials?.isolated > 0 && report.trials?.fallbackReasons && Object.keys(report.trials.fallbackReasons).length > 0;
   if (hasFallbackBreakdown) {
     const workerStopSub = report.trials.workerStopReasons && Object.keys(report.trials.workerStopReasons).length > 0
-      ? Object.entries(report.trials.workerStopReasons)
+      ? (Object.entries(report.trials.workerStopReasons) as Array<[string, number]>)
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .map(([detail, count]) => `${count} ${printable(detail)}`)
         .join(', ')
       : '';
-    const breakdown = Object.entries(report.trials.fallbackReasons)
+    const breakdown = (Object.entries(report.trials.fallbackReasons) as Array<[string, number]>)
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([reason, count]) => reason === 'worker-stopped' && workerStopSub
         ? `${count} ${printable(reason)} (${workerStopSub})`
@@ -883,7 +894,7 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   }
   const stops = report.trials?.workerStops ?? [];
   if (stops.length > 0) {
-    const mutantLocById = new Map();
+    const mutantLocById = new Map<string, string>();
     for (const m of mutants) {
       const mid = m.id ?? m.site;
       if (mid && m.location?.file && m.location?.line) {
@@ -903,7 +914,7 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
         ? ` [hits: ${stop.expectedHits} -> ${stop.actualHits}]`
         : '';
       const mutantNote = stop.mutants?.length
-        ? ` (after: ${stop.mutants.slice(0, 3).map(mid => {
+        ? ` (after: ${stop.mutants.slice(0, 3).map((mid: string) => {
           const loc = mutantLocById.get(mid);
           return loc ? `${printable(mid)} (${loc})` : printable(mid);
         }).join(', ')}${stop.mutants.length > 3 ? `, +${stop.mutants.length - 3} more` : ''})`
@@ -941,13 +952,13 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
     lines.push(`Note: --runner ${printable(report.runner ?? 'node')} ran without operand recording (threshold/margin synthesis and reachability classification unavailable).`);
   }
   if (report.interrupted) {
-    const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
+    const uneval = report.unevaluatedCount ?? mutants.filter((m: any) => m.status === 'unevaluated').length;
     const evaluated = Math.max(0, mutants.length - uneval);
     lines.push(`Interrupted: evaluated ${evaluated}/${mutants.length} mutant(s) (${uneval} unevaluated).`);
   }
   if (report.sessionFailure?.reason) {
     const activeNote = report.sessionFailure.activeMutants?.length
-      ? ` (while evaluating: ${report.sessionFailure.activeMutants.slice(0, 3).map(m =>
+      ? ` (while evaluating: ${report.sessionFailure.activeMutants.slice(0, 3).map((m: any) =>
         m.file && m.line ? `${printable(m.file)}:${m.line} [${printable(m.id)}]` : printable(m.id)).join(', ')}` +
         `${report.sessionFailure.activeMutants.length > 3 ? `, +${report.sessionFailure.activeMutants.length - 3} more` : ''})`
       : '';
@@ -963,9 +974,9 @@ export function renderText(report, { verbose = false, onlyGaps = false } = {}) {
   return lines.join('\n');
 }
 
-export function renderMarkdown(report, { summaryOnly = false } = {}) {
+export function renderMarkdown(report: any, { summaryOnly = false }: { summaryOnly?: boolean } = {}): string {
   const lines = ['# targeted-mutation'];
-  const skipped = (report.extraction ?? []).filter(file => file.path === 'diagnostic');
+  const skipped = (report.extraction ?? []).filter((file: any) => file.path === 'diagnostic');
   if (skipped.length > 0) {
     lines.push('', '## Skipped files');
     for (const file of skipped) {
@@ -1005,7 +1016,7 @@ export function renderMarkdown(report, { summaryOnly = false } = {}) {
   const evalNote = report.evaluation === 'incomplete' ? ', evaluation incomplete' : '';
   lines.push('', `${printable(report.runner ?? 'runner')}${mdBaselineLabel}: ${plural(mutants.length, 'edit')} (${tally}), ${plural(renderedGaps.length, 'test gap')}${mdEqNote}${mdCkptNote}${suppressedNote}${evalNote}.`);
   if (report.interrupted) {
-    const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
+    const uneval = report.unevaluatedCount ?? mutants.filter((m: any) => m.status === 'unevaluated').length;
     lines.push('', `> **Warning:** Run interrupted by \`${printable(report.interruptedSignal ?? 'signal')}\` (${uneval} unevaluated).`);
   }
   if (report.sessionFailure?.reason) {
@@ -1041,7 +1052,7 @@ export function renderMarkdown(report, { summaryOnly = false } = {}) {
   }
   const functionRows = report.evaluation !== 'listed' && Array.isArray(report.functionSummary) ? report.functionSummary : [];
   if (functionRows.length > 0) {
-    const cell = value => printable(value).replaceAll('|', '\\|').replaceAll('`', "'");
+    const cell = (value: unknown): string => printable(value).replaceAll('|', '\\|').replaceAll('`', "'");
     lines.push('', '| Function | Survived | Gaps | Unreached | Edits |', '|---|---:|---:|---:|---:|');
     for (const row of functionRows) {
       lines.push(`| \`${cell(row.file)}:${row.line}\` \`${cell(row.function)}\` | ${row.survived} | ${row.gaps} | ${row.unreached} | ${row.edits} |`);

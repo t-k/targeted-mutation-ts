@@ -3,16 +3,26 @@
 // Once `signal` is aborted no further task starts either: the tasks already started settle, and each item not
 // started gets `skip(item, index)` (or `undefined`) as its result, so the results always cover every item.
 // See verification/tla/ParallelAbort.tla.
-export async function inParallel(items, limit, task, { signal, skip } = {}) {
-  const results = new Array(items.length);
+export interface InParallelOptions<T, R> {
+  signal?: AbortSignal;
+  skip?: (item: T, index: number) => R;
+}
+
+export async function inParallel<T, R>(
+  items: T[],
+  limit: number,
+  task: (item: T, index: number) => Promise<R> | R,
+  { signal, skip }: InParallelOptions<T, R> = {},
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
   let next = 0;
-  let failure;
+  let failure: { error: unknown } | undefined;
   const lanes = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
     while (next < items.length && !failure) {
       const index = next++;
       // Read in the same synchronous step that would start the task, so an abort is never missed.
       if (signal?.aborted) {
-        results[index] = skip?.(items[index], index);
+        results[index] = skip?.(items[index], index) as R;
         continue;
       }
       try {

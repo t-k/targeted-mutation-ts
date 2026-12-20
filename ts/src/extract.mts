@@ -10,8 +10,8 @@ export { byteOffsets, sourceDialect } from './source-text.mjs';
 
 const load = createRequire(import.meta.url);
 const nativePath = binaryPath('tmt.node');
-let native = null;
-let nativeLoadError = null;
+let native: any = null;
+let nativeLoadError: any = null;
 if (nativePath) {
   try {
     native = load(nativePath);
@@ -24,16 +24,16 @@ const reasons = ['', 'outside-l1', 'source-limit', 'depth-limit', 'candidate-lim
 export const rule = 'comparison-boundary/v1';
 
 // Extracted operator starts are in byte order and lie on UTF-8 code-point boundaries.
-export function byteLocations(source, offsets) {
+export function byteLocations(source: Buffer, offsets: number[]): number[] {
   if (!offsets.length) return [];
   if (native?.locations && source.length < 0xffffffff) return native.locations(source, Uint32Array.from(offsets));
   return offsets.flatMap(offset => {
     const lines = source.toString('utf8', 0, offset).split(/\r\n|[\n\r\u2028\u2029]/);
-    return [lines.length, lines.at(-1).length + 1];
+    return [lines.length, lines.at(-1)!.length + 1];
   });
 }
 
-function duplicateLexical(source, rows, file, metrics) {
+function duplicateLexical(source: Buffer, rows: Uint32Array, file: string | undefined, metrics: Record<string, any>): Record<string, any> {
   const [, , , , first, firstEnd, start, end] = rows;
   const name = source.toString('utf8', start, end);
   return { path: 'diagnostic', reason: 'duplicate-lexical', metrics, candidates: [], diagnostics: [{
@@ -46,7 +46,7 @@ function duplicateLexical(source, rows, file, metrics) {
   }] };
 }
 
-export function extractFallback(input, options = {}) {
+export function extractFallback(input: any, options: Record<string, any> = {}): Record<string, any> {
   const source = normalize(input);
   if (source === null) return invalidEncoding();
   const { dialect, mode } = optionsFor(options);
@@ -85,14 +85,14 @@ export function extractFallback(input, options = {}) {
   }
 }
 
-export function extract(input, options = {}) {
+export function extract(input: any, options: Record<string, any> = {}): Record<string, any> {
   if (!native && options.requireNative) throw new Error(`The native extractor is not available for ${process.platform} ${process.arch}. ` +
       (nativeLoadError ? `Loading ${nativePath} failed (${nativeLoadError.code ?? nativeLoadError.message}). ` : '') +
       'Prebuilt binaries cover Windows x64 and macOS and Linux (glibc) on arm64 and x64. Check that optional dependencies were installed. ' +
       'In a source checkout, run npm run build:native to build the extractor.');
   const { dialect, mode } = optionsFor(options);
   let reason = 'native-unavailable';
-  let metrics;
+  let metrics: Record<string, any> | undefined;
   let fallbackInput = input;
   if (native) {
     const inputString = typeof input === 'string';
@@ -117,7 +117,7 @@ export function extract(input, options = {}) {
     const status = rows[0];
     metrics = { maxDepth: rows[1], astNodes: rows[2], candidateBytes: rows[3] };
     if (status === 0) {
-      const candidates = [];
+      const candidates: Record<string, any>[] = [];
       for (let i = 4; i < rows.length; i += 8) {
         candidates.push({
           rule, operator: operators[rows[i]], replacement: operators[rows[i + 1]],

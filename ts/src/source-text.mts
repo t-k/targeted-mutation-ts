@@ -1,4 +1,4 @@
-export function byteOffsets(source) {
+export function byteOffsets(source: string): Uint32Array {
   const offsets = new Uint32Array(source.length + 1);
   let byte = 0;
   for (let unit = 0; unit < source.length; unit++) {
@@ -18,14 +18,14 @@ export function byteOffsets(source) {
   return offsets;
 }
 
-export function sourceDialect(file) {
+export function sourceDialect(file: string): 'ts' | 'tsx' {
   return /\.[jt]sx$/i.test(file) ? 'tsx' : 'ts';
 }
 
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-export function optionsFor(options) {
-  const dialect = options.dialect ?? sourceDialect(options.file);
+export function optionsFor(options: { dialect?: string; mode?: string; file?: string }): { dialect: string; mode: string } {
+  const dialect = options.dialect ?? sourceDialect(options.file as string);
   const mode = options.mode ?? 'module';
   if (!['ts', 'tsx'].includes(dialect) || !['script', 'module'].includes(mode)) {
     throw new Error('Expected ts/tsx and script/module dialect options');
@@ -33,7 +33,7 @@ export function optionsFor(options) {
   return { dialect, mode };
 }
 
-export function normalize(input) {
+export function normalize(input: any): string | null {
   if (typeof input === 'string') return input.isWellFormed() ? input : null;
   try {
     return decoder.decode(input);

@@ -6,7 +6,18 @@ import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 
-export function parseShard(spec) {
+export interface ShardSpec {
+  index: number;
+  total: number;
+}
+
+export interface ShardMeta extends ShardSpec {
+  strategy: 'slice' | 'round-robin';
+  totalCandidates: number;
+  selectedCandidates: number;
+}
+
+export function parseShard(spec: unknown): ShardSpec | undefined {
   if (spec === undefined) return undefined;
   const match = /^(\d+)\/(\d+)$/.exec(String(spec).trim());
   if (!match) throw new Error(`Expected --shard K/N (0-based index / positive total), got: ${spec}`);
@@ -18,7 +29,7 @@ export function parseShard(spec) {
   return { index, total };
 }
 
-export function parseShardingStrategy(strategy) {
+export function parseShardingStrategy(strategy: unknown): 'slice' | 'round-robin' {
   if (strategy === undefined) return 'slice';
   if (strategy !== 'slice' && strategy !== 'round-robin') {
     throw new Error(`Expected --sharding slice|round-robin, got: ${strategy}`);
@@ -26,10 +37,10 @@ export function parseShardingStrategy(strategy) {
   return strategy;
 }
 
-export function selectShard(items, shard, strategy = 'slice') {
+export function selectShard<T>(items: T[], shard?: ShardSpec, strategy: 'slice' | 'round-robin' = 'slice'): { selected: T[]; meta: ShardMeta | undefined } {
   if (!shard) return { selected: items, meta: undefined };
   const { index, total } = shard;
-  let selected;
+  let selected: T[];
   if (strategy === 'round-robin') {
     selected = items.filter((_, i) => i % total === index);
   } else {
@@ -51,7 +62,7 @@ export function selectShard(items, shard, strategy = 'slice') {
   };
 }
 
-export function candidateKey(candidate) {
+export function candidateKey(candidate: any): string {
   const file = String(candidate.location?.file ?? '');
   const start = candidate.location?.start ?? candidate.edit?.[0] ?? 0;
   const end = candidate.location?.end ?? candidate.edit?.[1] ?? 0;
@@ -61,12 +72,12 @@ export function candidateKey(candidate) {
 }
 
 // Code-unit order, so every machine of a CI matrix assigns the same candidates to a shard whatever its locale.
-const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 // `api\\get.ts` and `api/get.ts` are one file: Windows and POSIX machines of one matrix must order it alike.
-const orderedPath = file => String(file ?? '').replaceAll('\\', '/');
+const orderedPath = (file: unknown): string => String(file ?? '').replaceAll('\\', '/');
 
-export function candidateOrder(a, b) {
+export function candidateOrder(a: any, b: any): number {
   return compareText(orderedPath(a.location?.file), orderedPath(b.location?.file)) ||
     (a.location?.start ?? 0) - (b.location?.start ?? 0) ||
     (b.location?.end ?? 0) - (a.location?.end ?? 0) ||
@@ -75,18 +86,18 @@ export function candidateOrder(a, b) {
 }
 
 // Preview all scoped mutation candidates without executing any test runner.
-export function listCandidates(project, files, options = {}) {
+export function listCandidates(project: string, files: string[] | undefined, options: Record<string, any> = {}): any {
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
   const shard = parseShard(options.shard);
   const strategy = parseShardingStrategy(options.sharding);
 
-  const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
+  const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map((r: unknown) => String(r).trim()).filter(Boolean));
   const { subjects, extraction } = collectComparisons(root, files, { ...options, mutators: undefined });
-  const boundaryKeys = new Set();
-  const candidates = [];
-  const excludedComparisonParents = [];
-  const directivesByFile = new Map();
+  const boundaryKeys = new Set<string>();
+  const candidates: any[] = [];
+  const excludedComparisonParents: any[] = [];
+  const directivesByFile = new Map<any, any>();
   const derivedPossible = !excludedRuleSet.has('comparison-threshold/v1') || !excludedRuleSet.has('comparison-margin/v1');
   let hasComparisonSites = false;
   for (const subject of subjects) {
@@ -120,12 +131,12 @@ export function listCandidates(project, files, options = {}) {
     }
   }
 
-  const targets = selectScope(root, files, options).map(subject => ({
+  const targets = selectScope(root, files, options).map((subject: any) => ({
     ...subject,
     input: readFileSync(inside(root, subject.file)),
   }));
   const typeContext = options['type-check']
-    ? createTypeContext(root, targets.map(t => t.file), {
+    ? createTypeContext(root, targets.map((t: any) => t.file), {
       tsconfig: options.tsconfig,
       onWarning: options.onTypeCheckWarning,
       silent: options['type-check'] === 'auto',
@@ -138,7 +149,7 @@ export function listCandidates(project, files, options = {}) {
     targeted: true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
-  for (const mutant of prepared) {
+  for (const mutant of prepared as any[]) {
     if (mutant.parametric) continue;
     if (mutant.operatorSwap && boundaryKeys.has(`${mutant.location.file}:${mutant.operatorSwap.join(':')}`)) continue;
     const { source: _source, operatorSwap: _swap, targeted: _targeted, ...rest } = mutant;
@@ -164,7 +175,7 @@ export function listCandidates(project, files, options = {}) {
   const { selected: selectedDerivedParents } = selectShard(excludedComparisonParents, shard, strategy);
   const dynamicEditsPossible = derivedPossible && hasComparisonSites;
   const isNoSites = !(selected.length || selectedDerivedParents.length);
-  const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
+  const nonDiagnosticCount = extraction.filter((entry: any) => entry.path !== 'diagnostic').length;
   const out = {
     schemaVersion: 1,
     runner: options.runner ?? 'vitest',
@@ -197,7 +208,7 @@ export function listCandidates(project, files, options = {}) {
 
 const derivedShardKeysSymbol = Symbol.for('targeted-mutation-ts/derived-shard-keys');
 
-export function computeShardSelection(project, files, options = {}) {
+export function computeShardSelection(project: string, files: string[] | undefined, options: Record<string, any> = {}): { keys: Set<string>; meta: ShardMeta | undefined; derivedKeys?: Set<string> } | null {
   const shard = typeof options.shard === 'string' ? parseShard(options.shard) : options.shard;
   if (!shard) return null;
   const listed = listCandidates(project, files, { ...options, shard: `${shard.index}/${shard.total}` });

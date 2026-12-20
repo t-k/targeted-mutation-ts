@@ -9,13 +9,13 @@ import { canonicalPath, classifyVitestSessionSupport, disableProjectFsModuleCach
 // communicating over a dedicated Node IPC channel (so config stdout cannot corrupt protocol messages, Vitest's
 // `process.exitCode` mutations never leak to the CLI, and timeouts can terminate the entire process group).
 const [, , rawWorkspace, configArg] = process.argv;
-const applyEdit = (input, [start, end], replacement) => Buffer.concat([input.subarray(0, start), Buffer.from(replacement), input.subarray(end)]);
+const applyEdit = (input: Buffer, [start, end]: [number, number], replacement: string): Buffer => Buffer.concat([input.subarray(0, start), Buffer.from(replacement), input.subarray(end)]);
 
-function reply(message) {
+function reply(message: any): void {
   if (typeof process.send === 'function' && process.connected) process.send(message);
 }
 
-function clearWarmVitestState(instance) {
+function clearWarmVitestState(instance: any): void {
   const vitestState = instance.state;
   if (!vitestState) return;
   vitestState.filesMap?.clear?.();
@@ -25,12 +25,12 @@ function clearWarmVitestState(instance) {
   vitestState.clearErrors?.();
 }
 
-let vitest;
+let vitest: any;
 try {
   const workspace = canonicalPath(rawWorkspace);
   const config = configArg ? inside(workspace, configArg) : undefined;
   const req = createRequire(resolve(workspace, 'package.json'));
-  const version = req('vitest/package.json').version;
+  const version: string = req('vitest/package.json').version;
   const versionSupport = classifyVitestSessionSupport(version);
   if (!versionSupport.supported) {
     reply({ ready: false, reason: versionSupport.reason });
@@ -46,10 +46,10 @@ try {
     reporters: [{ onInit() {} }],
   }, { plugins: [vitestDisableFsCachePlugin(version, fsModuleCacheDir)] });
   disableProjectFsModuleCache(version, null, vitest);
-  const configSupport = classifyVitestSessionSupport(version, vitest.projects.map(project => project.config), {
+  const configSupport = classifyVitestSessionSupport(version, vitest.projects.map((project: any) => project.config), {
     allowGlobalSetup: false,
     rootGlobalSetup: vitest.config.globalSetup,
-  });
+  } as any);
   if (!configSupport.supported) {
     reply({ ready: false, reason: configSupport.reason });
     await vitest.close();
@@ -58,12 +58,12 @@ try {
   for (const project of vitest.projects) {
     disableProjectFsModuleCache(version, project.config, vitest);
   }
-  const specCache = new Map();
-  let queue = Promise.resolve();
-  let doneResolve;
-  const done = new Promise(resolveDone => { doneResolve = resolveDone; });
+  const specCache = new Map<string, any>();
+  let queue: Promise<void> = Promise.resolve();
+  let doneResolve: () => void = () => {};
+  const done = new Promise<void>(resolveDone => { doneResolve = resolveDone; });
   process.on('disconnect', () => doneResolve());
-  process.on('message', reqMsg => {
+  process.on('message', (reqMsg: any) => {
     if (!reqMsg || typeof reqMsg !== 'object') return;
     if (reqMsg.close) { doneResolve(); return; }
     queue = queue.then(async () => {
@@ -74,7 +74,7 @@ try {
       const origSubject = absSubject ? readFileSync(absSubject) : null;
       const absCollect = resolve(workspace, collect);
       try {
-        if (absSubject && subjectDigest && createHash('sha256').update(origSubject).digest('hex') !== subjectDigest) {
+        if (absSubject && origSubject && subjectDigest && createHash('sha256').update(origSubject).digest('hex') !== subjectDigest) {
           reply({ id, error: `Source changed during analysis: ${subjectFile}` });
           return;
         }
@@ -87,28 +87,28 @@ try {
           specCache.set(absTest, specs);
         }
         writeFileSync(absTest, rewriteContent);
-        if (absSubject && trial) writeFileSync(absSubject, applyEdit(origSubject, trial.edit, trial.replacement));
+        if (absSubject && origSubject && trial) writeFileSync(absSubject, applyEdit(origSubject, trial.edit, trial.replacement));
         clearWarmVitestState(vitest);
-        invalidateVitestSessionModules(vitest, [absTest, absSubject]);
+        invalidateVitestSessionModules(vitest, [absTest, absSubject] as any);
         await vitest.runTestSpecifications(specCache.get(absTest));
         const collected = existsSync(absCollect) ? readFileSync(absCollect, 'utf8') : '';
         reply({ id, collected });
-      } catch (error) {
+      } catch (error: any) {
         reply({ id, error: error?.message ?? String(error) });
       } finally {
         rmSync(absCollect, { force: true });
         writeFileSync(absTest, origTest);
         if (absSubject && origSubject) writeFileSync(absSubject, origSubject);
-        invalidateVitestSessionModules(vitest, [absTest, absSubject]);
+        invalidateVitestSessionModules(vitest, [absTest, absSubject] as any);
       }
     });
   });
   reply({ ready: true });
   await done;
   await queue;
-} catch (error) {
+} catch (error: any) {
   reply({ ready: false, reason: error?.message ?? String(error) });
 } finally {
-  if (vitest) await Promise.race([vitest.close().catch(() => {}), new Promise(resolveClose => setTimeout(resolveClose, 5_000))]);
+  if (vitest) await Promise.race([vitest.close().catch(() => {}), new Promise<void>(resolveClose => setTimeout(resolveClose, 5_000))]);
   process.exit(0);
 }

@@ -24,11 +24,17 @@ const serverPreloadUrl = pathToFileURL(fileURLToPath(new URL('./playwright-serve
 const workerPreloadUrl = pathToFileURL(fileURLToPath(new URL('./playwright-worker-preload.mjs', import.meta.url))).href;
 const defaultConfigs = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map(ext => 'playwright.config.' + ext);
 
-export function createPlaywrightConfigWrapper(root, name, {
+export interface PlaywrightConfigWrapperOptions {
+  injectServerPreload?: boolean;
+  originsFile?: string;
+  bridgeEnv?: Record<string, string> | null;
+}
+
+export function createPlaywrightConfigWrapper(root: string, name?: string, {
   injectServerPreload = false,
   originsFile = '',
   bridgeEnv = null,
-} = {}) {
+}: PlaywrightConfigWrapperOptions = {}): string {
   const selected = name ?? defaultConfigs.find(file => existsSync(resolve(root, file)));
   if (!selected) throw new Error('Playwright runs require a project configuration file');
   const original = inside(root, selected);
@@ -186,32 +192,32 @@ export default wrappedConfig;
   return wrapper;
 }
 
-export function classifyPlaywright(report, exitCode, workspace) {
-  const browsers = new Map(report.config.projects.map(project => [project.name, project.metadata?.tmtBrowser]));
+export function classifyPlaywright(report: any, exitCode: number | null, workspace?: string) {
+  const browsers = new Map<string, any>(report.config.projects.map((project: any) => [project.name, project.metadata?.tmtBrowser]));
   const fallback = report.config.metadata?.tmtBrowser;
-  const tests = [];
+  const tests: any[] = [];
   let timeout = false;
   let unstable = false;
   let incomplete = false;
 
-  function walk(suite, parents = []) {
+  function walk(suite: any, parents: string[] = []): void {
     const headings = suite.title && !suite.file?.endsWith(suite.title) ? [...parents, suite.title] : parents;
     for (const child of suite.suites ?? []) walk(child, headings);
     for (const spec of suite.specs ?? []) {
-      const seen = new Map();
+      const seen = new Map<string, number>();
       for (const test of spec.tests) {
         const count = seen.get(test.projectName) ?? 0;
         seen.set(test.projectName, count + 1);
         const last = test.results.at(-1);
         const status = test.status === 'flaky' ? 'unstable' : test.status === 'skipped' ? 'skipped'
           : test.status === 'expected' ? 'passed' : 'failed';
-        if (test.results.some(attempt => attempt.status === 'timedOut')) timeout = true;
-        if (test.status === 'flaky' || test.results.some(attempt => attempt.status === 'interrupted')) unstable = true;
+        if (test.results.some((attempt: any) => attempt.status === 'timedOut')) timeout = true;
+        if (test.status === 'flaky' || test.results.some((attempt: any) => attempt.status === 'interrupted')) unstable = true;
         if (!last && status !== 'skipped') incomplete = true;
         tests.push({
           id: `${spec.id}:${count}`, file: workspace ? relative(workspace, resolve(report.config.rootDir, spec.file)) : spec.file, project: test.projectName, browser: browsers.get(test.projectName) ?? fallback,
           name: [...headings, spec.title].join(' > '), status, worker: last?.workerIndex, parallelIndex: last?.parallelIndex,
-          retry: last?.retry, failures: (last?.errors ?? []).map(error => error.message),
+          retry: last?.retry, failures: (last?.errors ?? []).map((error: any) => error.message),
         });
       }
     }
@@ -221,8 +227,8 @@ export function classifyPlaywright(report, exitCode, workspace) {
   const failed = tests.some(test => test.status === 'failed');
   const files = [...new Set(tests.map(test => test.file).filter(Boolean))].sort();
   const fileErrors = report.errors
-    .filter(error => error?.location?.file)
-    .map(error => ({
+    .filter((error: any) => error?.location?.file)
+    .map((error: any) => ({
       file: workspace ? relative(workspace, resolve(report.config.rootDir, error.location.file)) : error.location.file,
       message: String(error.message ?? error),
     }));
@@ -230,20 +236,26 @@ export function classifyPlaywright(report, exitCode, workspace) {
     : timeout ? 'timeout' : unstable ? 'unstable'
       : exitCode === 0 && !failed && tests.some(test => test.status === 'passed') ? 'passed'
         : exitCode === 1 && failed ? 'failed' : 'error';
-  return { status, tests, files, errors: report.errors.map(error => error.message), fileErrors };
+  return { status, tests, files, errors: report.errors.map((error: any) => error.message), fileErrors };
 }
 
 // Playwright takes test files as patterns, so a path is passed with its pattern characters escaped.
-export const testFilters = (root, tests = []) => [...new Set(tests.map(file => relative(root, inside(root, file))))]
+export const testFilters = (root: string, tests: string[] = []): string[] => [...new Set(tests.map(file => relative(root, inside(root, file))))]
   .map(file => file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 
 // Exact anchored filters match only the resolved workspace paths (preventing suffix matches like
 // `nested/e2e/foo.spec.ts` and leading-dash filenames like `-foo.spec.ts` from being parsed as CLI flags).
-export const exactTestFilters = (root, tests = []) => [...new Set(tests.map(file => inside(root, file).replaceAll('\\', '/')))]
+export const exactTestFilters = (root: string, tests: string[] = []): string[] => [...new Set(tests.map(file => inside(root, file).replaceAll('\\', '/')))]
   // Playwright treats bare patterns as case-insensitive. Explicit RegExp syntax preserves case.
   .map(file => new RegExp(`^${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).toString());
 
-export function buildPlaywrightTestArgs({ wrapper, timeout = 60_000, outputDir, projects = [], filters = [] }) {
+export function buildPlaywrightTestArgs({ wrapper, timeout = 60_000, outputDir, projects = [], filters = [] }: {
+  wrapper: string;
+  timeout?: number;
+  outputDir: string;
+  projects?: string[];
+  filters?: string[];
+}): string[] {
   return [
     'test',
     '--config', wrapper,
@@ -256,14 +268,25 @@ export function buildPlaywrightTestArgs({ wrapper, timeout = 60_000, outputDir, 
   ];
 }
 
-function extractPlaywrightCliError(output) {
+function extractPlaywrightCliError(output: unknown): string[] {
   if (!output) return [];
   const lines = String(output).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const match = lines.find(line => /^(?:Error:|Project\(s\)|No tests found)/i.test(line));
   return [match ?? lines[0]].filter(Boolean);
 }
 
-function playwrightCommand(root, temp, { config, projects = [], tests = [], timeout = 60_000, original, wrapperOptions, extraEnv } = {}) {
+export interface PlaywrightRunSettings {
+  config?: string;
+  projects?: string[];
+  tests?: string[];
+  timeout?: number;
+  original?: string;
+  wrapperOptions?: PlaywrightConfigWrapperOptions;
+  extraEnv?: Record<string, string>;
+  signal?: AbortSignal;
+}
+
+function playwrightCommand(root: string, temp: string, { config, projects = [], tests = [], timeout = 60_000, original, wrapperOptions, extraEnv }: PlaywrightRunSettings = {}) {
   const bin = resolve(dirname(runnerPackage(root, 'playwright')), 'cli.js');
   const pidsFile = resolve(temp, 'playwright-rewrite-pids.jsonl');
   const effectiveWrapperOptions = {
@@ -283,7 +306,7 @@ function playwrightCommand(root, temp, { config, projects = [], tests = [], time
     wrapper, timeout, outputDir: resolve(temp, 'results'), projects, filters: exactTestFilters(root, tests),
   })];
   const options = {
-    cwd: root, encoding: 'utf8', timeout: timeout + 5000, maxBuffer: 4 * 1024 * 1024,
+    cwd: root, encoding: 'utf8' as const, timeout: timeout + 5000, maxBuffer: 4 * 1024 * 1024,
     env: {
       ...process.env, ...copyEnvironment(temp), CI: 'true', PLAYWRIGHT_JSON_OUTPUT_FILE: report, TMT_RUN_ID: attempt, TMT_SERVER_PID_FILE: server,
       TMT_WORKSPACE: root, TMT_ORIGINAL: original ?? '',
@@ -293,7 +316,7 @@ function playwrightCommand(root, temp, { config, projects = [], tests = [], time
   return { args, options, report, pid, server, timeout, attempt, pidsFile };
 }
 
-export function runPlaywright(root, temp, settings) {
+export function runPlaywright(root: string, temp: string, settings?: PlaywrightRunSettings): any {
   const command = playwrightCommand(root, temp, settings);
   try {
     return playwrightOutcome(root, command, spawnSync(process.execPath, command.args, command.options));
@@ -302,19 +325,23 @@ export function runPlaywright(root, temp, settings) {
   }
 }
 
-export async function runPlaywrightAsync(root, temp, settings) {
+export async function runPlaywrightAsync(root: string, temp: string, settings?: PlaywrightRunSettings): Promise<any> {
   if (settings?.signal?.aborted) return { status: 'error', tests: [], output: 'aborted' };
   const command = playwrightCommand(root, temp, settings);
   try {
     const child = await runSupervisedCommand(command, settings?.signal, 'Playwright');
-    return playwrightOutcome(root, command, child);
+    return playwrightOutcome(root, command, child as any);
   } finally {
     terminateRecordedPids(command.pidsFile);
   }
 }
 
-function playwrightOutcome(root, { report, pid, server, timeout, attempt }, child) {
-  const output = child.error?.message ?? child.stderr + child.stdout;
+function playwrightOutcome(
+  root: string,
+  { report, pid, server, timeout, attempt }: ReturnType<typeof playwrightCommand>,
+  child: { status: number | null; stdout?: string; stderr?: string; error?: (Error & { code?: string }) | undefined },
+): any {
+  const output = child.error?.message ?? (child.stderr ?? '') + (child.stdout ?? '');
   // The supervisor renames the file of a runner it has already stopped.
   const pidRecord = [pid, pid + '.done'].find(path => existsSync(path));
   const runnerPid = pidRecord ? Number(readFileSync(pidRecord, 'utf8')) : undefined;
@@ -335,19 +362,27 @@ function playwrightOutcome(root, { report, pid, server, timeout, attempt }, chil
     }
     return { ...classified, ...metadata };
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     const errors = extractPlaywrightCliError(output);
-    return { status: 'error', errors: errors.length ? errors : [error.message], ...metadata, output: output + '\n' + error.message };
+    return { status: 'error', errors: errors.length ? errors : [message], ...metadata, output: output + '\n' + message };
   }
 }
 
-function readJsonlEvents(path) {
+function readJsonlEvents(path: string): any[] {
   if (!existsSync(path)) return [];
   const input = readFileSync(path, 'utf8');
   const completeLines = input.endsWith('\n') ? input.split('\n').slice(0, -1) : input.split('\n').slice(0, -1);
   return completeLines.filter(Boolean).map(line => JSON.parse(line));
 }
 
-function supervisePlaywrightSession(workspace, temp, manifest, limit, signal, extensionFile) {
+function supervisePlaywrightSession(
+  workspace: string,
+  temp: string,
+  manifest: string,
+  limit: number,
+  signal: AbortSignal,
+  extensionFile: string,
+): Promise<{ status: number | null; signal: NodeJS.Signals | null; error?: Error; stderr: string }> {
   const log = resolve(temp, 'playwright-session.stderr');
   const descriptor = openSync(log, 'w');
   return new Promise(settle => {
@@ -359,31 +394,37 @@ function supervisePlaywrightSession(workspace, temp, manifest, limit, signal, ex
     });
     // Five seconds after the supervisor's own deadline, including whatever the session has granted itself.
     const deadline = armExtendableDeadline({ limitMs: limit + 5_000, extensionFile, onExpire: () => child.kill('SIGTERM') });
-    const finish = result => {
+    const finish = (result: { status: number | null; signal: NodeJS.Signals | null; error?: Error }) => {
       deadline.cancel();
       closeSync(descriptor);
       const raw = readFileSync(log, 'utf8');
       settle({ ...result, stderr: raw.length > 4 * 1024 * 1024 ? raw.slice(-4 * 1024 * 1024) : raw });
     };
-    let failure;
+    let failure: Error | undefined;
     child.once('error', error => { failure = error; });
     child.once('close', (status, stopped) => finish({ status, signal: stopped, error: failure }));
   });
 }
 
-export function readPidStartSignature(pid) {
+export function readPidStartSignature(pid: number): string | null {
   return readProcessStartSignature(pid);
 }
 
-export function terminateRecordedPids(pidsFile, { readStartSignature = readPidStartSignature, platform = process.platform } = {}) {
+export function terminateRecordedPids(
+  pidsFile: string | null | undefined,
+  { readStartSignature = readPidStartSignature, platform = process.platform }: {
+    readStartSignature?: (pid: number) => string | null;
+    platform?: NodeJS.Platform;
+  } = {},
+): void {
   if (!pidsFile || !existsSync(pidsFile)) return;
-  let lines = [];
+  let lines: string[] = [];
   try {
     lines = readFileSync(pidsFile, 'utf8').trim().split('\n').filter(Boolean);
   } catch {
     return;
   }
-  const pidEntries = new Map();
+  const pidEntries = new Map<number, string | null>();
   for (const line of lines) {
     try {
       const parsed = JSON.parse(line);
@@ -395,18 +436,18 @@ export function terminateRecordedPids(pidsFile, { readStartSignature = readPidSt
       }
     } catch {}
   }
-  const matchesIdentity = (pid, expectedLstart) => {
+  const matchesIdentity = (pid: number, expectedLstart: string | null) => {
     if (!expectedLstart) return false;
     const current = readStartSignature(pid);
     return Boolean(current && current === expectedLstart);
   };
-  const signalPid = (pid, sig) => {
+  const signalPid = (pid: number, sig: NodeJS.Signals) => {
     if (platform !== 'win32') {
       try { process.kill(-pid, sig); } catch {}
     }
     try { process.kill(pid, sig); } catch {}
   };
-  const alive = [];
+  const alive: Array<[number, string | null]> = [];
   for (const [pid, expectedLstart] of pidEntries) {
     try {
       process.kill(pid, 0);
@@ -432,14 +473,14 @@ export function terminateRecordedPids(pidsFile, { readStartSignature = readPidSt
 // Runs a switched Playwright E2E session: instruments sources once with pure-JS switches + comparison probes,
 // starts webServer + browserServer once, collects dual-realm baseline observations, plans threshold/margin shifts,
 // and decides reached mutants with post-trial control checks and automatic isolated fallback.
-export async function analyzePlaywrightSession(project, files, options) {
+export async function analyzePlaywrightSession(project: string, files: string[], options: Record<string, any>): Promise<any> {
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
-  const targets = selectScope(root, files, options).map(subject => ({
+  const targets = selectScope(root, files, options).map((subject: any) => ({
     ...subject,
     input: readFileSync(inside(root, subject.file)),
   }));
-  const extraction = [];
+  const extraction: any[] = [];
   for (const { file, input } of targets) {
     const ext = extract(input, { file, mode: options.mode, dialect: options.dialect });
     extraction.push({ file, path: ext.path, reason: ext.reason, diagnostics: ext.diagnostics, ...(ext.fallback === undefined ? {} : { fallback: ext.fallback }) });
@@ -455,16 +496,16 @@ export async function analyzePlaywrightSession(project, files, options) {
       evaluation: 'no_sites',
     };
   }
-  const originals = new Map(targets.map(({ file, input }) => [file, input]));
+  const originals = new Map<string, Buffer>(targets.map(({ file, input }: any) => [file, input]));
   const typeContext = options['type-check']
-    ? createTypeContext(root, targets.map(t => t.file), {
+    ? createTypeContext(root, targets.map((t: any) => t.file), {
       tsconfig: options.tsconfig,
       onWarning: options.onTypeCheckWarning,
       silent: options['type-check'] === 'auto',
-    })
+    } as any)
     : null;
 
-  const { sources, mutants: prepared } = prepareBuiltinSwitches(targets, {
+  const { sources, mutants: rawPrepared } = prepareBuiltinSwitches(targets, {
     dialect: options.dialect,
     shifts: true,
     recordComparisons: true,
@@ -475,6 +516,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     auditIgnores: options['audit-ignores'] === true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
+  const prepared = rawPrepared as any[];
 
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const report = {
@@ -497,14 +539,14 @@ export async function analyzePlaywrightSession(project, files, options) {
   };
 
   const shardKeys = options.shardKeys;
-  const inShard = mutant => !shardKeys || mutant.parametric || shardKeys.has(candidateKey({
+  const inShard = (mutant: any) => !shardKeys || mutant.parametric || shardKeys.has(candidateKey({
     location: mutant.location,
     rule: mutant.mutatorName,
     replacement: mutant.replacement,
   }));
-  const mutants = prepared.filter(mutant => !mutant.parametric && inShard(mutant));
+  const mutants = prepared.filter((mutant: any) => !mutant.parametric && inShard(mutant));
   const ckpt = options.checkpointStore;
-  const priorMatches = [];
+  const priorMatches: Array<{ id: any; sortKey: string; hit: any }> = [];
   if (options.skipKilledMap?.size) {
     for (const mutant of mutants) {
       if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined) continue;
@@ -513,10 +555,10 @@ export async function analyzePlaywrightSession(project, files, options) {
     }
   }
   const sampledPriorIds = selectSampledPriorIds(priorMatches, options['sample-prior-killed']);
-  const priorKilledById = new Map();
-  const sampledPriorById = new Map();
-  const sampledPriorKeys = new Set();
-  const mutantById = new Map(mutants.map(m => [m.id, m]));
+  const priorKilledById = new Map<any, any>();
+  const sampledPriorById = new Map<any, any>();
+  const sampledPriorKeys = new Set<string>();
+  const mutantById = new Map(mutants.map((m: any) => [m.id, m]));
   for (const entry of priorMatches) {
     if (!sampledPriorIds.has(entry.id)) {
       priorKilledById.set(entry.id, entry.hit);
@@ -528,7 +570,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       }
     }
   }
-  const cachedById = new Map();
+  const cachedById = new Map<any, any>();
   if (ckpt) {
     for (const mutant of mutants) {
       if (mutant.status !== undefined || mutant.auditIgnoreReason !== undefined || priorKilledById.has(mutant.id) || sampledPriorIds.has(mutant.id)) continue;
@@ -536,10 +578,10 @@ export async function analyzePlaywrightSession(project, files, options) {
       if (hit) cachedById.set(mutant.id, hit);
     }
   }
-  const runnable = prepared.filter(mutant => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id) && !priorKilledById.has(mutant.id));
-  const runnableIds = new Set(runnable.map(mutant => mutant.id));
-  const sessionRunnable = runnable.filter(mutant => !(mutant.sharedWith && runnableIds.has(mutant.sharedWith)));
-  const hasComparisons = prepared.some(mutant => mutant.parametric);
+  const runnable = prepared.filter((mutant: any) => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id) && !priorKilledById.has(mutant.id));
+  const runnableIds = new Set(runnable.map((mutant: any) => mutant.id));
+  const sessionRunnable = runnable.filter((mutant: any) => !(mutant.sharedWith && runnableIds.has(mutant.sharedWith)));
+  const hasComparisons = prepared.some((mutant: any) => mutant.parametric);
   if (!mutants.length && !hasComparisons) {
     return {
       ...report,
@@ -547,8 +589,8 @@ export async function analyzePlaywrightSession(project, files, options) {
     };
   }
   if (!sessionRunnable.length && !hasComparisons) {
-    const cachedDiagnostics = [];
-    const mapped = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, auditIgnoreReason: _air, ...mutant }) => {
+    const cachedDiagnostics: any[] = [];
+    const mapped = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, auditIgnoreReason: _air, ...mutant }: any) => {
       const prior = priorKilledById.get(mutant.id);
       if (prior) {
         return { ...mutant, status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
@@ -569,9 +611,9 @@ export async function analyzePlaywrightSession(project, files, options) {
     };
   }
 
-  const places = new Map(prepared.map(mutant => [mutant.id, mutant]));
-  const expressionsOf = (entries, own, plain) => {
-    const seen = new Map();
+  const places = new Map<any, any>(prepared.map((mutant: any) => [mutant.id, mutant]));
+  const expressionsOf = (entries: any[] | undefined, own: any, plain: boolean) => {
+    const seen = new Map<string, any>();
     for (const { id, test } of entries ?? []) {
       const { location, original } = places.get(id) ?? {};
       if (!location || (location.file === own.file && own.start === location.start && location.end === own.end)) continue;
@@ -584,7 +626,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     }
     return [...seen.values()].slice(0, 3);
   };
-  const withEffects = (gap, mutant) => {
+  const withEffects = (gap: any, mutant: any) => {
     if (!gap) return gap;
     let out = gap;
     if (mutant.effects) {
@@ -598,7 +640,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     }
     return out;
   };
-  const mutantsBySessionId = new Map();
+  const mutantsBySessionId = new Map<any, any[]>();
   for (const mutant of mutants) {
     if (cachedById.has(mutant.id) || priorKilledById.has(mutant.id) || mutant.auditIgnoreReason !== undefined) continue;
     const sessionKey = mutant.sharedWith && runnableIds.has(mutant.sharedWith) ? mutant.sharedWith : mutant.id;
@@ -606,10 +648,10 @@ export async function analyzePlaywrightSession(project, files, options) {
     if (!list) mutantsBySessionId.set(sessionKey, list = []);
     list.push(mutant);
   }
-  const persistedSessionIds = new Set();
-  let liveOutputPath = null;
+  const persistedSessionIds = new Set<any>();
+  let liveOutputPath: string | null = null;
   let liveSessionFinished = false;
-  const syncLiveCheckpoint = currentEvents => {
+  const syncLiveCheckpoint = (currentEvents: any[]) => {
     if (!ckpt || !currentEvents?.length) return;
     const base = currentEvents.find(event => event.baseline !== undefined)?.baseline;
     if (base?.status !== 'passed') return;
@@ -640,11 +682,11 @@ export async function analyzePlaywrightSession(project, files, options) {
     }
   };
 
-  return withCopy(root, async (workspace, temp) => {
+  return withCopy(root, async (workspace: string, temp: string) => {
     runnerPackage(workspace, 'playwright');
     for (const { file, output } of sources) {
       const path = inside(workspace, file);
-      if (!readFileSync(path).equals(originals.get(file))) throw new Error(`Source changed during analysis: ${file}`);
+      if (!readFileSync(path).equals(originals.get(file)!)) throw new Error(`Source changed during analysis: ${file}`);
       writeFileSync(path, output);
     }
     const manifest = resolve(temp, 'playwright-session.json');
@@ -655,13 +697,13 @@ export async function analyzePlaywrightSession(project, files, options) {
     const deadlineExtensionFile = resolve(temp, 'session-deadline.json');
     const runTimeoutMs = options.timeout ? options.timeout * 1000 : 60_000;
     const baselineTimeoutMs = options['baseline-timeout'] ? options['baseline-timeout'] * 1000 : runTimeoutMs;
-    const baseRunnableCount = sessionRunnable.filter(mutant => !mutant.parametric).length;
+    const baseRunnableCount = sessionRunnable.filter((mutant: any) => !mutant.parametric).length;
     const priorSkippedCount = priorKilledById.size;
     const cachedAppliedCount = cachedById.size;
-    const formatStartProgress = (testCount, expectedCount, baselineMs) => {
+    const formatStartProgress = (testCount: number, expectedCount: number, baselineMs: number) => {
       const staticTotal = mutants.length;
       const elapsed = formatBaselineElapsed(baselineMs);
-      const skippedParts = [];
+      const skippedParts: string[] = [];
       if (priorSkippedCount > 0) skippedParts.push(`${priorSkippedCount} skipped from prior report`);
       if (cachedAppliedCount > 0) skippedParts.push(`${cachedAppliedCount} reused from checkpoint`);
       const derivedCount = Math.max(0, expectedCount - baseRunnableCount);
@@ -683,7 +725,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       config: options.config,
       projects: options.project ?? [],
       tests: options.test ?? [],
-      subjectFiles: sources.map(s => s.file),
+      subjectFiles: sources.map((s: any) => s.file),
       pidsFile,
       output,
       temporary: temp,
@@ -696,7 +738,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       runTimeout: runTimeoutMs,
       baselineTimeout: baselineTimeoutMs,
       ...(options['after-failed-trial'] ? { afterFailedTrial: options['after-failed-trial'] } : {}),
-      mutants: sessionRunnable.map(({ id, parametric, targeted, fullDiagnostic }) => ({
+      mutants: sessionRunnable.map(({ id, parametric, targeted, fullDiagnostic }: any) => ({
         id,
         ...(parametric ? { parametric } : {}),
         ...(targeted?.evidence ? { evidence: true } : {}),
@@ -720,8 +762,8 @@ export async function analyzePlaywrightSession(project, files, options) {
     let finished = false;
     let baselineDispatched = false;
     let extrasReady = typeof options.onBaselineRecorded !== 'function';
-    let extrasError = null;
-    let checkpointError = null;
+    let extrasError: unknown = null;
+    let checkpointError: unknown = null;
     let lastDone = -1;
     const progressIntervalMs = options.progressIntervalMs ?? 5_000;
     const baselineStartedAt = Date.now();
@@ -846,7 +888,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     pollTimer.unref?.();
     options.onProgress?.('Running baseline tests...');
 
-    let run;
+    let run: Awaited<ReturnType<typeof supervisePlaywrightSession>>;
     try {
       run = await supervisePlaywrightSession(workspace, temp, manifest, limit, sessionAbort.signal, deadlineExtensionFile);
       pollSession({ final: true });
@@ -868,7 +910,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     }
 
     const completed = !interrupted && run.status === 0 && events.at(-1)?.complete === true;
-    const sessionFailure = completed ? undefined : formatSessionFailure({ runnerLabel: 'Playwright', events, run });
+    const sessionFailure = completed ? undefined : formatSessionFailure({ runnerLabel: 'Playwright', events: events as any, run });
     const error = events.findLast(event => event.error)?.error ?? run.error?.message ??
       (run.stderr?.trim() || `Playwright session stopped (exit ${run.status ?? run.signal})`);
     const baseEvent = events.find(event => event.baseline !== undefined);
@@ -876,7 +918,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     if (baseline.status !== 'passed') {
       if (interrupted) {
         const reason = `Interrupted by signal (${options.signal?.reason || 'SIGTERM'})`;
-        const partialMutants = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, ...mutant }) => (
+        const partialMutants = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, ...mutant }: any) => (
           mutant.status ? mutant : { ...mutant, status: 'unevaluated', statusReason: reason }
         ));
         return {
@@ -884,19 +926,19 @@ export async function analyzePlaywrightSession(project, files, options) {
           baseline,
           evaluation: 'incomplete',
           interrupted: true,
-          unevaluatedCount: partialMutants.filter(m => m.status === 'unevaluated').length,
+          unevaluatedCount: partialMutants.filter((m: any) => m.status === 'unevaluated').length,
           ...(sessionFailure ? { sessionFailure } : {}),
           mutants: partialMutants,
-          diagnostics: [],
+          diagnostics: [] as any[],
         };
       }
       return { ...report, evaluation: 'baseline_error', baseline };
     }
 
-    const results = new Map(events.filter(event => event.id !== undefined).map(event => [event.id, event]));
+    const results = new Map<any, any>(events.filter(event => event.id !== undefined).map(event => [event.id, event]));
     const observed = events.find(event => event.observed)?.observed ?? {};
 
-    const judged = mutants.map(mutant => {
+    const judged = mutants.map((mutant: any) => {
       const prior = priorKilledById.get(mutant.id);
       if (prior) {
         return { ...mutant, status: 'killed', evidence: 'prior-report', ...(prior.tests ? { tests: prior.tests } : {}) };
@@ -935,7 +977,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       return mutant.status ? mutant : { ...mutant, status: 'unevaluated', statusReason: unevaluatedReason };
     });
 
-    const diagnostics = [];
+    const diagnostics: any[] = [];
     for (const mutant of judged) {
       if (mutant.status === 'ignored' || mutant.evidence === 'prior-report') continue;
       const gap = mutant._cachedDiagnostic ??
@@ -952,7 +994,7 @@ export async function analyzePlaywrightSession(project, files, options) {
     if ((sessionTrials?.afterFailedTrialFailures ?? 0) > 0) {
       warnAfterFailedTrialFailureOnce(options, `${sessionTrials.afterFailedTrialFailures} failure(s) in Playwright session`);
     }
-    const unevaluatedCount = judged.filter(m => m.status === 'unevaluated').length;
+    const unevaluatedCount = judged.filter((m: any) => m.status === 'unevaluated').length;
     const out = {
       ...report,
       baseline: { status: 'passed', tests: baseline.tests.length },
@@ -963,7 +1005,7 @@ export async function analyzePlaywrightSession(project, files, options) {
       ...(sessionFailure ? { sessionFailure } : {}),
       trials: sessionTrials,
       extras: events.filter(event => event.extra !== undefined),
-      mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, auditIgnoreReason: _air, ...mutant }) => mutant),
+      mutants: judged.map(({ targeted: _rule, fullDiagnostic: _fd, effects: _effects, _cachedDiagnostic: _cd, auditIgnoreReason: _air, ...mutant }: any) => mutant),
       diagnostics,
     };
     if (sampledPriorKeys.size) {
@@ -977,5 +1019,5 @@ export async function analyzePlaywrightSession(project, files, options) {
     onBeforeCleanup: () => {
       if (!liveSessionFinished && liveOutputPath) syncLiveCheckpoint(readJsonlEvents(liveOutputPath));
     },
-  });
+  } as any);
 }

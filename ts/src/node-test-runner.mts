@@ -2,7 +2,27 @@ import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { run } from 'node:test';
 
-function canonicalPath(path) {
+interface SerializedError {
+  message: string;
+  failureType?: string;
+  code?: string;
+}
+
+interface RunnerEventEntry {
+  type: string;
+  file: string | undefined;
+  name: string;
+  nesting: number;
+  testNumber: unknown;
+  line: unknown;
+  column: unknown;
+  skip?: true | string;
+  todo?: true | string;
+  testType?: string;
+  error?: SerializedError;
+}
+
+function canonicalPath(path: string): string {
   try {
     const resolved = realpathSync(path);
     if (process.platform !== 'win32') return resolved;
@@ -13,21 +33,24 @@ function canonicalPath(path) {
   }
 }
 
-function normalizeFile(workspace, file) {
+function normalizeFile(workspace: string, file: unknown): string | undefined {
   if (typeof file !== 'string' || !file) return undefined;
   const resolved = canonicalPath(resolve(workspace, file));
   const rel = relative(workspace, resolved);
   return sep === '/' ? rel : rel.replaceAll(sep, '/');
 }
 
-function serializeError(error) {
+function serializeError(error: unknown): SerializedError | undefined {
   if (!error) return undefined;
-  const cause = error.cause && typeof error.cause === 'object' ? error.cause : null;
-  const rawMessage = cause?.message ?? error.message ?? String(error);
+  const err = error as { cause?: unknown; message?: unknown; failureType?: unknown; code?: unknown };
+  const cause = err.cause && typeof err.cause === 'object'
+    ? (err.cause as { message?: unknown; code?: unknown })
+    : null;
+  const rawMessage = cause?.message ?? err.message ?? String(error);
   return {
     message: String(rawMessage),
-    ...(error.failureType ? { failureType: String(error.failureType) } : {}),
-    ...(cause?.code ?? error.code ? { code: String(cause?.code ?? error.code) } : {}),
+    ...(err.failureType ? { failureType: String(err.failureType) } : {}),
+    ...(cause?.code ?? err.code ? { code: String(cause?.code ?? err.code) } : {}),
   };
 }
 
@@ -78,7 +101,7 @@ try {
     }
     if (type !== 'test:start' && type !== 'test:pass' && type !== 'test:fail') continue;
     const file = normalizeFile(workspace, data.file);
-    const entry = {
+    const entry: RunnerEventEntry = {
       type,
       file,
       name: String(data.name ?? ''),
@@ -96,7 +119,7 @@ try {
     events.push(entry);
   }
 } catch (error) {
-  fatalError = String(error?.message ?? error);
+  fatalError = String((error as { message?: unknown })?.message ?? error);
 }
 
 const fileStderr = Object.fromEntries([...stderrByFile].filter(([, text]) => text.trim().length > 0));

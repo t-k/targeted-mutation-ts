@@ -1,6 +1,29 @@
 import { runDecisionBatch } from './lean-replay.mjs';
 
-function evaluate(operator, lhs, rhs) {
+export interface ThresholdGapResult {
+  interval: [number, number];
+  alternate: number;
+  witness: number;
+  expected: boolean | undefined;
+  mutant: boolean | undefined;
+}
+
+export interface ThresholdRequest {
+  threshold: number;
+  observations: number[];
+  min?: number;
+  max?: number;
+  operator?: string;
+}
+
+export interface MarginRequest {
+  pairs: [number, number][];
+  operator?: string;
+  min?: number;
+  max?: number;
+}
+
+function evaluate(operator: string, lhs: number, rhs: number): boolean | undefined {
   switch (operator) {
     case '<': return lhs < rhs;
     case '<=': return lhs <= rhs;
@@ -9,9 +32,9 @@ function evaluate(operator, lhs, rhs) {
   }
 }
 
-const upperInclusive = operator => operator === '>' || operator === '<=';
+const upperInclusive = (operator: string): boolean => operator === '>' || operator === '<=';
 
-export function thresholdGap(threshold, observations, min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER, operator = '>=') {
+export function thresholdGap(threshold: number, observations: number[], min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER, operator = '>='): ThresholdGapResult | null {
   if (!['<', '<=', '>', '>='].includes(operator) ||
       ![threshold, min, max].every(Number.isSafeInteger) || threshold < min || threshold > max || !observations.length) {
     return null;
@@ -49,7 +72,7 @@ export function thresholdGap(threshold, observations, min = Number.MIN_SAFE_INTE
       witness = threshold;
     }
   }
-  if (alternate === null) return null;
+  if (alternate === null || witness === null) return null;
   return {
     interval: [lowerBound, upperBound],
     alternate,
@@ -59,35 +82,35 @@ export function thresholdGap(threshold, observations, min = Number.MIN_SAFE_INTE
   };
 }
 
-function extremalObservations(threshold, observations, min, max, operator = '>=') {
+function extremalObservations(threshold: number, observations: number[], min: number, max: number, operator = '>='): number[] {
   if (!Array.isArray(observations)) return observations;
   const upper = upperInclusive(operator);
-  let below;
-  let above;
+  let below: number | undefined;
+  let above: number | undefined;
   for (const value of observations) {
     if (!Number.isSafeInteger(value) || value < min || value > max) return [];
     if (upper ? value <= threshold : value < threshold) below = Math.max(below ?? value, value);
     else above = Math.min(above ?? value, value);
   }
-  const evidence = [];
+  const evidence: number[] = [];
   if (below !== undefined) evidence.push(below);
   if (above !== undefined) evidence.push(above);
   return evidence;
 }
 
-export function checkedThresholdGaps(requests) {
+export function checkedThresholdGaps(requests: ThresholdRequest[]): (ThresholdGapResult | null)[] | null {
   const batch = requests.map(({ threshold, observations, min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER, operator = '>=' }) =>
     ({ threshold, observations: extremalObservations(threshold, observations, min, max, operator), min, max, ...(operator === '>=' ? {} : { operator }) }));
   const answers = runDecisionBatch(batch, ['thresholds']);
   return answers?.every(gap => gap === null || Array.isArray(gap?.interval)) ? answers : null;
 }
 
-export function thresholdGaps(requests) {
+export function thresholdGaps(requests: ThresholdRequest[]): (ThresholdGapResult | null)[] {
   return checkedThresholdGaps(requests) ?? requests.map(({ threshold, observations, min, max, operator = '>=' }) =>
     thresholdGap(threshold, observations, min, max, operator));
 }
 
-export function marginGap(pairs, operator = '>=', min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER) {
+export function marginGap(pairs: [number, number][], operator = '>=', min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER): ThresholdGapResult | null {
   if (!['<', '<=', '>', '>='].includes(operator) ||
       ![min, max].every(Number.isSafeInteger) || min > 0 || max < 0 || !Array.isArray(pairs) || !pairs.length) {
     return null;
@@ -121,8 +144,8 @@ export function marginGap(pairs, operator = '>=', min = Number.MIN_SAFE_INTEGER,
       else upperBound = Math.min(upperBound, d);
     }
   }
-  let alternate = null;
-  let witness = null;
+  let alternate: number | null = null;
+  let witness: number | null = null;
   if (upper) {
     if (0 < upperBound) (alternate = 1, witness = 1);
     else if (lowerBound < 0) (alternate = -1, witness = 0);
@@ -130,7 +153,7 @@ export function marginGap(pairs, operator = '>=', min = Number.MIN_SAFE_INTEGER,
     if (lowerBound < 0) (alternate = -1, witness = -1);
     else if (0 < upperBound) (alternate = 1, witness = 0);
   }
-  if (alternate === null) return null;
+  if (alternate === null || witness === null) return null;
   if (pairs.some(([, rhs]) => !Number.isSafeInteger(rhs + alternate))) return null;
   return {
     interval: [lowerBound, upperBound],
@@ -141,13 +164,13 @@ export function marginGap(pairs, operator = '>=', min = Number.MIN_SAFE_INTEGER,
   };
 }
 
-function extremalMarginPairs(pairs, min, max, operator = '>=') {
+function extremalMarginPairs(pairs: [number, number][], min: number, max: number, operator = '>='): [number, number][] {
   if (!Array.isArray(pairs) || !pairs.length) return [];
   const upper = upperInclusive(operator);
-  let below;
-  let above;
-  let minRhs;
-  let maxRhs;
+  let below: [number, number] | undefined;
+  let above: [number, number] | undefined;
+  let minRhs: [number, number] | undefined;
+  let maxRhs: [number, number] | undefined;
   for (const pair of pairs) {
     if (!Array.isArray(pair) || pair.length !== 2) return [];
     const [lhs, rhs] = pair;
@@ -162,8 +185,8 @@ function extremalMarginPairs(pairs, min, max, operator = '>=') {
     if (!minRhs || rhs < minRhs[1]) minRhs = pair;
     if (!maxRhs || rhs > maxRhs[1]) maxRhs = pair;
   }
-  const seen = new Set();
-  const evidence = [];
+  const seen = new Set<string>();
+  const evidence: [number, number][] = [];
   for (const pair of [below, above, minRhs, maxRhs]) {
     if (!pair) continue;
     const key = `${pair[0]}:${pair[1]}`;
@@ -172,14 +195,14 @@ function extremalMarginPairs(pairs, min, max, operator = '>=') {
   return evidence;
 }
 
-export function checkedMarginGaps(requests) {
+export function checkedMarginGaps(requests: MarginRequest[]): (ThresholdGapResult | null)[] | null {
   const batch = requests.map(({ pairs, min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER, operator = '>=' }) =>
     ({ pairs: extremalMarginPairs(pairs, min, max, operator), min, max, ...(operator === '>=' ? {} : { operator }) }));
   const answers = runDecisionBatch(batch, ['margins']);
   return answers?.every(gap => gap === null || Array.isArray(gap?.interval)) ? answers : null;
 }
 
-export function marginGaps(requests) {
+export function marginGaps(requests: MarginRequest[]): (ThresholdGapResult | null)[] {
   return checkedMarginGaps(requests) ?? requests.map(({ pairs, operator = '>=', min, max }) =>
     marginGap(pairs, operator, min, max));
 }

@@ -4,20 +4,29 @@ import { basename, dirname, extname, relative, resolve, sep } from 'node:path';
 import { withTypeScriptSyntax } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
 
-export function rewrite(source, edit, replacement) {
+export interface ProbeSite {
+  id: string;
+  operator: string;
+  replacement: string;
+  left: [number, number];
+  right: [number, number];
+  edit: [number, number];
+}
+
+export function rewrite(source: Buffer, edit: [number, number], replacement: string | Buffer): Buffer {
   const [start, end] = edit;
   return Buffer.concat([source.subarray(0, start), Buffer.from(replacement), source.subarray(end)]);
 }
 
-function sourceSpellings(source) {
+function sourceSpellings(source: Buffer): string | Buffer {
   return source.includes('\\u') ? source.toString().replace(/\\u(?:\{([\da-fA-F]+)\}|([\da-fA-F]{4}))/g,
-    (escape, braced, short) => {
-      const code = Number.parseInt(braced ?? short, 16);
+    (escape: string, braced?: string, short?: string) => {
+      const code = Number.parseInt((braced ?? short)!, 16);
       return code < 128 ? String.fromCharCode(code) : escape;
     }) : source;
 }
 
-function explicitPackageType(root, file) {
+function explicitPackageType(root: string, file: string): unknown {
   for (let directory = dirname(file); ; directory = dirname(directory)) {
     const manifest = resolve(directory, 'package.json');
     if (existsSync(manifest)) {
@@ -37,46 +46,46 @@ const probeEntry = 'probe-runtime.mjs';
 
 const commonJsWrapperNames = new Set(['require', 'module', 'exports', '__dirname', '__filename']);
 
-function hasWrapperBinding(ts, name) {
+function hasWrapperBinding(ts: any, name: any): boolean {
   if (ts.isIdentifier(name)) return commonJsWrapperNames.has(name.text);
-  return name.elements.some(element => ts.isBindingElement(element) && hasWrapperBinding(ts, element.name));
+  return name.elements.some((element: any) => ts.isBindingElement(element) && hasWrapperBinding(ts, element.name));
 }
 
-function ambient(ts, node) {
-  return node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.DeclareKeyword);
+function ambient(ts: any, node: any): boolean {
+  return node.modifiers?.some((modifier: any) => modifier.kind === ts.SyntaxKind.DeclareKeyword);
 }
 
-function readRuntimeModuleSyntax(ts, file, source) {
-  const parsed = parseSourceFile(ts, file, source.toString(), false);
-  if (parsed.statements.some(statement => {
+function readRuntimeModuleSyntax(ts: any, file: string, source: Buffer): boolean {
+  const parsed = (parseSourceFile as any)(ts, file, source.toString(), false);
+  if (parsed.statements.some((statement: any) => {
     if (ambient(ts, statement)) return false;
     if (ts.isImportDeclaration(statement)) return !statement.importClause?.isTypeOnly;
     if (ts.isExportDeclaration(statement)) return !statement.isTypeOnly;
     if (ts.isExportAssignment(statement)) return !statement.isExportEquals;
     if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) return false;
-    if (statement.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword)) return true;
+    if (statement.modifiers?.some((modifier: any) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return true;
     if (ts.isClassDeclaration(statement) && statement.name && hasWrapperBinding(ts, statement.name)) return true;
     return ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.BlockScoped) &&
-      statement.declarationList.declarations.some(declaration => hasWrapperBinding(ts, declaration.name));
+      statement.declarationList.declarations.some((declaration: any) => hasWrapperBinding(ts, declaration.name));
   })) return true;
 
-  const pending = [[parsed, true]];
+  const pending: Array<[any, boolean]> = [[parsed, true]];
   while (pending.length) {
-    const [node, topLevel] = pending.pop();
+    const [node, topLevel] = pending.pop()!;
     if (ambient(ts, node) || ts.isTypeNode(node)) continue;
     if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword && node.name.text === 'meta') return true;
     if (topLevel && (ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier))) return true;
     const childTopLevel = topLevel && !ts.isFunctionLike(node) && !ts.isClassLike(node);
-    ts.forEachChild(node, child => { pending.push([child, childTopLevel]); });
+    ts.forEachChild(node, (child: any) => { pending.push([child, childTopLevel]); });
   }
   return false;
 }
 
-function hasRuntimeModuleSyntax(file, source) {
-  return withTypeScriptSyntax(ts => readRuntimeModuleSyntax(ts, file, source));
+function hasRuntimeModuleSyntax(file: string, source: Buffer): boolean {
+  return withTypeScriptSyntax((ts: any) => readRuntimeModuleSyntax(ts, file, source));
 }
 
-function probePreload(root, file, hasModuleSyntax) {
+function probePreload(root: string, file: string, hasModuleSyntax: () => boolean): boolean {
   const extension = extname(file).toLowerCase();
   if (extension === '.cjs' || extension === '.cts') return true;
   if (extension !== '.js' && extension !== '.ts') return false;
@@ -85,27 +94,34 @@ function probePreload(root, file, hasModuleSyntax) {
   return !hasModuleSyntax();
 }
 
-export function needsProbePreload(root, file, source) {
+export function needsProbePreload(root: string, file: string, source: Buffer): boolean {
   return probePreload(root, file, () => hasRuntimeModuleSyntax(file, source));
 }
 
-export function createProbePreloadCheck(source) {
-  const byFilename = new Map();
-  return (root, file) => probePreload(root, file, () => {
+export function createProbePreloadCheck(source: Buffer): (root: string, file: string) => boolean {
+  const byFilename = new Map<string, boolean>();
+  return (root: string, file: string) => probePreload(root, file, () => {
     const name = basename(file);
     if (!byFilename.has(name)) byFilename.set(name, hasRuntimeModuleSyntax(name, source));
-    return byFilename.get(name);
+    return byFilename.get(name)!;
   });
 }
 
-export function freshProbeBinding(sources) {
+export function freshProbeBinding(sources: Buffer[]): string {
   const spellings = sources.map(sourceSpellings);
   let binding = '__tmtProbe_' + randomUUID().replaceAll('-', '');
   while (spellings.some(source => source.includes(binding))) binding += '_';
   return binding;
 }
 
-export function instrument(root, file, source, sites, preloadedBinding, coverageSites) {
+export function instrument(
+  root: string,
+  file: string,
+  source: Buffer,
+  sites: ProbeSite[],
+  preloadedBinding?: string,
+  coverageSites?: Set<string>,
+): string {
   const runtime = resolve(root, probeDirectory, probeEntry);
   const path = relative(dirname(resolve(root, file)), runtime).split(sep).join('/');
   const spellings = sourceSpellings(source);
@@ -117,8 +133,8 @@ export function instrument(root, file, source, sites, preloadedBinding, coverage
   const sorted = sites.slice().sort((a, b) => a.left[0] - b.left[0] || b.right[1] - a.right[1]);
   let index = 0;
 
-  function render(start, end) {
-    const chunks = [];
+  function render(start: number, end: number): string {
+    const chunks: string[] = [];
     let from = start;
     while (index < sorted.length && sorted[index].left[0] < end) {
       const site = sorted[index++];
@@ -149,7 +165,7 @@ export function instrument(root, file, source, sites, preloadedBinding, coverage
     specifier + ';\n' + alias + 'Loaded(' + ids + ');\n';
 }
 
-export function installProbe(root, preloadedBinding) {
+export function installProbe(root: string, preloadedBinding?: string): string | undefined {
   const directory = resolve(root, probeDirectory);
   mkdirSync(directory);
   copyFileSync(new URL('./probe-runtime.mjs', import.meta.url), resolve(directory, probeEntry), 1);

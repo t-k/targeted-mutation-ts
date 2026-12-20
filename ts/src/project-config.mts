@@ -10,12 +10,12 @@ const GLOB_CHARS = /[*?[\]{]/;
 const CONFIG_JSON = 'targeted-mutation.config.json';
 const CONFIG_MJS = 'targeted-mutation.config.mjs';
 
-export function hasGlobPattern(pattern) {
+export function hasGlobPattern(pattern: unknown): boolean {
   return GLOB_CHARS.test(String(pattern ?? ''));
 }
 
 // Expand a project-relative glob pattern using Node's built-in fs.globSync.
-export function expandProjectGlob(root, pattern) {
+export function expandProjectGlob(root: string, pattern: string): string[] {
   if (!hasGlobPattern(pattern)) return [pattern];
   const matches = globSync(pattern, {
     cwd: root,
@@ -33,22 +33,22 @@ export function expandProjectGlob(root, pattern) {
 const SOURCE_FILE_EXT = /\.(?:[cm]?[jt]sx?)$/i;
 const SHELL_SPECIAL = /[\s*?[\]{}"'`$\\|&;<>()!#~]/;
 
-const sanitizeText = value => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
-const formatCliArg = value => {
+const sanitizeText = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+const formatCliArg = (value: unknown): string => {
   const clean = sanitizeText(value);
   if (!clean) return process.platform === 'win32' ? '""' : "''";
   if (!SHELL_SPECIAL.test(clean)) return clean;
   if (process.platform === 'win32') return JSON.stringify(clean);
   return `'${clean.replaceAll("'", "'\\''")}'`;
 };
-const formatCurrentProjectHint = (firstArg, extraFiles = []) => {
+const formatCurrentProjectHint = (firstArg: string, extraFiles: string[] = []): string => {
   const fileArgs = [firstArg, ...extraFiles];
   const needsDoubleDash = fileArgs.some(arg => String(arg ?? '').startsWith('-'));
   const allArgs = needsDoubleDash ? ['.', '--', ...fileArgs] : ['.', ...fileArgs];
   return `targeted-mutation analyze ${allArgs.map(formatCliArg).join(' ')}`;
 };
 
-function isRelativeInsideCurrentDir(rawPath) {
+function isRelativeInsideCurrentDir(rawPath: unknown): boolean {
   const text = String(rawPath ?? '');
   if (!text || isAbsolute(text)) return false;
   const rel = relative(resolve('.'), resolve('.', text));
@@ -58,7 +58,7 @@ function isRelativeInsideCurrentDir(rawPath) {
 const PROJECT_CONFIG_FILE_RE = /^(?:vite|vitest|playwright|stryker)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
 const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 
-function hasProjectConfigMarkers(dir) {
+function hasProjectConfigMarkers(dir: string): boolean {
   for (const marker of ['package.json', 'tsconfig.json', CONFIG_JSON, CONFIG_MJS]) {
     if (existsSync(resolve(dir, marker))) return true;
   }
@@ -77,7 +77,7 @@ function hasProjectConfigMarkers(dir) {
   return false;
 }
 
-function hasProjectMarkers(dir) {
+function hasProjectMarkers(dir: string): boolean {
   if (hasProjectConfigMarkers(dir)) return true;
   for (const marker of ['test', 'tests', 'e2e', '__tests__']) {
     if (existsSync(resolve(dir, marker))) return true;
@@ -90,7 +90,7 @@ function hasProjectMarkers(dir) {
   return false;
 }
 
-function lexicalRelativeInsideRoot(root, rawPath) {
+function lexicalRelativeInsideRoot(root: string, rawPath: string): string | null {
   const abs = resolve(root, rawPath);
   const parent = dirname(abs);
   const parentCanonical = existsSync(parent) ? canonicalPath(parent) : parent;
@@ -104,14 +104,14 @@ function lexicalRelativeInsideRoot(root, rawPath) {
 
 // Resolve `analyze [PROJECT] [FILE...]` positionals so file paths, globs, negated patterns,
 // and non-project subdirectories inside the current project automatically default PROJECT to ".".
-export function resolveAnalyzePositionals(positionals = [], cwd = '.') {
+export function resolveAnalyzePositionals(positionals: string[] = [], cwd = '.'): { project: string; files: string[] } {
   if (!positionals.length) return { project: '.', files: [] };
   const [first, ...rest] = positionals;
   if (first === '.' || first === './' || first === '.\\') {
     return { project: first, files: rest };
   }
   const cwdRoot = canonicalPath(cwd);
-  const isInsideCwd = rawPath => {
+  const isInsideCwd = (rawPath: unknown): boolean => {
     const text = String(rawPath ?? '');
     if (!text || isAbsolute(text)) return false;
     const rel = relative(cwdRoot, resolve(cwdRoot, text));
@@ -145,7 +145,7 @@ export function resolveAnalyzePositionals(positionals = [], cwd = '.') {
     // still routed through `inside()` validation rather than accepted as standalone project roots.
     const dirInsideCwd = isAbsolute(first) ? canonicalInsideCwd : isInsideCwd(first);
     if (dirInsideCwd && !hasProjectConfigMarkers(firstCanonical) && hasProjectMarkers(cwdRoot)) {
-      const isInsideFirst = candidatePath => {
+      const isInsideFirst = (candidatePath: string): boolean => {
         const relToFirst = relative(firstCanonical, candidatePath);
         return Boolean(relToFirst) && !isAbsolute(relToFirst) && relToFirst !== '..' && !relToFirst.startsWith('..' + sep);
       };
@@ -179,7 +179,7 @@ const IMPORT_RESOLUTION_RE = [
   /ENOENT:[^'"\n]*["']([^"']+)["']/gi,
 ];
 
-function stripSpecifierPrefix(specifier) {
+function stripSpecifierPrefix(specifier: unknown): string {
   let clean = String(specifier ?? '').trim().replaceAll('\\', '/').replace(/\?.*$/, '').replace(/(?!^)#.*$/, '');
   if (!clean) return '';
   // Strip alias prefixes like `@/`, `~/`, `#` (Node subpath imports), or relative `./` / `../`.
@@ -188,11 +188,11 @@ function stripSpecifierPrefix(specifier) {
   return clean;
 }
 
-function stripKnownExtension(path) {
+function stripKnownExtension(path: string): string {
   return path.replace(/\.(?:[cm]?[jt]sx?|json)$/i, '');
 }
 
-function importMatchesExcludedPath(specifier, excludedPath, { requireFullSuffix = false } = {}) {
+function importMatchesExcludedPath(specifier: unknown, excludedPath: unknown, { requireFullSuffix = false }: { requireFullSuffix?: boolean } = {}): boolean {
   const normSpec = stripSpecifierPrefix(specifier);
   if (!normSpec) return false;
   const normExcluded = String(excludedPath ?? '').replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
@@ -200,7 +200,7 @@ function importMatchesExcludedPath(specifier, excludedPath, { requireFullSuffix 
   const specNoExt = stripKnownExtension(normSpec);
   const exclNoExt = stripKnownExtension(normExcluded);
   const parts = normExcluded.split('/');
-  const candidates = new Set();
+  const candidates = new Set<string>();
   const maxStart = requireFullSuffix ? Math.max(0, parts.length - 2) : parts.length - 1;
   for (let i = 0; i <= maxStart; i++) {
     const suffix = parts.slice(i).join('/');
@@ -224,9 +224,9 @@ function importMatchesExcludedPath(specifier, excludedPath, { requireFullSuffix 
 }
 
 // Check baseline failure messages for unresolved imports that match paths excluded by copyExcludeGitignore.
-export function detectGitignoreBaselineHints(baseline, gitignoredExclusions = [], copyInclusions = []) {
+export function detectGitignoreBaselineHints(baseline: any, gitignoredExclusions: string[] = [], copyInclusions: string[] = []): string[] {
   if (!baseline || !gitignoredExclusions?.length) return [];
-  const texts = [];
+  const texts: string[] = [];
   for (const err of baseline.fileErrors ?? []) {
     if (err?.message) texts.push(String(err.message));
   }
@@ -241,11 +241,11 @@ export function detectGitignoreBaselineHints(baseline, gitignoredExclusions = []
   if (baseline.output) texts.push(String(baseline.output));
   if (!texts.length) return [];
 
-  const specifiers = new Set();
+  const specifiers = new Set<string>();
   for (const text of texts) {
     for (const re of IMPORT_RESOLUTION_RE) {
       re.lastIndex = 0;
-      let match;
+      let match: RegExpExecArray | null;
       while ((match = re.exec(text)) !== null) {
         if (match[1]) specifiers.add(match[1]);
       }
@@ -254,8 +254,8 @@ export function detectGitignoreBaselineHints(baseline, gitignoredExclusions = []
   if (!specifiers.size) return [];
 
   const normalizedInclusions = (copyInclusions ?? []).map(p => String(p).replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')).filter(Boolean);
-  const hints = [];
-  const seenPaths = new Set();
+  const hints: string[] = [];
+  const seenPaths = new Set<string>();
   for (const ignoredPath of gitignoredExclusions) {
     const cleanPath = String(ignoredPath).replaceAll('\\', '/');
     if (seenPaths.has(cleanPath)) continue;
@@ -276,14 +276,14 @@ export function detectGitignoreBaselineHints(baseline, gitignoredExclusions = []
 
 // Check baseline failure messages for unresolved imports when an explicit subdirectory without
 // project config markers was copied as a standalone project inside a parent project root.
-export function detectSubdirProjectBaselineHints(baseline, project, files = [], cwd = '.') {
+export function detectSubdirProjectBaselineHints(baseline: any, project: string, files: string[] = [], cwd = '.'): string[] {
   if (!baseline || !project || project === '.' || project === './' || project === '.\\') return [];
   const cwdRoot = canonicalPath(cwd);
   const projectAbs = resolve(cwdRoot, project);
   const rel = relative(cwdRoot, projectAbs);
   if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) return [];
   if (hasProjectConfigMarkers(projectAbs) || !hasProjectConfigMarkers(cwdRoot)) return [];
-  const texts = [];
+  const texts: string[] = [];
   for (const err of baseline.fileErrors ?? []) {
     if (err?.message) texts.push(String(err.message));
   }
@@ -319,7 +319,13 @@ export function detectSubdirProjectBaselineHints(baseline, project, files = [], 
 
 // Validate CLI/config source, test, config, and spec paths on the real project root
 // BEFORE copying the project to a temporary directory.
-export function validateAndExpandInputs(project, files = [], options = {}) {
+export function validateAndExpandInputs(project: string, files: string[] = [], options: Record<string, any> = {}): {
+  root: string;
+  files: string[];
+  emptyScope?: boolean;
+  exclude: string[];
+  tests?: string[];
+} {
   const projectStat = statSync(project, { throwIfNoEntry: false });
   if (!projectStat) {
     const cleanProject = sanitizeText(project);
@@ -365,7 +371,7 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
     );
   }
 
-  const hintDash = p => (String(p).startsWith('-') ? ' (did an extra "--" treat an option as a file path?)' : '');
+  const hintDash = (p: unknown): string => (String(p).startsWith('-') ? ' (did an extra "--" treat an option as a file path?)' : '');
 
   if (options.config !== undefined) {
     const candidate = resolve(root, options.config);
@@ -383,26 +389,26 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
     inside(root, options.spec);
   }
 
-  let dirExclusions = null;
-  let dirInclusions = null;
-  const getDirFilters = () => {
-    if (dirExclusions !== null) return { exclusions: dirExclusions, inclusions: dirInclusions };
+  let dirExclusions: any[] | null = null;
+  let dirInclusions: any[] | null = null;
+  const getDirFilters = (): { exclusions: any[]; inclusions: any[] } => {
+    if (dirExclusions !== null) return { exclusions: dirExclusions, inclusions: dirInclusions! };
     const rawExcludes = [
       ...(options['copy-exclude'] ?? []),
       ...(options['copy-exclude-gitignore'] ? gitignoredCopyExclusions(root) : []),
     ];
     dirExclusions = rawExcludes.length
-      ? resolveCopyExclusions(root, [...new Set(rawExcludes)], { onMissing: () => {} })
+      ? (resolveCopyExclusions as any)(root, [...new Set(rawExcludes)], { onMissing: () => {} })
       : [];
     const rawIncludes = options['copy-include'] ?? [];
     dirInclusions = rawIncludes.length
-      ? resolveCopyInclusions(root, [...new Set(rawIncludes)], { onMissing: () => {} })
+      ? (resolveCopyInclusions as any)(root, [...new Set(rawIncludes)], { onMissing: () => {} })
       : [];
-    return { exclusions: dirExclusions, inclusions: dirInclusions };
+    return { exclusions: dirExclusions!, inclusions: dirInclusions! };
   };
 
-  const positiveFiles = [];
-  const negatedExcludes = [];
+  const positiveFiles: string[] = [];
+  const negatedExcludes: string[] = [];
   for (const entry of files) {
     if (typeof entry === 'string' && entry.startsWith('!') && entry.length > 1) {
       negatedExcludes.push(entry.slice(1));
@@ -417,15 +423,15 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
 
   // A pattern does not reach into a git worktree nested in the project, which is not in the trial copy (a path
   // written out is refused later, with a message that says why).
-  const outsideNestedWorktrees = matched => {
+  const outsideNestedWorktrees = (matched: string[]): string[] => {
     if (!matched.length) return matched;
     const { inclusions } = getDirFilters();
-    return matched.filter(file => !nestedWorktreeOf(root, dirname(resolve(root, file)), inclusions));
+    return matched.filter(file => !(nestedWorktreeOf as any)(root, dirname(resolve(root, file)), inclusions));
   };
 
-  const expandedFiles = [];
+  const expandedFiles: string[] = [];
   // `src/app/[id]/page.tsx` is a file name before it is a pattern: an entry that exists is taken as written.
-  const isPattern = entry => hasGlobPattern(entry) && !existsSync(resolve(root, entry));
+  const isPattern = (entry: string): boolean => hasGlobPattern(entry) && !existsSync(resolve(root, entry));
   for (const entry of positiveFiles) {
     if (isPattern(entry)) {
       const matched = outsideNestedWorktrees(expandProjectGlob(root, entry));
@@ -455,7 +461,7 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
     throw new Error('All selected source files were excluded by exclude patterns');
   }
 
-  let expandedTests;
+  let expandedTests: string[] | undefined;
   if (options.test?.length) {
     expandedTests = [];
     for (const entry of options.test) {
@@ -487,14 +493,14 @@ export function validateAndExpandInputs(project, files = [], options = {}) {
 
 // Discover top-level gitignored paths (excluding node_modules and already-excluded dirs)
 // so temporary project copies skip build outputs and test artifacts like dist/ or test-results/.
-export function gitignoredCopyExclusions(root) {
+export function gitignoredCopyExclusions(root: string): string[] {
   try {
     const raw = execFileSync('git', ['-C', root, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], {
       maxBuffer: 16 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
     }).toString('utf8');
     const skipBuiltIn = new Set(['.git', '.worktree', '.worktrees', 'docs.local', 'node_modules', 'reports', '.stryker-tmp']);
-    const out = [];
+    const out: string[] = [];
     for (const entry of raw.split('\0')) {
       if (!entry) continue;
       const cleaned = entry.replace(/\/+$/, '');
@@ -518,7 +524,7 @@ export function gitignoredCopyExclusions(root) {
 // Load project defaults from `targeted-mutation.config.json`, `targeted-mutation.config.mjs`,
 // or `package.json`'s `targetedMutation` field.
 // When `allowCodeConfig` is false (e.g. `--list`), only data-only JSON configs are loaded.
-export async function loadProjectConfig(project, { allowCodeConfig = true } = {}) {
+export async function loadProjectConfig(project: string, { allowCodeConfig = true }: { allowCodeConfig?: boolean } = {}): Promise<{ source: string | null; config: Record<string, any> | null; skippedCodeConfig?: string | null } | null> {
   const st = statSync(project, { throwIfNoEntry: false });
   if (!st?.isDirectory()) return null;
   const root = canonicalPath(project);
@@ -576,7 +582,7 @@ const KNOWN_CONFIG_KEYS = new Set([
   ...SHARED_CONFIG_KEYS,
 ]);
 
-const CONFIG_KEY_HINTS = {
+const CONFIG_KEY_HINTS: Record<string, string> = {
   test: 'did you mean "tests"?',
   include: 'did you mean "files"?',
   excludes: 'did you mean "exclude"?',
@@ -585,8 +591,8 @@ const CONFIG_KEY_HINTS = {
   copyIncludes: 'did you mean "copyInclude"?',
 };
 
-let cachedToolVersion;
-function toolVersion() {
+let cachedToolVersion: string | undefined;
+function toolVersion(): string {
   if (cachedToolVersion === undefined) {
     try {
       cachedToolVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? '';
@@ -594,10 +600,16 @@ function toolVersion() {
       cachedToolVersion = '';
     }
   }
-  return cachedToolVersion;
+  return cachedToolVersion!;
 }
 
-export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName = CONFIG_JSON, onWarning, version = toolVersion() } = {}) {
+export interface MergeProjectConfigOptions {
+  sourceName?: string | null;
+  onWarning?: (message: string) => void;
+  version?: string;
+}
+
+export function mergeProjectConfig(configObj: Record<string, any> | null | undefined, cliValues: Record<string, any>, cliFiles: string[], { sourceName = CONFIG_JSON, onWarning, version = toolVersion() }: MergeProjectConfigOptions = {}): { files: string[]; values: Record<string, any>; configSourcedKeys: Set<string>; sourceName: string | null } {
   if (!configObj) return { files: cliFiles, values: cliValues, configSourcedKeys: new Set(), sourceName };
   const versionNote = version ? ` (targeted-mutation ${sanitizeText(version)})` : '';
   if (onWarning) {
@@ -662,9 +674,9 @@ export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName 
     }
   }
 
-  const values = { ...cliValues };
-  const configSourcedKeys = new Set();
-  const assignFromConfig = (flag, value) => {
+  const values: Record<string, any> = { ...cliValues };
+  const configSourcedKeys = new Set<string>();
+  const assignFromConfig = (flag: string, value: any): void => {
     values[flag] = value;
     configSourcedKeys.add(flag);
   };
@@ -714,7 +726,7 @@ export function mergeProjectConfig(configObj, cliValues, cliFiles, { sourceName 
   if (!values['skip-killed-from']?.length && Array.isArray(effectiveConfig.skipKilledFrom)) assignFromConfig('skip-killed-from', effectiveConfig.skipKilledFrom.map(String));
   if (!values['checkpoint-file']?.length && Array.isArray(effectiveConfig.checkpointFiles)) assignFromConfig('checkpoint-file', effectiveConfig.checkpointFiles.map(String));
   if (!values['checkpoint-env']?.length && Array.isArray(effectiveConfig.checkpointEnv)) assignFromConfig('checkpoint-env', effectiveConfig.checkpointEnv.map(String));
-  if (!values['worker-env']?.length && effectiveConfig.workerEnv !== undefined) assignFromConfig('worker-env', workerEnvFromConfig(effectiveConfig.workerEnv, sourceName));
+  if (!values['worker-env']?.length && effectiveConfig.workerEnv !== undefined) assignFromConfig('worker-env', workerEnvFromConfig(effectiveConfig.workerEnv, sourceName ?? undefined));
   const configFiles = Array.isArray(effectiveConfig.files) ? effectiveConfig.files.map(String) : [];
   const hasPositiveCliFile = cliFiles.some(entry => !(typeof entry === 'string' && entry.startsWith('!') && entry.length > 1));
   const files = hasPositiveCliFile ? cliFiles : [...configFiles, ...cliFiles];

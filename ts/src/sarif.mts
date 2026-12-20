@@ -45,7 +45,7 @@ const RULES = [
   },
 ];
 
-function toArtifactUri(file) {
+function toArtifactUri(file: unknown): string | null {
   const raw = String(file ?? '');
   if (!raw || raw.includes('\0')) return null;
   // Reject absolute POSIX paths, UNC paths, Windows drive-letter paths, and Windows root-relative paths (`\foo`).
@@ -53,7 +53,7 @@ function toArtifactUri(file) {
   const normalized = raw.replaceAll('\\', '/');
   if (normalized.startsWith('/')) return null;
   const rawSegments = normalized.split('/');
-  const resolved = [];
+  const resolved: string[] = [];
   for (const segment of rawSegments) {
     if (!segment || segment === '.') continue;
     if (segment === '..') {
@@ -68,24 +68,24 @@ function toArtifactUri(file) {
 }
 
 // The path of the project root inside its Git repository (`packages/app/`), or '' at the top or outside Git.
-export function sarifUriPrefix(root) {
+export function sarifUriPrefix(root: string): string {
   const result = spawnSync('git', ['-C', root, 'rev-parse', '--show-prefix'], { encoding: 'utf8', timeout: 10_000 });
   // Only the line break is dropped: a directory name may end in a space.
   return result.status === 0 ? result.stdout.replace(/\r?\n$/, '') : '';
 }
 
 // Git writes the prefix with `/` separators and without `.` or `..` segments.
-function prefixedUri(prefix, uri) {
+function prefixedUri(prefix: string, uri: string): string {
   return [...prefix.split('/').filter(Boolean).map(segment => encodeURIComponent(segment)), uri].join('/');
 }
 
-function isConfirmedWitness(diagnostic) {
+function isConfirmedWitness(diagnostic: any): boolean {
   const v = diagnostic?.verification;
   if (!v || typeof v !== 'object') return false;
   return v.status === 'confirmed' || (v.baselineWithWitness === 'passed' && v.rewriteWithWitness === 'failed');
 }
 
-function ruleIdFor(diagnostic) {
+function ruleIdFor(diagnostic: any): string {
   if (diagnostic.weakened) return 'weakened-test';
   switch (diagnostic.kind) {
     case 'INPUT GAP': return 'input-gap';
@@ -95,16 +95,16 @@ function ruleIdFor(diagnostic) {
   }
 }
 
-function formatWitnessSummary(diagnostic) {
+function formatWitnessSummary(diagnostic: any): string {
   const w = diagnostic.witness;
   if (!w) return '';
   const lhs = diagnostic.comparison?.left;
   const target = w.input !== undefined
     ? (lhs ? `${lhs} = ${JSON.stringify(w.input)}` : JSON.stringify(w.input))
     : Array.isArray(w.operands)
-      ? `[${w.operands.map(v => JSON.stringify(v)).join(', ')}]`
+      ? `[${w.operands.map((v: any) => JSON.stringify(v)).join(', ')}]`
       : Array.isArray(w.arguments)
-        ? `(${w.arguments.map(v => JSON.stringify(v)).join(', ')})`
+        ? `(${w.arguments.map((v: any) => JSON.stringify(v)).join(', ')})`
         : w.expression ?? '';
   if (!target) return '';
   if (w.original !== undefined && w.mutant !== undefined) {
@@ -113,8 +113,8 @@ function formatWitnessSummary(diagnostic) {
   return target;
 }
 
-function messageFor(diagnostic) {
-  const parts = [];
+function messageFor(diagnostic: any): string {
+  const parts: string[] = [];
   const kind = diagnostic.kind ?? 'GAP';
   const ruleName = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
   const rule = ruleName ? ` (${ruleName})` : '';
@@ -131,9 +131,9 @@ function messageFor(diagnostic) {
     } else if (kind === 'ASSERTION GAP') {
       const ex = diagnostic.example;
       const exText = ex?.operands
-        ? `[${ex.operands.map(v => JSON.stringify(v)).join(', ')}] (original ${JSON.stringify(ex.original)}, edited ${JSON.stringify(ex.mutant)})`
+        ? `[${ex.operands.map((v: any) => JSON.stringify(v)).join(', ')}] (original ${JSON.stringify(ex.original)}, edited ${JSON.stringify(ex.mutant)})`
         : '';
-      const testNames = (diagnostic.tests ?? []).map(t => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
+      const testNames = (diagnostic.tests ?? []).map((t: any) => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
       const testText = testNames.length ? ` in ${testNames.slice(0, 2).join(', ')}` : '';
       parts.push(exText
         ? `${kind}${rule}: \`${expr}\` saw ${exText}${testText}, but no assertion failed.`
@@ -158,13 +158,13 @@ function messageFor(diagnostic) {
   return parts.join(' ');
 }
 
-export function renderSarif(report, { version = '0.0.0', uriPrefix = '' } = {}) {
-  const annotated = annotateFindingIds(report.diagnostics ?? []);
+export function renderSarif(report: any, { version = '0.0.0', uriPrefix = '' }: { version?: string; uriPrefix?: string } = {}) {
+  const annotated: any[] = annotateFindingIds(report.diagnostics ?? []);
   const results = annotated.map(diagnostic => {
     const ruleId = ruleIdFor(diagnostic);
     const ruleName = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
     const location = diagnostic.location ?? {};
-    const result = {
+    const result: Record<string, any> = {
       ruleId,
       level: ruleId === 'weakened-test' ? 'error' : 'warning',
       message: { text: messageFor(diagnostic) },
@@ -197,7 +197,7 @@ export function renderSarif(report, { version = '0.0.0', uriPrefix = '' } = {}) 
     const projectUri = location.file ? toArtifactUri(location.file) : null;
     const artifactUri = projectUri ? prefixedUri(uriPrefix, projectUri) : null;
     if (artifactUri) {
-      const region = {
+      const region: { startLine: number; startColumn?: number } = {
         startLine: Math.max(1, Number(location.line) || 1),
       };
       if (Number.isInteger(location.column) && location.column >= 1) {
@@ -214,7 +214,7 @@ export function renderSarif(report, { version = '0.0.0', uriPrefix = '' } = {}) 
   });
 
   const executionSuccessful = report.evaluation !== 'baseline_error' && report.evaluation !== 'incomplete' &&
-    !(report.extraction ?? []).some(entry => entry.path === 'diagnostic');
+    !(report.extraction ?? []).some((entry: any) => entry.path === 'diagnostic');
 
   return {
     $schema: SARIF_SCHEMA,
@@ -251,7 +251,7 @@ export function renderSarif(report, { version = '0.0.0', uriPrefix = '' } = {}) 
   };
 }
 
-export function renderJsonl(report) {
+export function renderJsonl(report: any): string {
   const lines = [];
   const { mutants = [], diagnostics = [], ...summary } = report;
   lines.push(JSON.stringify({ event: 'summary', ...summary }));

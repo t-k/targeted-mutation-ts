@@ -18,10 +18,10 @@ import { discoverySources, discoverContracts } from './witness-discovery.mjs';
 
 const candidateLimit = 32;
 const proposalLimit = 4;
-const distinct = (rows, name, file) => rows.filter(test => test.name === name && test.file === file);
-const key = test => JSON.stringify([test.project, test.file, test.id, test.name]);
+const distinct = (rows: any[], name: string, file: string): any[] => rows.filter((test: any) => test.name === name && test.file === file);
+const key = (test: any): string => JSON.stringify([test.project, test.file, test.id, test.name]);
 
-export function applyTextEdits(source, edits) {
+export function applyTextEdits(source: string, edits: any[]): string {
   let last = source.length;
   for (const edit of edits.toSorted((a, b) => b.start - a.start)) {
     if (edit.start < 0 || edit.end < edit.start || edit.end > last || source.slice(edit.start, edit.end) !== edit.original) {
@@ -35,9 +35,9 @@ export function applyTextEdits(source, edits) {
 
 // One run of the suite in its own copy of the project. Copies are independent, so attempts can run side by side.
 // After an abort an attempt neither copies the project nor starts Vitest.
-export function runAttempt(root, options, snapshots, edits = [], append, capture = false) {
+export function runAttempt(root: string, options: any, snapshots: Map<string, string>, edits: any[] = [], append?: any, capture: boolean = false): Promise<any> {
   if (options.signal?.aborted) return Promise.resolve({ status: 'error', tests: [], output: 'aborted' });
-  return attemptInCopy(root, options, snapshots, edits, append, capture).then(async ({ copyEnv, ...result }) => {
+  return attemptInCopy(root, options, snapshots, edits, append, capture).then(async ({ copyEnv, ...result }: any) => {
     // A run with an edit or a candidate test in place that did not pass may have left external state behind.
     if (options['after-failed-trial'] && (edits.length || append) && result.status !== 'passed') {
       const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
@@ -50,8 +50,8 @@ export function runAttempt(root, options, snapshots, edits = [], append, capture
   });
 }
 
-function attemptInCopy(root, options, snapshots, edits, append, capture) {
-  return withCopy(root, async (workspace, temp) => {
+function attemptInCopy(root: string, options: any, snapshots: Map<string, string>, edits: any[], append?: any, capture?: boolean): Promise<any> {
+  return withCopy(root, async (workspace: string, temp: string) => {
     for (const [file, expected] of snapshots) {
       const current = readFileSync(inside(workspace, file));
       if (!isUtf8(current) || current.toString() !== expected) throw new Error(`Source changed during analysis: ${file}`);
@@ -67,7 +67,7 @@ function attemptInCopy(root, options, snapshots, edits, append, capture) {
       testSpecs: options.testSpecs, testProjects: options.testProjects,
       ...(options.timeout ? { timeout: options.timeout * 1000 } : {}), ...(options.signal ? { signal: options.signal } : {}) });
     if (capture && result.status === 'passed') {
-      for (const file of new Set(result.tests.map(test => test.file))) {
+      for (const file of new Set<string>(result.tests.map((test: any) => test.file))) {
         const bytes = readFileSync(inside(workspace, file));
         if (isUtf8(bytes) && !snapshots.has(file)) snapshots.set(file, bytes.toString());
       }
@@ -78,13 +78,13 @@ function attemptInCopy(root, options, snapshots, edits, append, capture) {
 }
 
 // Vitest prints assertion values with pretty-format, which writes -0 as "-0" where String(-0) is "0".
-const printed = value => Object.is(value, -0) ? '-0' : String(value);
+const printed = (value: any): string => Object.is(value, -0) ? '-0' : String(value);
 
-const interruptedReason = signal => `Interrupted by signal (${signal.reason || 'SIGTERM'})`;
+const interruptedReason = (signal: AbortSignal): string => `Interrupted by signal (${signal.reason || 'SIGTERM'})`;
 
-export function isExpectedFailure(run, baseline, target, original, alternate, marker) {
+export function isExpectedFailure(run: any, baseline: any, target: any, original: any, alternate: any, marker: string): boolean {
   if (verdict(run, baseline) !== 'killed') return false;
-  const failed = run.tests.filter(test => test.status === 'failed');
+  const failed = run.tests.filter((test: any) => test.status === 'failed');
   if (failed.length !== 1 || key(failed[0]) !== key(target)) return false;
   const [error] = failed[0].assertions ?? [];
   return failed[0].failures.length === 1 && failed[0].assertions?.length === 1 &&
@@ -93,7 +93,7 @@ export function isExpectedFailure(run, baseline, target, original, alternate, ma
      error.actual === printed(alternate) && error.expected === printed(original));
 }
 
-async function verifyProposal(attempt, baseline, candidate, proposal, snapshots) {
+async function verifyProposal(attempt: (...args: any[]) => Promise<any>, baseline: any, candidate: any, proposal: any, snapshots: Map<string, string>): Promise<any> {
   const { fixture, rewrite, original, mutant } = proposal;
   const suffix = randomUUID().replaceAll('-', '');
   const marker = 'TMT witness ' + suffix;
@@ -105,7 +105,7 @@ async function verifyProposal(attempt, baseline, candidate, proposal, snapshots)
     if (verdict(originalRun, baseline) !== 'survived') return null;
     const changed = await attempt([candidate.edit, edit, tagged]);
     if (isExpectedFailure(changed, baseline, target, original, mutant, marker)) {
-      const source = snapshots.get(edit.file);
+      const source = snapshots.get(edit.file) ?? '';
       const fixtureEdit = { ...edit, start: Buffer.byteLength(source.slice(0, edit.start)), end: Buffer.byteLength(source.slice(0, edit.end)) };
       return { fixtureEdit, verification: { status: 'confirmed', original: 'passed', rewrite: 'failed' } };
     }
@@ -113,7 +113,7 @@ async function verifyProposal(attempt, baseline, candidate, proposal, snapshots)
   }
 
   const name = marker;
-  const expression = `__tmtCall_${suffix}(${proposal.arguments.map(value => JSON.stringify(value)).join(', ')})${fixture.suffix}`;
+  const expression = `__tmtCall_${suffix}(${proposal.arguments.map((value: any) => JSON.stringify(value)).join(', ')})${fixture.suffix}`;
   const append = { file: fixture.file, source: `
 import { expect as __tmtExpect_${suffix}, it as __tmtIt_${suffix} } from 'vitest';
 import { ${candidate.name} as __tmtCall_${suffix} } from ${JSON.stringify(fixture.module)};
@@ -123,17 +123,17 @@ __tmtIt_${suffix}(${JSON.stringify(name)}, () => __tmtExpect_${suffix}(${express
     ? { verification: { status: 'confirmed', original: 'passed', rewrite: 'failed' } } : null;
 }
 
-async function verifyAppend(attempt, baseline, edits, append, marker, original, mutant) {
+async function verifyAppend(attempt: (...args: any[]) => Promise<any>, baseline: any, edits: any[], append: any, marker: string, original: any, mutant: any): Promise<boolean> {
   const originalRun = await attempt([], append);
   if (originalRun.status !== 'passed' || originalRun.tests.length !== baseline.tests.length + 1) return false;
   const [target, extra] = distinct(originalRun.tests, marker, append.file);
   if (!target || extra || target.status !== 'passed' ||
-      verdict({ ...originalRun, tests: originalRun.tests.filter(test => test !== target) }, baseline) !== 'survived') return false;
+      verdict({ ...originalRun, tests: originalRun.tests.filter((test: any) => test !== target) }, baseline) !== 'survived') return false;
   return isExpectedFailure(await attempt(edits, append), originalRun, target, original, mutant, marker);
 }
 
 // `runTrial` runs one copy of the suite; tests pass a wrapper around runAttempt.
-export async function analyzeWitnesses(project, files, options, runTrial = runAttempt) {
+export async function analyzeWitnesses(project: string, files: string[], options: any, runTrial: typeof runAttempt = runAttempt): Promise<any> {
   const root = canonicalPath(project);
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};
   if (!specification || typeof specification !== 'object' || Array.isArray(specification)) throw new Error('Expected a witness specification object');
@@ -145,11 +145,11 @@ export async function analyzeWitnesses(project, files, options, runTrial = runAt
     }
     return { ...entry, file: path };
   });
-  const boundConstraints = new Set();
-  const snapshots = new Map();
-  const candidates = [];
-  const sources = [];
-  const extraction = [];
+  const boundConstraints = new Set<any>();
+  const snapshots = new Map<string, string>();
+  const candidates: any[] = [];
+  const sources: any[] = [];
+  const extraction: any[] = [];
   const selectedFiles = selectScope(root, files, options);
   for (const { file, selected } of selectedFiles) {
     const input = readFileSync(inside(root, file));
@@ -179,12 +179,12 @@ export async function analyzeWitnesses(project, files, options, runTrial = runAt
       candidates.push({ ...rule, id, edit, location, ...(ignored ? { ignored } : {}) });
     }
   }
-  const selectedPaths = new Set(selectedFiles.map(({ file }) => file));
+  const selectedPaths = new Set(selectedFiles.map(({ file }: any) => file));
   const unmatched = constraints.find(entry => selectedPaths.has(entry.file) && !boundConstraints.has(entry));
   if (unmatched) throw new Error(`Sort constraints do not match a supported export: ${unmatched.file} / ${unmatched.function}`);
 
-  const witnessSearch = { candidates: candidates.length, matched: 0, unmatched: candidates.length ? null : 0, evaluated: 0, omitted: 0 };
-  const report = { schemaVersion: 1, runner: 'vitest', profile: 'witnesses', extraction, witnessSearch,
+  const witnessSearch: any = { candidates: candidates.length, matched: 0, unmatched: candidates.length ? null : 0, evaluated: 0, omitted: 0 };
+  const report: any = { schemaVersion: 1, runner: 'vitest', profile: 'witnesses', extraction, witnessSearch,
     mutants: [], diagnostics: [], evaluation: 'no_sites' };
   if (options.config || options.test?.length || options['copy-exclude']?.length || options['copy-include']?.length || options.exclude?.length) {
     report.selection = {
@@ -195,12 +195,12 @@ export async function analyzeWitnesses(project, files, options, runTrial = runAt
       ...(options.exclude?.length ? { exclude: options.exclude } : {}),
     };
   }
-  const selection = new Map(selectedFiles.map(({ file, selected }) => [file, selected]));
+  const selection = new Map<string, (line: number) => boolean>(selectedFiles.map(({ file, selected }: any) => [file, selected]));
   const plans = Object.hasOwn(specification, 'witnessPlans') ? prepareContracts(specification, selection, snapshots) : [];
   const discoveryPossible = sources.some(source => source.stores.length) ||
-    ['encoder', 'decoder'].every(kind => sources.some(source => source.endpoints.some(endpoint => endpoint.kind === kind)));
+    ['encoder', 'decoder'].every(kind => sources.some(source => source.endpoints.some((endpoint: any) => endpoint.kind === kind)));
   if ((!candidates.length && !plans.length && !discoveryPossible) || extraction.some(entry => entry.path === 'diagnostic')) return report;
-  const attempt = (edits, append) => runTrial(root, options, snapshots, edits, append);
+  const attempt = (edits?: any[], append?: any) => runTrial(root, options, snapshots, edits, append);
   const baseline = await runTrial(root, options, snapshots, [], undefined, true);
   // Each candidate, and each contract after them, is tried in copies of its own, several at a time.
   // The report keeps the candidates' order whatever order they finish in.
@@ -224,7 +224,7 @@ export async function analyzeWitnesses(project, files, options, runTrial = runAt
     } };
   }
   report.baseline = { status: 'passed', tests: baseline.tests.length };
-  const testFiles = new Set(baseline.tests.map(test => test.file));
+  const testFiles = new Set<string>(baseline.tests.map((test: any) => test.file));
   const fixtureSources = [...testFiles].flatMap(file => {
     const source = snapshots.get(file);
     if (source === undefined) return [];
@@ -242,8 +242,8 @@ export async function analyzeWitnesses(project, files, options, runTrial = runAt
   });
   report.evaluation = 'evaluated';
   const auditIgnores = options['audit-ignores'] === true;
-  const ignoredPrepared = [];
-  const activePrepared = [];
+  const ignoredPrepared: any[] = [];
+  const activePrepared: any[] = [];
   for (const item of prepared) {
     if (item.candidate.ignored && !auditIgnores) ignoredPrepared.push(item);
     else activePrepared.push(item);
@@ -262,15 +262,15 @@ export async function analyzeWitnesses(project, files, options, runTrial = runAt
   }
 
   // Once the signal is aborted no further candidate starts; those left are reported as not evaluated.
-  const skip = ({ candidate: { id, location, rule, edit } }) => ({ mutant: { id, location, rule, edit: [location.start, location.end],
+  const skip = ({ candidate: { id, location, rule, edit } }: any) => ({ mutant: { id, location, rule, edit: [location.start, location.end],
     original: edit.original, replacement: edit.replacement, status: 'unevaluated', statusReason: interruptedReason(options.signal) } });
-  const tried = await inParallel(activePrepared.slice(0, candidateLimit), concurrency, async item => {
+  const tried = await inParallel(activePrepared.slice(0, candidateLimit), concurrency, async (item: any): Promise<any> => {
     const { candidate, fixtures, proposals } = item;
     const { id, location, rule, edit, ignored } = candidate;
     // Any trial of the candidate the signal stopped leaves it unevaluated: a survivor whose witness trials were cut
     // short is not evidence either way.
     let cut = false;
-    const tracked = async (...args) => {
+    const tracked = async (...args: any[]) => {
       const result = await attempt(...args);
       if (options.signal?.aborted && !['passed', 'failed'].includes(result.status)) cut = true;
       return result;
@@ -299,9 +299,9 @@ export async function analyzeWitnesses(project, files, options, runTrial = runAt
         kind: 'INPUT GAP', site: id, rule, location,
         witness: { arguments: proposal.arguments, original, mutant: changed, expectation: 'original' },
         observedOutcomes: candidate.outcome ? [...new Set(fixtures
-          .map(seed => candidate.outcome(seed.args.map(arg => arg.value), seed.expected)).filter(Boolean))].sort() : undefined,
+          .map((seed: any) => candidate.outcome(seed.args.map((arg: any) => arg.value), seed.expected)).filter(Boolean))].sort() : undefined,
         seed: { file: fixture.file, test: fixture.name },
-        suggestedTest: `expect(${fixture.bindingName}(${proposal.arguments.map(value => JSON.stringify(value)).join(', ')})${fixture.suffix}).toBe(${JSON.stringify(original)})`,
+        suggestedTest: `expect(${fixture.bindingName}(${proposal.arguments.map((value: any) => JSON.stringify(value)).join(', ')})${fixture.suffix}).toBe(${JSON.stringify(original)})`,
         constraints: candidate.constraints,
         ...verified,
       } };
@@ -314,12 +314,12 @@ export async function analyzeWitnesses(project, files, options, runTrial = runAt
   }
   const automatic = discoverContracts(fixtureSources, baseline, sources, { project: root }).filter(plan => !plans.some(explicit =>
     explicit.testFile === plan.testFile && explicit.seedTest === plan.seedTest &&
-    explicit.edits.length === plan.edits.length && explicit.edits.every(edit => plan.edits.some(other =>
+    explicit.edits.length === plan.edits.length && explicit.edits.every((edit: any) => plan.edits.some((other: any) =>
       edit.file === other.file && edit.line === other.line && edit.original === other.original && edit.replacement === other.replacement))));
   const discovered = prepareContracts({ witnessPlans: automatic }, selection, snapshots, { discovered: true });
   await evaluateContracts([...plans, ...discovered], attempt, baseline, snapshots, verifyAppend, report, concurrency, options);
   // A trial the runner could not finish is neither a kill nor a survivor, and an interrupted run left some untried.
-  if (report.mutants.some(mutant => mutant.status === 'error' || mutant.auditStatus === 'error' ||
+  if (report.mutants.some((mutant: any) => mutant.status === 'error' || mutant.auditStatus === 'error' ||
       (options.signal?.aborted && mutant.status === 'unevaluated'))) report.evaluation = 'incomplete';
   return applyAfterFailedTrialTotals(report, options);
 }

@@ -32,8 +32,16 @@ const originsFile = process.env.TMT_PW_ORIGINS_FILE;
 const token = process.env.TMT_PW_TOKEN;
 const collectLocatorHints = process.env.TMT_PW_LOCATOR_HINTS === '1';
 
-function readTrialSpec() {
-  let spec = { phase: 'baseline', activeMutant: undefined, shift: 0, hitLimit: undefined, origins: [] };
+interface TrialSpec {
+  phase: string;
+  activeMutant?: string;
+  shift: number;
+  hitLimit?: number;
+  origins: string[];
+}
+
+function readTrialSpec(): TrialSpec {
+  let spec: TrialSpec = { phase: 'baseline', activeMutant: undefined, shift: 0, hitLimit: undefined, origins: [] };
   if (trialFile && existsSync(trialFile)) {
     try {
       spec = { ...spec, ...JSON.parse(readFileSync(trialFile, 'utf8')) };
@@ -48,7 +56,7 @@ function readTrialSpec() {
 }
 
 let stateSeq = 1000;
-function publishState(spec, currentTestId) {
+function publishState(spec: TrialSpec, currentTestId: string | undefined): void {
   if (!stateFile) return;
   stateSeq++;
   writeAtomicJson(stateFile, {
@@ -74,27 +82,28 @@ const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
 // A managed webServer on loopback HTTPS commonly uses a self-signed certificate (the browser side then sets
 // `ignoreHTTPSErrors`). Only for such an origin, and only after the certificate was the reason a verified request
 // failed, the harvest is repeated without verification. Other origins keep certificate verification.
-export function allowsUnverifiedHarvest(origin, error) {
-  let url;
+export function allowsUnverifiedHarvest(origin: string, error: unknown): boolean {
+  let url: URL;
   try {
     url = new URL(origin);
   } catch {
     return false;
   }
   if (url.protocol !== 'https:' || !loopbackHosts.has(url.hostname)) return false;
-  const code = error?.cause?.code ?? error?.code;
-  return untrustedCertificateCodes.has(code);
+  const err = error as { cause?: { code?: string }; code?: string } | null | undefined;
+  const code = err?.cause?.code ?? err?.code;
+  return typeof code === 'string' && untrustedCertificateCodes.has(code);
 }
 
-function harvestUnverified(origin, authToken) {
+function harvestUnverified(origin: string, authToken: string | undefined): Promise<{ body: any } | null> {
   return new Promise(resolveHarvest => {
     const request = httpsRequest(`${origin}/__tmt_harvest__`, {
       headers: { 'x-tmt-token': authToken },
       rejectUnauthorized: false,
       timeout: 3_000,
     }, res => {
-      const chunks = [];
-      res.on('data', chunk => chunks.push(chunk));
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('end', () => {
         if (res.statusCode !== 200 || res.headers['x-tmt-harvested'] !== '1') {
           resolveHarvest(null);
@@ -114,19 +123,19 @@ function harvestUnverified(origin, authToken) {
   });
 }
 
-export async function harvestOrigins(origins, authToken = token) {
-  const snapshots = [];
+export async function harvestOrigins(origins: string[] | undefined, authToken: string | undefined = token) {
+  const snapshots: any[] = [];
   const list = origins ?? [];
   let cooperatedCount = 0;
   for (const origin of list) {
     try {
       const res = await fetch(`${origin}/__tmt_harvest__`, {
-        headers: { 'x-tmt-token': authToken },
+        headers: authToken ? { 'x-tmt-token': authToken } : {},
         redirect: 'error',
         signal: AbortSignal.timeout(3_000),
       });
       if (res.ok && res.headers.get('x-tmt-harvested') === '1') {
-        const body = await res.json();
+        const body = await res.json() as { snapshot?: any } | null;
         cooperatedCount++;
         if (body?.snapshot) snapshots.push(body.snapshot);
       }
@@ -143,7 +152,7 @@ export async function harvestOrigins(origins, authToken = token) {
   return { snapshots, serverCooperating, cooperatedCount, totalOrigins: list.length };
 }
 
-function buildBrowserInitScript(bindingName, spec, testId) {
+function buildBrowserInitScript(bindingName: string, spec: TrialSpec, testId?: string): string {
   const payload = JSON.stringify({
     bindingName,
     phase: spec.phase ?? 'baseline',
@@ -237,14 +246,14 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
     const instrumentedPages = new WeakSet();
     // Persistent worker-wide set of manually created contexts (`browser.newContext()` in `beforeAll`, etc.)
     // so reused pages across tests always flush into the currently active test's bucket!
-    const openManualContexts = new Set();
+    const openManualContexts = new Set<any>();
     let bootChecked = false;
-    let activeTestSlot = null;
+    let activeTestSlot: { spec: TrialSpec; testId: string; bucket: ReturnType<typeof createEmptyBucket>; locatorSnapshot?: Record<string, string> } | null = null;
     const bindingRouter = createBindingRouter();
 
     // The test Playwright reports as running. Playwright runs `beforeAll` hooks under the test they precede and
     // `afterAll` hooks under the test they follow, so this names the test a hook-time page flush belongs to.
-    function runningTestId() {
+    function runningTestId(): string | undefined {
       try {
         const id = pw.test.info()?.testId;
         return typeof id === 'string' && id ? id : undefined;
@@ -253,17 +262,17 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       }
     }
 
-    async function flushPageFrames(page) {
+    async function flushPageFrames(page: any): Promise<void> {
       if (!page || (typeof page.isClosed === 'function' && page.isClosed())) return;
       for (const frame of page.frames()) {
         await frame.evaluate(async () => {
-          const fn = globalThis[Symbol.for('targeted-mutation-ts/flush')];
+          const fn = (globalThis as Record<PropertyKey, any>)[Symbol.for('targeted-mutation-ts/flush')];
           if (typeof fn === 'function') await fn();
         }).catch(() => {});
       }
       if (collectLocatorHints && activeTestSlot) {
         const snap = await page.evaluate(() => {
-          const out = {};
+          const out: Record<string, string> = {};
           const nodes = document.querySelectorAll('[role="status"], [role="alert"], [data-testid]');
           for (const el of nodes) {
             const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -281,7 +290,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       }
     }
 
-    async function syncPageFrames(page, spec, testId) {
+    async function syncPageFrames(page: any, spec: TrialSpec, testId: string | undefined): Promise<void> {
       if (!page || (typeof page.isClosed === 'function' && page.isClosed())) return;
       const syncPayload = {
         phase: spec.phase ?? 'baseline',
@@ -291,39 +300,44 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
         hitLimit: spec.hitLimit,
       };
       for (const frame of page.frames()) {
-        await frame.evaluate(nextCfg => {
-          const fn = globalThis[Symbol.for('targeted-mutation-ts/sync')];
+        await frame.evaluate((nextCfg: typeof syncPayload) => {
+          const fn = (globalThis as Record<PropertyKey, any>)[Symbol.for('targeted-mutation-ts/sync')];
           if (typeof fn === 'function') fn(nextCfg);
         }, syncPayload).catch(() => {});
       }
     }
 
-    function wrapPageLifecycle(page) {
+    function wrapPageLifecycle(page: any): void {
       if (!page || instrumentedPages.has(page)) return;
       instrumentedPages.add(page);
       for (const method of ['close', 'goto', 'reload', 'goBack', 'goForward', 'setContent']) {
         if (typeof page[method] !== 'function') continue;
         const orig = page[method].bind(page);
-        page[method] = async (...args) => {
+        page[method] = async (...args: unknown[]) => {
           await flushPageFrames(page);
           return orig(...args);
         };
       }
     }
 
-    async function instrumentContext(ctx, initialSpec, initialTestId, fallbackBucket) {
+    async function instrumentContext(
+      ctx: any,
+      initialSpec: TrialSpec,
+      initialTestId?: string,
+      fallbackBucket?: ReturnType<typeof createEmptyBucket>,
+    ): Promise<void> {
       if (!ctx || instrumentedContexts.has(ctx)) return;
       instrumentedContexts.add(ctx);
       const bindingName = `__tmtPush_${randomBytes(8).toString('hex')}`;
       // Route browser flushes dynamically to `activeTestSlot` so contexts reused across tests attribute each
       // test's evaluations to that test rather than a closed earlier test bucket.
-      await ctx.exposeBinding(bindingName, (_source, payload) => {
+      await ctx.exposeBinding(bindingName, (_source: unknown, payload: unknown) => {
         bindingRouter.route(payload, { slot: activeTestSlot, fallbackBucket, initialTestId, hookTestId: runningTestId() });
       });
       await ctx.addInitScript({ content: buildBrowserInitScript(bindingName, initialSpec, initialTestId) });
       for (const existingPage of ctx.pages()) wrapPageLifecycle(existingPage);
       if (typeof ctx.on === 'function') {
-        ctx.on('page', page => {
+        ctx.on('page', (page: any) => {
           wrapPageLifecycle(page);
           if (activeTestSlot) {
             syncPageFrames(page, activeTestSlot.spec, activeTestSlot.testId).catch(() => {});
@@ -332,7 +346,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       }
     }
 
-    async function flushContextFrames(ctx) {
+    async function flushContextFrames(ctx: any): Promise<void> {
       if (!ctx) return;
       for (const page of ctx.pages()) {
         await flushPageFrames(page);
@@ -340,11 +354,11 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
     }
 
     const extended = pw.test.extend({
-      _tmtLifecycle: [async ({}, use, testInfo) => {
+      _tmtLifecycle: [async ({}: Record<string, never>, use: (val: any) => Promise<void>, testInfo: any) => {
         const spec = readTrialSpec();
         const testId = testInfo.testId;
         const bucket = createEmptyBucket();
-        let serverBootStatic = undefined;
+        let serverBootStatic: Record<string, number> | undefined = undefined;
         let serverCooperating = false;
 
         if (!bootChecked && spec.phase === 'baseline') {
@@ -388,7 +402,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
         // Coverage that pages opened in `beforeAll` reported before this test's slot started belongs to this test.
         bindingRouter.drainPendingInto(bucket, testId);
 
-        const slot = { spec, testId, bucket };
+        const slot: { spec: TrialSpec; testId: string; bucket: ReturnType<typeof createEmptyBucket>; locatorSnapshot?: Record<string, string> } = { spec, testId, bucket };
         activeTestSlot = slot;
         publishState(spec, testId);
         try {
@@ -431,7 +445,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
 
       // A nested beforeAll can use a document that still names the preceding test. Playwright runs
       // all-hooks-included fixtures for each suite hook, including afterAll after the last test's teardown.
-      _tmtManualHooks: [async ({}, use, testInfo) => {
+      _tmtManualHooks: [async ({}: Record<string, never>, use: () => Promise<void>, testInfo: any) => {
         if (activeTestSlot) return use();
         const spec = readTrialSpec();
         for (const ctx of openManualContexts) {
@@ -445,7 +459,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
         }
       }, { auto: 'all-hooks-included', box: true }],
 
-      browser: [async ({ browser }, use) => {
+      browser: [async ({ browser }: { browser: any }, use: (val: any) => Promise<void>) => {
         if (!browser) {
           await use(browser);
           return;
@@ -453,7 +467,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
         const wrapped = new Proxy(browser, {
           get(target, prop, receiver) {
             if (prop === 'newContext') {
-              return async (...args) => {
+              return async (...args: unknown[]) => {
                 const ctx = await target.newContext(...args);
                 const cur = activeTestSlot;
                 const initSpec = cur?.spec ?? readTrialSpec();
@@ -461,7 +475,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
                 await instrumentContext(ctx, initSpec);
                 openManualContexts.add(ctx);
                 const origClose = ctx.close.bind(ctx);
-                ctx.close = async (...closeArgs) => {
+                ctx.close = async (...closeArgs: unknown[]) => {
                   await flushContextFrames(ctx);
                   openManualContexts.delete(ctx);
                   return origClose(...closeArgs);
@@ -470,7 +484,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
               };
             }
             if (prop === 'newPage') {
-              return async (...args) => {
+              return async (...args: unknown[]) => {
                 const page = await target.newPage(...args);
                 const ctx = page.context();
                 const cur = activeTestSlot;
@@ -479,7 +493,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
                 wrapPageLifecycle(page);
                 openManualContexts.add(ctx);
                 const origClose = ctx.close.bind(ctx);
-                ctx.close = async (...closeArgs) => {
+                ctx.close = async (...closeArgs: unknown[]) => {
                   await flushContextFrames(ctx);
                   openManualContexts.delete(ctx);
                   return origClose(...closeArgs);
@@ -494,7 +508,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
         await use(wrapped);
       }, { scope: 'worker', box: true }],
 
-      context: [async ({ context, _tmtLifecycle }, use) => {
+      context: [async ({ context, _tmtLifecycle }: { context: any; _tmtLifecycle: any }, use: (val: any) => Promise<void>) => {
         if (context && _tmtLifecycle) {
           await instrumentContext(context, _tmtLifecycle.spec, _tmtLifecycle.testId, _tmtLifecycle.bucket);
         }

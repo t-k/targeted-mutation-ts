@@ -4,22 +4,27 @@ import { matchTmtIgnoreDetail, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from '
 import { sep } from 'node:path';
 import { inParallel } from './in-parallel.mjs';
 
-const isValue = value => value === null || ['string', 'boolean'].includes(typeof value) || (Number.isFinite(value) && !Object.is(value, -0));
-const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+const isValue = (value: any): boolean => value === null || ['string', 'boolean'].includes(typeof value) || (Number.isFinite(value) && !Object.is(value, -0));
+const nonempty = (value: any): value is string => typeof value === 'string' && value.trim().length > 0;
 
 // Plans name files with `/` or the native separator; the selection, the snapshots and the test results use the
 // native one.
-const nativePath = (file, separator) => separator === '/' || typeof file !== 'string' ? file : file.replaceAll('/', separator);
+const nativePath = (file: any, separator: string): any => separator === '/' || typeof file !== 'string' ? file : file.replaceAll('/', separator);
 
-export function prepareContracts(specification, selection, snapshots, { discovered = false, separator = sep } = {}) {
+export function prepareContracts(
+  specification: any,
+  selection: Map<string, (line: number) => boolean>,
+  snapshots: Map<string, string>,
+  { discovered = false, separator = sep }: { discovered?: boolean; separator?: string } = {},
+): any[] {
   if (specification === null || typeof specification !== 'object' || !Array.isArray(specification.witnessPlans)) {
     throw new Error('Expected a specification with a witnessPlans array');
   }
   if (specification.witnessPlans.length > 32) throw new Error('At most 32 witness plans can be verified in one run');
-  const names = new Set();
-  return specification.witnessPlans.flatMap((written, index) => {
+  const names = new Set<string>();
+  return specification.witnessPlans.flatMap((written: any, index: number) => {
     const plan = written && typeof written === 'object' ? { ...written, testFile: nativePath(written.testFile, separator),
-      edits: Array.isArray(written.edits) ? written.edits.map(edit => edit && typeof edit === 'object' ? { ...edit, file: nativePath(edit.file, separator) } : edit) : written.edits } : written;
+      edits: Array.isArray(written.edits) ? written.edits.map((edit: any) => edit && typeof edit === 'object' ? { ...edit, file: nativePath(edit.file, separator) } : edit) : written.edits } : written;
     if (!plan || ![plan.name, plan.requirement, plan.testFile, plan.seedTest, plan.observe].every(nonempty) ||
         !isValue(plan.expected) || !isValue(plan.alternate) || Object.is(plan.expected, plan.alternate) ||
         !Array.isArray(plan.edits) || ![1, 2].includes(plan.edits.length) || names.has(plan.name)) {
@@ -33,8 +38,8 @@ export function prepareContracts(specification, selection, snapshots, { discover
         throw new Error(`Invalid source edit in witness plan ${plan.name}`);
       }
     }
-    if (!plan.edits.every(edit => selection.get(edit.file)?.(edit.line))) return [];
-    const edits = plan.edits.map(edit => {
+    if (!plan.edits.every((edit: any) => selection.get(edit.file)?.(edit.line))) return [];
+    const edits = plan.edits.map((edit: any) => {
       const file = snapshots.get(edit.file);
       if (file === undefined) throw new Error(`Source unavailable for witness plan ${plan.name}: ${edit.file}`);
       const lines = file.split(/(\r\n|[\r\n\u2028\u2029])/);
@@ -57,14 +62,14 @@ export function prepareContracts(specification, selection, snapshots, { discover
   });
 }
 
-export function confirmsContract(status, seedPassed, singletons, checked) {
+export function confirmsContract(status: string, seedPassed: boolean, singletons: { status: string; seedFailed: boolean }[], checked: boolean): boolean {
   return status === 'survived' && seedPassed && singletons.every(result => result.status === 'killed' && result.seedFailed) && checked;
 }
 
 // A plan's report entry before any trial has settled it.
-export function unevaluatedContract({ id, edits, name }, snapshots) {
-  const scope = edits.map(edit => {
-    const source = snapshots.get(edit.file);
+export function unevaluatedContract({ id, edits, name }: any, snapshots: Map<string, string>): any {
+  const scope = edits.map((edit: any) => {
+    const source = snapshots.get(edit.file) ?? '';
     return { ...edit, start: Buffer.byteLength(source.slice(0, edit.start)), end: Buffer.byteLength(source.slice(0, edit.end)) };
   });
   return {
@@ -83,30 +88,39 @@ export function unevaluatedContract({ id, edits, name }, snapshots) {
   };
 }
 
-export async function evaluateContracts(plans, attempt, baseline, snapshots, verifyAppend, report, concurrency = 1, options = {}) {
-  const testFiles = new Set(baseline.tests.map(test => test.file));
+export async function evaluateContracts(
+  plans: any[],
+  attempt: (...args: any[]) => Promise<any>,
+  baseline: any,
+  snapshots: Map<string, string>,
+  verifyAppend: (...args: any[]) => Promise<any>,
+  report: any,
+  concurrency: number = 1,
+  options: any = {},
+): Promise<void> {
+  const testFiles = new Set(baseline.tests.map((test: any) => test.file));
   const auditIgnores = options['audit-ignores'] === true;
-  const ignoreDirectivesByFile = new Map();
-  const directivesFor = file => {
+  const ignoreDirectivesByFile = new Map<string, any>();
+  const directivesFor = (file: string): any => {
     if (ignoreDirectivesByFile.has(file)) return ignoreDirectivesByFile.get(file);
     const source = snapshots.get(file);
     const parsed = source !== undefined ? tmtIgnoreDirectives(source) : new Map();
     ignoreDirectivesByFile.set(file, parsed);
     return parsed;
   };
-  const unevaluated = plan => unevaluatedContract(plan, snapshots);
+  const unevaluated = (plan: any) => unevaluatedContract(plan, snapshots);
   const interrupted = () => `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
   // Once the signal is aborted no further plan starts a trial; those left are reported as not evaluated. The check
   // sits right before the first trial (no await before it), so ignored plans and plans without a seed keep their
   // outcomes, which need no trial.
-  const skip = plan => ({ result: { ...unevaluated(plan), statusReason: interrupted() } });
-  const evaluated = await inParallel(plans, concurrency, async plan => {
+  const skip = (plan: any) => ({ result: { ...unevaluated(plan), statusReason: interrupted() } });
+  const evaluated = await inParallel(plans, concurrency, async (plan: any): Promise<any> => {
     const { id, edits, seedTest, testFile, expected, alternate, requirement, observe, expectation, borrowedFrom, observation, connection } = plan;
     const result = unevaluated(plan);
     const { rule } = result;
-    const seeds = baseline.tests.filter(test => test.file === testFile && test.name === seedTest);
+    const seeds = baseline.tests.filter((test: any) => test.file === testFile && test.name === seedTest);
     const seed = seeds.length === 1 && seeds[0].status === 'passed' && !seeds[0].retry && !seeds[0].repeats ? seeds[0] : null;
-    let ignoredMatch = null;
+    let ignoredMatch: any = null;
     for (const edit of edits) {
       const hit = matchTmtIgnoreDetail(directivesFor(edit.file), edit.line - 1, rule, {
         ...(edit.column !== undefined ? { column: edit.column } : {}),
@@ -124,7 +138,7 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
       result[tmtIgnoreLineSymbol] = ignoredMatch.key;
       return { result };
     }
-    if (!seed || edits.some(edit => testFiles.has(edit.file)) || !snapshots.has(testFile)) {
+    if (!seed || edits.some((edit: any) => testFiles.has(edit.file)) || !snapshots.has(testFile)) {
       result.statusReason = 'Expected one passing, unmodified seed test';
       return { result };
     }
@@ -132,7 +146,7 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     // Any of the plan's trials the signal stopped leaves the whole plan unevaluated: a survivor whose follow-up
     // trials were cut short is not evidence either way.
     let cut = false;
-    const tracked = async (...args) => {
+    const tracked = async (...args: any[]) => {
       const run = await attempt(...args);
       if (options.signal?.aborted && !['passed', 'failed'].includes(run.status)) cut = true;
       return run;
@@ -152,11 +166,11 @@ export async function evaluateContracts(plans, attempt, baseline, snapshots, ver
     result.evidence = 'reexecuted';
     if (result.status !== 'survived') return { result };
     // One trial at a time, so a plan never holds more than its one parallel slot.
-    const singletons = [];
+    const singletons: { status: string; seedFailed: boolean }[] = [];
     if (edits.length === 2) {
       for (const edit of edits) {
         const single = await tracked([edit]);
-        singletons.push({ status: verdict(single, baseline), seedFailed: !!single.tests?.some(test => test.file === seed.file &&
+        singletons.push({ status: verdict(single, baseline), seedFailed: !!single.tests?.some((test: any) => test.file === seed.file &&
           test.project === seed.project && test.id === seed.id && test.name === seed.name && test.status === 'failed') });
       }
     }

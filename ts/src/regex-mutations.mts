@@ -2,7 +2,7 @@
 // Every result is compiled once, because an invalid literal would stop the whole module from loading.
 const predefined = new Map([['d', 'D'], ['D', 'd'], ['s', 'S'], ['S', 's'], ['w', 'W'], ['W', 'w']]);
 
-function quantifierEnd(pattern, at) {
+function quantifierEnd(pattern: string, at: number): number {
   const unit = pattern[at];
   let end;
   if (unit === '?' || unit === '*' || unit === '+') end = at + 1;
@@ -14,9 +14,9 @@ function quantifierEnd(pattern, at) {
   return pattern[end] === '?' ? end + 1 : end;
 }
 
-export function mutatePattern(pattern, flags = '') {
+export function mutatePattern(pattern: string, flags: string = ''): string[] {
   if (!pattern.length) return [];
-  const compiles = source => {
+  const compiles = (source: string): boolean => {
     try {
       new RegExp(source, flags);
       return true;
@@ -26,15 +26,15 @@ export function mutatePattern(pattern, flags = '') {
   };
   if (!compiles(pattern)) return [];
   const unicode = /[uv]/.test(flags);
-  const edits = [];
-  const replace = (start, end, text) => edits.push(pattern.slice(0, start) + text + pattern.slice(end));
+  const edits: string[] = [];
+  const replace = (start: number, end: number, text: string): number => edits.push(pattern.slice(0, start) + text + pattern.slice(end));
   let inClass = false;
   let quantifiable = false;
   for (let at = 0; at < pattern.length; at++) {
     const unit = pattern[at];
     if (unit === '\\') {
       const next = pattern[at + 1];
-      if (predefined.has(next)) replace(at + 1, at + 2, predefined.get(next));
+      if (predefined.has(next)) replace(at + 1, at + 2, predefined.get(next)!);
       else if (unicode && (next === 'p' || next === 'P') && pattern[at + 2] === '{') replace(at + 1, at + 2, next === 'p' ? 'P' : 'p');
       if (unicode && (next === 'p' || next === 'P' || next === 'u') && pattern[at + 2] === '{') at = pattern.indexOf('}', at);
       else if (next === 'k' && pattern[at + 2] === '<') at = pattern.indexOf('>', at);

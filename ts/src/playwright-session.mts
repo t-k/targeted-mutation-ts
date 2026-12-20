@@ -58,12 +58,12 @@ const {
 // and trials added after the estimate (derived edits, fresh runs after a warm attempt).
 const grantDeadline = createDeadlineGrant(deadlineExtensionFile);
 
-const record = event => appendFileSync(output, JSON.stringify(event) + '\n');
-const shiftSwitches = new Map(
-  mutants.filter(mutant => mutant.parametric).map(mutant => [`${mutant.parametric.file}:${mutant.parametric.at}`, mutant.id]),
+const record = (event: Record<string, any>) => appendFileSync(output, JSON.stringify(event) + '\n');
+const shiftSwitches = new Map<string, string>(
+  mutants.filter((mutant: any) => mutant.parametric).map((mutant: any) => [`${mutant.parametric.file}:${mutant.parametric.at}`, mutant.id]),
 );
 
-async function waitExtrasFromParent() {
+async function waitExtrasFromParent(): Promise<any[]> {
   const path = resolve(temporary, 'extras.json');
   for (let waited = 0; waited < 600_000 && !existsSync(path); waited += 25) {
     await new Promise(resolveWait => setTimeout(resolveWait, 25));
@@ -75,14 +75,14 @@ async function waitExtrasFromParent() {
   }
 }
 
-function readRecordsFile(path) {
+function readRecordsFile(path: string): any[] {
   if (!existsSync(path)) return [];
   const raw = readFileSync(path, 'utf8').trim();
   if (!raw) return [];
   return raw.split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 
-function formatTestName(testCase) {
+function formatTestName(testCase: any): string {
   const parts = typeof testCase.titlePath === 'function' ? testCase.titlePath() : [];
   if (parts.length >= 4) return parts.slice(3).join(' > ');
   const titles = [];
@@ -93,17 +93,17 @@ function formatTestName(testCase) {
   return titles.join(' > ') || testCase.title || '';
 }
 
-function recordManagedPid(kind, pid) {
-  if (!pidsFile || !Number.isInteger(pid) || pid <= 1) return;
+function recordManagedPid(kind: string, pid: unknown): void {
+  if (!pidsFile || !Number.isInteger(pid) || (pid as number) <= 1) return;
   try {
-    const lstart = readPidStartSignature(pid);
+    const lstart = readPidStartSignature(pid as number);
     appendFileSync(pidsFile, JSON.stringify({ kind, pid, ...(lstart ? { lstart } : {}) }) + '\n', 'utf8');
   } catch {}
 }
 
 let exitStatus = 1;
-let runner = null;
-let browserServer = null;
+let runner: any = null;
+let browserServer: any = null;
 let cleaningUp = false;
 
 async function cleanupResources() {
@@ -158,14 +158,14 @@ async function runSession() {
     TMT_PW_TOKEN: token,
   };
 
-  let wrapperPath;
+  let wrapperPath: string;
   try {
     wrapperPath = createPlaywrightConfigWrapper(workspace, config, {
       injectServerPreload: true,
       originsFile,
       bridgeEnv,
     });
-  } catch (configErr) {
+  } catch (configErr: any) {
     record({ baseline: { status: 'error', output: configErr.message, errors: [configErr.message] } });
     exitStatus = 0;
     return;
@@ -173,8 +173,8 @@ async function runSession() {
 
   const pwPkgPath = runnerPackage(workspace, 'playwright');
   const reqFromWorkspace = createRequire(pwPkgPath);
-  let TestRunner;
-  let playwrightLib;
+  let TestRunner: any;
+  let playwrightLib: any;
   try {
     const pwCorePkg = reqFromWorkspace.resolve('playwright/package.json');
     const runnerMod = reqFromWorkspace(resolve(dirname(pwCorePkg), 'lib/runner/index.js'));
@@ -195,35 +195,35 @@ async function runSession() {
   );
   await runner.initialize({ watchTestDirs: false });
 
-  let loadedConfig;
+  let loadedConfig: any;
   try {
     loadedConfig = await runner.loadConfig();
-  } catch (loadErr) {
+  } catch (loadErr: any) {
     record({ baseline: { status: 'error', output: loadErr.message, errors: [loadErr.message] } });
     exitStatus = 0;
     return;
   }
 
   const origins = existsSync(originsFile) ? JSON.parse(readFileSync(originsFile, 'utf8')) : [];
-  const projectBrowserMap = new Map();
+  const projectBrowserMap = new Map<string, string>();
   const topConfigTimeout = loadedConfig.config?.metadata?.tmtConfigTimeoutMs ?? loadedConfig.config?.timeout ?? loadedConfig.timeout;
-  const configuredProjects = loadedConfig.projects ?? [];
-  const matchesProjectFilter = (projectName, filter) => {
+  const configuredProjects: any[] = loadedConfig.projects ?? [];
+  const matchesProjectFilter = (projectName: string, filter: unknown) => {
     const pattern = String(filter ?? '');
     if (!pattern.includes('*')) return String(projectName ?? '').toLowerCase() === pattern.toLowerCase();
     const regex = new RegExp('^' + pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i');
     return regex.test(String(projectName ?? ''));
   };
-  const activeProjects = configuredProjects.filter(proj =>
-    !projects.length || projects.some(filter => matchesProjectFilter(proj.project?.name ?? proj.name ?? '', filter)));
+  const activeProjects = configuredProjects.filter((proj: any) =>
+    !projects.length || projects.some((filter: unknown) => matchesProjectFilter(proj.project?.name ?? proj.name ?? '', filter)));
   if (projects.length) {
-    const availableNames = configuredProjects.map(proj => proj.project?.name ?? proj.name ?? '');
-    const missingExact = projects.filter(filter => !String(filter).includes('*') && !availableNames.some(name => matchesProjectFilter(name, filter)));
+    const availableNames = configuredProjects.map((proj: any) => proj.project?.name ?? proj.name ?? '');
+    const missingExact = projects.filter((filter: unknown) => !String(filter).includes('*') && !availableNames.some((name: string) => matchesProjectFilter(name, filter)));
     if (missingExact.length || !activeProjects.length) {
       const missing = missingExact.length ? missingExact : projects;
-      const missingList = missing.map(name => `"${name}"`).join(', ');
+      const missingList = missing.map((name: unknown) => `"${name}"`).join(', ');
       const namedAvailable = availableNames.filter(Boolean);
-      const availableList = namedAvailable.length ? namedAvailable.map(name => `"${name}"`).join(', ') : '(default unnamed project)';
+      const availableList = namedAvailable.length ? namedAvailable.map((name: string) => `"${name}"`).join(', ') : '(default unnamed project)';
       const message = `Project(s) ${missingList} not found. Available projects: ${availableList}.`;
       record({ baseline: { status: 'error', output: message, errors: [message] } });
       exitStatus = 0;
@@ -231,7 +231,7 @@ async function runSession() {
     }
   }
   const topRepeatEach = Number(loadedConfig.config?.repeatEach ?? loadedConfig.repeatEach ?? 1);
-  if (topRepeatEach > 1 || activeProjects.some(proj => Number((proj.project ?? proj)?.repeatEach ?? 1) > 1)) {
+  if (topRepeatEach > 1 || activeProjects.some((proj: any) => Number((proj.project ?? proj)?.repeatEach ?? 1) > 1)) {
     record({ unsupportedSession: 'repeat-each-configured' });
     exitStatus = 0;
     return;
@@ -243,15 +243,15 @@ async function runSession() {
     projectBrowserMap.set(name, bName);
   }
 
-  const distinctBrowsers = new Set(activeProjects.map(proj => {
+  const distinctBrowsers = new Set<string>(activeProjects.map((proj: any) => {
     const pObj = proj.project ?? proj;
     return pObj.metadata?.tmtBrowser ?? pObj.use?.browserName ?? pObj.use?.defaultBrowserType ?? 'chromium';
   }));
-  const hasCustomLaunch = activeProjects.some(proj => {
+  const hasCustomLaunch = activeProjects.some((proj: any) => {
     const use = (proj.project ?? proj).use ?? {};
     return Boolean(use.channel || use.connectOptions || (use.launchOptions && Object.keys(use.launchOptions).length > 0));
   });
-  let connectWsEndpoint;
+  let connectWsEndpoint: string | undefined;
   if (distinctBrowsers.size === 1 && !hasCustomLaunch) {
     const [singleBrowser] = [...distinctBrowsers];
     if (['chromium', 'firefox', 'webkit'].includes(singleBrowser) && typeof playwrightLib?.[singleBrowser]?.launchServer === 'function') {
@@ -266,7 +266,7 @@ async function runSession() {
   }
 
   let stateSeq = 1;
-  const setSessionMode = ({ phase, activeMutant, shift = 0, hitLimit }) => {
+  const setSessionMode = ({ phase, activeMutant, shift = 0, hitLimit }: { phase: string; activeMutant?: string; shift?: number; hitLimit?: number }) => {
     stateSeq++;
     writeAtomicJson(trialFile, { phase, activeMutant, shift, hitLimit, origins });
     writeAtomicJson(stateFile, { seq: stateSeq, phase, currentTestId: undefined, activeMutant, shift, hitLimit });
@@ -275,8 +275,8 @@ async function runSession() {
   setSessionMode({ phase: 'boot' });
 
   const collectSetupReporter = () => {
-    const setupErrors = [];
-    const setupFileErrors = [];
+    const setupErrors: string[] = [];
+    const setupFileErrors: Array<{ file: string; message: string }> = [];
     let stdOutText = '';
     return {
       setupErrors,
@@ -285,9 +285,9 @@ async function runSession() {
       reporter: {
         version: () => 'v2',
         printsToStdio: () => false,
-        onStdOut: chunk => { if (stdOutText.length < 262_144) stdOutText += String(chunk); },
-        onStdErr: chunk => { if (stdOutText.length < 262_144) stdOutText += String(chunk); },
-        onError: error => {
+        onStdOut: (chunk: unknown) => { if (stdOutText.length < 262_144) stdOutText += String(chunk); },
+        onStdErr: (chunk: unknown) => { if (stdOutText.length < 262_144) stdOutText += String(chunk); },
+        onError: (error: any) => {
           const msg = String(error?.message ?? error);
           setupErrors.push(msg);
           if (error?.location?.file) {
@@ -314,16 +314,16 @@ async function runSession() {
   const startManagedServerOnce = async () => {
     const collector = collectSetupReporter();
     const origSpawn = childProcess.spawn;
-    childProcess.spawn = function trackedSpawn(...args) {
-      const child = origSpawn.apply(this, args);
+    (childProcess as any).spawn = function trackedSpawn(this: unknown, ...args: unknown[]) {
+      const child = (origSpawn as any).apply(this, args);
       if (child?.pid) recordManagedPid('webServerSpawn', child.pid);
       return child;
     };
-    let res;
+    let res: any;
     try {
       res = await runner.runGlobalSetup([collector.reporter]);
     } finally {
-      childProcess.spawn = origSpawn;
+      (childProcess as any).spawn = origSpawn;
     }
     serverRunning = res.status === 'passed';
     return { status: res.status, errors: collector.setupErrors, fileErrors: collector.setupFileErrors, output: collector.getOutput() };
@@ -361,36 +361,45 @@ async function runSession() {
 
   const initialLocations = exactTestFilters(workspace, tests);
 
-  const executePass = async ({ phase, activeMutant, shift = 0, hitLimit, testIds, locations, maxFailures, timeoutMs = runTimeout }) => {
+  const executePass = async ({ phase, activeMutant, shift = 0, hitLimit, testIds, locations, maxFailures, timeoutMs = runTimeout }: {
+    phase: string;
+    activeMutant?: string;
+    shift?: number;
+    hitLimit?: number;
+    testIds?: string[];
+    locations?: string[];
+    maxFailures?: number;
+    timeoutMs?: number;
+  }) => {
     rmSync(recordsFile, { force: true });
     setSessionMode({ phase, activeMutant, shift, hitLimit });
 
-    const collectedTests = [];
-    const errors = [];
-    const fileErrors = [];
+    const collectedTests: any[] = [];
+    const errors: string[] = [];
+    const fileErrors: Array<{ file: string; message: string }> = [];
     let stdioLog = '';
     let timedOut = false;
     let trialTimedOut = false;
     let testTimedOut = false;
-    let timedOutTest = null;
-    let timedOutTestTimeoutMs = null;
-    let timedOutProjectConfigTimeoutMs = undefined;
+    let timedOutTest: string | null = null;
+    let timedOutTestTimeoutMs: number | null = null;
+    let timedOutProjectConfigTimeoutMs: number | undefined = undefined;
     let unstable = false;
     let endStatus = 'passed';
     const passStartedAt = Date.now();
     let startedTests = 0;
-    let activeTest = null;
+    let activeTest: string | null = null;
 
     const reporter = {
       version: () => 'v2',
       printsToStdio: () => false,
-      onStdOut(chunk) {
+      onStdOut(chunk: unknown) {
         if (stdioLog.length < 262_144) stdioLog += String(chunk);
       },
-      onStdErr(chunk) {
+      onStdErr(chunk: unknown) {
         if (stdioLog.length < 262_144) stdioLog += String(chunk);
       },
-      onError(error) {
+      onError(error: any) {
         const msg = String(error?.message ?? error);
         if (/^Testing stopped early after \d+ maximum allowed failures\.$/.test(msg.trim())) return;
         errors.push(msg);
@@ -398,11 +407,11 @@ async function runSession() {
           fileErrors.push({ file: relative(workspace, error.location.file), message: msg });
         }
       },
-      onTestBegin(testCase) {
+      onTestBegin(testCase: any) {
         startedTests++;
         activeTest = formatTestName(testCase);
       },
-      onTestEnd(testCase, result) {
+      onTestEnd(testCase: any, result: any) {
         activeTest = null;
         const outcome = typeof testCase.outcome === 'function' ? testCase.outcome() : undefined;
         const rawStatus = result?.status;
@@ -436,10 +445,10 @@ async function runSession() {
           worker: result?.workerIndex,
           parallelIndex: result?.parallelIndex,
           retry: result?.retry ?? 0,
-          failures: (result?.errors ?? []).map(err => String(err?.message ?? err)),
+          failures: (result?.errors ?? []).map((err: any) => String(err?.message ?? err)),
         });
       },
-      onEnd(result) {
+      onEnd(result: any) {
         endStatus = result?.status ?? 'passed';
         if (endStatus === 'timedout') timedOut = true;
       },
@@ -449,7 +458,7 @@ async function runSession() {
     const trialCeilingMs = Math.max(500, timeoutMs - 2_000);
     const prevTimeoutCap = process.env.TMT_PW_TEST_TIMEOUT_CAP_MS;
     process.env.TMT_PW_TEST_TIMEOUT_CAP_MS = String(trialCeilingMs);
-    let watchTimer = null;
+    let watchTimer: ReturnType<typeof setTimeout> | null = null;
     const deadlineFired = new Promise(resolveTimeout => {
       watchTimer = setTimeout(async () => {
         timedOut = true;
@@ -474,7 +483,7 @@ async function runSession() {
         deadlineFired,
       ]);
     } finally {
-      clearTimeout(watchTimer);
+      if (watchTimer !== null) clearTimeout(watchTimer);
       if (prevTimeoutCap === undefined) delete process.env.TMT_PW_TEST_TIMEOUT_CAP_MS;
       else process.env.TMT_PW_TEST_TIMEOUT_CAP_MS = prevTimeoutCap;
     }
@@ -574,9 +583,9 @@ async function runSession() {
 
   if (tests.length) {
     const selection = checkPlaywrightTestSelection({
-      expectedFiles: [...new Set(tests.map(f => relative(workspace, resolve(workspace, f))))],
+      expectedFiles: [...new Set<string>(tests.map((f: string) => relative(workspace, resolve(workspace, f))))],
       tests: baselinePass.tests,
-      projects: configuredProjects.map(proj => {
+      projects: configuredProjects.map((proj: any) => {
         const pObj = proj.project ?? proj;
         return { name: pObj.name ?? '', dependencies: pObj.dependencies ?? [], teardown: pObj.teardown };
       }),
@@ -589,8 +598,8 @@ async function runSession() {
     }
   }
 
-  const passedTests = new Map(baselinePass.tests.filter(t => t.status === 'passed').map(t => [t.id, t]));
-  const timingByTest = new Map(baselinePass.tests.map(t => [t.id, t.duration ?? 0]));
+  const passedTests = new Map<string, any>(baselinePass.tests.filter(t => t.status === 'passed').map(t => [t.id, t]));
+  const timingByTest = new Map<string, number>(baselinePass.tests.map(t => [t.id, t.duration ?? 0]));
   const indexed = indexPlaywrightBaseline(baselinePass.records, passedTests, [], timingByTest);
 
   // Soundness gate: every passed test must have a corresponding worker harvest record, and if `webServer` is NOT
@@ -606,20 +615,20 @@ async function runSession() {
     exitStatus = 0;
     return;
   }
-  if (!indexed.serverCooperating && subjectFiles.some(file => !indexed.loadedFiles.has(file))) {
+  if (!indexed.serverCooperating && subjectFiles.some((file: string) => !indexed.loadedFiles.has(file))) {
     record({ unsupportedSession: 'non-cooperating-server-with-unloaded-files' });
     exitStatus = 0;
     return;
   }
 
-  const serverStaticComparisonKeys = [];
+  const serverStaticComparisonKeys: string[] = [];
   for (const [cmpKey, switchId] of shiftSwitches) {
     if (indexed.planMutant(switchId).serverStatic) serverStaticComparisonKeys.push(cmpKey);
   }
 
-  let deterministicStable;
-  let deterministicCoverageByKey;
-  let replayIndexed = null;
+  let deterministicStable: boolean | undefined;
+  let deterministicCoverageByKey: Record<string, Record<string, number>> | undefined;
+  let replayIndexed: ReturnType<typeof indexPlaywrightBaseline> | null = null;
   if (deterministic) {
     const replayPass = await executePass({
       phase: 'baseline',
@@ -638,7 +647,7 @@ async function runSession() {
         for (const [cmpKey, switchId] of shiftSwitches) {
           const replayPlan = replayIndexed.planMutant(switchId);
           if (replayPlan.serverStatic || replayPlan.staticActivation) continue;
-          const byTestIdentity = {};
+          const byTestIdentity: Record<string, number> = {};
           for (const [tId, cnt] of replayPlan.perTestHits) {
             const tObj = passedTests.get(tId);
             if (tObj) byTestIdentity[JSON.stringify([tObj.project, tObj.file, tObj.id])] = cnt;
@@ -652,12 +661,12 @@ async function runSession() {
   }
 
   if (indexed.agreement.size) {
-    const named = ids => [...ids]
+    const named = (ids: Iterable<string>) => [...ids]
       .map(id => passedTests.get(id))
       .filter(Boolean)
-      .map(({ id, project, file, name }) => ({ id, project, file, name }));
+      .map(({ id, project, file, name }: any) => ({ id, project, file, name }));
     record({
-      observed: Object.fromEntries([...indexed.agreement].map(([id, seen]) => [id, {
+      observed: Object.fromEntries([...indexed.agreement].map(([id, seen]: [any, any]) => [id, {
         agreeing: seen.agreeing.size,
         differing: named(seen.differing),
         unsure: named(seen.unsure),
@@ -691,22 +700,23 @@ async function runSession() {
     ...(deterministicCoverageByKey ? { deterministicCoverageByKey } : {}),
   });
 
-  const sumObservedByTest = (normRecords, mutantId) => {
-    const map = new Map();
+  const sumObservedByTest = (normRecords: any[], mutantId: string) => {
+    const map = new Map<string, [number, number, number]>();
     for (const rec of normRecords) {
       const byTest = rec.observed?.[mutantId]?.tests;
       if (!byTest) continue;
       for (const [testId, tuple] of Object.entries(byTest)) {
+        const t = tuple as unknown[];
         const cur = map.get(testId) ?? [0, 0, 0];
-        cur[0] += Number(tuple?.[0] ?? 0);
-        cur[1] += Number(tuple?.[1] ?? 0);
-        cur[2] += Number(tuple?.[2] ?? 0);
+        cur[0] += Number(t?.[0] ?? 0);
+        cur[1] += Number(t?.[1] ?? 0);
+        cur[2] += Number(t?.[2] ?? 0);
         map.set(testId, cur);
       }
     }
     return map;
   };
-  const canPredictFullSurvivor = (mutantId, plan, seen) => {
+  const canPredictFullSurvivor = (mutantId: string, plan: any, seen: any) => {
     if (!deterministic || !deterministicStable || !replayIndexed) return false;
     if (plan.serverStatic || plan.staticActivation || !plan.perTestHits?.size) return false;
     if (!seen || !seen.agreeing.size || seen.differing.size || seen.unsure.size || seen.outside || seen.outsideUnsure) return false;
@@ -727,17 +737,17 @@ async function runSession() {
     return true;
   };
 
-  const reachedTestsForPlan = plan => {
-    const ids = plan.orderedTestIds ?? [];
+  const reachedTestsForPlan = (plan: any) => {
+    const ids: string[] = plan.orderedTestIds ?? [];
     return ids
       .map(testId => passedTests.get(testId))
       .filter(Boolean)
-      .map(({ id, project, file, name }) => ({ id, project, file, name }));
+      .map(({ id, project, file, name }: any) => ({ id, project, file, name }));
   };
 
   let completedCount = 0;
-  const pending = [];
-  for (const mutant of mutants.filter(candidate => !candidate.parametric)) {
+  const pending: Array<{ mutant: any; plan: any }> = [];
+  for (const mutant of mutants.filter((candidate: any) => !candidate.parametric)) {
     const { id } = mutant;
     const plan = indexed.planMutant(id);
     if (!plan.hits && !plan.serverStatic) {
@@ -767,12 +777,20 @@ async function runSession() {
 
   let serverRestarts = 0;
   const MAX_SERVER_RESTARTS = 4;
-  const totals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], fallbackReasons: Object.create(null), afterFailedTrialRuns: 0, afterFailedTrialFailures: 0 };
+  const totals: {
+    inWorker: number;
+    isolated: number;
+    sampled: number;
+    mismatches: Array<{ id: string; worker: unknown; fresh: unknown }>;
+    fallbackReasons: Record<string, number>;
+    afterFailedTrialRuns: number;
+    afterFailedTrialFailures: number;
+  } = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], fallbackReasons: Object.create(null), afterFailedTrialRuns: 0, afterFailedTrialFailures: 0 };
 
-  const invokeAfterFailedTrial = async (reason, mutantId) => {
+  const invokeAfterFailedTrial = async (reason: string, mutantId: string) => {
     if (!afterFailedTrial) return { ran: false, ok: true };
     const hookStartedAt = Date.now();
-    const res = await runAfterFailedTrialHookAsync(afterFailedTrial, {
+    const res: any = await runAfterFailedTrialHookAsync(afterFailedTrial, {
       cwd: originalRoot || workspace,
       reason,
       mutantId,
@@ -793,12 +811,12 @@ async function runSession() {
   // Run an isolated trial with a freshly booted webServer (activating the mutant BEFORE webServer boot so
   // `serverStatic` bindings evaluate with the mutant active) and full worker preload + inventory verification.
   // Managed-server breakdowns of isolated trials, for `playwrightSessionEndEvent`.
-  const serverBreakdowns = [];
-  const noteRunnerBreakdown = (mutant, outcome) => {
+  const serverBreakdowns: Array<{ id: string; outcome: any }> = [];
+  const noteRunnerBreakdown = (mutant: any, outcome: any) => {
     if (outcome.status === 'error') serverBreakdowns.push({ id: mutant.id, outcome });
     return outcome;
   };
-  const runIsolatedTrial = async (mutant, plan, fallbackReason) => {
+  const runIsolatedTrial = async (mutant: any, plan: any, fallbackReason?: string) => {
     totals.isolated++;
     if (fallbackReason) {
       totals.fallbackReasons[fallbackReason] = (totals.fallbackReasons[fallbackReason] ?? 0) + 1;
@@ -925,11 +943,11 @@ async function runSession() {
     };
   };
 
-  const decideList = async (items, emitResult) => {
-    const warmSettledMap = new Map();
-    const warmAttempted = new Set();
-    const alreadyEmitted = new Set();
-    const fallbackQueue = [];
+  const decideList = async (items: Array<{ mutant: any; plan: any }>, emitResult: (mutant: any, result: any) => void) => {
+    const warmSettledMap = new Map<string, any>();
+    const warmAttempted = new Set<string>();
+    const alreadyEmitted = new Set<string>();
+    const fallbackQueue: Array<{ mutant: any; plan: any; reason: string }> = [];
 
     if (!isolatedTrials && serverRestarts <= MAX_SERVER_RESTARTS) {
       if (!serverRunning) {
@@ -947,7 +965,7 @@ async function runSession() {
           continue;
         }
         const activeId = mutant.active ?? mutant.id;
-        const targetLocations = exactTestFilters(workspace, plan.orderedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean));
+        const targetLocations = exactTestFilters(workspace, plan.orderedTestIds.map((id: string) => passedTests.get(id)?.file).filter(Boolean));
 
         warmAttempted.add(mutant.id);
         const trialPass = await executePass({
@@ -980,7 +998,7 @@ async function runSession() {
 
         const ranIds = trialPass.tests.map(t => t.id).filter(id => passedTests.has(id));
         const executedTestIds = ranIds.length ? ranIds : plan.orderedTestIds;
-        const controlLocations = exactTestFilters(workspace, executedTestIds.map(id => passedTests.get(id)?.file).filter(Boolean));
+        const controlLocations = exactTestFilters(workspace, executedTestIds.map((id: string) => passedTests.get(id)?.file).filter(Boolean));
 
         const controlPass = await executePass({
           phase: 'control',
@@ -1089,12 +1107,12 @@ async function runSession() {
     }
   };
 
-  const emitPlanned = (mutant, result) => record({ id: mutant.id, ...result });
-  const emitDerived = (mutant, result) => record({ extra: mutant.index, ...result });
+  const emitPlanned = (mutant: any, result: any) => record({ id: mutant.id, ...result });
+  const emitDerived = (mutant: any, result: any) => record({ extra: mutant.index, ...result });
   // Without sampling, stream completed edits while the parent plans the threshold shifts.
   if (!verifyTrials) await decideList(pending, emitPlanned);
 
-  const extraItems = [];
+  const extraItems: Array<{ mutant: any; plan: any }> = [];
   if (awaitsExtras) {
     const extrasWaitStartedAt = Date.now();
     const rawExtras = await waitExtrasFromParent();
@@ -1114,7 +1132,7 @@ async function runSession() {
   }
   if (verifyTrials) {
     // A derived server survivor has the same priority as one planned before the baseline.
-    await decideList([...pending, ...extraItems], (mutant, result) =>
+    await decideList([...pending, ...extraItems], (mutant: any, result: any) =>
       (mutant.index === undefined ? emitPlanned : emitDerived)(mutant, result));
   }
 
@@ -1136,7 +1154,7 @@ async function runSession() {
 
 try {
   await runSession();
-} catch (error) {
+} catch (error: any) {
   record({ error: String(error?.message ?? error) });
 } finally {
   await cleanupResources();

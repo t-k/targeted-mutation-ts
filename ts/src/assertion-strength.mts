@@ -22,9 +22,9 @@ const sourceExtensions = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', 
 const defaultRun = { sourceTrialsAsync };
 const sessionWorker = fileURLToPath(new URL('./assertion-session.mjs', import.meta.url));
 
-function loadTsPaths(root, fromFile, ts, cache) {
+function loadTsPaths(root: string, fromFile: string, ts: any, cache: any): any {
   let dir = dirname(resolve(root, fromFile));
-  const visited = [];
+  const visited: string[] = [];
   while (true) {
     if (cache.tsconfigs.has(dir)) {
       const found = cache.tsconfigs.get(dir);
@@ -34,9 +34,9 @@ function loadTsPaths(root, fromFile, ts, cache) {
     visited.push(dir);
     const candidate = resolve(dir, 'tsconfig.json');
     if (existsSync(candidate) && statSync(candidate).isFile()) {
-      let info = null;
+      let info: any = null;
       try {
-        const read = ts.readConfigFile(candidate, file => readFileSync(file, 'utf8'));
+        const read = ts.readConfigFile(candidate, (file: string) => readFileSync(file, 'utf8'));
         if (!read.error && read.config) {
           const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, dir, undefined, candidate);
           const opts = parsed.options ?? {};
@@ -57,8 +57,8 @@ function loadTsPaths(root, fromFile, ts, cache) {
   return null;
 }
 
-function candidatePathsFor(root, fromFile, specifier, ts, cache) {
-  const candidates = [];
+function candidatePathsFor(root: string, fromFile: string, specifier: string, ts: any, cache: any): string[] {
+  const candidates: string[] = [];
   if (specifier.startsWith('.')) {
     candidates.push(resolve(dirname(resolve(root, fromFile)), specifier));
     return candidates;
@@ -69,14 +69,14 @@ function candidatePathsFor(root, fromFile, specifier, ts, cache) {
     // Follow TypeScript's `paths` precedence: an exact match wins immediately; otherwise the single wildcard
     // pattern with the longest prefix (breaking ties by declaration order) wins, without falling back to other
     // `paths` patterns if its substitutions are missing.
-    let bestExact = null;
-    let bestWildcard = null;
+    let bestExact: string[] | null = null;
+    let bestWildcard: { prefixLen: number; paths: string[] } | null = null;
     for (const [pattern, targets] of Object.entries(tsPaths.paths)) {
       if (!Array.isArray(targets)) continue;
       const star = pattern.indexOf('*');
       if (star === -1) {
         if (specifier === pattern && !bestExact) {
-          bestExact = targets.map(target => resolve(tsPaths.baseDir, target));
+          bestExact = targets.map((target: string) => resolve(tsPaths.baseDir, target));
         }
       } else {
         const prefix = pattern.slice(0, star);
@@ -84,7 +84,7 @@ function candidatePathsFor(root, fromFile, specifier, ts, cache) {
         if (specifier.startsWith(prefix) && specifier.endsWith(suffix) && specifier.length >= prefix.length + suffix.length) {
           if (!bestWildcard || prefix.length > bestWildcard.prefixLen) {
             const matched = specifier.slice(prefix.length, specifier.length - suffix.length);
-            bestWildcard = { prefixLen: prefix.length, paths: targets.map(target => resolve(tsPaths.baseDir, target.replace('*', matched))) };
+            bestWildcard = { prefixLen: prefix.length, paths: targets.map((target: string) => resolve(tsPaths.baseDir, target.replace('*', matched))) };
           }
         }
       }
@@ -96,10 +96,10 @@ function candidatePathsFor(root, fromFile, specifier, ts, cache) {
   return candidates;
 }
 
-function resolveModuleInRoot(root, fromFile, specifier, ts, cache) {
+function resolveModuleInRoot(root: string, fromFile: string, specifier: string, ts: any, cache: any): string | null {
   const cacheKey = `${fromFile}\0${specifier}`;
   if (cache.resolved.has(cacheKey)) return cache.resolved.get(cacheKey);
-  let found = null;
+  let found: string | null = null;
   for (const base of candidatePathsFor(root, fromFile, specifier, ts, cache)) {
     const stripped = base.replace(extension, '');
     const tries = [base, ...sourceExtensions.map(ext => stripped + ext), ...sourceExtensions.map(ext => resolve(stripped, 'index' + ext))];
@@ -117,11 +117,11 @@ function resolveModuleInRoot(root, fromFile, specifier, ts, cache) {
   return found;
 }
 
-function collectExportedLocalNames(tree, ts) {
-  const explicit = new Set();
-  const hasExportModifier = node => Boolean(node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword));
-  const hasDefaultModifier = node => Boolean(node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword));
-  const collectBinding = binding => {
+function collectExportedLocalNames(tree: any, ts: any): Set<string> {
+  const explicit = new Set<string>();
+  const hasExportModifier = (node: any) => Boolean(node.modifiers?.some((m: any) => m.kind === ts.SyntaxKind.ExportKeyword));
+  const hasDefaultModifier = (node: any) => Boolean(node.modifiers?.some((m: any) => m.kind === ts.SyntaxKind.DefaultKeyword));
+  const collectBinding = (binding: any) => {
     if (!binding) return;
     if (ts.isIdentifier(binding)) explicit.add(binding.text);
     else if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
@@ -146,12 +146,12 @@ function collectExportedLocalNames(tree, ts) {
   return explicit;
 }
 
-function exportsFromSubject(root, filePosix, subjectPosix, ts, cache, depth = 0, visiting = new Set()) {
+function exportsFromSubject(root: string, filePosix: string, subjectPosix: string, ts: any, cache: any, depth: number = 0, visiting: Set<string> = new Set()): any {
   if (filePosix === subjectPosix) {
-    return { all: true, excluded: new Set(), names: new Set(), defaultExport: true, namespaces: new Map() };
+    return { all: true, excluded: new Set<string>(), names: new Set<string>(), defaultExport: true, namespaces: new Map<string, any>() };
   }
   if (depth >= 4 || visiting.has(filePosix)) {
-    return { all: false, excluded: new Set(), names: new Set(), defaultExport: false, namespaces: new Map() };
+    return { all: false, excluded: new Set<string>(), names: new Set<string>(), defaultExport: false, namespaces: new Map<string, any>() };
   }
   const key = `${filePosix}\0${subjectPosix}`;
   if (depth === 0 && cache.exports.has(key)) return cache.exports.get(key);
@@ -159,18 +159,18 @@ function exportsFromSubject(root, filePosix, subjectPosix, ts, cache, depth = 0,
   if (!tree) {
     try {
       const abs = inside(root, filePosix);
-      tree = parseSourceFile(ts, filePosix, readFileSync(abs, 'utf8'));
+      tree = (parseSourceFile as any)(ts, filePosix, readFileSync(abs, 'utf8'));
       cache.asts.set(filePosix, tree);
     } catch {
-      return { all: false, excluded: new Set(), names: new Set(), defaultExport: false, namespaces: new Map() };
+      return { all: false, excluded: new Set<string>(), names: new Set<string>(), defaultExport: false, namespaces: new Map<string, any>() };
     }
   }
   const nextVisiting = new Set(visiting);
   nextVisiting.add(filePosix);
   // Explicit exports in this barrel override `export *` re-exports of the same name.
   const explicitInBarrel = collectExportedLocalNames(tree, ts);
-  const info = { all: false, excluded: new Set(), names: new Set(), defaultExport: false, namespaces: new Map() };
-  const starChildren = [];
+  const info: any = { all: false, excluded: new Set<string>(), names: new Set<string>(), defaultExport: false, namespaces: new Map<string, any>() };
+  const starChildren: any[] = [];
   for (const statement of tree.statements) {
     if (!ts.isExportDeclaration(statement) || statement.isTypeOnly || !statement.moduleSpecifier || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
     const target = resolveModuleInRoot(root, filePosix, statement.moduleSpecifier.text, ts, cache);
@@ -226,18 +226,18 @@ function exportsFromSubject(root, filePosix, subjectPosix, ts, cache, depth = 0,
 // The calls of the subject's exported functions (named, default, or namespace-imported, directly or via
 // tsconfig path aliases and barrel re-exports, optionally awaited) with written arguments that a test of the
 // given names makes directly in its body without pinning the result down.
-export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeScript(), context = {}) {
-  const tree = parseSourceFile(ts, testFile, text);
+export function weakCalls(text: string, testFile: string, subjectFile: string, testNames: string[], ts: any = loadTypeScript(), context: any = {}): any[] {
+  const tree = (parseSourceFile as any)(ts, testFile, text);
   const K = ts.SyntaxKind;
   const testPosix = testFile.split(sep).join('/');
   const subjectPosix = subjectFile.split(sep).join('/');
   const subjectStem = subjectPosix.replace(extension, '');
   const root = context.root ? canonicalPath(context.root) : null;
   const cache = context.cache ?? { tsconfigs: new Map(), resolved: new Map(), asts: new Map(), exports: new Map() };
-  const imported = new Set();
+  const imported = new Set<string>();
   // Map of namespace identifier -> null (any member) or Set of member names originating from subjectFile.
-  const namespaces = new Map();
-  const addNamespace = (name, members) => {
+  const namespaces = new Map<string, any>();
+  const addNamespace = (name: string, members: any) => {
     if (!namespaces.has(name) || members === null) { namespaces.set(name, members); return; }
     const existing = namespaces.get(name);
     if (existing === null) return;
@@ -250,7 +250,7 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
   for (const statement of tree.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) || statement.importClause?.isTypeOnly) continue;
     const specifier = statement.moduleSpecifier.text;
-    let info = null;
+    let info: any = null;
     if (root) {
       const resolved = resolveModuleInRoot(root, testPosix, specifier, ts, cache);
       if (resolved) info = exportsFromSubject(root, resolved, subjectPosix, ts, cache);
@@ -278,27 +278,27 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
     }
   }
   if (!imported.size && !namespaces.size) return [];
-  const strip = node => {
+  const strip = (node: any) => {
     while (ts.isParenthesizedExpression(node)) node = node.expression;
     return node;
   };
-  const up = node => {
+  const up = (node: any): [any, any] => {
     let child = node;
     while (ts.isParenthesizedExpression(child.parent)) child = child.parent;
     return [child.parent, child];
   };
-  function written(node) {
+  function written(node: any): boolean {
     const inner = strip(node);
     if (ts.isNumericLiteral(inner) || ts.isBigIntLiteral(inner) || ts.isStringLiteral(inner) || ts.isNoSubstitutionTemplateLiteral(inner) ||
         [K.TrueKeyword, K.FalseKeyword, K.NullKeyword].includes(inner.kind) || (ts.isIdentifier(inner) && inner.text === 'undefined')) return true;
     if (ts.isPrefixUnaryExpression(inner) && inner.operator === K.MinusToken) return ts.isNumericLiteral(inner.operand) || ts.isBigIntLiteral(inner.operand);
     if (ts.isArrayLiteralExpression(inner)) return inner.elements.every(written);
     if (ts.isObjectLiteralExpression(inner)) {
-      return inner.properties.every(property => ts.isPropertyAssignment(property) && !ts.isComputedPropertyName(property.name) && written(property.initializer));
+      return inner.properties.every((property: any) => ts.isPropertyAssignment(property) && !ts.isComputedPropertyName(property.name) && written(property.initializer));
     }
     return false;
   }
-  function collectBindingNames(binding, out) {
+  function collectBindingNames(binding: any, out: Set<string>) {
     if (!binding) return;
     if (ts.isIdentifier(binding)) out.add(binding.text);
     else if (ts.isObjectBindingPattern(binding) || ts.isArrayBindingPattern(binding)) {
@@ -307,18 +307,18 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
       }
     }
   }
-  function collectHoistedVars(node, out) {
+  function collectHoistedVars(node: any, out: Set<string>) {
     if (!node) return;
     if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.BlockScoped) === 0) {
       for (const decl of node.declarations) collectBindingNames(decl.name, out);
       return;
     }
     if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isModuleDeclaration(node)) return;
-    ts.forEachChild(node, child => collectHoistedVars(child, out));
+    ts.forEachChild(node, (child: any) => collectHoistedVars(child, out));
   }
-  function localBindingsIn(container) {
-    const names = new Set();
-    const record = statement => {
+  function localBindingsIn(container: any): Set<string> {
+    const names = new Set<string>();
+    const record = (statement: any) => {
       if (ts.isVariableStatement(statement)) {
         for (const decl of statement.declarationList.declarations) collectBindingNames(decl.name, names);
       } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name) {
@@ -343,7 +343,7 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
     }
     return names;
   }
-  function isSubjectCall(node, shadowed) {
+  function isSubjectCall(node: any, shadowed: Set<string>): boolean {
     if (!ts.isCallExpression(node) || node.questionDotToken) return false;
     if (ts.isIdentifier(node.expression)) return imported.has(node.expression.text) && !shadowed.has(node.expression.text);
     if (ts.isPropertyAccessExpression(node.expression) && !node.expression.questionDotToken &&
@@ -359,8 +359,8 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
     return false;
   }
   // The matcher an `expect(call)` is checked with, or nothing when the chain is not a plain matcher call.
-  function weakExpectation(expectCall) {
-    const names = [];
+  function weakExpectation(expectCall: any): boolean {
+    const names: string[] = [];
     let [parent, child] = up(expectCall);
     while (ts.isPropertyAccessExpression(parent) && parent.expression === child) {
       names.push(parent.name.text);
@@ -368,14 +368,14 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
     }
     if (!names.length || !ts.isCallExpression(parent) || parent.expression !== child || names.includes('resolves') || names.includes('rejects')) return false;
     if (!ts.isExpressionStatement(up(parent)[0])) return false;
-    return names.includes('not') || !pinning.has(names.at(-1));
+    return names.includes('not') || !pinning.has(names.at(-1)!);
   }
   // The titles of the suites around a test, outermost first, or nothing where one of them is not written out.
-  function suitesOf(call) {
-    const titles = [];
+  function suitesOf(call: any): string[] | undefined {
+    const titles: string[] = [];
     for (let node = call.parent; node; node = node.parent) {
       // The callback is the last argument: options may stand before it.
-      if (!ts.isCallExpression(node) || !node.arguments.some(argument => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))) continue;
+      if (!ts.isCallExpression(node) || !node.arguments.some((argument: any) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))) continue;
       // `describe.skip(...)`, and `describe.each(rows)(...)`, whose title is a pattern filled in per row.
       let callee = node.expression;
       let each = false;
@@ -391,7 +391,7 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
   }
 
   // The title of the test whose body holds the statement directly, with the suites around it.
-  function testOf(statement) {
+  function testOf(statement: any): { title: string; suites: string[] | undefined } | undefined {
     const body = statement.parent;
     const callback = ts.isBlock(body) ? body.parent : null;
     if (!callback || !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) || !ts.isCallExpression(callback.parent)) return undefined;
@@ -402,10 +402,10 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
         !title || !ts.isStringLiteralLike(title)) return undefined;
     return { title: title.text, suites: suitesOf(call) };
   }
-  const found = [];
+  const found: any[] = [];
   // Every test of the file whose name is written out in full, with or without a call to take.
-  const spelled = new Set();
-  (function visit(node, shadowed) {
+  const spelled = new Set<string>();
+  (function visit(node: any, shadowed: Set<string>) {
     const locals = localBindingsIn(node);
     const scope = locals.size ? new Set([...shadowed, ...locals]) : shadowed;
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ['it', 'test'].includes(node.expression.text) && node.arguments[0] &&
@@ -422,8 +422,8 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
         awaited = true;
         [parent, child] = up(target);
       }
-      let statement;
-      let bound;
+      let statement: any;
+      let bound: string | undefined;
       if (ts.isExpressionStatement(parent)) statement = parent;
       else if (ts.isVariableDeclaration(parent) && parent.initializer === child && ts.isVariableStatement(parent.parent.parent)) {
         statement = parent.parent.parent;
@@ -435,7 +435,7 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
         statement = outer;
       }
       if (!node.arguments.every(written) && !bound) {
-        ts.forEachChild(node, childNode => visit(childNode, scope));
+        ts.forEachChild(node, (childNode: any) => visit(childNode, scope));
         return;
       }
       const { title, suites } = (statement && testOf(statement)) ?? {};
@@ -447,8 +447,8 @@ export function weakCalls(text, testFile, subjectFile, testNames, ts = loadTypeS
           ...(bound ? { bound } : {}), ...(awaited ? { awaited: true } : {}) });
       }
     }
-    ts.forEachChild(node, childNode => visit(childNode, scope));
-  })(tree, new Set());
+    ts.forEachChild(node, (childNode: any) => visit(childNode, scope));
+  })(tree, new Set<string>());
   // A test is named with its suites. Where a suite's title is not written out, the test's own title has to do,
   // for the names that no fully written test of the file has.
   return found.filter(call => (call.full !== undefined ? testNames.includes(call.full)
@@ -462,10 +462,10 @@ const nonValueMatchers = new Set([
   'toHaveReturnedWith', 'toHaveLastReturnedWith', 'toHaveNthReturnedWith',
 ]);
 
-function suitesOfNode(call, ts) {
-  const titles = [];
+function suitesOfNode(call: any, ts: any): string[] | undefined {
+  const titles: string[] = [];
   for (let node = call.parent; node; node = node.parent) {
-    if (!ts.isCallExpression(node) || !node.arguments.some(argument => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))) continue;
+    if (!ts.isCallExpression(node) || !node.arguments.some((argument: any) => ts.isArrowFunction(argument) || ts.isFunctionExpression(argument))) continue;
     let callee = node.expression;
     let each = false;
     while (ts.isCallExpression(callee) || ts.isPropertyAccessExpression(callee)) {
@@ -479,16 +479,16 @@ function suitesOfNode(call, ts) {
   return titles;
 }
 
-function collectTestBlocks(tree, testNames, ts) {
-  const found = [];
-  const spelled = new Set();
-  (function visit(node) {
+function collectTestBlocks(tree: any, testNames: string[], ts: any): any[] {
+  const found: any[] = [];
+  const spelled = new Set<string>();
+  (function visit(node: any) {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && ['it', 'test'].includes(node.expression.text) &&
         node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
       const suites = suitesOfNode(node, ts);
-      const title = node.arguments[0].text;
+      const title: string = node.arguments[0].text;
       if (suites) spelled.add([...suites, title].join(' > '));
-      const callback = node.arguments.slice(1).find(arg => ts.isArrowFunction(arg) || ts.isFunctionExpression(arg));
+      const callback = node.arguments.slice(1).find((arg: any) => ts.isArrowFunction(arg) || ts.isFunctionExpression(arg));
       if (callback && ts.isBlock(callback.body)) {
         found.push({ title, suites, full: suites && [...suites, title].join(' > '), body: callback.body, callNode: node });
       }
@@ -507,7 +507,7 @@ const DOM_QUERY_METHODS = new Set([
 // Only side-effect-free read expressions (identifiers, property/element accesses, literal indices,
 // and read-only DOM query calls with literal arguments) are eligible for weak `expect(<expr>)` wrapping,
 // avoiding comma expressions, operator-precedence traps, and stateful calls such as `iterator.next().value`.
-function isSafeReadExpr(node, ts) {
+function isSafeReadExpr(node: any, ts: any): boolean {
   let inner = node;
   while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
   if (ts.isIdentifier(inner)) return true;
@@ -522,7 +522,7 @@ function isSafeReadExpr(node, ts) {
   if (ts.isCallExpression(inner) && ts.isPropertyAccessExpression(inner.expression) &&
       ts.isIdentifier(inner.expression.name) && DOM_QUERY_METHODS.has(inner.expression.name.text) &&
       isSafeReadExpr(inner.expression.expression, ts)) {
-    return inner.arguments.every(arg => {
+    return inner.arguments.every((arg: any) => {
       let a = arg;
       while (ts.isParenthesizedExpression(a)) a = a.expression;
       return ts.isStringLiteral(a) || ts.isNumericLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a);
@@ -533,17 +533,17 @@ function isSafeReadExpr(node, ts) {
 
 // Weak `expect(<expr>).<matcher>(...)` expressions directly inside named tests, regardless of whether `<expr>` is
 // a direct subject call (covers Proxy properties, DOM queries, and non-literal bound variables).
-export function weakExpectations(text, testFile, testNames, ts = loadTypeScript()) {
-  const tree = parseSourceFile(ts, testFile, text);
+export function weakExpectations(text: string, testFile: string, testNames: string[], ts: any = loadTypeScript()): any[] {
+  const tree = (parseSourceFile as any)(ts, testFile, text);
   const blocks = collectTestBlocks(tree, testNames, ts);
-  const found = [];
+  const found: any[] = [];
   for (const { title, body } of blocks) {
     for (const statement of body.statements) {
       if (!ts.isExpressionStatement(statement)) continue;
       let expr = statement.expression;
       while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
       if (!ts.isCallExpression(expr)) continue;
-      const names = [];
+      const names: string[] = [];
       let cursor = expr.expression;
       while (ts.isParenthesizedExpression(cursor)) cursor = cursor.expression;
       while (ts.isPropertyAccessExpression(cursor)) {
@@ -554,7 +554,7 @@ export function weakExpectations(text, testFile, testNames, ts = loadTypeScript(
       if (!names.length || !ts.isCallExpression(cursor) || !ts.isIdentifier(cursor.expression) ||
           cursor.expression.text !== 'expect' || cursor.arguments.length !== 1) continue;
       if (names.includes('resolves') || names.includes('rejects')) continue;
-      const matcher = names.at(-1);
+      const matcher = names.at(-1)!;
       if (nonValueMatchers.has(matcher)) continue;
       const isWeak = names.includes('not') || !pinning.has(matcher);
       if (!isWeak) continue;
@@ -574,10 +574,10 @@ export function weakExpectations(text, testFile, testNames, ts = loadTypeScript(
 
 // Local variables declared at top-level of each named test body, for end-of-test side-effect state comparison
 // (Proxy stores, DOM elements, callback counters, event arrays) when direct call/expect wrapping finds nothing.
-export function testEndTargets(text, testFile, testNames, ts = loadTypeScript()) {
-  const tree = parseSourceFile(ts, testFile, text);
+export function testEndTargets(text: string, testFile: string, testNames: string[], ts: any = loadTypeScript()): any[] {
+  const tree = (parseSourceFile as any)(ts, testFile, text);
   const blocks = collectTestBlocks(tree, testNames, ts);
-  const collectNames = (binding, out) => {
+  const collectNames = (binding: any, out: string[]) => {
     if (!binding) return;
     if (ts.isIdentifier(binding)) {
       if (!binding.text.startsWith('_')) out.push(binding.text);
@@ -585,7 +585,7 @@ export function testEndTargets(text, testFile, testNames, ts = loadTypeScript())
       for (const el of binding.elements) if (ts.isBindingElement(el)) collectNames(el.name, out);
     }
   };
-  const collectReferencedIds = (node, out) => {
+  const collectReferencedIds = (node: any, out: Set<string>) => {
     if (!node) return;
     if (ts.isIdentifier(node)) {
       const p = node.parent;
@@ -594,26 +594,26 @@ export function testEndTargets(text, testFile, testNames, ts = loadTypeScript())
         out.add(node.text);
       }
     }
-    ts.forEachChild(node, child => collectReferencedIds(child, out));
+    ts.forEachChild(node, (child: any) => collectReferencedIds(child, out));
   };
-  const targets = [];
+  const targets: any[] = [];
   for (const { title, body } of blocks) {
     if (!body.statements.length) continue;
-    if (body.statements.some(stmt => ts.isReturnStatement(stmt))) continue;
-    const vars = [];
+    if (body.statements.some((stmt: any) => ts.isReturnStatement(stmt))) continue;
+    const vars: string[] = [];
     for (const stmt of body.statements) {
       if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) collectNames(decl.name, vars);
       }
     }
     // Also capture outer describe-scoped variables (e.g. `let root: HTMLElement;`) referenced inside the test body.
-    const referenced = new Set();
+    const referenced = new Set<string>();
     collectReferencedIds(body, referenced);
     for (let cur = body.parent; cur; cur = cur.parent) {
       if (ts.isBlock(cur)) {
         for (const stmt of cur.statements) {
           if (!ts.isVariableStatement(stmt)) continue;
-          const outerNames = [];
+          const outerNames: string[] = [];
           for (const decl of stmt.declarationList.declarations) collectNames(decl.name, outerNames);
           for (const name of outerNames) {
             if (referenced.has(name)) vars.push(name);
@@ -633,9 +633,9 @@ export function testEndTargets(text, testFile, testNames, ts = loadTypeScript())
 
 // Wraps the end of one test body to snapshot observable local variables (primitives, arrays, plain/Proxy objects,
 // and DOM elements) after all test actions and existing assertions complete normally.
-export function recordingTestEndState(text, target, key, collectPath) {
+export function recordingTestEndState(text: string, target: any, key: string, collectPath?: string): string {
   const fnName = `__tmtEndState_${key}`;
-  const captures = target.vars.map(name => `try { __s[${JSON.stringify(name)}] = ${name}; } catch (e) {}`).join(' ');
+  const captures = target.vars.map((name: string) => `try { __s[${JSON.stringify(name)}] = ${name}; } catch (e) {}`).join(' ');
   const hook = `\n;(() => { var __s = Object.create(null); ${captures} ${fnName}(__s); })();\n`;
   const fallbackCollect = JSON.stringify(collectPath ?? `./.tmt-values-${key}.jsonl`);
   const helper = `
@@ -875,7 +875,7 @@ function ${fnName}(locals) {
   return text.slice(0, target.insertAt) + hook + text.slice(target.insertAt) + helper;
 }
 
-function formatStyleAccess(baseExpr, propName) {
+function formatStyleAccess(baseExpr: string, propName: string): string {
   if (propName.startsWith('--')) return `${baseExpr}.style.getPropertyValue(${JSON.stringify(propName)})`;
   const camel = propName.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(camel)
@@ -883,7 +883,7 @@ function formatStyleAccess(baseExpr, propName) {
     : `${baseExpr}.style.getPropertyValue(${JSON.stringify(propName)})`;
 }
 
-function diffDomSnapshots(baseExpr, orig, edit) {
+function diffDomSnapshots(baseExpr: string, orig: any, edit: any): any {
   const propOrder = ['childElementCount', 'scrollTop', 'scrollLeft', 'hidden', 'disabled', 'checked', 'value', 'className'];
   for (const prop of propOrder) {
     if (orig.props?.[prop] !== undefined && edit.props?.[prop] !== undefined && orig.props[prop] !== edit.props[prop]) {
@@ -931,7 +931,7 @@ function diffDomSnapshots(baseExpr, orig, edit) {
   return null;
 }
 
-function diffPartialObject(baseExpr, origFields, editFields, ts, prefixPath = []) {
+function diffPartialObject(baseExpr: string, origFields: any, editFields: any, ts: any, prefixPath: (string | number)[] = []): any {
   const keys = Object.keys(origFields ?? {}).sort();
   for (const key of keys) {
     if (!Object.hasOwn(editFields ?? {}, key)) continue;
@@ -960,7 +960,7 @@ function diffPartialObject(baseExpr, origFields, editFields, ts, prefixPath = []
   return null;
 }
 
-export function diffEndSnapshots(origSnap, editSnap, ts = loadTypeScript()) {
+export function diffEndSnapshots(origSnap: any, editSnap: any, ts: any = loadTypeScript()): any {
   if (!origSnap || !editSnap || typeof origSnap !== 'object' || typeof editSnap !== 'object') return null;
   for (const name of Object.keys(origSnap)) {
     const origEntry = origSnap[name];
@@ -997,7 +997,7 @@ export function diffEndSnapshots(origSnap, editSnap, ts = loadTypeScript()) {
 
 // The test file with one call wrapped so that every value it gives is written beside the file.
 // Supports primitives (`toBe`) and plain, acyclic, bounded arrays and objects (`toStrictEqual`) without invoking getters or Proxy traps.
-export function recordingCall(text, call, key, collectPath) {
+export function recordingCall(text: string, call: any, key: string, collectPath?: string): string {
   const name = `__tmtValue_${key}`;
   const fallbackCollect = JSON.stringify(collectPath ?? `./.tmt-values-${key}.jsonl`);
   // The file system and `node:util` are taken from Node itself, when the file has loaded or else at the first call: a test may
@@ -1078,8 +1078,8 @@ function ${name}(value) {
   return text.slice(0, call.start) + `${name}(${call.text})` + text.slice(call.end) + helper;
 }
 
-const valuesOf = run => (run.collected ?? '').split('\n').filter(Boolean).map(line => JSON.parse(line));
-const matcherFor = formatted => (formatted.startsWith('[') || formatted.startsWith('{')) ? 'toStrictEqual' : 'toBe';
+const valuesOf = (run: any): any[] => (run.collected ?? '').split('\n').filter(Boolean).map((line: string) => JSON.parse(line));
+const matcherFor = (formatted: string): string => (formatted.startsWith('[') || formatted.startsWith('{')) ? 'toStrictEqual' : 'toBe';
 
 // A value that a test run makes up afresh (an id, the time) would differ on the next run, and an assertion that
 // pins it would fail. These shapes are taken as such even when two runs happen to agree: a UUID, a date with a time
@@ -1087,7 +1087,7 @@ const matcherFor = formatted => (formatted.startsWith('[') || formatted.startsWi
 const uuidPattern = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const dateTimePattern = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
 const epochWindowMs = 10 * 365 * 24 * 3600 * 1000;
-export function looksVolatile(formatted) {
+export function looksVolatile(formatted: any): boolean {
   if (typeof formatted !== 'string') return false;
   if (uuidPattern.test(formatted) || dateTimePattern.test(formatted)) return true;
   const now = Date.now();
@@ -1097,7 +1097,7 @@ export function looksVolatile(formatted) {
   return false;
 }
 
-function parseFormattedObject(formatted, ts) {
+function parseFormattedObject(formatted: any, ts: any): Map<string, string> | null {
   if (typeof formatted !== 'string' || !formatted.startsWith('{') || !formatted.endsWith('}')) return null;
   const wrapped = `(${formatted})`;
   const tree = ts.createSourceFile('value.js', wrapped, ts.ScriptTarget.Latest, false);
@@ -1105,11 +1105,11 @@ function parseFormattedObject(formatted, ts) {
   let expr = tree.statements[0].expression;
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
   if (!ts.isObjectLiteralExpression(expr)) return null;
-  const entries = new Map();
+  const entries = new Map<string, string>();
   for (const prop of expr.properties) {
     if (!ts.isPropertyAssignment(prop)) return null;
     const name = prop.name;
-    let key;
+    let key: string;
     if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) key = name.text;
     else return null;
     if (key === '__proto__' || entries.has(key)) return null;
@@ -1118,7 +1118,7 @@ function parseFormattedObject(formatted, ts) {
   return entries;
 }
 
-function parseFormattedArray(formatted, ts) {
+function parseFormattedArray(formatted: any, ts: any): string[] | null {
   if (typeof formatted !== 'string' || !formatted.startsWith('[') || !formatted.endsWith(']')) return null;
   const wrapped = `(${formatted})`;
   const tree = ts.createSourceFile('value.js', wrapped, ts.ScriptTarget.Latest, false);
@@ -1126,10 +1126,10 @@ function parseFormattedArray(formatted, ts) {
   let expr = tree.statements[0].expression;
   while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
   if (!ts.isArrayLiteralExpression(expr)) return null;
-  return expr.elements.map(el => wrapped.slice(el.getStart(tree), el.end));
+  return expr.elements.map((el: any) => wrapped.slice(el.getStart(tree), el.end));
 }
 
-export function narrowSiblingPath(originalText, editedText, ts = loadTypeScript()) {
+export function narrowSiblingPath(originalText: any, editedText: any, ts: any = loadTypeScript()): { path: (string | number)[]; original: string; edited: string } | null {
   if (typeof originalText === 'string' && typeof editedText === 'string' &&
       originalText.startsWith('[') && editedText.startsWith('[')) {
     const origArr = parseFormattedArray(originalText, ts);
@@ -1167,15 +1167,15 @@ export function narrowSiblingPath(originalText, editedText, ts = loadTypeScript(
   const editMap = parseFormattedObject(editedText, ts);
   if (!origMap || !editMap || origMap.size < 2) return null;
   const keys = new Set([...origMap.keys(), ...editMap.keys()]);
-  const diffKeys = [];
+  const diffKeys: string[] = [];
   for (const key of keys) {
     if (!origMap.has(key) || !editMap.has(key) || origMap.get(key) !== editMap.get(key)) diffKeys.push(key);
   }
   if (diffKeys.length !== 1) return null;
   const [key] = diffKeys;
   if (!origMap.has(key) || !editMap.has(key)) return null;
-  const origChild = origMap.get(key);
-  const editChild = editMap.get(key);
+  const origChild = origMap.get(key)!;
+  const editChild = editMap.get(key)!;
   if ((origChild.startsWith('{') && editChild.startsWith('{')) || (origChild.startsWith('[') && editChild.startsWith('['))) {
     const deeper = narrowSiblingPath(origChild, editChild, ts);
     if (deeper) return { path: [key, ...deeper.path], original: deeper.original, edited: deeper.edited };
@@ -1183,7 +1183,7 @@ export function narrowSiblingPath(originalText, editedText, ts = loadTypeScript(
   return { path: [key], original: origChild, edited: editChild };
 }
 
-function formatTargetPath(base, path, awaited = false) {
+function formatTargetPath(base: string, path: (string | number)[], awaited: boolean = false): string {
   const needsParens = path.length > 0 && (awaited || /^\s*await\b/.test(base) || !/^[A-Za-z_$][\w$.[\]()]*$/.test(base.trim()));
   let expr = needsParens ? `(${base})` : base;
   for (const key of path) {
@@ -1196,8 +1196,13 @@ function formatTargetPath(base, path, awaited = false) {
 // Reuses one temporary project copy and one warm Vitest 4/5 child process (`cwd: workspace`, dedicated IPC channel,
 // `isolate: true` per run) across all assertion-strength value recordings, terminating the child process group
 // cleanly on timeout or exit.
-async function withWarmAssertionSession(root, subjectsByFile, options, action) {
-  return withCopy(root, async (workspace, temp) => {
+async function withWarmAssertionSession(
+  root: string,
+  subjectsByFile: Map<string, any>,
+  options: any,
+  action: (runInSession: (req: any) => Promise<any>) => Promise<any>,
+): Promise<any> {
+  return withCopy(root, async (workspace: string, temp: string) => {
     const configArg = options.config ?? '';
     const child = spawn(process.execPath, [sessionWorker, workspace, configArg], {
       cwd: workspace,
@@ -1211,7 +1216,7 @@ async function withWarmAssertionSession(root, subjectsByFile, options, action) {
         VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'vitest-fs-cache'),
       },
     });
-    const exited = new Promise(resolveExit => child.once('exit', resolveExit));
+    const exited = new Promise<void>(resolveExit => child.once('exit', () => resolveExit()));
     const killGroup = () => {
       if (!child.pid) return;
       try {
@@ -1221,11 +1226,11 @@ async function withWarmAssertionSession(root, subjectsByFile, options, action) {
         else if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       } catch { /* group already gone */ }
     };
-    const pending = new Map();
-    let readyResolve;
-    const readyPromise = new Promise(resolveReady => { readyResolve = resolveReady; });
+    const pending = new Map<number, (msg: any) => void>();
+    let readyResolve: ((ready: boolean) => void) | null = null;
+    const readyPromise = new Promise<boolean>(resolveReady => { readyResolve = resolveReady; });
     let broken = false;
-    child.on('message', msg => {
+    child.on('message', (msg: any) => {
       if (!msg || typeof msg !== 'object') return;
       if ('ready' in msg && readyResolve) {
         const done = readyResolve;
@@ -1249,20 +1254,20 @@ async function withWarmAssertionSession(root, subjectsByFile, options, action) {
     child.once('disconnect', failPending);
     const timeoutMs = (options.timeout ?? 60) * 1000;
     try {
-      let bootTimer;
+      let bootTimer: ReturnType<typeof setTimeout> | undefined;
       const ready = await Promise.race([
         readyPromise,
-        new Promise(resolveTimeout => { bootTimer = setTimeout(() => resolveTimeout(false), Math.min(timeoutMs, 30_000)); }),
+        new Promise<boolean>(resolveTimeout => { bootTimer = setTimeout(() => resolveTimeout(false), Math.min(timeoutMs, 30_000)); }),
       ]);
       clearTimeout(bootTimer);
       if (!ready) return null;
       let nextId = 1;
-      const runInSession = async ({ testFile, rewriteContent, collect, trial }) => {
+      const runInSession = async ({ testFile, rewriteContent, collect, trial }: any) => {
         if (broken || !child.connected) return null;
         const id = nextId++;
         const subject = trial ? subjectsByFile.get(trial.site.location.file) : null;
-        let timer;
-        const response = await new Promise(resolveWait => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const response = await new Promise<any>(resolveWait => {
           pending.set(id, resolveWait);
           timer = setTimeout(() => {
             pending.delete(id);
@@ -1295,10 +1300,10 @@ async function withWarmAssertionSession(root, subjectsByFile, options, action) {
       if (child.connected) {
         try { child.send({ close: true }); } catch { /* ignore */ }
       }
-      let closeTimer;
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         exited,
-        new Promise(resolveWait => { closeTimer = setTimeout(() => { killGroup(); resolveWait(); }, 5_000); }),
+        new Promise<void>(resolveWait => { closeTimer = setTimeout(() => { killGroup(); resolveWait(); }, 5_000); }),
       ]);
       clearTimeout(closeTimer);
       killGroup();
@@ -1307,13 +1312,13 @@ async function withWarmAssertionSession(root, subjectsByFile, options, action) {
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
 }
 
-export async function strengthenAssertions(root, report, options, run = defaultRun) {
+export async function strengthenAssertions(root: string, report: any, options: any, run: any = defaultRun): Promise<any> {
   const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials;
   const concurrency = options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1));
   const ts = loadTypeScript();
   const resolveContext = { root, allowBoundNonLiteral: true, cache: { tsconfigs: new Map(), resolved: new Map(), asts: new Map(), exports: new Map() } };
-  const subjectsByFile = new Map();
-  const candidates = [];
+  const subjectsByFile = new Map<string, any>();
+  const candidates: any[] = [];
   for (const gap of report.diagnostics ?? []) {
     const mutation = gap.mutations?.[0];
     if (!gap.tests?.length || !mutation || gap.suggestedTest || !gap.location?.file) continue;
@@ -1324,12 +1329,12 @@ export async function strengthenAssertions(root, report, options, run = defaultR
       subjectsByFile.set(gap.location.file, subject);
     }
     const trial = { site: { location: gap.location }, edit: mutation.source?.edit ?? mutation.edit, replacement: mutation.source?.replacement ?? mutation.replacement };
-    const calls = [];
-    const endTargets = [];
-    const seenCallIds = new Set();
-    for (const testFile of [...new Set(gap.tests.map(test => test.file))].slice(0, 2)) {
+    const calls: any[] = [];
+    const endTargets: any[] = [];
+    const seenCallIds = new Set<string>();
+    for (const testFile of [...new Set<string>(gap.tests.map((test: any) => test.file))].slice(0, 2)) {
       const text = readFileSync(inside(root, testFile), 'utf8');
-      const names = gap.tests.filter(test => test.file === testFile).map(test => test.name);
+      const names = gap.tests.filter((test: any) => test.file === testFile).map((test: any) => test.name);
       // A replay that fails may leave external state behind, like any failed trial.
       const attempt = hookAfterFailedRunsAsync(runnerFactory(root, [subject], { ...options, test: [testFile] }), root, options);
       for (const call of weakCalls(text, testFile, gap.location.file, names, ts, resolveContext)) {
@@ -1362,9 +1367,9 @@ export async function strengthenAssertions(root, report, options, run = defaultR
 
   // Runs as they are, shared across findings: the first for each call or end state, and a second one made only
   // before a suggestion is published, to leave out values that change from run to run.
-  const originalPromises = new Map();
-  const confirmPromises = new Map();
-  const recordOnce = (cache, id, record) => {
+  const originalPromises = new Map<string, Promise<any>>();
+  const confirmPromises = new Map<string, Promise<any>>();
+  const recordOnce = (cache: Map<string, Promise<any>>, id: string, record: () => Promise<any>) => {
     let promise = cache.get(id);
     if (!promise) {
       promise = record();
@@ -1374,7 +1379,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
     return promise;
   };
   let tried = 0;
-  const evaluateCandidate = async ({ gap, trial, calls, endTargets }, sessionRun) => {
+  const evaluateCandidate = async ({ gap, trial, calls, endTargets }: any, sessionRun: ((req: any) => Promise<any>) | null) => {
     let perGapTried = 0;
     // Reserve at least one trial slot for Pass 2 end-of-test state inspection when Pass 2 targets exist.
     const pass1Limit = endTargets.length ? 3 : 4;
@@ -1403,7 +1408,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
       // the call, or returns an unformattable value, nothing is suggested.
       // The values are matched by their order, so the call has to be made as often with the edit as without.
       const at = edited.length === original.length
-        ? original.findIndex((value, index) => edited[index] !== null && edited[index] !== value)
+        ? original.findIndex((value: any, index: number) => edited[index] !== null && edited[index] !== value)
         : -1;
       if (at === -1) continue;
       // A result the test keeps is compared where it is kept: calling again may give another value.
@@ -1447,7 +1452,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
       const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect, trial });
       const edited = valuesOf(outcome);
       if (edited.length !== original.length) continue;
-      let diff = null;
+      let diff: any = null;
       for (let i = 0; i < original.length; i++) {
         diff = diffEndSnapshots(original[i], edited[i], ts);
         if (diff) break;
@@ -1455,7 +1460,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
       if (!diff || looksVolatile(diff.original)) continue;
       // Any state that differs between two runs as they are is left alone.
       const again = await recordOnce(confirmPromises, id, record);
-      if (again.length !== original.length || again.some((snapshot, i) => diffEndSnapshots(original[i], snapshot, ts))) continue;
+      if (again.length !== original.length || again.some((snapshot: any, i: number) => diffEndSnapshots(original[i], snapshot, ts))) continue;
       gap.suggestedTest = diff.suggestedTest;
       gap.strengthens = {
         kind: 'state', file: testFile, test: target.test, line: target.line, column: target.column,
@@ -1483,7 +1488,7 @@ export async function strengthenAssertions(root, report, options, run = defaultR
   let cursor = 0;
   while (cursor < candidates.length && tried < 24) {
     const remaining = 24 - tried;
-    const batch = [];
+    const batch: any[] = [];
     let reserved = 0;
     while (cursor < candidates.length && batch.length < concurrency) {
       const worstCase = Math.min(4, candidates[cursor].calls.length + candidates[cursor].endTargets.length);
@@ -1492,13 +1497,13 @@ export async function strengthenAssertions(root, report, options, run = defaultR
       reserved += worstCase;
       if (reserved >= remaining) break;
     }
-    await inParallel(batch, batch.length, candidate => evaluateCandidate(candidate, null));
+    await inParallel(batch, batch.length, (candidate: any) => evaluateCandidate(candidate, null));
   }
   return applyAfterFailedTrialTotals(report, options);
 }
 
 // The plain source edits are for the runs above and are not part of the report.
-export function withoutSourceEdits(report) {
+export function withoutSourceEdits(report: any): any {
   for (const gap of report.diagnostics ?? []) for (const mutation of gap.mutations ?? []) delete mutation.source;
   return report;
 }

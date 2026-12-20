@@ -8,18 +8,18 @@ const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url
 const runnerScript = fileURLToPath(new URL('./node-test-runner.mjs', import.meta.url));
 const preloadScriptUrl = pathToFileURL(fileURLToPath(new URL('./node-test-preload.mjs', import.meta.url))).href;
 
-function toPosix(path) {
+function toPosix(path: string): string {
   return sep === '/' ? path : path.replaceAll(sep, '/');
 }
 
-function isSameFileName(name, relFile) {
+function isSameFileName(name: unknown, relFile: unknown): boolean {
   if (!name || !relFile) return false;
   const normName = String(name).replaceAll('\\', '/').replace(/^\.\//, '');
   const normFile = String(relFile).replaceAll('\\', '/').replace(/^\.\//, '');
   return normName === normFile || normName.endsWith('/' + normFile);
 }
 
-function extractStderrDetail(stderrText) {
+function extractStderrDetail(stderrText: unknown): string {
   if (!stderrText) return '';
   const lines = String(stderrText).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const errorLine = lines.find(line =>
@@ -38,8 +38,15 @@ function extractStderrDetail(stderrText) {
   return summary;
 }
 
+export interface NodeTestSettings {
+  testFiles?: string[];
+  timeout?: number;
+  recordObservations?: boolean;
+  signal?: AbortSignal;
+}
+
 // Classify structured events emitted by `node:test`'s `run()` into TMT's standard run outcome shape.
-export function classifyNodeTestEvents(report, exitCode, expectedFiles = []) {
+export function classifyNodeTestEvents(report: any, exitCode: number | null, expectedFiles: string[] = []): any {
   if (!report || typeof report !== 'object' || !Array.isArray(report.events)) {
     return {
       status: 'error',
@@ -51,17 +58,17 @@ export function classifyNodeTestEvents(report, exitCode, expectedFiles = []) {
       fileErrors: [],
     };
   }
-  const errors = [];
-  const moduleErrors = [];
-  const fileErrors = [];
-  const tests = [];
-  const executedFiles = new Set();
-  const registeredFiles = new Set();
-  const fileStderr = report.fileStderr ?? {};
+  const errors: string[] = [];
+  const moduleErrors: string[] = [];
+  const fileErrors: Array<{ file: string; message: string }> = [];
+  const tests: any[] = [];
+  const executedFiles = new Set<string>();
+  const registeredFiles = new Set<string>();
+  const fileStderr: Record<string, string> = report.fileStderr ?? {};
   // Because `concurrency: 1` runs one test file at a time, a single nesting stack keeps
   // helper-registered subtests attached to their enclosing suite even when `data.file` points to the helper.
-  let stack = [];
-  const occurrences = new Map();
+  let stack: Array<{ name: string; nesting: number; hasChildren: boolean }> = [];
+  const occurrences = new Map<string, number>();
   let timedOut = false;
 
   if (report.error) errors.push(String(report.error));
@@ -77,16 +84,16 @@ export function classifyNodeTestEvents(report, exitCode, expectedFiles = []) {
     const nesting = Number(event.nesting ?? 0);
 
     if (event.type === 'test:start') {
-      while (stack.length && stack.at(-1).nesting >= nesting) stack.pop();
-      if (stack.length) stack.at(-1).hasChildren = true;
+      while (stack.length && stack.at(-1)!.nesting >= nesting) stack.pop();
+      if (stack.length) stack.at(-1)!.hasChildren = true;
       stack.push({ name: String(event.name ?? ''), nesting, hasChildren: false });
       continue;
     }
 
     if (event.type !== 'test:pass' && event.type !== 'test:fail') continue;
 
-    while (stack.length && stack.at(-1).nesting > nesting) stack.pop();
-    const frame = stack.length && stack.at(-1).nesting === nesting ? stack.pop() : null;
+    while (stack.length && stack.at(-1)!.nesting > nesting) stack.pop();
+    const frame = stack.length && stack.at(-1)!.nesting === nesting ? stack.pop() : null;
     const hasChildren = Boolean(frame?.hasChildren);
     const ancestors = stack.map(entry => entry.name);
     const fullName = [...ancestors, String(event.name ?? '')].join(' > ');
@@ -198,7 +205,11 @@ export function classifyNodeTestEvents(report, exitCode, expectedFiles = []) {
   };
 }
 
-export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_000, recordObservations = false } = {}) {
+export function nodeTestCommand(
+  rawRoot: string,
+  temp: string,
+  { testFiles = [], timeout = 60_000, recordObservations = false }: NodeTestSettings = {},
+) {
   const root = canonicalPath(rawRoot);
   const testsToRun = [...new Set(testFiles.map(file => inside(root, file)))];
   const expectedFiles = testsToRun.map(file => toPosix(relative(root, file)));
@@ -219,12 +230,12 @@ export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_00
     ...(recordObservations ? { execArgv: ['--import', preloadScriptUrl] } : {}),
   }), 'utf8');
   // `--worker-env NODE_OPTIONS=...` is the copy's own value; the preload is added to it, not put in its place.
-  const baseNodeOptions = String(copyEnvironment(temp).NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? '').trim();
+  const baseNodeOptions = String((copyEnvironment(temp) as Record<string, unknown>).NODE_OPTIONS ?? process.env.NODE_OPTIONS ?? '').trim();
   const preloadOpt = `--import ${preloadScriptUrl}`;
   const mergedNodeOptions = recordObservations
     ? (baseNodeOptions.includes(preloadScriptUrl) ? baseNodeOptions : (baseNodeOptions ? `${baseNodeOptions} ${preloadOpt}` : preloadOpt))
     : undefined;
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...copyEnvironment(temp),
     CI: 'true',
@@ -244,16 +255,16 @@ export function nodeTestCommand(rawRoot, temp, { testFiles = [], timeout = 60_00
     options: {
       cwd: root,
       env,
-      encoding: 'utf8',
+      encoding: 'utf8' as const,
       timeout: timeout + 5_000,
       maxBuffer: 4 * 1024 * 1024,
     },
   };
 }
 
-export function readNodeObservations(obsDir) {
+export function readNodeObservations(obsDir: string | null | undefined): any[] {
   if (!obsDir || !existsSync(obsDir)) return [];
-  const records = [];
+  const records: any[] = [];
   for (const name of readdirSync(obsDir).sort()) {
     // A Worker ended with unpublished observations, possibly before its first message.
     if (name.endsWith('.json.pending')) {
@@ -270,7 +281,10 @@ export function readNodeObservations(obsDir) {
   return records;
 }
 
-function nodeTestOutcome({ report, obsDir, expectedFiles, timeout }, result) {
+function nodeTestOutcome(
+  { report, obsDir, expectedFiles, timeout }: ReturnType<typeof nodeTestCommand>,
+  result: { status: number | null; stdout?: string; stderr?: string; error?: (Error & { code?: string }) | undefined },
+): any {
   const output = result.error?.message ?? ((result.stderr ?? '') + (result.stdout ?? ''));
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
     return {
@@ -302,38 +316,39 @@ function nodeTestOutcome({ report, obsDir, expectedFiles, timeout }, result) {
     const observations = obsDir ? readNodeObservations(obsDir) : undefined;
     return { ...classified, output, ...(observations !== undefined ? { observations } : {}) };
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
     return {
       status: 'error',
-      statusReason: `Invalid Node test report JSON: ${error.message}`,
-      output: output + '\n' + error.message,
+      statusReason: `Invalid Node test report JSON: ${message}`,
+      output: output + '\n' + message,
       tests: [],
       files: expectedFiles,
-      errors: [error.message],
+      errors: [message],
       moduleErrors: [],
       fileErrors: [],
     };
   }
 }
 
-export function runNodeTest(root, temp, settings) {
+export function runNodeTest(root: string, temp: string, settings?: NodeTestSettings): any {
   const command = nodeTestCommand(root, temp, settings);
   return nodeTestOutcome(command, spawnSync(process.execPath, command.args, command.options));
 }
 
-export async function runNodeTestAsync(root, temp, settings) {
+export async function runNodeTestAsync(root: string, temp: string, settings?: NodeTestSettings): Promise<any> {
   const command = nodeTestCommand(root, temp, settings);
-  const result = await new Promise(settle => {
+  const result = await new Promise<{ status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; error?: Error & { code?: string } }>(settle => {
     const child = spawn(process.execPath, command.args, {
       ...command.options,
       stdio: ['ignore', 'pipe', 'pipe'],
       ...(settings?.signal ? { signal: settings.signal } : {}),
     });
-    const output = { stdout: '', stderr: '' };
-    for (const stream of ['stdout', 'stderr']) {
+    const output: { stdout: string; stderr: string } = { stdout: '', stderr: '' };
+    for (const stream of ['stdout', 'stderr'] as const) {
       child[stream].setEncoding('utf8');
-      child[stream].on('data', chunk => { if (output[stream].length < command.options.maxBuffer) output[stream] += chunk; });
+      child[stream].on('data', (chunk: string) => { if (output[stream].length < command.options.maxBuffer) output[stream] += chunk; });
     }
-    let failure;
+    let failure: (Error & { code?: string }) | undefined;
     child.once('error', error => { failure = error; });
     child.once('close', (status, signal) => settle({
       status,

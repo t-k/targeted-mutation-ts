@@ -1,24 +1,26 @@
-function hasSpan(diagnostic) {
-  return diagnostic?.location &&
+function hasSpan(diagnostic: any): boolean {
+  return Boolean(
+    diagnostic?.location &&
     typeof diagnostic.location.file === 'string' &&
     typeof diagnostic.location.start === 'number' &&
-    typeof diagnostic.location.end === 'number';
+    typeof diagnostic.location.end === 'number'
+  );
 }
 
-function strictlyEncloses(outer, inner) {
+function strictlyEncloses(outer: any, inner: any): boolean {
   return outer.location.file === inner.location.file &&
     outer.location.start <= inner.location.start &&
     inner.location.end <= outer.location.end &&
     (outer.location.start < inner.location.start || inner.location.end < outer.location.end);
 }
 
-function isConstantInnerGap(diagnostic) {
+function isConstantInnerGap(diagnostic: any): boolean {
   if (diagnostic?.kind !== 'INPUT GAP') return false;
   const rule = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
   return rule === 'equality-constant/v1';
 }
 
-function isRedundantOuterGap(diagnostic) {
+function isRedundantOuterGap(diagnostic: any): boolean {
   if (diagnostic?.kind !== 'INPUT GAP') return false;
   const rule = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
   if (rule !== 'ignored-operand/v1') return false;
@@ -28,7 +30,7 @@ function isRedundantOuterGap(diagnostic) {
   return !replacement.includes('&&') && !replacement.includes('||') && !replacement.includes('??');
 }
 
-function inferConstantForm(inner) {
+function inferConstantForm(inner: any): 'true' | 'false' | null {
   if (inner.constantForm === 'true' || inner.constantForm === 'false') return inner.constantForm;
   const rep = String(inner.mutations?.[0]?.replacement ?? '').trim();
   if (/,\s*false\)$/.test(rep) || rep === 'false') return 'false';
@@ -36,7 +38,7 @@ function inferConstantForm(inner) {
   return null;
 }
 
-function matchesDirectLeftObligation(outer, inner) {
+function matchesDirectLeftObligation(outer: any, inner: any): boolean {
   if (outer === inner || outer.location.file !== inner.location.file) return false;
   if (Array.isArray(outer.leftSpan) && outer.leftSpan.length === 2) {
     if (inner.location.start !== outer.leftSpan[0] || inner.location.end !== outer.leftSpan[1]) return false;
@@ -59,13 +61,13 @@ function matchesDirectLeftObligation(outer, inner) {
 // is already reported as an `equality-constant/v1` INPUT GAP with the same input obligation.
 // When `mutants` is passed, records a JSON-serializable `coveredBy` link on the suppressed mutant
 // so reports and `explain` remain traceable without exposing a bare `survived` line in default text output.
-export function suppressEnclosingDiagnostics(diagnostics, mutants = null) {
+export function suppressEnclosingDiagnostics(diagnostics: any[], mutants: any[] | null = null): any[] {
   if (!Array.isArray(diagnostics) || diagnostics.length < 2) return diagnostics;
   const innerConstantGaps = diagnostics.filter(d => isConstantInnerGap(d) && hasSpan(d));
   if (!innerConstantGaps.length) return diagnostics;
 
-  const mutantsBySite = Array.isArray(mutants) ? new Map() : null;
-  if (mutantsBySite) {
+  const mutantsBySite = Array.isArray(mutants) ? new Map<any, any[]>() : null;
+  if (mutantsBySite && mutants) {
     for (const m of mutants) {
       for (const key of [m.id, m.site]) {
         if (!key) continue;

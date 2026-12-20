@@ -9,14 +9,23 @@ import { performance } from 'node:perf_hooks';
 // marker (`clearPending`). A Worker terminated in between leaves the marker, and the runner then takes its coverage
 // as incomplete. If the marker cannot be written, the full write is made before the message as usual.
 // The time spent writing stays within about 1/(ratio + 1) of the time the Worker runs.
+export interface ObservationFlusherOptions {
+  write: () => boolean | void;
+  markPending: () => boolean;
+  clearPending: () => void;
+  now?: () => number;
+  defer?: (fn: () => void) => unknown;
+  ratio?: number;
+}
+
 export function createObservationFlusher({
   write,
   markPending,
   clearPending,
   now = () => performance.now(),
-  defer = fn => setImmediate(fn),
+  defer = (fn: () => void) => setImmediate(fn),
   ratio = 9,
-}) {
+}: ObservationFlusherOptions) {
   let cost = 0;
   let lastEnd = -Infinity;
   let pending = false;

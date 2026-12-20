@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 
-process.stdout.on('error', error => {
+process.stdout.on('error', (error: NodeJS.ErrnoException) => {
   if (error?.code === 'EPIPE') process.exit(process.exitCode ?? 0);
   throw error;
 });
@@ -78,10 +78,10 @@ const CLI_OPTIONS = {
   version: { type: 'boolean', short: 'v' },
 };
 
-function flagEditDistance(a, b) {
+function flagEditDistance(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
-  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
   for (let i = 0; i <= m; i++) dp[i][0] = i;
   for (let j = 0; j <= n; j++) dp[0][j] = j;
   for (let i = 1; i <= m; i++) {
@@ -92,10 +92,10 @@ function flagEditDistance(a, b) {
   return dp[m][n];
 }
 
-function suggestCliFlag(unknownFlag) {
+function suggestCliFlag(unknownFlag: unknown): string | null {
   const query = String(unknownFlag ?? '').replace(/^-+/, '').toLowerCase();
   if (!query) return null;
-  let best = null;
+  let best: string | null = null;
   let bestDist = Infinity;
   for (const name of Object.keys(CLI_OPTIONS)) {
     const d = flagEditDistance(query, name);
@@ -110,11 +110,11 @@ function suggestCliFlag(unknownFlag) {
 
 try {
   const [command, ...args] = process.argv.slice(2);
-  let positionals;
-  let values;
+  let positionals: string[];
+  let values: Record<string, any>;
   try {
-    ({ positionals, values } = parseArgs({ args, allowPositionals: true, options: CLI_OPTIONS }));
-  } catch (parseErr) {
+    ({ positionals, values } = parseArgs({ args, allowPositionals: true, options: CLI_OPTIONS as any }));
+  } catch (parseErr: any) {
     if (parseErr?.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
       const m = /Unknown option '([^']+)'/.exec(parseErr.message);
       const badFlag = m ? m[1] : args.find(a => a.startsWith('-')) ?? '';
@@ -136,7 +136,7 @@ try {
       }
       rawJson = readFileSync(values.from, 'utf8');
     } else if (!process.stdin.isTTY) {
-      const chunks = [];
+      const chunks: Buffer[] = [];
       for await (const chunk of process.stdin) chunks.push(chunk);
       rawJson = Buffer.concat(chunks).toString('utf8');
       if (!rawJson.trim()) {
@@ -148,7 +148,7 @@ try {
     let report;
     try {
       report = JSON.parse(rawJson);
-    } catch (err) {
+    } catch (err: any) {
       throw new Error(`Invalid JSON report: ${err.message}`);
     }
     console.log(renderExplain(report, positionals[0]));
@@ -187,9 +187,9 @@ try {
       onWarning: msg => process.stderr.write(`Warning: ${msg}\n`),
     });
     const runValues = merged.values;
-    const configSourcedKeys = merged.configSourcedKeys ?? new Set();
+    const configSourcedKeys = merged.configSourcedKeys ?? new Set<string>();
     const configSourceName = merged.sourceName ?? 'project config';
-    const warnOrThrowConfigOption = (flag, message) => {
+    const warnOrThrowConfigOption = (flag: string, message: string): void => {
       if (configSourcedKeys.has(flag)) {
         process.stderr.write(`Warning: Ignoring "${flag}" from ${configSourceName}: ${message}\n`);
         delete runValues[flag];
@@ -202,7 +202,7 @@ try {
     // the current directory.
     if (configSourcedKeys.has('baseline')) runValues.baseline = resolve(project, runValues.baseline);
     if (configSourcedKeys.has('skip-killed-from')) {
-      runValues['skip-killed-from'] = runValues['skip-killed-from'].map(path => resolve(project, path));
+      runValues['skip-killed-from'] = runValues['skip-killed-from'].map((path: string) => resolve(project, path));
     }
     // A selection the configuration supplies is the project's full run; only one made for this run can number
     // findings differently from the baseline (see `partialRunSelection`).
@@ -282,7 +282,7 @@ try {
     {
       const { parseWorkerEnv } = await import('../src/worker-env.mjs');
       const { setWorkerEnv } = await import('../src/vitest.mjs');
-      setWorkerEnv(parseWorkerEnv(runValues['worker-env'] ?? []));
+      (setWorkerEnv as any)(parseWorkerEnv(runValues['worker-env'] ?? []));
     }
     if (runValues['replace-baseline'] && !runValues['write-baseline']) {
       throw new Error('--replace-baseline requires --write-baseline');
@@ -292,15 +292,15 @@ try {
     }
     if (runValues['exclude-rule']?.length) {
       const { validateExcludeRules } = await import('../src/builtin-mutations.mjs');
-      const rawRules = runValues['exclude-rule'].flatMap(entry => entry.split(',')).map(s => s.trim()).filter(Boolean);
+      const rawRules = runValues['exclude-rule'].flatMap((entry: string) => entry.split(',')).map((s: string) => s.trim()).filter(Boolean);
       runValues['exclude-rule'] = validateExcludeRules(rawRules);
     }
     const format = chooseFormat(runValues.format, process.stdout.isTTY === true);
-    const canonicalOutputKeys = filePath => {
+    const canonicalOutputKeys = (filePath: string): string[] => {
       const abs = resolve(filePath);
-      const keys = [];
+      const keys: string[] = [];
       // Walk up to the nearest existing ancestor so symlinks above uncreated subdirectories resolve identically.
-      const tail = [];
+      const tail: string[] = [];
       let cursor = abs;
       while (!existsSync(cursor)) {
         const parent = dirname(cursor);
@@ -315,10 +315,10 @@ try {
       if (st?.isFile()) keys.push(`ino:${st.dev}:${st.ino}`);
       return keys;
     };
-    const seenOutputs = new Map();
+    const seenOutputs = new Map<string, string>();
     const PROTECTED_OUTPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
     const SOURCE_OR_TEST_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
-    const protectedInputKeys = new Set();
+    const protectedInputKeys = new Set<string>();
     for (const inputFlag of ['config', 'tsconfig', 'spec']) {
       if (typeof runValues[inputFlag] === 'string' && runValues[inputFlag].trim()) {
         for (const key of canonicalOutputKeys(resolve(project, runValues[inputFlag]))) {
@@ -367,7 +367,7 @@ try {
     const baselineData = runValues.baseline ? loadBaselineWithReasons(runValues.baseline) : null;
     // Validate project paths and expand any globs before copying the project to a temporary directory.
     const validated = validateAndExpandInputs(project, merged.files, runValues);
-    let priorSurvivors = null;
+    let priorSurvivors: any = null;
     if (runValues['skip-killed-from']?.length) {
       const priorKills = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
       if (!runValues.audit) {
@@ -378,8 +378,8 @@ try {
     const files = validated.files;
     // What the sources were when the run began. A report vouches for its kills through these digests, so a file
     // that is edited while the run is under way must not be recorded with the digest of its later content.
-    const digestOf = relFile => createHash('sha256').update(readFileSync(resolve(validated.root, relFile))).digest('hex');
-    const digestsAtStart = new Map();
+    const digestOf = (relFile: string): string => createHash('sha256').update(readFileSync(resolve(validated.root, relFile))).digest('hex');
+    const digestsAtStart = new Map<string, string>();
     let digestScope = files;
     if (!files.length && !runValues.list) {
       // Without file arguments the scope is discovered later; every source it can select is under the root.
@@ -407,7 +407,7 @@ try {
     }
     if (validated.exclude?.length) runValues.exclude = validated.exclude;
     if (validated.tests) runValues.test = validated.tests;
-    let gitignoredExclusions = [];
+    let gitignoredExclusions: string[] = [];
     if (runValues['copy-exclude-gitignore']) {
       gitignoredExclusions = gitignoredCopyExclusions(validated.root);
       if (gitignoredExclusions.length) {
@@ -418,61 +418,61 @@ try {
       const { resolveCopyExclusions, resolveCopyInclusions } = await import('../src/vitest.mjs');
       if (runValues['copy-include']?.length) {
         const activeInclusions = resolveCopyInclusions(validated.root, runValues['copy-include'], {
-          onMissing: path => {
+          onMissing: (path: string) => {
             const safePath = /[\x00-\x1f\x7f]/.test(path) ? JSON.stringify(path) : path;
             process.stderr.write(`Warning: Copy inclusion does not exist, skipping: ${safePath}\n`);
           },
         });
-        runValues['copy-include'] = activeInclusions.map(entry => relative(validated.root, entry));
+        runValues['copy-include'] = activeInclusions.map((entry: string) => relative(validated.root, entry));
       }
       if (runValues['copy-exclude']?.length) {
         const activeExclusions = resolveCopyExclusions(validated.root, runValues['copy-exclude'], {
-          onMissing: path => {
+          onMissing: (path: string) => {
             const safePath = /[\x00-\x1f\x7f]/.test(path) ? JSON.stringify(path) : path;
             process.stderr.write(`Warning: Copy exclusion does not exist, skipping: ${safePath}\n`);
           },
         });
-        runValues['copy-exclude'] = activeExclusions.map(entry => relative(validated.root, entry));
+        runValues['copy-exclude'] = activeExclusions.map((entry: string) => relative(validated.root, entry));
       }
       if (gitignoredExclusions.length && runValues['copy-include']?.length) {
         const activeInclusions = resolveCopyInclusions(validated.root, runValues['copy-include']);
-        const normKey = value => (process.platform === 'win32' ? value.toLowerCase() : value);
+        const normKey = (value: string): string => (process.platform === 'win32' ? value.toLowerCase() : value);
         gitignoredExclusions = gitignoredExclusions.filter(entry => {
           const entryAbs = normKey(resolve(validated.root, entry));
           // Only drop a gitignored entry from hint candidates when it is itself fully re-included,
           // not when only a nested child inside it was re-included.
-          return !activeInclusions.some(inc => {
+          return !activeInclusions.some((inc: string) => {
             const incAbs = normKey(inc);
             return entryAbs === incAbs || entryAbs.startsWith(incAbs + (process.platform === 'win32' ? '\\' : '/'));
           });
         });
       }
     }
-    const logProgress = runValues.progress ? message => process.stderr.write(`[tmt] ${message}\n`) : () => {};
-    const seenTypeCheckWarnings = new Set();
-    const onTypeCheckWarning = message => {
+    const logProgress = runValues.progress ? (message: string) => process.stderr.write(`[tmt] ${message}\n`) : () => {};
+    const seenTypeCheckWarnings = new Set<string>();
+    const onTypeCheckWarning = (message: unknown): void => {
       const safe = String(message).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
       if (seenTypeCheckWarnings.has(safe)) return;
       seenTypeCheckWarnings.add(safe);
       process.stderr.write(`Warning: ${safe}\n`);
     };
     runValues.onTypeCheckWarning = onTypeCheckWarning;
-    const changedLines = new Map();
-    if (runValues.since !== undefined) runValues.onChangedScope = scope => {
+    const changedLines = new Map<string, (line: number) => boolean>();
+    if (runValues.since !== undefined) runValues.onChangedScope = (scope: Array<{ file: string; selected: (line: number) => boolean }>) => {
       for (const { file, selected } of scope) changedLines.set(file, selected);
     };
     if (runValues.progress) runValues.onProgress = logProgress;
-    let relatedCopy = null;
-    let result;
+    let relatedCopy: any = null;
+    let result: any;
     const SIGNAL_BURST_DEBOUNCE_MS = 250;
     const shutdownController = new AbortController();
-    let interruptedSignal = null;
+    let interruptedSignal: string | null = null;
     let signalCount = 0;
     let firstSignalAt = 0;
-    let restoreGracefulSignal = null;
+    let restoreGracefulSignal: (() => void) | null = null;
     const onCliSigint = () => onCliSignal('SIGINT', 130);
     const onCliSigterm = () => onCliSignal('SIGTERM', 143);
-    const onCliSignal = (sig, code) => {
+    const onCliSignal = (sig: string, code: number): void => {
       const now = performance.now();
       if (signalCount === 1 && sig === interruptedSignal && (now - firstSignalAt) < SIGNAL_BURST_DEBOUNCE_MS) {
         // Process managers such as GNU `timeout` (without --foreground) deliver the same signal
@@ -509,12 +509,12 @@ try {
           const { createCopy, inside, resolveRelatedVitestSpecs, runnerPackage } = await import('../src/vitest.mjs');
           const relatedTimeoutSeconds = runValues['baseline-timeout'] ?? runValues.timeout;
           runnerPackage(validated.root, 'vitest');
-          relatedCopy = createCopy(validated.root, {
+          relatedCopy = (createCopy as any)(validated.root, {
             exclude: runValues['copy-exclude'],
             include: runValues['copy-include'],
             onProgress: runValues.onProgress,
           });
-          const resolved = await resolveRelatedVitestSpecs(validated.root, relatedTargets, {
+          const resolved = await (resolveRelatedVitestSpecs as any)(validated.root, relatedTargets, {
             config: runValues.config,
             copyExclude: runValues['copy-exclude'],
             copyInclude: runValues['copy-include'],
@@ -525,18 +525,18 @@ try {
           let selectedTests = resolved.tests;
           let selectedSpecs = resolved.specs;
           if (runValues.test?.length) {
-            const allowedTests = new Set(runValues.test.map(file => relative(validated.root, inside(validated.root, file))));
-            selectedTests = resolved.tests.filter(file => allowedTests.has(file));
-            selectedSpecs = resolved.specs.filter(spec => allowedTests.has(spec.file));
+            const allowedTests = new Set(runValues.test.map((file: string) => relative(validated.root, inside(validated.root, file))));
+            selectedTests = resolved.tests.filter((file: string) => allowedTests.has(file));
+            selectedSpecs = resolved.specs.filter((spec: any) => allowedTests.has(spec.file));
             if (!selectedTests.length) {
               throw new Error(`No Vitest test files matched both --related (${resolved.tests.length} related) and --test. Widen --test <file|glob> or omit --related.`);
             }
           }
           runValues.test = selectedTests;
           runValues.testSpecs = selectedSpecs;
-          const allNamedProjects = selectedSpecs.length > 0 && selectedSpecs.every(spec => Boolean(spec.project));
+          const allNamedProjects = selectedSpecs.length > 0 && selectedSpecs.every((spec: any) => Boolean(spec.project));
           if (allNamedProjects) {
-            runValues.testProjects = [...new Set(selectedSpecs.map(spec => spec.project))];
+            runValues.testProjects = [...new Set(selectedSpecs.map((spec: any) => spec.project))];
           }
           logProgress(`Selected ${selectedTests.length} related test ${selectedTests.length === 1 ? 'file' : 'files'}.`);
           if (selectedTests.length > 20) {
@@ -578,7 +578,7 @@ try {
         ...result,
         evaluation: result.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
         interrupted: true,
-        unevaluatedCount: (result.mutants ?? []).filter(m => m.status === 'unevaluated').length,
+        unevaluatedCount: (result.mutants ?? []).filter((m: any) => m.status === 'unevaluated').length,
       };
     }
     if (!runValues.witnesses && !runValues.list) {
@@ -602,7 +602,7 @@ try {
         ...result,
         evaluation: result.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
         interrupted: true,
-        unevaluatedCount: (result.mutants ?? []).filter(m => m.status === 'unevaluated').length,
+        unevaluatedCount: (result.mutants ?? []).filter((m: any) => m.status === 'unevaluated').length,
       };
     }
     if (priorSurvivors && !runValues.list && result.evaluation !== 'baseline_error') {
@@ -621,15 +621,15 @@ try {
       }
     }
     const hasAnalysisError = ['baseline_error', 'incomplete'].includes(result.evaluation) ||
-      result.extraction.some(file => file.path === 'diagnostic');
+      result.extraction.some((file: any) => file.path === 'diagnostic');
     if (!runValues.list && runValues['write-baseline'] && !hasAnalysisError) {
       // Any selection, the configured ones included, keeps the entries this run does not see.
       const partialInFile = partialRunSelection(runValues).length > 0;
       const isScopedRun = files.length > 0 || Boolean(runValues.exclude?.length) || partialInFile;
-      let scopedFiles = null;
+      let scopedFiles: Set<string> | null = null;
       if (isScopedRun) {
-        const extracted = (result.extraction ?? []).map(entry => entry.file).filter(Boolean);
-        const mutantFiles = (result.mutants ?? []).map(m => m.location?.file).filter(Boolean);
+        const extracted = (result.extraction ?? []).map((entry: any) => entry.file).filter(Boolean);
+        const mutantFiles = (result.mutants ?? []).map((m: any) => m.location?.file).filter(Boolean);
         scopedFiles = new Set([...files, ...extracted, ...mutantFiles]);
       }
       const written = writeBaseline(runValues['write-baseline'], result.diagnostics ?? [], {
@@ -638,7 +638,7 @@ try {
         scopedFiles,
         partialInFile,
         ambiguousScope: partialSelection.length > 0,
-        readSource: relFile => readFileSync(resolve(validated.root, relFile), 'utf8'),
+        readSource: (relFile: string) => readFileSync(resolve(validated.root, relFile), 'utf8'),
       });
       for (const item of written.unrecorded ?? []) {
         const where = `${item.file || 'unknown file'}${item.line !== undefined ? `:${item.line}` : ''}`;
@@ -664,7 +664,7 @@ try {
       // A run over part of the files' findings cannot tell which of several identical findings it sees.
       result = applyBaseline(result, baselineData, {
         partialScope: partialSelection.length > 0,
-        readSource: relFile => readFileSync(resolve(validated.root, relFile), 'utf8'),
+        readSource: (relFile: string) => readFileSync(resolve(validated.root, relFile), 'utf8'),
       });
       if (result.suppressed?.ambiguous?.length) {
         for (const item of result.suppressed.ambiguous) {
@@ -691,18 +691,18 @@ try {
       }
     }
     if (result.evaluation !== 'baseline_error') {
-      const extractedFiles = [...new Set((result.extraction ?? []).filter(entry => entry.path !== 'diagnostic' && entry.file).map(entry => entry.file))];
-      const fileTexts = [];
-      const uncheckedSql = [];
+      const extractedFiles = [...new Set<string>((result.extraction ?? []).filter((entry: any) => entry.path !== 'diagnostic' && entry.file).map((entry: any) => entry.file))];
+      const fileTexts: Array<[string, string]> = [];
+      const uncheckedSql: Array<{ file: string; line: number }> = [];
       const sql = changedLines.size ? await import('../src/sql-templates.mjs') : null;
       for (const relFile of extractedFiles) {
         try {
           const text = readFileSync(resolve(validated.root, relFile), 'utf8');
           if (/tmt:ignore/i.test(text)) fileTexts.push([relFile, text]);
           const selected = changedLines.get(relFile);
-          if (selected) {
+          if (selected && sql) {
             for (const line of sql.uncheckedSqlLines(relFile, text, selected, runValues.dialect)) {
-              uncheckedSql.push({ file: relFile, line });
+              uncheckedSql.push({ file: relFile, line: line as number });
             }
           }
         } catch {
@@ -738,7 +738,7 @@ try {
       result = { ...result, functionSummary: summarizeByFunction(result, validated.root) };
     }
     if (!runValues.list && result.mutants?.length) {
-      const sourceDigests = {};
+      const sourceDigests: Record<string, string> = {};
       for (const m of result.mutants) {
         const relFile = m.location?.file;
         if (!relFile) continue;
@@ -788,8 +788,8 @@ try {
     }
     const gateActive = !runValues.list && (runValues['fail-on-gaps'] || runValues['require-exercised'] || runValues['ignore-likely-equivalent']);
     let computedExitCode = 0;
-    let gateReason = null;
-    let requireExercisedError = null;
+    let gateReason: string | null = null;
+    let requireExercisedError: string | null = null;
     const gateGapCount = countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true });
     if (interruptedSignal) {
       computedExitCode = interruptedSignal === 'SIGINT' ? 130 : 143;
@@ -844,7 +844,7 @@ try {
     if (computedExitCode !== 0) process.exitCode = computedExitCode;
     logProgress(formatProgressSummary(result));
     const jsonPayload = (format === 'json' || runValues['json-out']) ? JSON.stringify(result, null, 2) : null;
-    let sarifPayload = null;
+    let sarifPayload: string | null = null;
     if (format === 'sarif' || runValues['sarif-out']) {
       const { renderSarif, sarifUriPrefix } = await import('../src/sarif.mjs');
       const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -890,13 +890,13 @@ try {
   } else if (command === 'prototype' && positionals.length === 2) {
     enablePreparedTypeScript();
     const { runPrototype } = await import('../src/prototype.mjs');
-    console.log(JSON.stringify(runPrototype(...positionals, values), null, 2));
+    console.log(JSON.stringify(runPrototype(positionals[0], positionals[1], values), null, 2));
   } else if (['extract', 'analyze', 'explain', 'prototype'].includes(command)) {
     throw new Error(`Unexpected arguments for ${command}.\n\n${usage}`);
   } else {
     throw new Error(`Unknown command: ${command}\n\n${usage}`);
   }
-} catch (error) {
+} catch (error: any) {
   console.error(error.message);
   process.exitCode = 1;
 }

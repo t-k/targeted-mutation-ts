@@ -18,7 +18,9 @@ const { isMainThread, threadId } = workerThreads;
 const isTestFile = isMainThread && Boolean(process.env.NODE_TEST_CONTEXT) && process.env.TMT_NODE_TEST_FILE === '1';
 if (isMainThread && process.env.NODE_TEST_CONTEXT) delete process.env.TMT_NODE_TEST_FILE;
 
-function canonicalPath(p) {
+const g = globalThis as Record<PropertyKey, any>;
+
+function canonicalPath(p: string): string {
   try {
     const resolved = realpathSync(p);
     if (process.platform !== 'win32') return resolved;
@@ -29,7 +31,7 @@ function canonicalPath(p) {
   }
 }
 
-function normalizeFile(workspace, file) {
+function normalizeFile(workspace: string, file: unknown): string {
   if (typeof file !== 'string' || !file || !workspace) return '';
   const resolved = canonicalPath(resolve(workspace, file));
   const rel = relative(workspace, resolved);
@@ -39,8 +41,8 @@ function normalizeFile(workspace, file) {
 if (obsDir && rawWorkspace) {
   const workspace = canonicalPath(rawWorkspace);
   const sessionKey = Symbol.for('targeted-mutation-ts/session');
-  globalThis[sessionKey] = { phase: 'baseline' };
-  const ns = globalThis.__stryker__ || (globalThis.__stryker__ = {});
+  g[sessionKey] = { phase: 'baseline' };
+  const ns: Record<string, any> = g.__stryker__ || (g.__stryker__ = {});
   ns.activeMutant = undefined;
   ns.currentTestId = undefined;
   ns.mutantCoverage = ns.mutantCoverage || { static: {}, perTest: {} };
@@ -55,19 +57,20 @@ if (obsDir && rawWorkspace) {
     untrackedChildSpawned = true;
   };
   const preloadName = 'node-test-preload.mjs';
-  const checkSpawnArgs = args => {
+  const checkSpawnArgs = (args: unknown[]) => {
     // Skip the executable or module URL. argv may be omitted, null, undefined or an array.
-    const opts = args.slice(1).find(arg => arg && typeof arg === 'object' && !Array.isArray(arg));
+    const opts = args.slice(1).find(arg => arg && typeof arg === 'object' && !Array.isArray(arg)) as Record<string, any> | undefined;
     if (opts && Object.hasOwn(opts, 'env') && opts.env) {
       if (!opts.env.TMT_NODE_OBS_DIR || !String(opts.env.NODE_OPTIONS ?? '').includes(preloadName)) {
         noteUntrackedChild();
       }
     }
   };
+  const cpRecord = cp as unknown as Record<string, any>;
   for (const fnName of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
-    const orig = cp[fnName];
+    const orig = cpRecord[fnName];
     if (typeof orig !== 'function') continue;
-    cp[fnName] = function wrappedChildProcess(...args) {
+    cpRecord[fnName] = function wrappedChildProcess(this: unknown, ...args: unknown[]) {
       try { checkSpawnArgs(args); } catch {}
       return orig.apply(this, args);
     };
@@ -77,15 +80,16 @@ if (obsDir && rawWorkspace) {
   // records nothing, like a child with a clean env.
   const OriginalWorker = workerThreads.Worker;
   if (typeof OriginalWorker === 'function') {
-    const checkWorkerOptions = opts => {
+    const checkWorkerOptions = (opts: unknown) => {
       if (!opts || typeof opts !== 'object') return;
-      if (opts.env && typeof opts.env === 'object' && !opts.env.TMT_NODE_OBS_DIR) noteUntrackedChild();
-      if (Array.isArray(opts.execArgv) && !opts.execArgv.some(arg => String(arg).includes(preloadName))) noteUntrackedChild();
+      const o = opts as Record<string, any>;
+      if (o.env && typeof o.env === 'object' && !o.env.TMT_NODE_OBS_DIR) noteUntrackedChild();
+      if (Array.isArray(o.execArgv) && !o.execArgv.some((arg: unknown) => String(arg).includes(preloadName))) noteUntrackedChild();
       // Node does not run `--import` preloads in a Worker started from a string of code.
-      if (opts.eval === true) noteUntrackedChild();
+      if (o.eval === true) noteUntrackedChild();
     };
     workerThreads.Worker = class Worker extends OriginalWorker {
-      constructor(filename, opts) {
+      constructor(filename: string | URL, opts?: workerThreads.WorkerOptions) {
         try { checkWorkerOptions(opts); } catch {}
         super(filename, opts);
       }
@@ -93,15 +97,15 @@ if (obsDir && rawWorkspace) {
   }
   try { syncBuiltinESMExports(); } catch {}
 
-  const activeTests = [];
+  const activeTests: string[] = [];
   let concurrentTestsDetected = false;
-  const occurrences = new Map();
+  const occurrences = new Map<string, number>();
   let observedFile = normalizeFile(workspace, process.argv[1] ?? '');
 
   // Only register node:test hooks in the main thread of a test file (not in processes or Workers its tests start).
   if (isTestFile) {
     const { afterEach, beforeEach } = await import('node:test');
-    beforeEach(t => {
+    beforeEach((t: any) => {
       const relFile = normalizeFile(workspace, t?.filePath) || observedFile;
       if (relFile && !observedFile) observedFile = relFile;
       const fullName = String(t?.fullName ?? t?.name ?? '');
@@ -183,9 +187,9 @@ if (obsDir && rawWorkspace) {
     for (const Port of [workerThreads.MessagePort, globalThis.BroadcastChannel]) {
       const original = Port?.prototype?.postMessage;
       if (typeof original !== 'function') continue;
-      Port.prototype.postMessage = function postMessageAfterFlush(...args) {
+      Port.prototype.postMessage = function postMessageAfterFlush(this: unknown, ...args: unknown[]) {
         flusher.beforeSend();
-        return original.apply(this, args);
+        return (original as (...a: unknown[]) => unknown).apply(this, args);
       };
     }
   }
@@ -194,7 +198,7 @@ if (obsDir && rawWorkspace) {
   // would be lost: its mutations would read as unreached. Where the program handles the signal itself nothing
   // changes; otherwise the record is written and the signal is delivered again, so the exit looks the same.
   // Signals reach the main thread only.
-  for (const signal of isMainThread ? ['SIGTERM', 'SIGINT', 'SIGHUP'] : []) {
+  for (const signal of isMainThread ? (['SIGTERM', 'SIGINT', 'SIGHUP'] as const) : []) {
     const onSignal = () => {
       if (process.listenerCount(signal) > 1) return;
       flush();

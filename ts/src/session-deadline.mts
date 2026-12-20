@@ -8,7 +8,7 @@ import { clampTimerMs, HOOK_ESCALATION_MS, HOOK_SUPERVISOR_GRACE_MS, hookTimeout
 // hangs grants nothing more, so it still stops at the estimate plus what it had granted before.
 export const DEADLINE_EXTENSION_ENV = 'TMT_DEADLINE_EXTENSION_FILE';
 
-export function readDeadlineExtension(file) {
+export function readDeadlineExtension(file?: string | null): number {
   if (!file) return 0;
   try {
     const value = Number(JSON.parse(readFileSync(file, 'utf8')));
@@ -19,9 +19,9 @@ export function readDeadlineExtension(file) {
 }
 
 // Returns a function that adds `ms` to the cumulative grant. Grants only grow.
-export function createDeadlineGrant(file) {
+export function createDeadlineGrant(file?: string | null): (ms: number) => number {
   let total = 0;
-  return ms => {
+  return (ms: number) => {
     const value = Math.ceil(Number(ms));
     if (!file || !Number.isFinite(value) || value <= 0) return total;
     total += value;
@@ -37,10 +37,18 @@ export function createDeadlineGrant(file) {
 }
 
 // Arms a timer for `limitMs` that, when it fires, waits on for any part of the cumulative grant not yet applied.
-export function armExtendableDeadline({ limitMs, extensionFile, onExpire, setTimer = setTimeout, clearTimer = clearTimeout }) {
+export interface ExtendableDeadlineOptions<T = any> {
+  limitMs: number;
+  extensionFile?: string | null;
+  onExpire: () => void;
+  setTimer?: (fn: () => void, ms: number) => T;
+  clearTimer?: (timer: T) => void;
+}
+
+export function armExtendableDeadline<T = any>({ limitMs, extensionFile, onExpire, setTimer = setTimeout as unknown as (fn: () => void, ms: number) => T, clearTimer = clearTimeout as unknown as (timer: T) => void }: ExtendableDeadlineOptions<T>): { cancel(): void } {
   let applied = 0;
   let owed = Math.max(1, Number(limitMs) || 0);
-  let timer = null;
+  let timer: T | null = null;
   let cancelled = false;
   const arm = () => {
     const delay = clampTimerMs(owed);
@@ -75,26 +83,26 @@ export function armExtendableDeadline({ limitMs, extensionFile, onExpire, setTim
 
 // The in-worker Vitest watchdog for one trial or control run: three baselines and 15 seconds, but never longer than
 // the per-trial `--timeout`, which bounds the fresh run that replaces a stuck worker anyway.
-export function inWorkerWatchdogLimit(baselineMs, runTimeoutMs) {
+export function inWorkerWatchdogLimit(baselineMs: number, runTimeoutMs: number): number {
   return Math.min(15_000 + 3 * Math.max(0, Number(baselineMs) || 0), runTimeoutMs);
 }
 
 // A silent reset gets the time needed for its own timeout and bounded teardown. A new control
 // gets the regular trial limit, measured from the start of that control.
-export function workerWatchdogExpired({ at, hook }, now, trialLimit, runTimeoutMs) {
+export function workerWatchdogExpired({ at, hook }: { at: number; hook?: boolean }, now: number, trialLimit: number, runTimeoutMs: number): boolean {
   const limit = hook ? hookTimeoutMs(runTimeoutMs) + HOOK_SUPERVISOR_GRACE_MS + HOOK_ESCALATION_MS : trialLimit;
   return now - at > limit;
 }
 
 // The share of the overall Vitest session limit for one edit: its trial and the control run that follows it inside a
 // worker, each of which may take up to the per-run limit, and 10 seconds around them.
-export function plannedEditShareMs(runTimeoutMs) {
+export function plannedEditShareMs(runTimeoutMs: number): number {
   return 2 * Math.max(0, Number(runTimeoutMs) || 0) + 10_000;
 }
 
 // The share counts one test module per edit. Inside a worker an edit gets a trial and a control run in every test
 // module that reaches it, so each further module is two more passes of up to the in-worker limit.
-export function furtherModulesGrantMs(moduleCount, perPassLimitMs) {
+export function furtherModulesGrantMs(moduleCount: number, perPassLimitMs: number): number {
   return Math.max(0, (Number(moduleCount) || 0) - 1) * 2 * Math.max(0, Number(perPassLimitMs) || 0);
 }
 
@@ -102,6 +110,6 @@ export function furtherModulesGrantMs(moduleCount, perPassLimitMs) {
 // stopped with its worker, or otherwise needs a fresh run, costs that fresh run on top of the attempt. A sampled
 // `--verify-trials` re-run is granted when it is sampled, and an edit that only ever runs fresh is the run the
 // estimate counted.
-export function freshRunGrantMs({ runTimeoutMs, inWorkerAttempted, sampled }) {
+export function freshRunGrantMs({ runTimeoutMs, inWorkerAttempted, sampled }: { runTimeoutMs: number; inWorkerAttempted?: boolean; sampled?: boolean }): number {
   return inWorkerAttempted && !sampled ? Math.max(0, Number(runTimeoutMs) || 0) + 10_000 : 0;
 }

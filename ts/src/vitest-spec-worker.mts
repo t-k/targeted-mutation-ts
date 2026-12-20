@@ -19,7 +19,7 @@ const vitest = await createVitest('test', {
   watch: false, api: false, ui: false, maxWorkers: workers, maxConcurrency: 1,
   ...(workers === 1 ? { fileParallelism: false } : {}),
   ...vitestServerCacheOptions(version, cache),
-  reporters: [{ onTestRunEnd(modules, errors, reason) {
+  reporters: [{ onTestRunEnd(modules: any, errors: any, reason: any) {
     reporter.onTestRunEnd(modules, errors, reason);
     if (reason === 'failed') process.exitCode = 1;
   } }],
@@ -27,7 +27,7 @@ const vitest = await createVitest('test', {
 try {
   disableProjectFsModuleCache(version, null, vitest);
   for (const project of vitest.projects) disableProjectFsModuleCache(version, project.config, vitest);
-  const files = [...new Set(testSpecs.map(spec => spec.file))];
+  const files = [...new Set(testSpecs.map((spec: { file: string }) => spec.file))];
   const specs = selectVitestSpecs(workspace, await vitest.globTestSpecifications(files), testSpecs);
   await vitest.runTestSpecifications(specs);
 } finally {

@@ -17,13 +17,13 @@ import { canonicalPath, inside } from './vitest.mjs';
 // against it. When every test passes, no test tells the change from what was there before.
 export const undoneRule = 'change-undone/v1';
 
-const sha = source => createHash('sha256').update(source).digest('hex');
+const sha = (source: string | Buffer): string => createHash('sha256').update(source).digest('hex');
 
-function git(root, args) {
+function git(root: string, args: string[]): Buffer {
   return execFileSync('git', ['--literal-pathspecs', '-C', root, ...args], { maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-function lineStarts(bytes) {
+function lineStarts(bytes: Buffer): number[] {
   const starts = [0];
   for (let at = bytes.indexOf(10); at !== -1; at = bytes.indexOf(10, at + 1)) starts.push(at + 1);
   // A last line without a line end still ends the file.
@@ -31,13 +31,21 @@ function lineStarts(bytes) {
   return starts;
 }
 
+export interface UndoEdit {
+  edit: [number, number];
+  oldSpan: [number, number];
+  replacement: Buffer;
+  line: number;
+  lines: [number, number];
+}
+
 // The changes between two versions of one file, from the headers of a patch without context. Each gives the bytes
 // of the current file to replace and the bytes they replaced.
-export function undoEdits(patch, old, current) {
+export function undoEdits(patch: string, old: Buffer, current: Buffer): UndoEdit[] {
   const oldStarts = lineStarts(old);
   const newStarts = lineStarts(current);
-  const at = (starts, line, length) => starts[Math.min(line - 1, starts.length - 1)] ?? length;
-  const edits = [];
+  const at = (starts: number[], line: number, length: number): number => starts[Math.min(line - 1, starts.length - 1)] ?? length;
+  const edits: UndoEdit[] = [];
   for (const [, oldStart, oldCount = '1', newStart, newCount = '1'] of patch.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
     const [a, b, c, d] = [oldStart, oldCount, newStart, newCount].map(Number);
     // A hunk that only removes lines names the line before them on the other side.
@@ -54,19 +62,19 @@ export function undoEdits(patch, old, current) {
   return edits;
 }
 
-const apply = (current, { edit, replacement }) => Buffer.concat([current.subarray(0, edit[0]), replacement, current.subarray(edit[1])]);
+const apply = (current: Buffer, { edit, replacement }: { edit: [number, number]; replacement: Buffer }): Buffer => Buffer.concat([current.subarray(0, edit[0]), replacement, current.subarray(edit[1])]);
 
 // The code of a source text: its syntax tree with every token as the parser read it, without comments and
 // spacing. A line end that ends a statement changes the tree, a space in a regular expression or a template
 // changes a token, and text between tags counts as JSX reads it, without the indentation of its lines.
-function code(ts, file, text) {
-  const tree = parseSourceFile(ts, file, text, false);
-  const parts = [];
-  (function walk(node) {
+function code(ts: any, file: string, text: string): string {
+  const tree = (parseSourceFile as any)(ts, file, text, false);
+  const parts: any[] = [];
+  (function walk(node: any) {
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) return;
     const children = node.getChildren(tree);
     if (node.kind === ts.SyntaxKind.JsxText) {
-      const lines = node.text.split(/\r\n|[\n\r]/);
+      const lines: string[] = node.text.split(/\r\n|[\n\r]/);
       // Only spaces and tabs are indentation to every JSX transform; a no-break space is text.
       const read = lines.map((line, index) => (index ? line.replace(/^[ \t]+/, '') : line)).map((line, index) =>
         (index < lines.length - 1 ? line.replace(/[ \t]+$/, '') : line)).filter((line, index) => line || lines.length === 1 && !index).join(' ');
@@ -86,11 +94,11 @@ function code(ts, file, text) {
   return parts.join(' ');
 }
 
-const parses = (ts, file, text) => parseSourceFile(ts, file, text, false).parseDiagnostics.length === 0;
+const parses = (ts: any, file: string, text: string): boolean => (parseSourceFile as any)(ts, file, text, false).parseDiagnostics.length === 0;
 
-function nodeSignature(ts, tree, text, node) {
-  const parts = [];
-  (function walk(inner) {
+function nodeSignature(ts: any, tree: any, text: string, node: any): string {
+  const parts: any[] = [];
+  (function walk(inner: any) {
     if (inner.kind >= ts.SyntaxKind.FirstJSDocNode && inner.kind <= ts.SyntaxKind.LastJSDocNode) return;
     const children = inner.getChildren(tree);
     parts.push(inner.kind);
@@ -104,7 +112,7 @@ function nodeSignature(ts, tree, text, node) {
   return parts.join(' ');
 }
 
-function isObjectAssignmentTarget(ts, node) {
+function isObjectAssignmentTarget(ts: any, node: any): boolean {
   let child = node;
   let parent = child.parent;
   while (parent && ts.isParenthesizedExpression(parent)) (child = parent, parent = parent.parent);
@@ -119,7 +127,7 @@ function isObjectAssignmentTarget(ts, node) {
   return false;
 }
 
-function flattenLogical(ts, node, kind, out = []) {
+function flattenLogical(ts: any, node: any, kind: number, out: any[] = []): any[] {
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === kind) {
     flattenLogical(ts, node.left, kind, out);
     flattenLogical(ts, node.right, kind, out);
@@ -129,8 +137,8 @@ function flattenLogical(ts, node, kind, out = []) {
   return out;
 }
 
-function enclosingKey(ts, node) {
-  const parts = [];
+function enclosingKey(ts: any, node: any): string {
+  const parts: string[] = [];
   for (let cur = node.parent; cur; cur = cur.parent) {
     if ((ts.isFunctionDeclaration(cur) || ts.isMethodDeclaration(cur) || ts.isClassDeclaration(cur)) && cur.name && ts.isIdentifier(cur.name)) {
       parts.push(cur.name.text);
@@ -143,18 +151,18 @@ function enclosingKey(ts, node) {
   return parts.join('.');
 }
 
-function oldStructuresInSpan(ts, oldTree, oldText, oldBytes, span) {
-  const logicalExpressions = new Map();
-  const objectLiterals = new Map();
-  if (!oldTree || !span || span[0] === span[1]) return { logicalExpressions, objectLiterals };
+function oldStructuresInSpan(ts: any, oldTree: any, oldText: string, oldBytes: ArrayLike<number> | null, span: [number, number] | undefined): { logicalExpressions: Map<string, any[]>; objectLiterals: Map<string, Set<string>[]> } {
+  const logicalExpressions = new Map<string, any[]>();
+  const objectLiterals = new Map<string, Set<string>[]>();
+  if (!oldTree || !oldBytes || !span || span[0] === span[1]) return { logicalExpressions, objectLiterals };
   const [from, to] = span;
-  const overlaps = node => oldBytes[node.getStart(oldTree)] < to && oldBytes[node.end] > from;
-  const pushTo = (map, key, value) => {
+  const overlaps = (node: any) => oldBytes[node.getStart(oldTree)] < to && oldBytes[node.end] > from;
+  const pushTo = <T,>(map: Map<string, T[]>, key: string, value: T) => {
     let list = map.get(key);
     if (!list) map.set(key, list = []);
     list.push(value);
   };
-  (function visit(node) {
+  (function visit(node: any) {
     if (!overlaps(node)) return;
     if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
         node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
@@ -163,7 +171,7 @@ function oldStructuresInSpan(ts, oldTree, oldText, oldBytes, span) {
         pushTo(logicalExpressions, enclosingKey(ts, node), { opKind, terms: flattenLogical(ts, node, opKind).map(t => nodeSignature(ts, oldTree, oldText, t)) });
       }
     } else if (ts.isObjectLiteralExpression(node) && !isObjectAssignmentTarget(ts, node)) {
-      const keys = new Set();
+      const keys = new Set<string>();
       for (const prop of node.properties) {
         if (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) {
           const name = prop.name;
@@ -190,10 +198,10 @@ function oldStructuresInSpan(ts, oldTree, oldText, oldBytes, span) {
   return { logicalExpressions, objectLiterals };
 }
 
-function multisetAddedIndices(oldTerms, newTermSigs) {
-  const remaining = new Map();
+function multisetAddedIndices(oldTerms: string[], newTermSigs: string[]): number[] | null {
+  const remaining = new Map<string, number>();
   for (const sig of oldTerms) remaining.set(sig, (remaining.get(sig) ?? 0) + 1);
-  const added = [];
+  const added: number[] = [];
   for (let i = 0; i < newTermSigs.length; i++) {
     const count = remaining.get(newTermSigs[i]) ?? 0;
     if (count > 0) remaining.set(newTermSigs[i], count - 1);
@@ -203,13 +211,13 @@ function multisetAddedIndices(oldTerms, newTermSigs) {
   return added;
 }
 
-function commaTokensOfObject(ts, tree, objNode) {
-  const syntaxList = objNode.getChildren(tree).find(child => child.kind === ts.SyntaxKind.SyntaxList);
+function commaTokensOfObject(ts: any, tree: any, objNode: any): any[] {
+  const syntaxList = objNode.getChildren(tree).find((child: any) => child.kind === ts.SyntaxKind.SyntaxList);
   if (!syntaxList) return [];
-  return syntaxList.getChildren(tree).filter(child => child.kind === ts.SyntaxKind.CommaToken);
+  return syntaxList.getChildren(tree).filter((child: any) => child.kind === ts.SyntaxKind.CommaToken);
 }
 
-function needsSeparatorSpace(beforeChar, afterChar) {
+function needsSeparatorSpace(beforeChar: string | undefined, afterChar: string | undefined): boolean {
   if (!beforeChar || !afterChar) return false;
   if (/[\p{ID_Continue}$]/u.test(beforeChar) && /[\p{ID_Continue}$\\]/u.test(afterChar)) return true;
   if ((beforeChar === '+' && afterChar === '+') || (beforeChar === '-' && afterChar === '-')) return true;
@@ -217,22 +225,37 @@ function needsSeparatorSpace(beforeChar, afterChar) {
   return false;
 }
 
-function subhunkEdits(ts, file, current, text, tree, curBytes, oldTree, oldText, oldBytes, change, now, wholeCode, selected, seenCodes) {
+function subhunkEdits(
+  ts: any,
+  file: string,
+  current: Buffer,
+  text: string,
+  tree: any,
+  curBytes: ArrayLike<number>,
+  oldTree: any,
+  oldText: string,
+  oldBytes: ArrayLike<number> | null,
+  change: UndoEdit,
+  now: string,
+  wholeCode: string,
+  selected: (line: number) => boolean,
+  seenCodes: Set<string>,
+): any[] {
   const [from, to] = change.edit;
   if (from === to) return [];
   const hasOld = Boolean(change.oldSpan && change.oldSpan[0] !== change.oldSpan[1]);
   const { logicalExpressions: oldLogicals, objectLiterals: oldObjects } = oldStructuresInSpan(ts, oldTree, oldText, oldBytes, change.oldSpan);
-  const overlaps = node => curBytes[node.getStart(tree)] < to && curBytes[node.end] > from;
+  const overlaps = (node: any) => curBytes[node.getStart(tree)] < to && curBytes[node.end] > from;
   // A pure addition only adds what lies wholly in its lines: a term or property it merely reaches into was there before.
-  const added = node => curBytes[node.getStart(tree)] >= from && curBytes[node.end] <= to;
-  const results = [];
-  const tryEmit = (delStartChar, delEndChar, kind, anchorNode) => {
+  const added = (node: any) => curBytes[node.getStart(tree)] >= from && curBytes[node.end] <= to;
+  const results: any[] = [];
+  const tryEmit = (delStartChar: number, delEndChar: number, kind: string, anchorNode: any) => {
     const startLine = tree.getLineAndCharacterOfPosition(anchorNode.getStart(tree)).line + 1;
     const endLine = tree.getLineAndCharacterOfPosition(anchorNode.end).line + 1;
     let inScope = false;
     for (let line = startLine; line <= endLine && !inScope; line++) inScope = selected(line);
     if (!inScope) return;
-    const edit = [curBytes[delStartChar], curBytes[delEndChar]];
+    const edit: [number, number] = [curBytes[delStartChar], curBytes[delEndChar]];
     const sepSpace = needsSeparatorSpace(text[delStartChar - 1], text[delEndChar]);
     const replacement = sepSpace ? Buffer.from(' ') : Buffer.alloc(0);
     const undone = apply(current, { edit, replacement }).toString();
@@ -242,7 +265,7 @@ function subhunkEdits(ts, file, current, text, tree, curBytes, oldTree, oldText,
     seenCodes.add(undoneCode);
     results.push({ edit, replacement, line: startLine, lines: [startLine, endLine], parses: true, subhunk: kind });
   };
-  (function visit(node) {
+  (function visit(node: any) {
     if (!overlaps(node)) return;
     if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
         node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
@@ -252,7 +275,7 @@ function subhunkEdits(ts, file, current, text, tree, curBytes, oldTree, oldText,
         if (terms.length >= 2) {
           const termSigs = terms.map(t => nodeSignature(ts, tree, text, t));
           const scopedOld = oldLogicals.get(enclosingKey(ts, node)) ?? [];
-          let addedIndices = null;
+          let addedIndices: number[] | null = null;
           if (!hasOld) {
             addedIndices = terms.flatMap((term, idx) => (added(term) ? [idx] : []));
           } else if (scopedOld.length === 1) {
@@ -278,7 +301,7 @@ function subhunkEdits(ts, file, current, text, tree, curBytes, oldTree, oldText,
       // Only decompose added properties when we can match against at most one old object literal in the same scope
       // (avoiding cross-object shadowing) or when the hunk is a pure addition.
       if (!hasOld || scopedOldObjs.length === 1) {
-        const oldKeys = hasOld ? scopedOldObjs[0] : new Set();
+        const oldKeys = hasOld ? scopedOldObjs[0] : new Set<string>();
         const props = node.properties;
         const commas = commaTokensOfObject(ts, tree, node);
         for (let i = 0; i < props.length; i++) {
@@ -310,18 +333,18 @@ function subhunkEdits(ts, file, current, text, tree, curBytes, oldTree, oldText,
 
 // The trials for one file: every change in scope that changes code, put back alone, plus AST sub-hunks for
 // added `&&`/`||` terms and added object properties, and all hunks together where one does not parse alone.
-export function planUndo(file, old, current, patch, selected = () => true, ts = loadTypeScript()) {
+export function planUndo(file: string, old: Buffer, current: Buffer, patch: string, selected: (line: number) => boolean = () => true, ts: any = loadTypeScript()): any[] {
   const text = current.toString();
   const now = code(ts, file, text);
-  const tree = parseSourceFile(ts, file, text);
+  const tree = (parseSourceFile as any)(ts, file, text);
   const sound = tree.parseDiagnostics.length === 0;
   const oldText = old.toString();
-  const oldTree = sound ? parseSourceFile(ts, file, oldText) : null;
+  const oldTree = sound ? (parseSourceFile as any)(ts, file, oldText) : null;
   const oldSound = oldTree && oldTree.parseDiagnostics.length === 0;
   const curBytes = sound ? byteOffsets(text) : null;
   const oldBytes = oldSound ? byteOffsets(oldText) : null;
-  const trials = [];
-  const seenCodes = new Set();
+  const trials: any[] = [];
+  const seenCodes = new Set<string>();
   for (const change of undoEdits(patch, old, current)) {
     let inScope = false;
     for (let line = change.lines[0]; line <= change.lines[1] && !inScope; line++) inScope = selected(line);
@@ -331,7 +354,7 @@ export function planUndo(file, old, current, patch, selected = () => true, ts = 
     if (wholeCode === now) continue;
     seenCodes.add(wholeCode);
     trials.push({ ...change, parses: !sound || parses(ts, file, undone) });
-    if (sound) {
+    if (sound && curBytes) {
       trials.push(...subhunkEdits(ts, file, current, text, tree, curBytes, oldSound ? oldTree : null, oldText, oldBytes, change, now, wholeCode, selected, seenCodes));
     }
   }
@@ -343,7 +366,7 @@ export function planUndo(file, old, current, patch, selected = () => true, ts = 
   return trials;
 }
 
-function locate(current, offset) {
+function locate(current: Buffer, offset: number): { line: number; column: number } {
   const before = current.subarray(0, offset);
   let line = 1;
   let start = 0;
@@ -351,24 +374,24 @@ function locate(current, offset) {
   return { line, column: before.subarray(start).toString().length + 1 };
 }
 
-function prepareUndoPlan(project, files, options) {
+function prepareUndoPlan(project: string, files: string[], options: any): { root: string; revision: string; subjects: any[]; trials: any[]; fileHunks: Map<string, any> } {
   const root = canonicalPath(project);
   if (options.since === undefined) throw new Error('--undo-changes requires --since REV');
-  let revision;
+  let revision: string;
   try {
     revision = git(root, ['rev-parse', '--verify', '--end-of-options', options.since + '^{commit}']).toString().trim();
   } catch {
     throw new Error(`Cannot resolve Git revision: ${options.since}`);
   }
-  const fromGit = path => sep === '/' ? path : path.replaceAll('/', sep);
+  const fromGit = (path: string) => sep === '/' ? path : path.replaceAll('/', sep);
   const changed = new Set(git(root, ['diff', '--name-only', '-z', '--relative', '--no-ext-diff', '--no-renames', revision, '--']).toString().split('\0').map(fromGit));
-  const subjects = [];
-  const trials = [];
-  const fileHunks = new Map();
-  for (const { file, selected } of selectScope(root, files, { lines: options.lines, 'copy-exclude': options['copy-exclude'], 'copy-include': options['copy-include'], exclude: options.exclude, emptyScope: options.emptyScope })) {
+  const subjects: any[] = [];
+  const trials: any[] = [];
+  const fileHunks = new Map<string, any>();
+  for (const { file, selected } of selectScope(root, files, { lines: options.lines, 'copy-exclude': options['copy-exclude'], 'copy-include': options['copy-include'], exclude: options.exclude, emptyScope: options.emptyScope } as any)) {
     if (!changed.has(file)) continue;
     const pathspec = sep === '/' ? file : file.replaceAll(sep, '/');
-    let old;
+    let old: Buffer;
     try {
       // As a checkout of the revision would write it: with the line ends the attributes of the path ask for.
       old = git(root, ['cat-file', '--filters', `${revision}:./${pathspec}`]);
@@ -386,13 +409,13 @@ function prepareUndoPlan(project, files, options) {
     for (const trial of planned) {
       const location = { file, ...locate(input, trial.edit[0]), start: trial.edit[0], end: trial.edit[1] };
       trials.push({ ...trial, site: { id: sha(JSON.stringify([file, undoneRule, trial.edit, sha(trial.replacement)])).slice(0, 16), location },
-        replacement: trial.replacement.toString(), original: input.subarray(...trial.edit).toString() });
+        replacement: trial.replacement.toString(), original: input.subarray(...(trial.edit as [number, number])).toString() });
     }
   }
   return { root, revision, subjects, trials, fileHunks };
 }
 
-function addedLinesSnippet(original, replacement) {
+function addedLinesSnippet(original: any, replacement: any): string | undefined {
   const origLines = String(original ?? '').split('\n').map(l => l.trim()).filter(Boolean);
   if (!origLines.length) return undefined;
   if (origLines.length === 1) return origLines[0];
@@ -404,7 +427,7 @@ function addedLinesSnippet(original, replacement) {
   return (pureNew[0] ?? diffLines[0]);
 }
 
-function classifyUndoOutcome(trial, result, baseline, options, revision) {
+function classifyUndoOutcome(trial: any, result: any, baseline: any, options: any, revision: string): any {
   const snippet = addedLinesSnippet(trial.original, trial.replacement);
   const addedOnly = Boolean(trial.subhunk || String(trial.replacement ?? '').trim() === '');
   const mutant = { id: trial.site.id, site: trial.site.id, location: trial.site.location, rule: undoneRule, original: trial.original, edit: trial.edit,
@@ -425,7 +448,7 @@ function classifyUndoOutcome(trial, result, baseline, options, revision) {
   const status = unloadable ? 'load_error' : verdict(result, baseline);
   const entry = { ...mutant, status, evidence: 'reexecuted',
     ...(unloadable ? { statusReason: 'The suite did not load: ' + String(loadErrors[0]).split('\n')[0] } : {}),
-    ...(status === 'killed' ? { tests: result.tests.filter(test => test.status === 'failed').map(({ id, project, file, name }) => ({ id, project, file, name })) } : {}) };
+    ...(status === 'killed' ? { tests: result.tests.filter((test: any) => test.status === 'failed').map(({ id, project, file, name }: any) => ({ id, project, file, name })) } : {}) };
   const diagnostic = status === 'survived'
     ? { kind: 'UNTESTED CHANGE', site: trial.site.id, location: trial.site.location, rule: undoneRule, since: revision,
       ...(trial.together ? { together: true } : {}), ...(trial.subhunk ? { subhunk: trial.subhunk } : {}),
@@ -435,15 +458,15 @@ function classifyUndoOutcome(trial, result, baseline, options, revision) {
   return { mutant: entry, unloadable, diagnostic, incomplete: status === 'error' };
 }
 
-function buildTogetherTrials(needsTogether, fileHunks) {
+function buildTogetherTrials(needsTogether: Set<string>, fileHunks: Map<string, any>): any[] {
   if (!needsTogether.size) return [];
   const ts = loadTypeScript();
-  const extra = [];
+  const extra: any[] = [];
   for (const file of needsTogether) {
     const info = fileHunks.get(file);
     if (!info || info.hasTogether || info.hunks.length < 2) continue;
     const all = [...info.hunks].sort((a, b) => b.edit[0] - a.edit[0]).reduce(apply, info.input);
-    const edit = [0, info.input.length];
+    const edit: [number, number] = [0, info.input.length];
     const location = { file, ...locate(info.input, info.hunks[0].edit[0]), start: edit[0], end: edit[1] };
     extra.push({
       edit, replacement: all.toString(), original: info.input.toString(), together: true,
@@ -454,9 +477,9 @@ function buildTogetherTrials(needsTogether, fileHunks) {
   return extra;
 }
 
-export function analyzeUndoneChanges(project, files, options, run = { sourceTrials }) {
+export function analyzeUndoneChanges(project: string, files: string[], options: any, run: any = { sourceTrials }): any {
   const { root, revision, subjects, trials, fileHunks } = prepareUndoPlan(project, files, options);
-  const report = { mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
+  const report: any = { mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
   if (!trials.length) return report;
   // A revert that fails may leave external state behind, like any failed trial.
   const attempt = hookAfterFailedRuns(run.sourceTrials(root, subjects, options), root, options);
@@ -472,10 +495,10 @@ export function analyzeUndoneChanges(project, files, options, run = { sourceTria
   }
   report.evaluation = 'evaluated';
   // A file the suite runs as a test is not the program: its assertions stay as they are in every trial.
-  const normalizeTestPath = path => String(path ?? '').replaceAll('\\', '/');
-  const testFiles = new Set(baseline.tests.map(entry => normalizeTestPath(entry.file)));
-  const needsTogether = new Set();
-  const recordOutcome = (trial, result) => {
+  const normalizeTestPath = (path: any) => String(path ?? '').replaceAll('\\', '/');
+  const testFiles = new Set(baseline.tests.map((entry: any) => normalizeTestPath(entry.file)));
+  const needsTogether = new Set<string>();
+  const recordOutcome = (trial: any, result: any) => {
     const { mutant, unloadable, diagnostic, incomplete } = classifyUndoOutcome(trial, result, baseline, options, revision);
     if (unloadable && !trial.together) needsTogether.add(trial.site.location.file);
     report.mutants.push(mutant);
@@ -494,19 +517,19 @@ export function analyzeUndoneChanges(project, files, options, run = { sourceTria
 
 const defaultUndoAsyncRun = { sourceTrialsAsync };
 
-export async function analyzeUndoneChangesAsync(project, files, options, run = defaultUndoAsyncRun) {
+export async function analyzeUndoneChangesAsync(project: string, files: string[], options: any, run: any = defaultUndoAsyncRun): Promise<any> {
   const { root, revision, subjects, trials, fileHunks } = prepareUndoPlan(project, files, options);
-  const report = { mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
+  const report: any = { mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
   if (!trials.length) return report;
   const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials;
   const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, options), root, options);
   const baseline = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
     ? options.existingBaseline : await attempt();
   // A baseline or trial the signal stopped is an interruption: its changes are left unevaluated.
-  const interrupted = result => options.signal?.aborted && !['passed', 'failed'].includes(result?.status);
+  const interrupted = (result: any) => options.signal?.aborted && !['passed', 'failed'].includes(result?.status);
   const statusReason = () => `Interrupted by signal (${options.signal.reason || 'SIGTERM'})`;
   // With `parses: false` the classification returns the change's entry without reading a result.
-  const unevaluated = trial => ({ ...classifyUndoOutcome({ ...trial, parses: false }, null, baseline, options, revision).mutant,
+  const unevaluated = (trial: any) => ({ ...classifyUndoOutcome({ ...trial, parses: false }, null, baseline, options, revision).mutant,
     status: 'unevaluated', statusReason: statusReason() });
   if (baseline.status !== 'passed' && interrupted(baseline)) {
     return { ...report, evaluation: 'incomplete', mutants: trials.map(unevaluated) };
@@ -520,15 +543,15 @@ export async function analyzeUndoneChangesAsync(project, files, options, run = d
     } };
   }
   report.evaluation = 'evaluated';
-  const normalizeTestPath = path => String(path ?? '').replaceAll('\\', '/');
-  const testFiles = new Set(baseline.tests.map(entry => normalizeTestPath(entry.file)));
+  const normalizeTestPath = (path: any) => String(path ?? '').replaceAll('\\', '/');
+  const testFiles = new Set(baseline.tests.map((entry: any) => normalizeTestPath(entry.file)));
   const active = trials.filter(trial => !testFiles.has(normalizeTestPath(trial.site.location.file)));
   const concurrency = options.runner === 'playwright' ? 1 : (options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1)));
-  const results = new Array(active.length);
-  await inParallel(active.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }) => {
+  const results = new Array<any>(active.length);
+  await inParallel(active.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }: any) => {
     results[index] = trial.parses ? await attempt({ trial }) : null;
   });
-  const needsTogether = new Set();
+  const needsTogether = new Set<string>();
   for (let i = 0; i < active.length; i++) {
     if (active[i].parses && interrupted(results[i])) {
       report.mutants.push(unevaluated(active[i]));
@@ -542,8 +565,8 @@ export async function analyzeUndoneChangesAsync(project, files, options, run = d
     if (diagnostic) report.diagnostics.push(diagnostic);
   }
   const togetherTrials = buildTogetherTrials(needsTogether, fileHunks);
-  const togetherResults = new Array(togetherTrials.length);
-  await inParallel(togetherTrials.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }) => {
+  const togetherResults = new Array<any>(togetherTrials.length);
+  await inParallel(togetherTrials.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }: any) => {
     togetherResults[index] = trial.parses ? await attempt({ trial }) : null;
   });
   for (let i = 0; i < togetherTrials.length; i++) {
@@ -561,7 +584,7 @@ export async function analyzeUndoneChangesAsync(project, files, options, run = d
 }
 
 // Adds the undone changes to the report of the profile that ran beside them.
-export function withUndoneChanges(report, undone) {
+export function withUndoneChanges(report: any, undone: any): any {
   if (report.evaluation === 'baseline_error') return report;
   if (undone.evaluation === 'baseline_error') return { ...report, evaluation: 'baseline_error', baseline: undone.baseline };
   const mergedTrials = mergeHookTrials(report.trials, undone.trials);

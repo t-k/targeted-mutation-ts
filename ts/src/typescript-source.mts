@@ -3,15 +3,15 @@ export const declarationModifier = Symbol('declarationModifier');
 const original = Symbol('original');
 
 // A subsequent TSX or assignment repair must be able to parse the original declarations again.
-export const unmaskedText = tree => tree[original] ?? tree.text;
+export const unmaskedText = (tree: any): string => tree[original] ?? tree.text;
 
-export function isImportSource(ts, node) {
+export function isImportSource(ts: any, node: any): boolean {
   return ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword && node.name.text === 'source';
 }
 
-function readAttributes(scanner, kind) {
+function readAttributes(scanner: any, kind: any): [string, string][] | undefined {
   if (scanner.scan() !== kind.OpenBraceToken) return;
-  const entries = new Map();
+  const entries = new Map<string, string>();
   let key = scanner.scan();
   while (key !== kind.CloseBraceToken) {
     if (key !== kind.StringLiteral && !scanner.isIdentifier() && !scanner.isReservedWord()) return;
@@ -23,32 +23,32 @@ function readAttributes(scanner, kind) {
     if (key === kind.CommaToken || key === kind.SemicolonToken) key = scanner.scan();
     else if (key !== kind.CloseBraceToken && !scanner.hasPrecedingLineBreak()) return;
   }
-  return [...entries.keys()].sort().map(key => [key, entries.get(key)]);
+  return [...entries.keys()].sort().map((key): [string, string] => [key, entries.get(key)!]);
 }
 
 // Restrict recovery to declaration nodes so comments, strings and JSX text cannot trigger a rewrite.
 // Blanking preserves line breaks and UTF-16 positions. Callers compute byte offsets and emit edits from the original input.
-export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
-  const read = text => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, parents, scriptKind);
+export function parseSourceFile(ts: any, file: string, source: string, parents: boolean = true, scriptKind?: number): any {
+  const read = (text: string): any => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, parents, scriptKind);
   const tree = read(source);
-  const stringModule = node => ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name);
-  const members = node => stringModule(node) ? node.body?.statements : undefined;
+  const stringModule = (node: any): boolean => ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name);
+  const members = (node: any): any[] | undefined => stringModule(node) ? node.body?.statements : undefined;
   // In 'import source from from\n"x"', automatic semicolon insertion lets older parsers accept the second 'from' as a module specifier.
-  const ambiguous = node => ts.isImportDeclaration(node) && node.importClause?.name?.text === 'source' && ts.isIdentifier(node.moduleSpecifier);
-  if (!tree.parseDiagnostics.length && !tree.statements.some(node => ambiguous(node) || members(node)?.some(ambiguous))) return tree;
+  const ambiguous = (node: any): boolean => ts.isImportDeclaration(node) && node.importClause?.name?.text === 'source' && ts.isIdentifier(node.moduleSpecifier);
+  if (!tree.parseDiagnostics.length && !tree.statements.some((node: any) => ambiguous(node) || members(node)?.some(ambiguous))) return tree;
 
   const kind = ts.SyntaxKind;
-  let scanError;
+  let scanError: boolean | undefined;
   const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, source, () => { scanError = true; });
-  const modifiers = new Map();
-  const pieces = [];
+  const modifiers = new Map<number, any>();
+  const pieces: string[] = [];
   let last = 0;
-  function blank(start, end) {
+  function blank(start: number, end: number): void {
     pieces.push(source.slice(last, start), source.slice(start, end).replace(/[^\r\n\u2028\u2029]/g, ' '));
     last = end;
   }
 
-  function sourceImport(statement) {
+  function sourceImport(statement: any): void {
     if (!ts.isImportEqualsDeclaration(statement) && !ts.isImportDeclaration(statement)) return;
     const position = statement.getStart(tree);
     scanner.setTextPos(position);
@@ -64,7 +64,7 @@ export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
     blank(start, end);
   }
 
-  function moduleAttributes(statement) {
+  function moduleAttributes(statement: any): void {
     const pattern = statement.name.text;
     if (pattern.indexOf('*') < 0 || pattern.indexOf('*') !== pattern.lastIndexOf('*')) return;
     scanner.setTextPos(statement.name.end);
@@ -96,7 +96,7 @@ export function parseSourceFile(ts, file, source, parents = true, scriptKind) {
   pieces.push(source.slice(last));
   const parsed = read(pieces.join(''));
   parsed[original] = source;
-  function annotate(statement) {
+  function annotate(statement: any): void {
     const modifier = modifiers.get(statement.getStart(parsed));
     if (modifier) statement[declarationModifier] = modifier;
   }

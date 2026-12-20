@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 export const MAX_COMPARISON_ROWS_PER_TEST = 1024;
 
-export function verifyBridgeToken(candidate, expected) {
+export function verifyBridgeToken(candidate: unknown, expected: unknown): boolean {
   if (typeof candidate !== 'string' || typeof expected !== 'string' || !expected.length) return false;
   const a = Buffer.from(candidate, 'utf8');
   const b = Buffer.from(expected, 'utf8');
@@ -14,9 +14,14 @@ export function verifyBridgeToken(candidate, expected) {
   return timingSafeEqual(a, b);
 }
 
+export interface ProcessStartOptions {
+  platform?: NodeJS.Platform;
+  spawn?: typeof spawnSync;
+}
+
 // A recorded PID is stopped only while its creation time still matches, because the system hands a freed number
 // to an unrelated process. POSIX `ps` reports the start time; on Windows, PowerShell reports the creation time.
-export function readProcessStartSignature(pid, { platform = process.platform, spawn = spawnSync } = {}) {
+export function readProcessStartSignature(pid: number, { platform = process.platform, spawn = spawnSync }: ProcessStartOptions = {}): string | null {
   if (!Number.isInteger(pid) || pid <= 1) return null;
   try {
     const res = platform === 'win32'
@@ -32,7 +37,36 @@ export function readProcessStartSignature(pid, { platform = process.platform, sp
   }
 }
 
-export function createEmptyBucket() {
+export interface RealmBucket {
+  hitCount: number;
+  mutantCoverage: {
+    static: Record<string, number>;
+    perTest: Record<string, Record<string, number>>;
+  };
+  observed: Record<string, any>;
+  comparisons: Record<string, Record<string, ComparisonSlot>>;
+  loadedComparisons: string[];
+  loadedFiles: string[];
+}
+
+export type ComparisonPair = [number, number, boolean];
+
+export interface ComparisonExtrema {
+  altRhs?: ComparisonPair;
+  minTrue?: ComparisonPair;
+  maxTrue?: ComparisonPair;
+  minFalse?: ComparisonPair;
+  maxFalse?: ComparisonPair;
+}
+
+export interface ComparisonSlot {
+  rows: ComparisonPair[];
+  overflow: boolean;
+  invalid: boolean;
+  extrema?: ComparisonExtrema;
+}
+
+export function createEmptyBucket(): RealmBucket {
   return {
     hitCount: 0,
     mutantCoverage: { static: {}, perTest: {} },
@@ -43,9 +77,9 @@ export function createEmptyBucket() {
   };
 }
 
-export function snapshotAndResetNamespace(ns, { keepLoaded = true } = {}) {
+export function snapshotAndResetNamespace(ns: any, { keepLoaded = true }: { keepLoaded?: boolean } = {}): RealmBucket {
   if (!ns || typeof ns !== 'object') return createEmptyBucket();
-  const snapshot = {
+  const snapshot: RealmBucket = {
     hitCount: Number(ns.hitCount ?? 0),
     mutantCoverage: ns.mutantCoverage ?? { static: {}, perTest: {} },
     observed: ns.observed ?? {},
@@ -64,7 +98,7 @@ export function snapshotAndResetNamespace(ns, { keepLoaded = true } = {}) {
   return snapshot;
 }
 
-export function compareSafeIntDiff(a1, b1, a2, b2) {
+export function compareSafeIntDiff(a1: number, b1: number, a2: number, b2: number): number {
   const r1 = ((a1 % 4) + 4) % 4;
   const q1 = (a1 - r1) / 4;
   const s1 = ((b1 % 4) + 4) % 4;
@@ -84,7 +118,7 @@ export function compareSafeIntDiff(a1, b1, a2, b2) {
   return dq1 < dq2 ? -1 : dq1 > dq2 ? 1 : dr1 < dr2 ? -1 : dr1 > dr2 ? 1 : 0;
 }
 
-function updateExtrema(ex, pair) {
+function updateExtrema(ex: ComparisonExtrema, pair: ComparisonPair): void {
   const [lhs, rhs, result] = pair;
   if (result) {
     if (!ex.minTrue || compareSafeIntDiff(lhs, rhs, ex.minTrue[0], ex.minTrue[1]) < 0) ex.minTrue = [lhs, rhs, true];
@@ -95,19 +129,20 @@ function updateExtrema(ex, pair) {
   }
 }
 
-export function mergeComparisonSlot(targetSlot, incomingSlot) {
+export function mergeComparisonSlot(targetSlot: ComparisonSlot, incomingSlot: any): ComparisonSlot {
   if (!incomingSlot || typeof incomingSlot !== 'object') return targetSlot;
   if (incomingSlot.invalid) targetSlot.invalid = true;
   const incomingRows = Array.isArray(incomingSlot.rows) ? incomingSlot.rows : [];
   for (const row of incomingRows) {
     if (!Array.isArray(row) || row.length < 3) continue;
+    const pair = row as ComparisonPair;
     if (targetSlot.rows.length < MAX_COMPARISON_ROWS_PER_TEST && !targetSlot.overflow) {
-      targetSlot.rows.push(row);
+      targetSlot.rows.push(pair);
     } else {
       targetSlot.overflow = true;
       const ex = targetSlot.extrema ?? (targetSlot.extrema = {});
-      if (targetSlot.rows.length > 0 && row[1] !== targetSlot.rows[0][1] && !ex.altRhs) ex.altRhs = row;
-      updateExtrema(ex, row);
+      if (targetSlot.rows.length > 0 && pair[1] !== targetSlot.rows[0][1] && !ex.altRhs) ex.altRhs = pair;
+      updateExtrema(ex, pair);
     }
   }
   if (incomingSlot.overflow) {
@@ -124,56 +159,65 @@ export function mergeComparisonSlot(targetSlot, incomingSlot) {
   return targetSlot;
 }
 
-export function mergeRealmSnapshots(target, incoming, { defaultTestId } = {}) {
+export function mergeRealmSnapshots(
+  target: RealmBucket,
+  incoming: any,
+  { defaultTestId }: { defaultTestId?: string; onSnapshot?: (snapshot: any) => void } = {},
+): RealmBucket {
   if (!incoming || typeof incoming !== 'object') return target;
   target.hitCount = (target.hitCount ?? 0) + Number(incoming.hitCount ?? 0);
 
   const inCov = incoming.mutantCoverage ?? {};
   for (const [id, count] of Object.entries(inCov.static ?? {})) {
-    if (!count) continue;
+    const n = Number(count);
+    if (!n) continue;
     if (defaultTestId) {
       const per = target.mutantCoverage.perTest[defaultTestId] ?? (target.mutantCoverage.perTest[defaultTestId] = {});
-      per[id] = (per[id] ?? 0) + count;
+      per[id] = (per[id] ?? 0) + n;
     } else {
-      target.mutantCoverage.static[id] = (target.mutantCoverage.static[id] ?? 0) + count;
+      target.mutantCoverage.static[id] = (target.mutantCoverage.static[id] ?? 0) + n;
     }
   }
   for (const [rawTestId, counts] of Object.entries(inCov.perTest ?? {})) {
     const testId = rawTestId || defaultTestId || '';
     if (!testId) {
-      for (const [id, count] of Object.entries(counts ?? {})) {
-        if (count) target.mutantCoverage.static[id] = (target.mutantCoverage.static[id] ?? 0) + count;
+      for (const [id, count] of Object.entries((counts as Record<string, unknown>) ?? {})) {
+        const n = Number(count);
+        if (n) target.mutantCoverage.static[id] = (target.mutantCoverage.static[id] ?? 0) + n;
       }
       continue;
     }
     const per = target.mutantCoverage.perTest[testId] ?? (target.mutantCoverage.perTest[testId] = {});
-    for (const [id, count] of Object.entries(counts ?? {})) {
-      if (count) per[id] = (per[id] ?? 0) + count;
+    for (const [id, count] of Object.entries((counts as Record<string, unknown>) ?? {})) {
+      const n = Number(count);
+      if (n) per[id] = (per[id] ?? 0) + n;
     }
   }
 
   for (const [id, entry] of Object.entries(incoming.observed ?? {})) {
     if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, any>;
     const dst = target.observed[id] ?? (target.observed[id] = { tests: {} });
-    for (const [rawTestId, tuple] of Object.entries(entry.tests ?? {})) {
+    for (const [rawTestId, tuple] of Object.entries(e.tests ?? {})) {
+      const t = tuple as unknown[];
       const testId = rawTestId || defaultTestId || '';
       const cur = dst.tests[testId] ?? (dst.tests[testId] = [0, 0, 0]);
-      cur[0] += Number(tuple?.[0] ?? 0);
-      cur[1] += Number(tuple?.[1] ?? 0);
-      cur[2] += Number(tuple?.[2] ?? 0);
+      cur[0] += Number(t?.[0] ?? 0);
+      cur[1] += Number(t?.[1] ?? 0);
+      cur[2] += Number(t?.[2] ?? 0);
     }
     for (const sampleKey of ['agree', 'differ', 'unsure']) {
-      if (dst[sampleKey] === undefined && entry[sampleKey] !== undefined) dst[sampleKey] = entry[sampleKey];
+      if (dst[sampleKey] === undefined && e[sampleKey] !== undefined) dst[sampleKey] = e[sampleKey];
     }
     for (const flagKey of ['typed', 'realCopy', 'nonArray', 'nonPlain', 'sequence', 'nonSequence', 'threw', 'absorbed', 'sameValueSkip', 'valueDiffer']) {
-      if (entry[flagKey]) dst[flagKey] = true;
+      if (e[flagKey]) dst[flagKey] = true;
     }
   }
 
   for (const [cmpKey, byTest] of Object.entries(incoming.comparisons ?? {})) {
     if (!byTest || typeof byTest !== 'object') continue;
     const dstByTest = target.comparisons[cmpKey] ?? (target.comparisons[cmpKey] = {});
-    for (const [rawTestId, slot] of Object.entries(byTest)) {
+    for (const [rawTestId, slot] of Object.entries(byTest as Record<string, unknown>)) {
       const testId = rawTestId || defaultTestId || '';
       const dstSlot = dstByTest[testId] ?? (dstByTest[testId] = { rows: [], overflow: false, invalid: false });
       mergeComparisonSlot(dstSlot, slot);
@@ -202,17 +246,17 @@ export function mergeRealmSnapshots(target, incoming, { defaultTestId } = {}) {
   return target;
 }
 
-// Routes a browser flush to the test that is running. A page opened in `beforeAll` flushes before the test's own
-// slot is active. Playwright runs `beforeAll` hooks under the test they precede and `afterAll` hooks under the test
-// they follow, so `hookTestId` (the test Playwright reports as running) names the test such a flush belongs to.
-// The payload is kept under that test id and merged into that test's record as its per-test coverage when the
-// test's slot starts. A flush during an `afterAll` names a test whose record is already written; it is discarded
-// at the next drain instead of being credited to a test of another spec file. A flush while no test is running at
-// all is dropped.
+export interface BindingRouteOptions {
+  slot?: { bucket?: RealmBucket; testId?: string } | null;
+  fallbackBucket?: RealmBucket | null;
+  initialTestId?: string;
+  hookTestId?: string;
+}
+
 export function createBindingRouter() {
-  const pending = new Map();
+  const pending = new Map<string, RealmBucket>();
   return {
-    route(payload, { slot, fallbackBucket, initialTestId, hookTestId } = {}) {
+    route(payload: any, { slot, fallbackBucket, initialTestId, hookTestId }: BindingRouteOptions = {}) {
       if (!payload || typeof payload !== 'object') return;
       if (slot?.bucket) {
         mergeRealmSnapshots(slot.bucket, payload, { defaultTestId: slot.testId });
@@ -224,7 +268,7 @@ export function createBindingRouter() {
         mergeRealmSnapshots(bucket, payload, { defaultTestId: hookTestId });
       }
     },
-    drainPendingInto(target, testId) {
+    drainPendingInto(target: RealmBucket, testId: string): boolean {
       const bucket = pending.get(testId);
       pending.clear();
       if (!bucket) return false;
@@ -234,20 +278,20 @@ export function createBindingRouter() {
   };
 }
 
-export function writeAtomicJson(filePath, value) {
+export function writeAtomicJson(filePath: string, value: unknown): void {
   const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value), 'utf8');
   renameSync(tmp, filePath);
 }
 
 // The edit ids a set of webServer snapshots hit (static or in any test), each once, in first-seen order.
-export function snapshotCoverageIds(snapshots) {
-  const ids = new Set();
+export function snapshotCoverageIds(snapshots: Iterable<any>): string[] {
+  const ids = new Set<string>();
   for (const snapshot of snapshots) {
     const coverage = snapshot?.mutantCoverage;
     for (const counts of [coverage?.static, ...Object.values(coverage?.perTest ?? {})]) {
-      for (const [id, count] of Object.entries(counts ?? {})) {
-        if (count > 0) ids.add(id);
+      for (const [id, count] of Object.entries((counts as Record<string, unknown>) ?? {})) {
+        if (Number(count) > 0) ids.add(id);
       }
     }
   }
@@ -255,7 +299,11 @@ export function snapshotCoverageIds(snapshots) {
 }
 
 // `options.onSnapshot` receives each spooled snapshot after it is merged, so a caller can tell webServer coverage apart.
-export function drainSpoolDirectory(spoolDir, target, options) {
+export function drainSpoolDirectory(
+  spoolDir: string | null | undefined,
+  target: RealmBucket,
+  options?: { defaultTestId?: string; onSnapshot?: (snapshot: any) => void },
+): boolean {
   if (!spoolDir || !existsSync(spoolDir)) return false;
   let any = false;
   for (const name of readdirSync(spoolDir)) {
@@ -275,20 +323,24 @@ export function drainSpoolDirectory(spoolDir, target, options) {
 }
 
 // Convert dual-realm (browser + server) in-memory comparison snapshots into `analysis.mjs` trace rows.
-export function comparisonRecordsToTrace(records, tests, subjects) {
-  const sitesByKey = new Map();
+export function comparisonRecordsToTrace(
+  records: any[] | undefined,
+  tests: Map<string, any>,
+  subjects: any[] | undefined,
+): { rows: any[]; overflowSites: Set<string> } {
+  const sitesByKey = new Map<string, any[]>();
   for (const subject of subjects ?? []) {
     for (const site of subject.sites ?? []) {
       if (site.unobserved || !['<', '<=', '>', '>='].includes(site.operator)) continue;
       const at = (site.operatorEdit ?? site.edit)[0];
       const key = `${subject.file}:${at}`;
       if (!sitesByKey.has(key)) sitesByKey.set(key, []);
-      sitesByKey.get(key).push(site);
+      sitesByKey.get(key)!.push(site);
     }
   }
-  const rows = [];
-  const loadedIds = new Set();
-  const overflowSites = new Set();
+  const rows: any[] = [];
+  const loadedIds = new Set<string>();
+  const overflowSites = new Set<string>();
 
   for (const record of records ?? []) {
     for (const cmpKey of record?.loadedComparisons ?? []) {
@@ -299,7 +351,8 @@ export function comparisonRecordsToTrace(records, tests, subjects) {
       if (!targetSites?.length || !byTest || typeof byTest !== 'object') continue;
       for (const site of targetSites) {
         loadedIds.add(site.id);
-        for (const [testId, slot] of Object.entries(byTest)) {
+        for (const [testId, rawSlot] of Object.entries(byTest as Record<string, any>)) {
+          const slot = rawSlot;
           const isConcurrent = testId === '__tmt_concurrent__';
           const test = testId && !isConcurrent ? tests.get(testId) : null;
           const identity = test ? { id: test.id, project: test.project, file: test.file } : null;
@@ -325,17 +378,28 @@ export function comparisonRecordsToTrace(records, tests, subjects) {
   return { rows, overflowSites };
 }
 
-export function isLoopbackRemoteAddress(remoteAddress) {
+export function isLoopbackRemoteAddress(remoteAddress: unknown): boolean {
   if (typeof remoteAddress !== 'string') return false;
   return remoteAddress === '127.0.0.1' || remoteAddress === '::1' || remoteAddress === '::ffff:127.0.0.1';
 }
 
-export async function createPlaywrightCoordinator({ maxBodyBytes = 8 * 1024 * 1024, stateFile, spoolDir } = {}) {
+export interface PlaywrightCoordinatorState {
+  seq: number;
+  phase: string;
+  currentTestId?: string;
+  activeMutant?: string;
+  shift: number;
+  hitLimit?: number;
+}
+
+export async function createPlaywrightCoordinator(
+  { maxBodyBytes = 8 * 1024 * 1024, stateFile, spoolDir }: { maxBodyBytes?: number; stateFile?: string; spoolDir?: string } = {},
+) {
   const token = randomBytes(32).toString('hex');
   if (spoolDir) mkdirSync(spoolDir, { recursive: true });
-  let state = { seq: 0, phase: 'baseline', currentTestId: undefined, activeMutant: undefined, shift: 0, hitLimit: undefined };
+  let state: PlaywrightCoordinatorState = { seq: 0, phase: 'baseline', currentTestId: undefined, activeMutant: undefined, shift: 0, hitLimit: undefined };
   if (stateFile) writeAtomicJson(stateFile, state);
-  const records = [];
+  const records: any[] = [];
 
   const server = createServer((req, res) => {
     // Reject any browser-originated request (CORS/DNS-rebinding defense) or unauthenticated caller.
@@ -349,10 +413,10 @@ export async function createPlaywrightCoordinator({ maxBodyBytes = 8 * 1024 * 10
       return;
     }
     if (req.method === 'POST' && (req.url === '/state' || req.url === '/record')) {
-      const chunks = [];
+      const chunks: Buffer[] = [];
       let total = 0;
       let aborted = false;
-      req.on('data', chunk => {
+      req.on('data', (chunk: Buffer) => {
         if (aborted) return;
         total += chunk.length;
         if (total > maxBodyBytes) {
@@ -384,11 +448,12 @@ export async function createPlaywrightCoordinator({ maxBodyBytes = 8 * 1024 * 10
     res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"not_found"}');
   });
 
-  await new Promise((resolveListen, rejectListen) => {
+  await new Promise<void>((resolveListen, rejectListen) => {
     server.once('error', rejectListen);
-    server.listen(0, '127.0.0.1', resolveListen);
+    server.listen(0, '127.0.0.1', () => resolveListen());
   });
-  const { port } = server.address();
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
   const url = `http://127.0.0.1:${port}`;
 
   return {
@@ -397,7 +462,7 @@ export async function createPlaywrightCoordinator({ maxBodyBytes = 8 * 1024 * 10
     token,
     createBucket: createEmptyBucket,
     getState: () => ({ ...state }),
-    async setState(patch) {
+    async setState(patch: Partial<PlaywrightCoordinatorState>) {
       state = { ...state, ...patch, seq: state.seq + 1 };
       if (stateFile) writeAtomicJson(stateFile, state);
       return state;
@@ -408,7 +473,7 @@ export async function createPlaywrightCoordinator({ maxBodyBytes = 8 * 1024 * 10
       return out;
     },
     async close() {
-      await new Promise(resolveClose => server.close(() => resolveClose()));
+      await new Promise<void>(resolveClose => server.close(() => resolveClose()));
     },
   };
 }

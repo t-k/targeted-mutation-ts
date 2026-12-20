@@ -9,7 +9,7 @@ const sourceName = /(?<!\.d|\.test|\.spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const runnerConfig = /^(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
 const EXCLUDE_GLOB_CHARS = /[*?[\]{]/;
 
-export function normalizeExcludePattern(root, rawPattern) {
+export function normalizeExcludePattern(root: string, rawPattern: unknown): string {
   const text = String(rawPattern ?? '').trim();
   if (!text || text.includes('\0')) {
     throw new Error(`Invalid exclude pattern: ${rawPattern}`);
@@ -38,13 +38,13 @@ export function normalizeExcludePattern(root, rawPattern) {
   return stripped;
 }
 
-export function matchesExcludePattern(relFile, normalizedPattern, { literal = false } = {}) {
+export function matchesExcludePattern(relFile: string, normalizedPattern: string, { literal = false }: { literal?: boolean } = {}): boolean {
   const relPosix = String(relFile).replaceAll('\\', '/').replace(/^(?:\.\/)+/, '');
   if (relPosix === normalizedPattern || relPosix.startsWith(normalizedPattern + '/')) return true;
   return !literal && EXCLUDE_GLOB_CHARS.test(normalizedPattern) && posix.matchesGlob(relPosix, normalizedPattern);
 }
 
-export function filterExcludedFiles(root, files, excludePatterns = []) {
+export function filterExcludedFiles(root: string, files: string[], excludePatterns: string[] = []): string[] {
   if (!excludePatterns?.length) return files;
   // A pattern character can also be part of a real name (`src/app/[id]`): an entry that exists excludes itself
   // and what is under it, not what its pattern reading would match (`src/app/i`).
@@ -60,33 +60,33 @@ const outputDirectoryNames = new Set(['build', 'dist', 'coverage']);
 
 // `build`, `dist` and `coverage` are generated output where a package keeps them: beside its package.json, or
 // directly under the project root. Elsewhere (`src/build`) the same names are ordinary source directories.
-export function isPackageOutputDirectory(root, dir, name) {
+export function isPackageOutputDirectory(root: string, dir: string, name: string): boolean {
   return outputDirectoryNames.has(name) && (dir === root || existsSync(resolve(dir, 'package.json')));
 }
 
-export function listSource(root, exclusions = [], dir = root, inclusions = []) {
-  const result = [];
+export function listSource(root: string, exclusions: any[] = [], dir: string = root, inclusions: any[] = []): string[] {
+  const result: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith('.') || entry.name === 'node_modules' || isPackageOutputDirectory(root, dir, entry.name)) continue;
     const path = resolve(dir, entry.name);
-    if (copyPathIsExcluded(root, path, exclusions, inclusions)) continue;
+    if ((copyPathIsExcluded as any)(root, path, exclusions, inclusions)) continue;
     // A nested git worktree is not in the copy, so its files are not candidates either.
-    if (entry.isDirectory() && isLinkedWorktree(path) && nestedWorktreeOf(root, path, inclusions)) continue;
+    if (entry.isDirectory() && isLinkedWorktree(path) && (nestedWorktreeOf as any)(root, path, inclusions)) continue;
     if (entry.isDirectory()) result.push(...listSource(root, exclusions, path, inclusions));
     if (entry.isFile() && sourceName.test(entry.name) && !runnerConfig.test(entry.name)) result.push(relative(root, path));
   }
   return result;
 }
 
-function git(root, args, stdout = 'pipe') {
+function git(root: string, args: string[], stdout: 'pipe' | number = 'pipe'): string {
   return execFileSync('git', ['--literal-pathspecs', '-C', root, ...args], {
     encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', stdout, 'pipe'],
   });
 }
 
-const gitEscapes = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '"': '"', '\\': '\\' };
+const gitEscapes: Record<string, string> = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '"': '"', '\\': '\\' };
 
-function patchFile(header) {
+function patchFile(header: string): string | undefined {
   // Renames and copies are disabled, so the two names differ only in their prefixes.
   const middle = (header.length - 1) / 2;
   if (!Number.isInteger(middle) || header[middle] !== ' ') return;
@@ -101,14 +101,14 @@ function patchFile(header) {
   if (isUtf8(bytes)) return bytes.toString('utf8');
 }
 
-function fromGitPath(file) {
+function fromGitPath(file: string): string {
   return sep === '/' ? file : file.replaceAll('/', sep);
 }
 
-function readPatchRanges(chunks, files) {
-  const ranges = new Map(files.map(file => [file, []]));
-  const seen = new Set();
-  let current = files.length === 1 ? ranges.get(files[0]) : null;
+function readPatchRanges(chunks: Iterable<string>, files: string[]): Map<string, Array<[number, number]>> | undefined {
+  const ranges = new Map<string, Array<[number, number]>>(files.map(file => [file, []]));
+  const seen = new Set<string>();
+  let current: Array<[number, number]> | null | undefined = files.length === 1 ? ranges.get(files[0]) : null;
   for (const chunk of chunks) {
     for (const [, header, start, count] of chunk.matchAll(/(?:^|\n)(?:diff --git ([^\n]*)|@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@)/g)) {
       if (header !== undefined) {
@@ -120,7 +120,7 @@ function readPatchRanges(chunks, files) {
         seen.add(file);
         current = ranges.get(file);
       } else {
-        if (current === null) return;
+        if (!current) return;
         const first = Number(start);
         const length = count === undefined ? 1 : Number(count);
         if (length) current.push([first, first + length - 1]);
@@ -130,7 +130,7 @@ function readPatchRanges(chunks, files) {
   return ranges;
 }
 
-function* patchLines(fd) {
+function* patchLines(fd: number): Generator<string> {
   const block = Buffer.allocUnsafe(64 * 1024);
   let position = 0;
   let prefix = '';
@@ -156,13 +156,13 @@ function* patchLines(fd) {
   if (prefix) yield prefix;
 }
 
-function diffRanges(root, revision, files) {
+function diffRanges(root: string, revision: string, files: string[]): Map<string, Array<[number, number]>> | undefined {
   const pathspecs = sep === '/' ? files : files.map(file => file.replaceAll(sep, '/'));
   const args = ['-c', 'core.quotePath=true', 'diff', '--text', '--relative', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
     '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', revision, '--', ...pathspecs];
   try {
     return readPatchRanges([git(root, args)], files);
-  } catch (error) {
+  } catch (error: any) {
     if (error.code !== 'ENOBUFS') throw error;
   }
   const directory = mkdtempSync(resolve(tmpdir(), 'tmt-diff-'));
@@ -179,20 +179,20 @@ function diffRanges(root, revision, files) {
   }
 }
 
-function changedRanges(root, revision, files) {
-  const ranges = new Map();
+function changedRanges(root: string, revision: string, files: string[]): Map<string, Array<[number, number]> | undefined> {
+  const ranges = new Map<string, Array<[number, number]> | undefined>();
   // Leave room for Git's fixed arguments, workspace path and quoting on Windows.
   const pathBudget = process.platform === 'win32' ? Math.min(16 * 1024, Math.max(0, 30_000 - root.length)) : 32 * 1024;
-  let batch = [];
+  let batch: string[] = [];
   let bytes = 0;
-  function readBatch() {
+  function readBatch(): void {
     if (!batch.length) return;
     const result = diffRanges(root, revision, batch);
     if (result) {
       for (const [file, lines] of result) ranges.set(file, lines);
     } else {
       // Custom submodule diff formats can interleave nested file headers.
-      for (const file of batch) ranges.set(file, diffRanges(root, revision, [file]).get(file));
+      for (const file of batch) ranges.set(file, diffRanges(root, revision, [file])?.get(file));
     }
     batch = [];
     bytes = 0;
@@ -207,22 +207,40 @@ function changedRanges(root, revision, files) {
   return ranges;
 }
 
-export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], emptyScope = false, keepDeletionOnly = false, onChangedScope } = {}) {
+export interface SelectScopeOptions {
+  lines?: string[];
+  since?: string;
+  'copy-exclude'?: string[];
+  'copy-include'?: string[];
+  exclude?: string[];
+  emptyScope?: boolean;
+  keepDeletionOnly?: boolean;
+  onChangedScope?: (scope: ScopeEntry[]) => void;
+  [key: string]: any;
+}
+
+export interface ScopeEntry {
+  file: string;
+  selected: (line: number) => boolean;
+  changed?: Array<[number, number]>;
+}
+
+export function selectScope(rawRoot: string, files: string[] = [], { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], emptyScope = false, keepDeletionOnly = false, onChangedScope }: SelectScopeOptions = {}): ScopeEntry[] {
   const root = canonicalPath(rawRoot);
-  const exclusions = resolveCopyExclusions(root, copyExclude);
-  const inclusions = resolveCopyInclusions(root, copyInclude);
-  function sourceFile(file) {
+  const exclusions = (resolveCopyExclusions as any)(root, copyExclude);
+  const inclusions = (resolveCopyInclusions as any)(root, copyInclude);
+  function sourceFile(file: string): string {
     const path = inside(root, file);
-    if (copyPathIsExcluded(root, resolve(root, file), exclusions, inclusions) || copyPathIsExcluded(root, path, exclusions, inclusions) ||
-        nestedWorktreeOf(root, dirname(path), inclusions)) {
+    if ((copyPathIsExcluded as any)(root, resolve(root, file), exclusions, inclusions) || (copyPathIsExcluded as any)(root, path, exclusions, inclusions) ||
+        (nestedWorktreeOf as any)(root, dirname(path), inclusions)) {
       throw new Error(`Source is excluded from trial copies: ${file}`);
     }
     return relative(root, path);
   }
 
-  const lineCounts = new Map();
-  const countLines = file => {
-    if (lineCounts.has(file)) return lineCounts.get(file);
+  const lineCounts = new Map<string, number>();
+  const countLines = (file: string): number => {
+    if (lineCounts.has(file)) return lineCounts.get(file)!;
     const full = resolve(root, file);
     const st = statSync(full, { throwIfNoEntry: false });
     if (!st?.isFile()) {
@@ -238,7 +256,7 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
     return count;
   };
 
-  const ranges = new Map();
+  const ranges = new Map<string, Array<[number, number]>>();
   for (const entry of lines) {
     const match = /^(.*):(\d+)(?:-(\d+))?$/.exec(entry);
     if (match) match[3] ??= match[2];
@@ -285,12 +303,12 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
     }
   }
   const paths = filteredSelection.filter(file => !lines.length || ranges.has(file));
-  let tracked;
-  let patches;
-  let discovered;
-  let changedPaths;
+  let tracked: Set<string> | undefined;
+  let patches: Map<string, Array<[number, number]> | undefined> | undefined;
+  let discovered: ((file: string) => boolean) | undefined;
+  let changedPaths: Set<string> | undefined;
   if (since !== undefined) {
-    let revision;
+    let revision: string;
     try {
       revision = git(root, ['rev-parse', '--verify', '--end-of-options', since + '^{commit}']).trim();
     } catch {
@@ -298,22 +316,22 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
     }
     tracked = new Set(git(root, ['ls-files', '-z']).split('\0').map(fromGitPath));
     changedPaths = new Set(git(root, ['diff', '--name-only', '-z', '--relative', '--no-ext-diff', '--no-renames', revision, '--']).split('\0').map(fromGitPath));
-    patches = changedRanges(root, revision, paths.filter(file => tracked.has(file) && changedPaths.has(file)));
+    patches = changedRanges(root, revision, paths.filter(file => tracked!.has(file) && changedPaths!.has(file)));
     // A new file counts as changed. A file Git ignores (generated code, build output) is not new work, so
     // discovery leaves it out; naming it on the command line still selects it.
     if (!files.length && !lines.length) {
       const added = new Set(git(root, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').map(fromGitPath));
-      discovered = file => tracked.has(file) || added.has(file);
+      discovered = file => tracked!.has(file) || added.has(file);
     }
   }
-  const scope = paths.filter(file => !discovered || discovered(file)).map(file => {
-    const changed = tracked?.has(file) ? patches.get(file) ?? [] : undefined;
-    return { file, selected: line =>
+  const scope: ScopeEntry[] = paths.filter(file => !discovered || discovered(file)).map(file => {
+    const changed = tracked?.has(file) ? patches?.get(file) ?? [] : undefined;
+    return { file, selected: (line: number) =>
       (!changed || changed.some(([a, b]) => a <= line && line <= b)) &&
-      (!ranges.has(file) || ranges.get(file).some(([a, b]) => a <= line && line <= b)), changed,
+      (!ranges.has(file) || ranges.get(file)!.some(([a, b]) => a <= line && line <= b)), changed,
     };
   // A file whose diff only deletes lines has no changed line to mutate, but undoing the change still needs its tests.
-  }).filter(({ file, changed }) => changed?.length !== 0 || keepDeletionOnly && changedPaths.has(file));
+  }).filter(({ file, changed }) => changed?.length !== 0 || (keepDeletionOnly && Boolean(changedPaths?.has(file))));
   if (since !== undefined) onChangedScope?.(scope);
   return scope;
 }

@@ -1,12 +1,12 @@
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
 
-function stripParens(node, ts) {
+function stripParens(node: any, ts: any): any {
   while (node && ts.isParenthesizedExpression(node)) node = node.expression;
   return node;
 }
 
-function intLiteral(node, ts) {
+function intLiteral(node: any, ts: any): number | undefined {
   node = stripParens(node, ts);
   if (!node) return undefined;
   if (ts.isNumericLiteral(node)) {
@@ -24,17 +24,17 @@ const sizeNames = ['length', 'size', 'byteLength'];
 const typedArrays = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
   'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
 // Which of the size properties a built-in value made by `new <name>(...)` has.
-const constructedSizes = new Map([
+const constructedSizes = new Map<string, string[]>([
   ['Map', ['size']], ['Set', ['size']], ['Array', ['length']],
   ['ArrayBuffer', ['byteLength']], ['SharedArrayBuffer', ['byteLength']], ['DataView', ['byteLength']],
-  ...typedArrays.map(name => [name, ['length', 'byteLength']]),
+  ...typedArrays.map((name): [string, string[]] => [name, ['length', 'byteLength']]),
 ]);
 // Calls of built-in functions that always return an array (or a string, for `String`).
-const arrayFactories = { Object: ['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertySymbols'], Array: ['from', 'of'], Reflect: ['ownKeys'] };
+const arrayFactories: Record<string, string[]> = { Object: ['keys', 'values', 'entries', 'getOwnPropertyNames', 'getOwnPropertySymbols'], Array: ['from', 'of'], Reflect: ['ownKeys'] };
 
 // Whether `receiver.<property>` reads the size of a built-in value written in place. The name alone proves nothing:
 // any object of the program's own may have a `length` or `size` that is negative.
-function builtinSizeReceiver(receiver, property, ts, isGlobal) {
+function builtinSizeReceiver(receiver: any, property: string, ts: any, isGlobal: (name: string) => boolean): boolean {
   receiver = stripParens(receiver, ts);
   if (!receiver) return false;
   if (ts.isStringLiteral(receiver) || ts.isNoSubstitutionTemplateLiteral(receiver) || ts.isTemplateExpression(receiver) ||
@@ -58,12 +58,12 @@ function builtinSizeReceiver(receiver, property, ts, isGlobal) {
 }
 
 // A size read by its name only, for the hints that say "likely".
-function hasSizeName(node, ts) {
+function hasSizeName(node: any, ts: any): boolean {
   node = stripParens(node, ts);
   return Boolean(node) && ts.isPropertyAccessExpression(node) && sizeNames.includes(node.name.text);
 }
 
-function isNonNegativeExpr(node, ts, isGlobal = () => true) {
+function isNonNegativeExpr(node: any, ts: any, isGlobal: (name: string) => boolean = () => true): boolean {
   node = stripParens(node, ts);
   if (!node) return false;
   if (ts.isPropertyAccessExpression(node) && !ts.isOptionalChain(node) && sizeNames.includes(node.name.text)) {
@@ -77,7 +77,7 @@ function isNonNegativeExpr(node, ts, isGlobal = () => true) {
   return false;
 }
 
-function positiveFiniteLiteral(node, ts) {
+function positiveFiniteLiteral(node: any, ts: any): boolean {
   node = stripParens(node, ts);
   if (!node || !ts.isNumericLiteral(node)) return false;
   const value = Number(node.text);
@@ -86,14 +86,14 @@ function positiveFiniteLiteral(node, ts) {
 
 // Soundly checks whether an AST expression always produces a non-negative number (never finite negative and never -0),
 // or NaN / +Infinity (where Math.floor and Math.trunc also agree).
-function hasWithAncestor(node, ts) {
+function hasWithAncestor(node: any, ts: any): boolean {
   for (let cur = node?.parent; cur; cur = cur.parent) {
     if (ts.isWithStatement(cur)) return true;
   }
   return false;
 }
 
-function bindingNamesInPattern(name, ts, out) {
+function bindingNamesInPattern(name: any, ts: any, out: string[]): void {
   if (!name) return;
   if (ts.isIdentifier(name)) {
     out.push(name.text);
@@ -104,14 +104,14 @@ function bindingNamesInPattern(name, ts, out) {
   }
 }
 
-function hasHoistedVarDecl(scopeNode, target, ts) {
+function hasHoistedVarDecl(scopeNode: any, target: string, ts: any): boolean {
   let found = false;
-  const walk = node => {
+  const walk = (node: any) => {
     if (found || !node) return;
     if (node !== scopeNode && ts.isFunctionLike(node)) return;
     if (ts.isVariableDeclarationList(node) && !(node.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const))) {
       for (const decl of node.declarations) {
-        const names = [];
+        const names: string[] = [];
         bindingNamesInPattern(decl.name, ts, names);
         if (names.includes(target)) { found = true; return; }
       }
@@ -124,7 +124,7 @@ function hasHoistedVarDecl(scopeNode, target, ts) {
 
 // Resolve an identifier to its lexical `const` initializer only when declared earlier in an enclosing block
 // with no shadowing (including for/for-of/for-in/hoisted var), TDZ, `with`, or reassignment.
-function resolveConstInitializer(ident, ts) {
+function resolveConstInitializer(ident: any, ts: any): any {
   if (!ident || !ts.isIdentifier(ident) || !ident.parent || hasWithAncestor(ident, ts)) return null;
   const target = ident.text;
   const refPos = ident.pos;
@@ -134,7 +134,7 @@ function resolveConstInitializer(ident, ts) {
       const init = parent.initializer;
       if (init && ts.isVariableDeclarationList(init)) {
         for (const decl of init.declarations) {
-          const names = [];
+          const names: string[] = [];
           bindingNamesInPattern(decl.name, ts, names);
           if (names.includes(target)) return null;
         }
@@ -144,7 +144,7 @@ function resolveConstInitializer(ident, ts) {
       if (hasHoistedVarDecl(parent.body, target, ts)) return null;
       if (parent.parameters) {
         for (const param of parent.parameters) {
-          const names = [];
+          const names: string[] = [];
           bindingNamesInPattern(param.name, ts, names);
           if (names.includes(target)) return null;
         }
@@ -153,7 +153,7 @@ function resolveConstInitializer(ident, ts) {
     }
     if (ts.isSourceFile(parent) && hasHoistedVarDecl(parent, target, ts)) return null;
     if (ts.isCatchClause(parent) && parent.variableDeclaration) {
-      const names = [];
+      const names: string[] = [];
       bindingNamesInPattern(parent.variableDeclaration.name, ts, names);
       if (names.includes(target)) return null;
     }
@@ -167,7 +167,7 @@ function resolveConstInitializer(ident, ts) {
           if (ts.isClassDeclaration(stmt) && stmt.name?.text === target) return null;
           if (ts.isVariableStatement(stmt)) {
             for (const decl of stmt.declarationList.declarations) {
-              const names = [];
+              const names: string[] = [];
               bindingNamesInPattern(decl.name, ts, names);
               if (names.includes(target)) return null;
             }
@@ -185,7 +185,7 @@ function resolveConstInitializer(ident, ts) {
           const ic = stmt.importClause;
           if (ic?.name?.text === target) return null;
           if (ic?.namedBindings && ts.isNamedImports(ic.namedBindings)) {
-            if (ic.namedBindings.elements.some(el => el.name.text === target)) return null;
+            if (ic.namedBindings.elements.some((el: any) => el.name.text === target)) return null;
           } else if (ic?.namedBindings && ts.isNamespaceImport(ic.namedBindings) && ic.namedBindings.name.text === target) {
             return null;
           }
@@ -193,7 +193,7 @@ function resolveConstInitializer(ident, ts) {
         if (ts.isVariableStatement(stmt)) {
           const isConst = Boolean(stmt.declarationList.flags & ts.NodeFlags.Const);
           for (const decl of stmt.declarationList.declarations) {
-            const names = [];
+            const names: string[] = [];
             bindingNamesInPattern(decl.name, ts, names);
             if (!names.includes(target)) continue;
             if (!isConst || !ts.isIdentifier(decl.name) || !decl.initializer) return null;
@@ -209,7 +209,7 @@ function resolveConstInitializer(ident, ts) {
 
 // Untyped property accesses like `.length` / `.size` / `.byteLength` and `Math.sqrt(-0) === -0` are excluded here
 // so distinguishable mutations on custom objects or signed-zero chains are never suppressed.
-export function isProvablyNonNegativeNode(node, ts = loadTypeScript(), depth = 0, seen = new Set()) {
+export function isProvablyNonNegativeNode(node: any, ts: any = loadTypeScript(), depth = 0, seen = new Set<any>()): boolean {
   if (!node || depth > 12) return false;
   node = stripParens(node, ts);
   if (!node) return false;
@@ -231,10 +231,10 @@ export function isProvablyNonNegativeNode(node, ts = loadTypeScript(), depth = 0
     const args = node.arguments;
     if (fn === 'abs' || fn === 'hypot' || fn === 'clz32') return true;
     if (fn === 'max' && args.length >= 1 && !args.some(ts.isSpreadElement)) {
-      return args.some(arg => isProvablyNonNegativeNode(arg, ts, depth + 1, seen));
+      return args.some((arg: any) => isProvablyNonNegativeNode(arg, ts, depth + 1, seen));
     }
     if (fn === 'min' && args.length >= 1 && !args.some(ts.isSpreadElement)) {
-      return args.every(arg => isProvablyNonNegativeNode(arg, ts, depth + 1, seen));
+      return args.every((arg: any) => isProvablyNonNegativeNode(arg, ts, depth + 1, seen));
     }
     if (['floor', 'ceil', 'round', 'trunc'].includes(fn) && args.length === 1 && !ts.isSpreadElement(args[0])) {
       return isProvablyNonNegativeNode(args[0], ts, depth + 1, seen);
@@ -259,7 +259,7 @@ export function isProvablyNonNegativeNode(node, ts = loadTypeScript(), depth = 0
   return false;
 }
 
-function isLikelyNonNegativeDomainNode(node, ts, depth = 0) {
+function isLikelyNonNegativeDomainNode(node: any, ts: any, depth = 0): boolean {
   if (!node || depth > 12) return false;
   node = stripParens(node, ts);
   if (!node || ts.isNumericLiteral(node)) return false;
@@ -284,7 +284,7 @@ function isLikelyNonNegativeDomainNode(node, ts, depth = 0) {
 }
 
 // Classify whether `Math.floor(arg)` and `Math.trunc(arg)` are provably equivalent or likely equivalent.
-export function classifyRoundingEquivalence(argNode, ts = loadTypeScript()) {
+export function classifyRoundingEquivalence(argNode: any, ts: any = loadTypeScript()): { kind: string; reason: string } | null {
   const node = stripParens(argNode, ts);
   if (!node) return null;
   if (isProvablyNonNegativeNode(node, ts)) {
@@ -302,7 +302,7 @@ export function classifyRoundingEquivalence(argNode, ts = loadTypeScript()) {
   return null;
 }
 
-export function classifyRoundingEquivalenceText(exprText, ts = loadTypeScript()) {
+export function classifyRoundingEquivalenceText(exprText: any, ts: any = loadTypeScript()): { kind: string; reason: string } | null {
   if (typeof exprText !== 'string' || !exprText.trim()) return null;
   const sf = ts.createSourceFile('round.ts', `(${exprText});`, ts.ScriptTarget.Latest, true);
   if (sf.parseDiagnostics.length || sf.statements.length !== 1 || !ts.isExpressionStatement(sf.statements[0])) {
@@ -312,15 +312,15 @@ export function classifyRoundingEquivalenceText(exprText, ts = loadTypeScript())
 }
 
 // Bind the file lazily, only when a constraint relies on a built-in name. A parsed LHS alone has no enclosing scope.
-export function subjectReachability(file, input, ts = loadTypeScript()) {
-  let tree;
-  const written = new Set();
-  function isGlobal(name, position) {
+export function subjectReachability(file: string, input: Buffer | string, ts: any = loadTypeScript()): (lhs: string, position: number) => any {
+  let tree: any;
+  const written = new Set<string>();
+  function isGlobal(name: string, position: number): boolean {
     if (!tree) {
-      tree = parseSourceFile(ts, file, input.toString('utf8'));
+      tree = (parseSourceFile as any)(ts, file, input.toString('utf8'));
       if (tree.parseDiagnostics.length) return false;
       ts.bindSourceFile(tree, {});
-      function writes(node) {
+      function writes(node: any) {
         if (ts.isIdentifier(node) && ts.isAssignmentTarget(node)) written.add(node.text);
         ts.forEachChild(node, writes);
       }
@@ -333,15 +333,15 @@ export function subjectReachability(file, input, ts = loadTypeScript()) {
       const local = scope.locals?.get(name);
       if (!local) continue;
       if (local.flags & (ts.SymbolFlags.Value | ts.SymbolFlags.ExportValue)) return false;
-      if (local.flags & ts.SymbolFlags.Alias && local.declarations.some(d => !ts.isTypeOnlyImportOrExportDeclaration(d))) return false;
+      if (local.flags & ts.SymbolFlags.Alias && local.declarations.some((d: any) => !ts.isTypeOnlyImportOrExportDeclaration(d))) return false;
     }
     return true;
   }
-  return (lhs, position) => extractReachability(lhs, ts, name => isGlobal(name, position));
+  return (lhs: string, position: number) => extractReachability(lhs, ts, name => isGlobal(name, position));
 }
 
 // Extract a sound integer reachability constraint from the outer operator of a comparison's LHS.
-export function extractReachability(lhsText, ts = loadTypeScript(), isGlobal) {
+export function extractReachability(lhsText: any, ts: any = loadTypeScript(), isGlobal?: (name: string) => boolean): any {
   if (typeof lhsText !== 'string' || !lhsText.trim()) return null;
   const wrapped = `(${lhsText});`;
   const sf = ts.createSourceFile('lhs.ts', wrapped, ts.ScriptTarget.Latest, true);
@@ -380,7 +380,7 @@ export function extractReachability(lhsText, ts = loadTypeScript(), isGlobal) {
   return null;
 }
 
-export function isReachable(value, constraint) {
+export function isReachable(value: number, constraint: any): boolean {
   if (!Number.isSafeInteger(value)) return false;
   if (!constraint) return true;
   switch (constraint.kind) {
@@ -398,7 +398,7 @@ export function isReachable(value, constraint) {
 }
 
 // Find the smallest reachable integer >= start (up to limit), or null if none exists.
-export function nextReachableAtOrAbove(start, limit, constraint) {
+export function nextReachableAtOrAbove(start: number, limit: number, constraint: any): number | null {
   if (start > limit) return null;
   if (!constraint) return start;
   switch (constraint.kind) {
@@ -442,7 +442,7 @@ export function nextReachableAtOrAbove(start, limit, constraint) {
 }
 
 // Find the largest reachable integer <= end (down to floor), or null if none exists.
-export function prevReachableAtOrBelow(end, floor, constraint) {
+export function prevReachableAtOrBelow(end: number, floor: number, constraint: any): number | null {
   if (end < floor) return null;
   if (!constraint) return end;
   switch (constraint.kind) {
@@ -480,7 +480,7 @@ export function prevReachableAtOrBelow(end, floor, constraint) {
   }
 }
 
-function evaluateOp(operator, lhs, rhs) {
+function evaluateOp(operator: string, lhs: number, rhs: number): boolean | undefined {
   switch (operator) {
     case '<': return lhs < rhs;
     case '<=': return lhs <= rhs;
@@ -491,7 +491,7 @@ function evaluateOp(operator, lhs, rhs) {
 
 // Filter a thresholdGap result using an extracted reachability constraint.
 // Returns null when no reachable integer can distinguish any feasible alternate threshold from `threshold`.
-export function filterReachableThresholdGap(gap, constraint, threshold, operator, observations = []) {
+export function filterReachableThresholdGap(gap: any, constraint: any, threshold: number, operator: string, observations: number[] = []): any {
   if (!gap || !constraint) return gap;
   // Soundness guard: only apply the constraint if every observed LHS value actually obeys it.
   if (observations.length > 0 && observations.some(v => !isReachable(v, constraint))) {
@@ -544,7 +544,7 @@ export function filterReachableThresholdGap(gap, constraint, threshold, operator
 }
 
 // Check whether the exact equality boundary `lhs === threshold` is reachable under the constraint.
-export function isBoundaryReachable(constraint, threshold, observations = []) {
+export function isBoundaryReachable(constraint: any, threshold: number, observations: number[] = []): boolean {
   if (!constraint) return true;
   if (observations.length > 0 && observations.some(v => !isReachable(v, constraint))) return true;
   return isReachable(threshold, constraint);
@@ -552,13 +552,13 @@ export function isBoundaryReachable(constraint, threshold, observations = []) {
 
 // Check if `lhsText` is a simple identifier initialized to >= 0 and monotonically incremented
 // in an enclosing `for (let i = 0; ...; i++)` statement without downward mutation in the loop body.
-export function extractLoopCounterNonNegative(sourceText, siteOffset, lhsText, ts = loadTypeScript()) {
+export function extractLoopCounterNonNegative(sourceText: string, siteOffset: number, lhsText: any, ts: any = loadTypeScript()): { kind: 'nonNegative'; min: 0 } | null {
   if (typeof lhsText !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(lhsText.trim())) return null;
   const name = lhsText.trim();
-  const sf = parseSourceFile(ts, 'loop.ts', sourceText);
+  const sf = (parseSourceFile as any)(ts, 'loop.ts', sourceText);
   if (sf.parseDiagnostics.length) return null;
 
-  function initNonNegative(forNode) {
+  function initNonNegative(forNode: any): boolean {
     const init = forNode.initializer;
     if (!init || !ts.isVariableDeclarationList(init)) return false;
     for (const decl of init.declarations) {
@@ -570,7 +570,7 @@ export function extractLoopCounterNonNegative(sourceText, siteOffset, lhsText, t
     return false;
   }
 
-  function incrementorNonDecreasing(forNode) {
+  function incrementorNonDecreasing(forNode: any): boolean {
     const inc = stripParens(forNode.incrementor, ts);
     if (!inc) return false;
     if ((ts.isPostfixUnaryExpression(inc) || ts.isPrefixUnaryExpression(inc)) &&
@@ -586,9 +586,9 @@ export function extractLoopCounterNonNegative(sourceText, siteOffset, lhsText, t
     return false;
   }
 
-  function bodyMutatesName(body) {
+  function bodyMutatesName(body: any): boolean {
     let mutated = false;
-    (function walk(node) {
+    (function walk(node: any) {
       if (mutated) return;
       if (ts.isBinaryExpression(node) &&
           node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
@@ -608,24 +608,24 @@ export function extractLoopCounterNonNegative(sourceText, siteOffset, lhsText, t
     return mutated;
   }
 
-  const bindsName = binding => {
-    const names = [];
+  const bindsName = (binding: any) => {
+    const names: string[] = [];
     bindingNamesInPattern(binding, ts, names);
     return names.includes(name);
   };
-  const statementDeclares = stmt => ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name?.text === name) ||
-    (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some(decl => bindsName(decl.name)));
+  const statementDeclares = (stmt: any) => ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name?.text === name) ||
+    (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some((decl: any) => bindsName(decl.name)));
   // Whether `scope` itself declares `name` for the code inside it.
-  function declaresName(scope) {
+  function declaresName(scope: any): boolean {
     if (ts.isBlock(scope) || ts.isCaseClause(scope) || ts.isDefaultClause(scope)) return scope.statements.some(statementDeclares);
-    if (ts.isCaseBlock(scope)) return scope.clauses.some(clause => clause.statements.some(statementDeclares));
+    if (ts.isCaseBlock(scope)) return scope.clauses.some((clause: any) => clause.statements.some(statementDeclares));
     if (ts.isCatchClause(scope)) return Boolean(scope.variableDeclaration) && bindsName(scope.variableDeclaration.name);
     if (ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) {
       const init = scope.initializer;
-      return Boolean(init) && ts.isVariableDeclarationList(init) && init.declarations.some(decl => bindsName(decl.name));
+      return Boolean(init) && ts.isVariableDeclarationList(init) && init.declarations.some((decl: any) => bindsName(decl.name));
     }
     if (ts.isFunctionLike(scope)) {
-      return (scope.parameters ?? []).some(param => bindsName(param.name)) ||
+      return (scope.parameters ?? []).some((param: any) => bindsName(param.name)) ||
         ((ts.isFunctionExpression(scope) || ts.isClassExpression(scope)) && scope.name?.text === name) ||
         (scope.body !== undefined && hasHoistedVarDecl(scope.body, name, ts));
     }
@@ -634,14 +634,14 @@ export function extractLoopCounterNonNegative(sourceText, siteOffset, lhsText, t
   }
 
   let found = false;
-  (function visit(node, shadowed = false) {
+  (function visit(node: any, shadowed = false) {
     if (found) return;
     if (node.pos <= siteOffset && siteOffset <= node.end) {
       if (ts.isForStatement(node) && initNonNegative(node) && incrementorNonDecreasing(node) && !bodyMutatesName(node.statement)) {
         // Verify no scope around `siteOffset` inside the loop body declares `name` again: a declaration anywhere in
         // such a scope (before the site too, as a sibling statement) hides the counter there.
         let innerShadowed = false;
-        (function checkShadow(inner) {
+        (function checkShadow(inner: any) {
           if (innerShadowed || inner === node.initializer) return;
           if (inner.pos <= siteOffset && siteOffset <= inner.end) {
             if (declaresName(inner)) {
@@ -656,7 +656,7 @@ export function extractLoopCounterNonNegative(sourceText, siteOffset, lhsText, t
           return;
         }
       }
-      ts.forEachChild(node, child => visit(child, shadowed));
+      ts.forEachChild(node, (child: any) => visit(child, shadowed));
     }
   })(sf);
 

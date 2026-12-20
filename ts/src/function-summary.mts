@@ -7,11 +7,11 @@ import { inside } from './vitest.mjs';
 const SCRIPT = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 
 // The name a function-like node goes by, or null for an anonymous one (whose enclosing function is used).
-function functionName(ts, node, tree) {
-  const nameOf = name => (ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)
+function functionName(ts: any, node: any, tree: any): string | null | undefined {
+  const nameOf = (name: any): string => (ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)
     ? name.text
     : name.getText(tree));
-  const withClass = (member, name) => {
+  const withClass = (member: any, name: string): string => {
     const owner = member.parent;
     return (ts.isClassDeclaration(owner) || ts.isClassExpression(owner)) && owner.name ? `${owner.name.text}.${name}` : name;
   };
@@ -49,7 +49,7 @@ function functionName(ts, node, tree) {
   if (ts.isExportAssignment(parent)) return 'default';
   if (ts.isBinaryExpression(parent) && parent.right === value && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
     let target = parent.left;
-    const path = [];
+    const path: string[] = [];
     while (ts.isPropertyAccessExpression(target)) {
       path.unshift(target.name.text);
       target = target.expression;
@@ -60,9 +60,9 @@ function functionName(ts, node, tree) {
 }
 
 // The innermost named function around `position`, with the line it starts on; null at the top level.
-function enclosingFunction(ts, tree, position) {
-  let found = null;
-  const visit = node => {
+function enclosingFunction(ts: any, tree: any, position: number): { name: string; line: number } | null {
+  let found: { name: string; line: number } | null = null;
+  const visit = (node: any): void => {
     if (position < node.getStart(tree) || position >= node.end) return;
     const name = functionName(ts, node, tree);
     if (name) {
@@ -75,43 +75,54 @@ function enclosingFunction(ts, tree, position) {
   return found;
 }
 
-function positionOf(tree, text, { line, column }) {
+function positionOf(tree: any, text: string, { line, column }: { line: number; column?: number }): number {
   const starts = tree.getLineStarts();
   const lineStart = starts[Math.min(Math.max(1, line), starts.length) - 1];
   const lineEnd = line < starts.length ? starts[line] - 1 : text.length;
-  if (Number.isInteger(column) && column >= 1) return Math.min(lineStart + column - 1, lineEnd);
-  const indent = /^[ \t]*/.exec(text.slice(lineStart, lineEnd))[0].length;
+  if (Number.isInteger(column) && column! >= 1) return Math.min(lineStart + column! - 1, lineEnd);
+  const indent = (/^[ \t]*/.exec(text.slice(lineStart, lineEnd)) ?? [''])[0].length;
   return lineStart + indent;
 }
 
 // Survivors, gaps, and unreached edits counted per file and enclosing function, most survivors and gaps first.
 // The function is found in the project's own source (`root`); a file that cannot be read is "(unknown)".
 // Code-unit order, as for shards: the same table on every machine whatever its locale.
-const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-export function summarizeByFunction(report, root, ts = loadTypeScript()) {
-  const trees = new Map();
-  const treeFor = file => {
+export interface FunctionSummaryRow {
+  file: string;
+  function: string;
+  line: number;
+  edits: number;
+  killed: number;
+  survived: number;
+  gaps: number;
+  unreached: number;
+}
+
+export function summarizeByFunction(report: any, root: string, ts: any = loadTypeScript()): FunctionSummaryRow[] {
+  const trees = new Map<string, { text: string; tree: any } | null>();
+  const treeFor = (file: string): { text: string; tree: any } | null => {
     if (!trees.has(file)) {
-      let entry = null;
+      let entry: { text: string; tree: any } | null = null;
       if (SCRIPT.test(file)) {
         try {
           const text = readFileSync(inside(root, resolve(root, file)), 'utf8');
-          entry = { text, tree: parseSourceFile(ts, file, text) };
+          entry = { text, tree: (parseSourceFile as any)(ts, file, text) };
         } catch {
           entry = null;
         }
       }
       trees.set(file, entry);
     }
-    return trees.get(file);
+    return trees.get(file) ?? null;
   };
-  const rows = new Map();
-  const rowFor = location => {
+  const rows = new Map<string, FunctionSummaryRow>();
+  const rowFor = (location: any): FunctionSummaryRow => {
     const file = String(location?.file ?? '(unknown)');
     const line = Number.isInteger(location?.line) ? location.line : 0;
     const parsed = location?.file ? treeFor(file) : null;
-    const where = parsed && line > 0
+    const where: { name: string; line?: number } = parsed && line > 0
       ? enclosingFunction(ts, parsed.tree, positionOf(parsed.tree, parsed.text, location)) ?? { name: '(top level)' }
       : { name: '(unknown)' };
     const key = JSON.stringify([file, where.name, where.line ?? null]);

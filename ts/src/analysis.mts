@@ -25,13 +25,13 @@ import { inspectTrace, pendingTraceDirectory, sameObservations } from './trace-b
 
 export const baselineRunSymbol = Symbol.for('targeted-mutation-ts/baseline-run');
 
-const sha = source => createHash('sha256').update(source).digest('hex');
-const identity = test => JSON.stringify([test.project, test.file, test.id]);
-const testcase = ({ id, project, file, name }) => ({ id, project, file, name });
-const literalKey = { '<': 'ltLiteral', '<=': 'leLiteral', '>': 'gtLiteral', '>=': 'geLiteral' };
-const shiftKey = { '<': 'ltShift', '<=': 'leShift', '>': 'gtShift', '>=': 'geShift' };
+const sha = (source: Buffer | string): string => createHash('sha256').update(source).digest('hex');
+const identity = (test: any): string => JSON.stringify([test.project, test.file, test.id]);
+const testcase = ({ id, project, file, name }: any) => ({ id, project, file, name });
+const literalKey: Record<string, string> = { '<': 'ltLiteral', '<=': 'leLiteral', '>': 'gtLiteral', '>=': 'geLiteral' };
+const shiftKey: Record<string, string> = { '<': 'ltShift', '<=': 'leShift', '>': 'gtShift', '>=': 'geShift' };
 
-function compare(operator, left, right) {
+function compare(operator: string, left: number, right: number): boolean | undefined {
   switch (operator) {
     case '<': return left < right;
     case '<=': return left <= right;
@@ -43,11 +43,11 @@ function compare(operator, left, right) {
 // The Playwright extraction reports a logical operator with an operand-dropping edit (`jsx-disabled-drop-left/v1`).
 // The complete built-in set as plain source edits, for runners that cannot use runtime switches.
 // A comparison boundary or JSX disabled left-drop that the focused analysis already edits is left to it.
-function builtInSites(comparisons, input, file, dialect, selected, options = {}) {
+function builtInSites(comparisons: any[], input: Buffer, file: string, dialect: any, selected: any, options: Record<string, any> = {}): any[] {
   const focused = new Set(comparisons.map(candidate => `${candidate.edit[0]}:${candidate.replacement}`));
   const droppedLeft = new Set(comparisons.filter(candidate => candidate.rule === 'jsx-disabled-drop-left/v1')
     .map(candidate => `${candidate.edit[0]}:${candidate.edit[1]}`));
-  return renderBuiltinSwitches(input, file, selected, { dialect, ...options }).mutants
+  return (renderBuiltinSwitches(input, file, selected, { dialect, ...options }).mutants as any[])
     .filter(mutant => mutant.status === undefined &&
       !(mutant.operatorSwap && focused.has(mutant.operatorSwap.join(':'))) &&
       !(mutant.targeted?.form === 'left' && droppedLeft.has(`${mutant.edit[0]}:${mutant.edit[1]}`)))
@@ -60,21 +60,21 @@ function builtInSites(comparisons, input, file, dialect, selected, options = {})
       } : {}) }));
 }
 
-function withProfileSites(comparisons, input, file, { mutators, dialect, 'exclude-rule': excludeRules }, selected, typeEquivalence = null) {
-  const start = candidate => (candidate.operatorEdit ?? candidate.edit)[0];
+function withProfileSites(comparisons: any[], input: Buffer, file: string, { mutators, dialect, 'exclude-rule': excludeRules }: Record<string, any>, selected: any, typeEquivalence: any = null): any[] {
+  const start = (candidate: any) => (candidate.operatorEdit ?? candidate.edit)[0];
   // Without a session nothing is recorded, so the targeted or full edits run as plain source edits.
   const added = mutators === 'full' ? builtInSites(comparisons, input, file, dialect, selected, { targeted: true, excludeRules, typeEquivalence })
-    : mutators === 'targeted' ? builtInSites(comparisons, input, file, dialect, selected, { targeted: true, excludeRules, typeEquivalence, keep: mutation => mutation.targeted !== undefined })
+    : mutators === 'targeted' ? builtInSites(comparisons, input, file, dialect, selected, { targeted: true, excludeRules, typeEquivalence, keep: (mutation: any) => mutation.targeted !== undefined })
       : [];
   return added.length ? [...comparisons, ...added].sort((a, b) => start(a) - start(b)) : comparisons;
 }
 
-export function collectComparisons(root, files, options) {
-  const subjects = [];
-  const extraction = [];
+export function collectComparisons(root: string, files: string[] | undefined, options: Record<string, any>): { subjects: any[]; extraction: any[] } {
+  const subjects: any[] = [];
+  const extraction: any[] = [];
   const scoped = selectScope(root, files, options);
   const typeContext = options['type-check'] && ['targeted', 'full'].includes(options.mutators)
-    ? createTypeContext(root, scoped.map(subject => subject.file), {
+    ? createTypeContext(root, scoped.map((subject: any) => subject.file), {
       tsconfig: options.tsconfig,
       onWarning: options.onTypeCheckWarning,
       silent: options['type-check'] === 'auto',
@@ -85,44 +85,46 @@ export function collectComparisons(root, files, options) {
     const { path, fallback, reason, candidates: comparisons, diagnostics } = extract(input, { file, mode: options.mode, dialect: options.dialect, logical: options.runner === 'playwright' });
     extraction.push({ file, path, reason, diagnostics, ...(fallback === undefined ? {} : { fallback }) });
     if (path === 'diagnostic') continue;
-    const excludedRules = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
+    const excludedRules = new Set((options['exclude-rule'] ?? []).map((r: any) => String(r).trim()).filter(Boolean));
     // A boundary under a `// Stryker disable` comment is not edited by any profile.
     // Rule-scoped and bare `// tmt:ignore` comments are resolved per rule in `planFocusedTrials`
     // so ignoring `comparison-boundary/v1` does not suppress sibling `comparison-threshold/v1` trials,
     // and ignoring `comparison-threshold/v1` is honored directly.
     const disabled = ignoredSwaps(input, file, { dialect: options.dialect, strykerOnly: true });
-    const kept = comparisons.filter(candidate =>
+    const kept = comparisons.filter((candidate: any) =>
       !disabled.has(`${candidate.edit[0]}:${candidate.replacement}`) &&
       !(candidate.rule !== 'comparison-boundary/v1' && excludedRules.has(candidate.rule)));
     if (kept.length !== comparisons.length) extraction.at(-1).ignored = comparisons.length - kept.length;
     const candidates = ['targeted', 'full'].includes(options.mutators)
       ? withProfileSites(kept, input, file, options, selected, typeContext?.forFile(file) ?? null)
       : kept;
-    const positions = byteLocations(input, candidates.map(candidate => (candidate.operatorEdit ?? candidate.edit)[0]));
+    const positions = byteLocations(input, candidates.map((candidate: any) => (candidate.operatorEdit ?? candidate.edit)[0]));
     // A comparison is in scope when any line from its left operand to its right operand is: a threshold on its
     // own line belongs to the comparison whose operator is on the line above.
     // The inclusive end is the start of the operand's last code point: the lookup accepts only code-point starts.
-    const lastCodePoint = end => {
+    const lastCodePoint = (end: number) => {
       let at = end - 1;
       while (at > 0 && (input[at] & 0xc0) === 0x80) at--;
       return at;
     };
-    const reach = candidates.map(candidate => {
+    const reach = candidates.map((candidate: any) => {
       const [start, end] = candidate.operatorEdit ?? candidate.edit;
       return [Math.min(start, candidate.left?.[0] ?? start), Math.max(start, lastCodePoint(candidate.right?.[1] ?? end))];
     });
     // The lookup takes offsets in ascending order, and nested comparisons overlap.
-    const offsets = [...new Set(reach.flat())].sort((a, b) => a - b);
+    const offsets: number[] = [...new Set<number>(reach.flat())].sort((a, b) => a - b);
     const located = byteLocations(input, offsets);
-    const lineAt = new Map(offsets.map((offset, index) => [offset, located[index * 2]]));
-    let digest;
-    const sites = candidates.flatMap((candidate, index) => {
+    const lineAt = new Map<number, number>(offsets.map((offset, index) => [offset, located[index * 2]]));
+    let digest: string | undefined;
+    const sites = candidates.flatMap((candidate: any, index: number) => {
       const [start, end] = candidate.operatorEdit ?? candidate.edit;
       const location = candidate.reportLocation
         ? { ...candidate.reportLocation, start, end }
         : { file, line: positions[index * 2], column: positions[index * 2 + 1], start, end };
       let inScope = false;
-      for (let line = lineAt.get(reach[index][0]); line <= lineAt.get(reach[index][1]) && !inScope; line++) inScope = selected(line);
+      const startLine = lineAt.get(reach[index][0])!;
+      const endLine = lineAt.get(reach[index][1])!;
+      for (let line = startLine; line <= endLine && !inScope; line++) inScope = selected(line);
       if (!inScope) return [];
       digest ??= sha(input);
       const { reportLocation: _rl, stableId, ...stableCandidate } = candidate;
@@ -141,12 +143,12 @@ const UUID_TOKEN_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const LONG_HEX_TOKEN_RE = /\b[0-9a-f]{8,}\b/gi;
 const LONG_NUM_TOKEN_RE = /\b\d{6,}\b/g;
 
-export function detectRunSpecificTestNameHint(missingTests, extraTests) {
+export function detectRunSpecificTestNameHint(missingTests: any, extraTests: any): string | null {
   if (!Array.isArray(missingTests) || !missingTests.length || !Array.isArray(extraTests) || !extraTests.length) {
     return null;
   }
-  const maskName = name => {
-    const kinds = new Set();
+  const maskName = (name: any) => {
+    const kinds = new Set<string>();
     let masked = String(name).replace(UUID_TOKEN_RE, () => {
       kinds.add('UUID');
       return '<UUID>';
@@ -164,7 +166,7 @@ export function detectRunSpecificTestNameHint(missingTests, extraTests) {
     });
     return { masked, kinds };
   };
-  const missingByMasked = new Map();
+  const missingByMasked = new Map<string, { originals: Set<any>; kinds: Set<string> }>();
   for (const name of missingTests) {
     const { masked, kinds } = maskName(name);
     if (!kinds.size || masked === name) continue;
@@ -174,7 +176,7 @@ export function detectRunSpecificTestNameHint(missingTests, extraTests) {
     missingByMasked.set(masked, entry);
   }
   if (!missingByMasked.size) return null;
-  const matchedKinds = new Set();
+  const matchedKinds = new Set<string>();
   for (const name of extraTests) {
     const { masked, kinds } = maskName(name);
     if (!kinds.size || masked === name) continue;
@@ -189,10 +191,10 @@ export function detectRunSpecificTestNameHint(missingTests, extraTests) {
   return `Test names appear to contain run-specific values (${ordered.join('/')}); use stable test names so baseline and instrumented runs match.`;
 }
 
-export function verdict(run, baseline) {
+export function verdict(run: any, baseline: any): string {
   if (!['passed', 'failed'].includes(run.status)) return run.status;
-  const baselineTests = new Map(baseline.tests.map(test => [identity(test), test]));
-  if (run.tests.length !== baselineTests.size || run.tests.some(test => {
+  const baselineTests = new Map<string, any>(baseline.tests.map((test: any) => [identity(test), test]));
+  if (run.tests.length !== baselineTests.size || run.tests.some((test: any) => {
     const original = baselineTests.get(identity(test));
     return !original || original.name !== test.name || original.browser !== test.browser ||
       (original.status === 'passed' ? !['failed', 'passed'].includes(test.status) : original.status !== test.status);
@@ -202,28 +204,28 @@ export function verdict(run, baseline) {
 
 // Synchronous adapters are used by direct callers. The CLI always awaits the runner, result
 // collection and reset in that order, including before a trace retry.
-const afterResult = (value, next) => typeof value?.then === 'function' ? value.then(next) : next(value);
+const afterResult = (value: any, next: (v: any) => any) => typeof value?.then === 'function' ? value.then(next) : next(value);
 const abortedAttempt = () => ({ status: 'error', tests: [], output: 'aborted' });
 
-export function makeAttempt(root, subjects, runner, copyExclude, probeChecks, settings = {}, copyInclude = [], afterRun = null) {
+export function makeAttempt(root: string, subjects: any[], runner: any, copyExclude: any, probeChecks: any, settings: Record<string, any> = {}, copyInclude: any = [], afterRun: any = null): any {
   const { tracing = false, activate, trial, witness, coverageSites, synchronousTrace, collect, isBaseline = false, signal } = settings;
   if (signal?.aborted) return abortedAttempt();
-  const attempt = withCopy(root, (workspace, temp) => {
+  const attempt = withCopy(root, (workspace: string, temp: string) => {
     const trace = tracing ? resolve(temp, 'trace.jsonl') : undefined;
     if (trace) mkdirSync(pendingTraceDirectory(trace));
     const files = subjects.map(subject => ({ subject, file: inside(workspace, subject.file) }));
-    const preloaded = tracing ? new Set(files.filter(({ file, subject }) => probeChecks.get(subject)(workspace, file))) : null;
+    const preloaded = tracing ? new Set<any>(files.filter(({ file, subject }) => probeChecks.get(subject)(workspace, file))) : null;
     const binding = preloaded?.size ? freshProbeBinding([...preloaded].map(({ subject }) => subject.input)) : undefined;
     const probePreload = tracing ? installProbe(workspace, binding) : undefined;
     for (const entry of files) {
       const { subject, file } = entry;
       if (sha(readFileSync(file)) !== subject.digest) throw new Error(`Source changed during analysis: ${subject.file}`);
-      const observable = tracing ? subject.sites.filter(site => !site.unobserved) : [];
+      const observable = tracing ? subject.sites.filter((site: any) => !site.unobserved) : [];
       if (observable.length) writeFileSync(file, instrument(workspace, subject.file, subject.input, observable,
-        preloaded.has(entry) ? binding : undefined, coverageSites));
+        preloaded!.has(entry) ? binding : undefined, coverageSites));
       else if (!tracing && trial?.site.location.file === subject.file) writeFileSync(file, rewrite(subject.input, trial.source?.edit ?? trial.edit, trial.source?.replacement ?? trial.replacement));
     }
-    let witnessFile;
+    let witnessFile: string | undefined;
     if (witness?.rewrite) {
       // A test file with one of its calls wrapped, to record what the call gives where the test makes it.
       writeFileSync(inside(workspace, witness.rewrite.file), witness.rewrite.content);
@@ -238,7 +240,7 @@ export function makeAttempt(root, subjects, runner, copyExclude, probeChecks, se
       witnessFile = relative(workspace, path);
     }
     const run = runner(workspace, temp, { trace, active: activate, product: true, probePreload, synchronousTrace, isBaseline, witnessFile, signal });
-    return afterResult(run, result => {
+    return afterResult(run, (result: any) => {
       // Parallel attempts must carry the environment of their own copy through disposal.
       const completed = typeof run?.then === 'function' ? { ...result, copyEnv: hookEnvironment(temp) } : result;
       if (!tracing && collect) {
@@ -246,11 +248,11 @@ export function makeAttempt(root, subjects, runner, copyExclude, probeChecks, se
         return { ...completed, collected: existsSync(path) ? readFileSync(path, 'utf8') : '' };
       }
       if (!tracing) return { ...completed, witnessFile, witnessName: witness?.testName };
-      const { rows, overlap } = inspectTrace(trace);
+      const { rows, overlap } = inspectTrace(trace!);
       return { ...completed, trace: rows, overlap, synchronousTrace };
     });
   }, { exclude: copyExclude, include: copyInclude });
-  return afterResult(attempt, result => {
+  return afterResult(attempt, (result: any) => {
     const reset = signal?.aborted ? undefined : afterRun?.(result, settings);
     return afterResult(reset, () => {
       if (!signal?.aborted && result.overlap && !synchronousTrace && ['passed', 'failed'].includes(result.status)) {
@@ -262,11 +264,11 @@ export function makeAttempt(root, subjects, runner, copyExclude, probeChecks, se
 }
 
 // Runs of the suite against plain source edits, each in a fresh copy of the project.
-function plainTrials(root, subjects, options, asynchronous) {
+function plainTrials(root: string, subjects: any[], options: Record<string, any>, asynchronous: boolean) {
   const playwright = asynchronous ? runPlaywrightAsync : runPlaywright;
   const node = asynchronous ? runNodeTestAsync : runNodeTest;
   const vitest = asynchronous ? runVitestAsync : runVitest;
-  const runner = (workspace, temp, settings) => {
+  const runner = (workspace: string, temp: string, settings: Record<string, any>) => {
     const { isBaseline, witnessFile, signal } = settings;
     const timeout = ((isBaseline ? options['baseline-timeout'] : undefined) ?? options.timeout ?? 60) * 1000;
     if (options.runner === 'playwright') {
@@ -278,23 +280,23 @@ function plainTrials(root, subjects, options, asynchronous) {
       ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs, timeout,
     });
   };
-  return settings => makeAttempt(root, subjects, runner, options['copy-exclude'], new Map(),
+  return (settings: Record<string, any>) => makeAttempt(root, subjects, runner, options['copy-exclude'], new Map(),
     { ...settings, signal: options.signal }, options['copy-include']);
 }
 
-export function sourceTrials(root, subjects, options) {
+export function sourceTrials(root: string, subjects: any[], options: Record<string, any>) {
   return plainTrials(root, subjects, options, false);
 }
 
-export function sourceTrialsAsync(root, subjects, options) {
+export function sourceTrialsAsync(root: string, subjects: any[], options: Record<string, any>) {
   const attempt = plainTrials(root, subjects, options, true);
-  return async (settings = { isBaseline: true }) => attempt(settings);
+  return async (settings: Record<string, any> = { isBaseline: true }) => attempt(settings);
 }
 
-function indexObservations(trace, baseline) {
-  const tests = new Map(baseline.tests.filter(test => test.status === 'passed').map(test => [identity(test), test]));
-  const bySite = new Map();
-  const loaded = new Set();
+function indexObservations(trace: any, baseline: any) {
+  const tests = new Map<string, any>(baseline.tests.filter((test: any) => test.status === 'passed').map((test: any) => [identity(test), test]));
+  const bySite = new Map<string, any[]>();
+  const loaded = new Set<string>();
   for (const row of trace ?? []) {
     if (typeof row?.site === 'string') {
       let rows = bySite.get(row.site);
@@ -306,13 +308,13 @@ function indexObservations(trace, baseline) {
   return { tests, bySite, loaded };
 }
 
-function validComparisonRow(site, row) {
+function validComparisonRow(site: any, row: any): boolean {
   return Array.isArray(row.operands) && row.operands.length === 2 && row.operands.every(Number.isSafeInteger) &&
-    row.operator === site.operator && compare(site.operator, ...row.operands) === row.result;
+    row.operator === site.operator && compare(site.operator, row.operands[0], row.operands[1]) === row.result;
 }
 
 // Every nonzero integer shift changes at least one of the two outcomes adjacent to the boundary.
-function integerBoundaryPinned({ site, observation }) {
+function integerBoundaryPinned({ site, observation }: any): boolean {
   if (!observation.complete) return false;
   const adjacent = site.operator === '>=' || site.operator === '<' ? -1 : 1;
   let equal = false;
@@ -325,9 +327,9 @@ function integerBoundaryPinned({ site, observation }) {
   return false;
 }
 
-function matchObservations(site, { tests, bySite, loaded }) {
+function matchObservations(site: any, { tests, bySite, loaded }: any) {
   const rows = bySite.get(site.id) ?? [];
-  const observed = new Map();
+  const observed = new Map<string, any[]>();
   let complete = rows.length > 0;
   for (const row of rows) {
     const key = row.identity ? identity(row.identity) : null;
@@ -335,17 +337,17 @@ function matchObservations(site, { tests, bySite, loaded }) {
     if (!hasValidIdentity || !validComparisonRow(site, row)) {
       complete = false;
     } else if (tests.has(key)) {
-      if (!observed.has(key)) observed.set(key, []);
-      observed.get(key).push(row.operands);
+      if (!observed.has(key!)) observed.set(key!, []);
+      observed.get(key!)!.push(row.operands);
     }
   }
   return { observed, rows, complete, tests, loaded: loaded.has(site.id) };
 }
 
-function thresholdLookup(subject) {
-  let offsets;
-  let byOperator;
-  return site => {
+function thresholdLookup(subject: any) {
+  let offsets: any;
+  let byOperator: Map<string, Map<any, any>> | undefined;
+  return (site: any) => {
     if (!byOperator) {
       const source = subject.input.toString();
       offsets = byteOffsets(source);
@@ -363,51 +365,52 @@ function thresholdLookup(subject) {
   };
 }
 
-function callableThreshold(subject, site, observations, specification, lookupThreshold) {
+function callableThreshold(subject: any, site: any, observations: any, specification: any, lookupThreshold: any) {
   if (!observations.complete || !observations.rows.length) return null;
   const rawMeta = lookupThreshold(site);
   if (!rawMeta) return null;
   let thresholdValue = rawMeta.threshold;
   if (rawMeta.isLiteral) {
-    if (observations.rows.some(row => row.operands[1] !== thresholdValue)) return null;
+    if (observations.rows.some((row: any) => row.operands[1] !== thresholdValue)) return null;
   } else {
     const observed = observations.rows[0].operands[1];
-    if (!Number.isSafeInteger(observed) || observations.rows.some(row => row.operands[1] !== observed)) return null;
+    if (!Number.isSafeInteger(observed) || observations.rows.some((row: any) => row.operands[1] !== observed)) return null;
     thresholdValue = observed;
   }
   const meta = rawMeta.threshold === thresholdValue ? rawMeta : { ...rawMeta, threshold: thresholdValue };
   const contract = Object.hasOwn(specification, meta.functionName) ? specification[meta.functionName] : null;
   const specified = contract?.operator === site.operator && contract.threshold === meta.threshold &&
     typeof contract.rationale === 'string' && contract.rationale.trim().length > 0;
-  const inputs = observations.rows.map(row => row.operands[0]);
-  return { meta, gap: null, specified, inputs, contract };
+  const inputs = observations.rows.map((row: any) => row.operands[0]);
+  return { meta, gap: null as any, specified, inputs, contract };
 }
 
-function constantThreshold(site, observation, callable) {
+function constantThreshold(site: any, observation: any, callable: any) {
   if (!observation.complete || !observation.rows.length || !['<', '<=', '>', '>='].includes(site.operator)) return null;
   const value = observation.rows[0].operands[1];
-  if (observation.rows.some(row => row.operands[1] !== value)) return null;
-  const inputs = observation.rows.map(row => row.operands[0]);
+  if (observation.rows.some((row: any) => row.operands[1] !== value)) return null;
+  const inputs = observation.rows.map((row: any) => row.operands[0]);
   return {
     operator: site.operator,
     value,
     inputs,
     min: callable?.specified ? callable.contract.min : undefined,
     max: callable?.specified ? callable.contract.max : undefined,
-    gap: null,
+    gap: null as any,
+    reachability: undefined as any,
   };
 }
 
-function variableMargin(site, observation, constant) {
+function variableMargin(site: any, observation: any, constant: any) {
   if (constant || !observation.complete || !observation.rows.length || !['<', '<=', '>', '>='].includes(site.operator)) return null;
-  const pairs = observation.rows.map(row => row.operands);
-  return { operator: site.operator, pairs, gap: null };
+  const pairs = observation.rows.map((row: any) => row.operands);
+  return { operator: site.operator, pairs, gap: null as any };
 }
 
-const isBoundaryEquivalentShift = (operator, threshold, alternate) =>
+const isBoundaryEquivalentShift = (operator: string, threshold: number, alternate: number): boolean =>
   (operator === '>=' || operator === '<') ? alternate === threshold + 1 : alternate === threshold - 1;
 
-export function matchComparisonSiteIgnore(subject, site, ruleName, replacement, directivesByFile = new Map()) {
+export function matchComparisonSiteIgnore(subject: any, site: any, ruleName: string, replacement: string, directivesByFile = new Map<any, any>()): any {
   let directives = directivesByFile.get(subject.file);
   if (!directives) {
     directives = tmtIgnoreDirectives(subject.input.toString('utf8'), undefined, subject.file);
@@ -415,7 +418,7 @@ export function matchComparisonSiteIgnore(subject, site, ruleName, replacement, 
   }
   if (!directives.size) return undefined;
   const isRhsRule = ruleName === 'comparison-threshold/v1' || ruleName === 'comparison-margin/v1' || ruleName === 'comparison-tighten/v1';
-  const charOffsetOf = byteOff => byteOff !== undefined
+  const charOffsetOf = (byteOff: number | undefined) => byteOff !== undefined
     ? subject.input.subarray(0, byteOff).toString('utf8').length
     : undefined;
   const opByte = (site.operatorEdit ?? site.edit)?.[0] ?? site.location.start;
@@ -424,7 +427,7 @@ export function matchComparisonSiteIgnore(subject, site, ruleName, replacement, 
   const opChar = charOffsetOf(opByte);
   const leftByte = site.left?.[0];
   const rightByte = site.right?.[0];
-  const locBytes = [];
+  const locBytes: number[] = [];
   if (leftByte !== undefined) locBytes.push(leftByte);
   if (isRhsRule && rightByte !== undefined) locBytes.push(rightByte);
   const locs = locBytes.length ? byteLocations(subject.input, locBytes) : [];
@@ -434,8 +437,8 @@ export function matchComparisonSiteIgnore(subject, site, ruleName, replacement, 
 
   // Group candidate columns & offsets per target line so `@col` and inline `/* tmt:ignore[...] */`
   // work consistently across operator, expression-start, and RHS-start positions.
-  const perLine = new Map();
-  const addPoint = (line, col, charOff) => {
+  const perLine = new Map<number, { columns: number[]; offsets: number[] }>();
+  const addPoint = (line: number, col: number | undefined, charOff: number | undefined) => {
     let bucket = perLine.get(line);
     if (!bucket) {
       bucket = { columns: [], offsets: [] };
@@ -461,11 +464,11 @@ export function matchComparisonSiteIgnore(subject, site, ruleName, replacement, 
   return undefined;
 }
 
-export function planFocusedTrials(subjects, trace, baseline, specification, displaceThresholds, excludeRules = [], observationsIncomplete = false) {
+export function planFocusedTrials(subjects: any[], trace: any, baseline: any, specification: any, displaceThresholds: any, excludeRules: any[] = [], observationsIncomplete = false): any[] {
   const excludedRuleSet = new Set((excludeRules ?? []).map(r => String(r).trim()).filter(Boolean));
-  const sites = [];
-  const thresholdRequests = [];
-  const marginRequests = [];
+  const sites: any[] = [];
+  const thresholdRequests: any[] = [];
+  const marginRequests: any[] = [];
   const observations = indexObservations(trace, baseline);
   for (const subject of subjects) {
     const lookupThreshold = thresholdLookup(subject);
@@ -476,7 +479,7 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
       const callable = observationsIncomplete ? null : callableThreshold(subject, site, observation, specification, lookupThreshold);
       const constant = observationsIncomplete ? null : constantThreshold(site, observation, callable);
       const margin = observationsIncomplete ? null : variableMargin(site, observation, constant);
-      const lhsText = site.left ? subject.input.subarray(...site.left).toString('utf8') : '';
+      const lhsText = site.left ? subject.input.subarray(site.left[0], site.left[1]).toString('utf8') : '';
       const charOffset = subject.input.subarray(0, site.location?.start ?? site.edit[0]).toString('utf8').length;
       const reachability = lookupReachability(lhsText, charOffset) ??
         extractLoopCounterNonNegative(subject.input.toString('utf8'), charOffset, lhsText);
@@ -497,32 +500,33 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
   const mGaps = marginGaps(marginRequests.map(({ operator, pairs }) => ({ operator, pairs })));
   marginRequests.forEach((entry, index) => { entry.gap = mGaps[index]; });
 
-  const directivesByFile = new Map();
-  const ignoreForTrial = (subject, site, ruleName, replacement) =>
+  const directivesByFile = new Map<any, any>();
+  const ignoreForTrial = (subject: any, site: any, ruleName: string, replacement: string) =>
     matchComparisonSiteIgnore(subject, site, ruleName, replacement, directivesByFile);
 
-  const trials = [];
-  const decodedSubjectText = new WeakMap();
+  const trials: any[] = [];
+  const decodedSubjectText = new WeakMap<any, string>();
   for (const { subject, site, observation, tightened, callable, constant, margin, reachability } of sites) {
     if (callable && constant) callable.gap = constant.gap;
     const comparisonMeta = site.left && site.right
       ? {
         expression: normalizeComparisonExpression(subject.input.subarray(site.left[0], site.right[1]).toString('utf8')),
-        left: normalizeComparisonExpression(subject.input.subarray(...site.left).toString('utf8')),
-        right: normalizeComparisonExpression(subject.input.subarray(...site.right).toString('utf8')),
+        left: normalizeComparisonExpression(subject.input.subarray(site.left[0], site.left[1]).toString('utf8')),
+        right: normalizeComparisonExpression(subject.input.subarray(site.right[0], site.right[1]).toString('utf8')),
         operator: site.operator,
       }
       : undefined;
-    let subjectText;
+    let subjectText: string | undefined;
     if (comparisonMeta) {
       subjectText = decodedSubjectText.get(subject);
       if (subjectText === undefined) {
-        subjectText = subject.input.toString('utf8');
-        decodedSubjectText.set(subject, subjectText);
+        const text: string = subject.input.toString('utf8');
+        subjectText = text;
+        decodedSubjectText.set(subject, text);
       }
     }
     const boundaryIgnored = ignoreForTrial(subject, site, site.rule, site.replacement);
-    const boundary = {
+    const boundary: Record<string, any> = {
       site, edit: site.edit, replacement: site.replacement, source: site.source, rule: site.rule,
       observation, threshold: callable, thresholdGap: constant?.gap ?? null, marginGap: margin?.gap ?? null,
       reachability,
@@ -532,10 +536,10 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
     if (!excludedRuleSet.has(site.rule)) {
       trials.push(boundary);
     }
-    let thresholdAdjustment;
+    let thresholdAdjustment: number | undefined;
     if (constant?.gap && !excludedRuleSet.has('comparison-threshold/v1')) {
       const { alternate } = constant.gap;
-      const rhsText = subject.input.subarray(...site.right).toString();
+      const rhsText = subject.input.subarray(site.right[0], site.right[1]).toString();
       const isLiteral = /^-?\s*\d+$/.test(rhsText) && Number(rhsText.replace(/\s+/g, '')) === constant.value;
       if (isLiteral && isBoundaryEquivalentShift(site.operator, constant.value, alternate)) {
         boundary.equivalentOnSafeIntegers = [`${site.operator} ${alternate}`];
@@ -552,7 +556,7 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
         });
       }
     }
-    let marginAdjustment;
+    let marginAdjustment: number | undefined;
     if (margin?.gap && !excludedRuleSet.has('comparison-margin/v1')) {
       const { alternate } = margin.gap;
       if (!isBoundaryEquivalentShift(site.operator, 0, alternate)) {
@@ -580,9 +584,9 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
   return trials;
 }
 
-function sitesForIndependentCoverage(subjects, trace, baseline) {
+function sitesForIndependentCoverage(subjects: any[], trace: any, baseline: any): Set<string> {
   const index = indexObservations(trace, baseline);
-  const sites = new Set();
+  const sites = new Set<string>();
   for (const { sites: candidates } of subjects) {
     for (const site of candidates) {
       const observation = matchObservations(site, index);
@@ -592,8 +596,8 @@ function sitesForIndependentCoverage(subjects, trace, baseline) {
   return sites;
 }
 
-function indexFocusedCoverage(trace, sites) {
-  const coverage = new Map();
+function indexFocusedCoverage(trace: any, sites: Set<string>): Map<string, Map<string | null, number>> {
+  const coverage = new Map<string, Map<string | null, number>>();
   for (const row of trace) {
     if (!sites.has(row?.hit)) continue;
     let counts = coverage.get(row.hit);
@@ -604,7 +608,7 @@ function indexFocusedCoverage(trace, sites) {
   return coverage;
 }
 
-export function matchesFocusedCoverage(observed, counts) {
+export function matchesFocusedCoverage(observed: Map<any, any>, counts: Map<any, any> | undefined): boolean {
   if (!observed.size || counts?.size !== observed.size) return false;
   for (const [test, hits] of counts) {
     if (observed.get(test)?.length !== hits) return false;
@@ -612,10 +616,10 @@ export function matchesFocusedCoverage(observed, counts) {
   return true;
 }
 
-function leanSkips(trials, baseline, deterministic, coverage) {
-  if (!deterministic || baseline.tests.some(test => test.retry || test.repeats || test.concurrent)) return new Set();
-  const requests = [];
-  const indices = [];
+function leanSkips(trials: any[], baseline: any, deterministic: boolean, coverage: Map<any, any>): Set<number> {
+  if (!deterministic || baseline.tests.some((test: any) => test.retry || test.repeats || test.concurrent)) return new Set();
+  const requests: any[] = [];
+  const indices: number[] = [];
   for (const [index, trial] of trials.entries()) {
     const { site, rule, observation } = trial;
     if (!observation.complete) continue;
@@ -631,7 +635,7 @@ function leanSkips(trials, baseline, deterministic, coverage) {
       replacement: literal ? { [literalKey[site.operator]]: Number(trial.replacement) }
         : margin ? { [shiftKey[site.operator]]: trial.adjustment }
           : trial.replacement,
-      observations: observation.rows.map(row => row.operands),
+      observations: observation.rows.map((row: any) => row.operands),
     });
   }
   const accepted = checkReplay(requests);
@@ -643,7 +647,7 @@ const HTTP_RECEIVER_STATUS_RE = /^(?:res|resp|response|httpRes|httpResp|httpResp
 const HTTP_STATUS_IDENT_RE = /^(?:statusCode|httpStatus|httpStatusCode|responseStatus|responseStatusCode)$/i;
 const GENERIC_STATUS_PROP_RE = /\??\.status$/;
 
-export function detectHttp1xxStatusBoundaryNote({ rule, lhsExpr, rhsValue, witnessLhs, sourceText, location } = {}) {
+export function detectHttp1xxStatusBoundaryNote({ rule, lhsExpr, rhsValue, witnessLhs, sourceText, location }: Record<string, any> = {}): { note: string; ignoreSelector?: string } | null {
   if (!['comparison-boundary/v1', 'comparison-threshold/v1', 'comparison-margin/v1'].includes(rule)) return null;
   if (rhsValue !== 200) return null;
   if (!Number.isSafeInteger(witnessLhs) || witnessLhs < 100 || witnessLhs >= 200) return null;
@@ -666,7 +670,7 @@ export function detectHttp1xxStatusBoundaryNote({ rule, lhsExpr, rhsValue, witne
   };
 }
 
-function formatSuggestedAssertion(callExpr, expected, runner = 'vitest') {
+function formatSuggestedAssertion(callExpr: string, expected: any, runner = 'vitest'): string {
   const formatted = Object.is(expected, -0) ? '-0' : JSON.stringify(expected);
   if (runner === 'node') {
     return `assert.equal(${callExpr}, ${formatted})`;
@@ -674,23 +678,23 @@ function formatSuggestedAssertion(callExpr, expected, runner = 'vitest') {
   return `expect(${callExpr}).toBe(${formatted})`;
 }
 
-function diagnose(trial, result, root, runner = 'vitest', observationsIncomplete = false) {
+function diagnose(trial: any, result: any, root: string | undefined, runner = 'vitest', observationsIncomplete = false): any {
   if (result.status !== 'survived' || (!trial.observation.complete && runner !== 'node')) return null;
   const { site, threshold, observation } = trial;
-  function values(lhs, rhs) {
+  function values(lhs: number, rhs: number) {
     const original = compare(site.operator, lhs, rhs);
     const mutant = trial.adjustment !== undefined ? compare(site.operator, lhs, rhs + trial.adjustment)
       : compare(trial.replacement, lhs, rhs);
     return { original, mutant };
   }
-  const differs = ([lhs, rhs]) => {
+  const differs = ([lhs, rhs]: [number, number]) => {
     const { original, mutant } = values(lhs, rhs);
     return original !== mutant;
   };
-  const tests = [...observation.observed].filter(([, operands]) => operands.some(differs))
-    .map(([key]) => testcase(observation.tests.get(key)));
+  const tests = [...observation.observed].filter(([, operands]: any) => operands.some(differs))
+    .map(([key]: any) => testcase(observation.tests.get(key)));
   // A Worker can prove a difference without recording a test identity. Its absence can never prove a missing input.
-  const differingRow = observation.rows.find(row => validComparisonRow(site, row) && differs(row.operands));
+  const differingRow = observation.rows.find((row: any) => validComparisonRow(site, row) && differs(row.operands));
   if (tests.length || differingRow) {
     const example = differingRow?.operands;
     const zeroDiffEq = trial.rule === 'comparison-boundary/v1' &&
@@ -705,7 +709,7 @@ function diagnose(trial, result, root, runner = 'vitest', observationsIncomplete
       tests,
       ...(!tests.length && differingRow?.concurrent ? { concurrentTests: true } : {}),
       ...(!tests.length && !differingRow?.concurrent && runner === 'node' ? { outsideTests: true } : {}),
-      ...(example ? { example: { operands: example, ...values(...example) } } : {}),
+      ...(example ? { example: { operands: example, ...values(example[0], example[1]) } } : {}),
       ...(zeroDiffEq ? {
         equivalenceHint: 'likely-equivalent',
         equivalenceReason: 'likely equivalent: when both sides are equal, the difference is 0 either way',
@@ -716,9 +720,9 @@ function diagnose(trial, result, root, runner = 'vitest', observationsIncomplete
   if (observationsIncomplete || !observation.complete) return null;
   const binary = observation.rows[0]?.operands;
   if (!binary) return null;
-  const isConstantRhs = observation.rows.every(row => row.operands[1] === binary[1]);
+  const isConstantRhs = observation.rows.every((row: any) => row.operands[1] === binary[1]);
   if (isConstantRhs && trial.rule === site.rule && trial.reachability &&
-      !isBoundaryReachable(trial.reachability, binary[1], observation.rows.map(row => row.operands[0]))) {
+      !isBoundaryReachable(trial.reachability, binary[1], observation.rows.map((row: any) => row.operands[0]))) {
     return null;
   }
   const gap = trial.rule === 'comparison-threshold/v1' ? trial.thresholdGap : null;
@@ -732,11 +736,11 @@ function diagnose(trial, result, root, runner = 'vitest', observationsIncomplete
     input >= (threshold.contract.min ?? Number.MIN_SAFE_INTEGER) && input <= (threshold.contract.max ?? Number.MAX_SAFE_INTEGER);
   const callExpr = constantThreshold ? `${threshold.meta.functionName}(${input})` : undefined;
   const suggestedTest = callExpr ? formatSuggestedAssertion(callExpr, expected, runner) : undefined;
-  let exampleCall;
+  let exampleCall: string | undefined;
   const rhsDependsOnLeft = trial.comparison && new RegExp(`\\b${trial.comparison.left.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(trial.comparison.right);
   if (!suggestedTest && isConstantRhs && !rhsDependsOnLeft && trial.comparison && trial.subjectText && root) {
-    const testSources = [];
-    const seenTestFiles = new Set();
+    const testSources: string[] = [];
+    const seenTestFiles = new Set<string>();
     for (const t of observation.tests?.values?.() ?? []) {
       if (!t?.file || seenTestFiles.has(t.file)) continue;
       seenTestFiles.add(t.file);
@@ -772,7 +776,7 @@ function diagnose(trial, result, root, runner = 'vitest', observationsIncomplete
       expectation: specified ? 'specification' : constantThreshold ? 'original' : 'hypothetical-operands',
     },
     ...(result.reachedTests?.length ? { reachedTests: result.reachedTests } : {}),
-    observedInputs: constantThreshold ? [...new Set(threshold.inputs)].sort((a, b) => a - b) : undefined,
+    observedInputs: constantThreshold ? [...new Set(threshold.inputs)].sort((a: any, b: any) => a - b) : undefined,
     suggestedTest,
     ...(exampleCall ? { exampleCall } : {}),
     ...(http1xxNote ?? {}),
@@ -781,8 +785,8 @@ function diagnose(trial, result, root, runner = 'vitest', observationsIncomplete
   };
 }
 
-async function verifyVitestWitness(root, attempt, baseline, trial, gap, signal) {
-  const testFile = baseline.tests.find(test => test.status === 'passed').file;
+async function verifyVitestWitness(root: string, attempt: any, baseline: any, trial: any, gap: any, signal?: AbortSignal) {
+  const testFile = baseline.tests.find((test: any) => test.status === 'passed').file;
   try {
     inside(root, testFile);
   } catch {
@@ -807,21 +811,21 @@ __tmtIt_${key}(${JSON.stringify(testName)}, () => __tmtExpect_${key}(__tmtSubjec
   return verifyWitnessRuns(baseline, originalRun, changedRun);
 }
 
-function playwrightSummary(run) {
+function playwrightSummary(run: any) {
   return { attempt: run.attempt, runnerPid: run.runnerPid, serverPid: run.serverPid, status: run.status,
-    tests: run.tests?.map(test => ({ ...testcase(test), browser: test.browser, worker: test.worker, status: test.status })) };
+    tests: run.tests?.map((test: any) => ({ ...testcase(test), browser: test.browser, worker: test.worker, status: test.status })) };
 }
 
-function witnessCases(baseline, run) {
-  const isWitness = test => test.file === run.witnessFile && (!run.witnessName || test.name === run.witnessName);
+function witnessCases(baseline: any, run: any): any[] {
+  const isWitness = (test: any) => test.file === run.witnessFile && (!run.witnessName || test.name === run.witnessName);
   const witnesses = run.tests?.filter(isWitness);
-  const original = run.tests?.filter(test => !isWitness(test));
-  if (!witnesses?.length || original.some(test => !['passed', 'skipped'].includes(test.status)) ||
+  const original = run.tests?.filter((test: any) => !isWitness(test));
+  if (!witnesses?.length || original.some((test: any) => !['passed', 'skipped'].includes(test.status)) ||
       verdict({ status: 'passed', tests: original }, baseline) !== 'survived') return [];
   return witnesses;
 }
 
-function verifyWitnessRuns(baseline, original, changed) {
+function verifyWitnessRuns(baseline: any, original: any, changed: any) {
   const passed = witnessCases(baseline, original);
   const failed = witnessCases(baseline, changed);
   const baselineAccepted = original.status === 'passed' && passed.length > 0 && passed.every(test => test.status === 'passed');
@@ -834,12 +838,12 @@ function verifyWitnessRuns(baseline, original, changed) {
   };
 }
 
-async function analyzePlaywright(root, subjects, report, options, specification) {
+async function analyzePlaywright(root: string, subjects: any[], report: any, options: Record<string, any>, specification: any) {
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   const attempt = sourceTrialsAsync(root, subjects, options);
   // As on node:test, a run with an edit active that did not pass may leave external state (a database the
   // webServer writes) behind, so the reset hook runs before the next run starts.
-  const afterFailedTrial = async (status, site, run) => {
+  const afterFailedTrial = async (status: string, site: any, run: any) => {
     if (options.signal?.aborted || !options['after-failed-trial'] || ['survived', 'ignored', 'unreached', 'passed'].includes(status)) return;
     const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
       cwd: root,
@@ -856,13 +860,13 @@ async function analyzePlaywright(root, subjects, report, options, specification)
 
   // Pre-plan sites so runs where every selected edit is already resolved (ignored / prior-report / checkpoint)
   // avoid starting a redundant browser baseline or executing any trials.
-  const directivesByFile = new Map();
-  const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
-  const planned = [];
+  const directivesByFile = new Map<any, any>();
+  const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map((r: any) => String(r).trim()).filter(Boolean));
+  const planned: any[] = [];
   let needsExecution = false;
   // First pass: identify scoped prior-killed matches so --sample-prior-killed N applies inside the active scope.
-  const scopedCandidates = [];
-  const priorMatches = [];
+  const scopedCandidates: any[] = [];
+  const priorMatches: any[] = [];
   for (const subject of subjects) {
     for (const site of subject.sites) {
       if (excludedRuleSet.has(site.rule)) continue;
@@ -918,7 +922,7 @@ async function analyzePlaywright(root, subjects, report, options, specification)
   // survivor here may never have been reached, so it is no proof that the scope was exercised.
   report.capabilities = { reachability: false };
 
-  let baseline = null;
+  let baseline: any = null;
   if (needsExecution) {
     const baselineStartedAt = Date.now();
     options.onProgress?.('Running baseline tests...');
@@ -998,12 +1002,12 @@ async function analyzePlaywright(root, subjects, report, options, specification)
         edit: site.edit, replacement: site.replacement, status: 'ignored', statusReason: ignored.reason,
         evidence: 'ignored',
         auditStatus: actualStatus,
-        ...(actualStatus === 'killed' ? { auditTests: mutant.tests.filter(test => test.status === 'failed').map(testcase) } : {}),
+        ...(actualStatus === 'killed' ? { auditTests: mutant.tests.filter((test: any) => test.status === 'failed').map(testcase) } : {}),
         [tmtIgnoreLineSymbol]: ignored.key,
       });
       continue;
     }
-    const result = {
+    const result: Record<string, any> = {
       id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
       original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
       edit: site.edit,
@@ -1011,7 +1015,7 @@ async function analyzePlaywright(root, subjects, report, options, specification)
       ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
       ...(item.sampledPrior ? { priorKilled: priorProvenance(item.sampledPrior) } : {}),
     };
-    if (result.status === 'killed') result.tests = mutant.tests.filter(test => test.status === 'failed').map(testcase);
+    if (result.status === 'killed') result.tests = mutant.tests.filter((test: any) => test.status === 'failed').map(testcase);
     if (options.audit) {
       const replay = options.signal?.aborted ? null : await attempt({ trial });
       if (cutBySignal(options.signal, replay)) {
@@ -1027,15 +1031,15 @@ async function analyzePlaywright(root, subjects, report, options, specification)
     report.mutants.push(result);
     if (result.status === 'error') report.evaluation = 'incomplete';
 
-    let diagnostic = null;
-    const match = Array.isArray(specification.playwright) && specification.playwright.find(entry =>
+    let diagnostic: any = null;
+    const match = Array.isArray(specification.playwright) && specification.playwright.find((entry: any) =>
       entry.file === subject.file && entry.operator === site.operator && entry.rule === site.rule &&
       (entry.line === undefined || entry.line === site.location.line));
     if (result.status === 'survived') {
       if (match?.witness && typeof match.requirement === 'string') {
         const witness = {
           content: match.witness, name: 'tmt-witness-' + randomUUID() + '.spec.ts',
-          directory: match.witnessDirectory ?? dirname(baseline.tests.find(test => test.status === 'passed').file),
+          directory: match.witnessDirectory ?? dirname(baseline.tests.find((test: any) => test.status === 'passed').file),
         };
         const original = options.signal?.aborted ? abortedAttempt() : await attempt({ witness });
         // A witness that fails on the original source may have left state behind, like any failed run.
@@ -1074,16 +1078,16 @@ async function analyzePlaywright(root, subjects, report, options, specification)
   return finishRewrites(report, options);
 }
 
-function finishRewrites(report, options) {
+function finishRewrites(report: any, options: Record<string, any>) {
   if (options.signal?.aborted) {
     report.interrupted = true;
     report.evaluation = 'incomplete';
-    report.unevaluatedCount = report.mutants.filter(m => m.status === 'unevaluated').length;
+    report.unevaluatedCount = report.mutants.filter((m: any) => m.status === 'unevaluated').length;
   }
   return applyAfterFailedTrialTotals(report, options);
 }
 
-function nodeBaselineError(baseline, timeoutSeconds) {
+function nodeBaselineError(baseline: any, timeoutSeconds: number) {
   const errors = baseline.errors?.length
     ? baseline.errors
     : (baseline.statusReason ? [baseline.statusReason] : []);
@@ -1099,7 +1103,7 @@ function nodeBaselineError(baseline, timeoutSeconds) {
   };
 }
 
-function restoreNodeCheckpointMutant(site, cached) {
+function restoreNodeCheckpointMutant(site: any, cached: any) {
   const { diagnostic, ...outcome } = cached;
   return {
     result: {
@@ -1120,12 +1124,12 @@ function restoreNodeCheckpointMutant(site, cached) {
 }
 
 // Whether the signal stopped this run before its tests finished. A run that completed keeps its verdict.
-export function cutBySignal(signal, run) {
+export function cutBySignal(signal: any, run: any): boolean {
   return Boolean(signal?.aborted) && !['passed', 'failed'].includes(run?.status);
 }
 
 // An edit whose trial the signal cut, or that never started: it says nothing about the tests.
-function interruptedSiteResult(site, signal) {
+function interruptedSiteResult(site: any, signal: any) {
   return {
     result: {
       id: site.id,
@@ -1144,7 +1148,7 @@ function interruptedSiteResult(site, signal) {
   };
 }
 
-function buildNodeTrialResult(site, mutant, baseline) {
+function buildNodeTrialResult(site: any, mutant: any, baseline: any): { result: Record<string, any>; diagnostic: Record<string, any> | null } {
   const status = verdict(mutant, baseline);
   const result = {
     id: site.id,
@@ -1158,7 +1162,7 @@ function buildNodeTrialResult(site, mutant, baseline) {
     status,
     evidence: 'reexecuted',
     ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
-    ...(status === 'killed' ? { tests: mutant.tests.filter(test => test.status === 'failed').map(testcase) } : {}),
+    ...(status === 'killed' ? { tests: mutant.tests.filter((test: any) => test.status === 'failed').map(testcase) } : {}),
   };
   const diagnostic = status === 'survived'
     ? {
@@ -1180,10 +1184,10 @@ function buildNodeTrialResult(site, mutant, baseline) {
   return { result, diagnostic };
 }
 
-function collectSourceSites(subjects, options) {
-  const entries = [];
-  const directivesByFile = new Map();
-  const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map(r => String(r).trim()).filter(Boolean));
+function collectSourceSites(subjects: any[], options: Record<string, any>): any[] {
+  const entries: any[] = [];
+  const directivesByFile = new Map<any, any>();
+  const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map((r: any) => String(r).trim()).filter(Boolean));
   for (const subject of subjects) {
     for (const site of subject.sites) {
       if (excludedRuleSet.has(site.rule)) continue;
@@ -1202,7 +1206,7 @@ function collectSourceSites(subjects, options) {
   return entries;
 }
 
-function ignoredSiteResult(site, ignored) {
+function ignoredSiteResult(site: any, ignored: any) {
   return {
     result: {
       id: site.id,
@@ -1222,10 +1226,10 @@ function ignoredSiteResult(site, ignored) {
   };
 }
 
-function createAfterRunHook(root, options, runHook = runAfterFailedTrialHook) {
+function createAfterRunHook(root: string, options: Record<string, any>, runHook: any = runAfterFailedTrialHook) {
   if (!options?.['after-failed-trial']) return null;
   ensureAfterFailedTrialTracker(options);
-  return (run, settings) => {
+  return (run: any, settings: any) => {
     const edited = settings?.trial || settings?.witness || settings?.activate;
     if (edited && run.status !== 'passed' && !options.signal?.aborted) {
       const reason = settings?.witness?.rawHookReason
@@ -1241,7 +1245,7 @@ function createAfterRunHook(root, options, runHook = runAfterFailedTrialHook) {
         timeoutMs: (options.timeout ?? 60) * 1000,
         signal: options.signal,
       });
-      return afterResult(hookRes, result => recordAfterFailedTrialResult(options, result));
+      return afterResult(hookRes, (result: any) => recordAfterFailedTrialResult(options, result));
     }
   };
 }
@@ -1249,10 +1253,10 @@ function createAfterRunHook(root, options, runHook = runAfterFailedTrialHook) {
 // A source-rewrite run that had an edit or a witness in place and did not pass may leave external state behind (a
 // database row, a file outside the copy), so the `--after-failed-trial` command runs before the next run starts.
 // The runs are sequential: the copy released last is the one this run used.
-export function hookAfterFailedRuns(attempt, root, options) {
+export function hookAfterFailedRuns(attempt: any, root: string, options: Record<string, any>) {
   const afterRun = createAfterRunHook(root, options);
   if (!afterRun) return attempt;
-  return settings => {
+  return (settings: any) => {
     const run = attempt(settings);
     afterRun(run, settings);
     return run;
@@ -1260,10 +1264,10 @@ export function hookAfterFailedRuns(attempt, root, options) {
 }
 
 // The same for trials that run beside each other: each result names the variables of its own copy.
-export function hookAfterFailedRunsAsync(attempt, root, options) {
+export function hookAfterFailedRunsAsync(attempt: any, root: string, options: Record<string, any>) {
   const afterRun = createAfterRunHook(root, options, runAfterFailedTrialHookAsync);
   if (!afterRun) return attempt;
-  return async settings => {
+  return async (settings: any) => {
     if (options.signal?.aborted) return abortedAttempt();
     const run = await attempt(settings);
     await afterRun(run, settings);
@@ -1271,11 +1275,11 @@ export function hookAfterFailedRunsAsync(attempt, root, options) {
   };
 }
 
-export async function analyzeNodeAsync(project, files, options) {
+export async function analyzeNodeAsync(project: string, files: string[] | undefined, options: Record<string, any>): Promise<any> {
   const root = canonicalPath(project);
   const { subjects, extraction } = collectComparisons(root, files, options);
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
-  const report = {
+  const report: Record<string, any> = {
     schemaVersion: 1, runner: 'node', extraction, mutants: [], diagnostics: [], evaluation: 'no_sites',
     ...(extraction.length === 0 ? { noSitesReason: 'no-source-files' } : nonDiagnosticCount > 0 && !subjects.length ? { scannedFiles: nonDiagnosticCount } : {}),
   };
@@ -1315,7 +1319,7 @@ export async function analyzeNodeAsync(project, files, options) {
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
 
   const entries = collectSourceSites(subjects, options);
-  const nodePriorMatches = [];
+  const nodePriorMatches: any[] = [];
   if (!options.audit && options.skipKilledMap?.size) {
     for (const [idx, { site, ignored }] of entries.entries()) {
       if (ignored !== undefined) continue;
@@ -1330,8 +1334,8 @@ export async function analyzeNodeAsync(project, files, options) {
     }
   }
   const sampledNodeIndices = selectSampledPriorIds(nodePriorMatches, options['sample-prior-killed']);
-  const nodePriorByIndex = new Map();
-  const sampledNodePriorByIndex = new Map();
+  const nodePriorByIndex = new Map<number, any>();
+  const sampledNodePriorByIndex = new Map<number, any>();
   for (const m of nodePriorMatches) {
     if (!sampledNodeIndices.has(m.id)) nodePriorByIndex.set(m.id, m.hit);
     else sampledNodePriorByIndex.set(m.id, m.hit);
@@ -1438,16 +1442,16 @@ export async function analyzeNodeAsync(project, files, options) {
   if (options.signal?.aborted) {
     report.evaluation = 'incomplete';
     report.interrupted = true;
-    report.unevaluatedCount = report.mutants.filter(m => m.status === 'unevaluated').length;
+    report.unevaluatedCount = report.mutants.filter((m: any) => m.status === 'unevaluated').length;
   }
   return applyAfterFailedTrialTotals(report, options);
 }
 
-function definitive(status) {
+function definitive(status: any): boolean {
   return status === 'killed' || status === 'survived';
 }
 
-export function focusedAuditStatus(source, probe, predicted, status) {
+export function focusedAuditStatus(source: any, probe: any, predicted: any, status: any): string {
   if (!definitive(source)) return 'inconclusive';
   if ((predicted && source !== 'survived') || (definitive(probe) && source !== probe)) return 'mismatch';
   if (source === status && (probe === null ? predicted : definitive(probe))) return 'agreed';
@@ -1458,8 +1462,8 @@ export function focusedAuditStatus(source, probe, predicted, status) {
 // Only the plain source-rewrite path calls this (the session runs prepareAnalysis and completeAnalysis itself).
 // One rewrite per edit says whether the suite still passes, not whether it ran the edit: an edit of a file no test
 // loads survives all the same, so the report says that it did not record reachability.
-export async function analyze(project, files, options) {
-  const prepared = await prepareAnalysis(project, files, options);
+export async function analyze(project: string, files: string[] | undefined, options: Record<string, any>): Promise<any> {
+  const prepared: any = await prepareAnalysis(project, files, options);
   const report = prepared.trials ? await completeAnalysis(prepared) : prepared.report;
   // Set on the report itself: a spread would drop the non-enumerable recorded baseline run that the undo-changes phase reuses.
   if (!report.capabilities) report.capabilities = { reachability: false };
@@ -1468,12 +1472,12 @@ export async function analyze(project, files, options) {
 
 // Everything up to the planned trials: extraction, the baseline and the recorded comparisons.
 // Returns { report } when the analysis already ended there.
-export async function prepareAnalysis(project, files, options) {
+export async function prepareAnalysis(project: string, files: string[] | undefined, options: Record<string, any>): Promise<any> {
   if (options.runner === 'node') return { report: await analyzeNodeAsync(project, files, options) };
   const root = canonicalPath(project);
   const { subjects, extraction } = collectComparisons(root, files, options);
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
-  const report = {
+  const report: Record<string, any> = {
     schemaVersion: 1, runner: options.runner ?? 'vitest', extraction, mutants: [], diagnostics: [], evaluation: 'no_sites',
     ...(extraction.length === 0 ? { noSitesReason: 'no-source-files' } : nonDiagnosticCount > 0 && !subjects.length ? { scannedFiles: nonDiagnosticCount } : {}),
   };
@@ -1494,7 +1498,7 @@ export async function prepareAnalysis(project, files, options) {
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   // Keep single-worker trace ordering when --deterministic or --audit compares trace replay order index-by-index.
   const baselineWorkers = (options.deterministic || options.audit) ? 1 : (options['baseline-workers'] ?? 1);
-  const runner = (workspace, temp, settings) => runVitestAsync(workspace, temp, {
+  const runner = (workspace: string, temp: string, settings: Record<string, any>) => runVitestAsync(workspace, temp, {
     ...settings,
     config: options.config,
     testFiles: options.test,
@@ -1505,7 +1509,7 @@ export async function prepareAnalysis(project, files, options) {
   });
   const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
   const afterRun = createAfterRunHook(root, options, runAfterFailedTrialHookAsync);
-  const attempt = settings => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks,
+  const attempt = (settings: Record<string, any>) => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks,
     { ...settings, signal: options.signal }, options['copy-include'], afterRun);
   const interrupted = () => {
     report.mutants = collectSourceSites(subjects, options).map(({ site, ignored }) =>
@@ -1552,13 +1556,13 @@ export async function prepareAnalysis(project, files, options) {
     options.onProgress?.(`Recording completed (${recordElapsed}s).`);
   }
   const tracedStatus = verdict(traced, baseline);
-  const instrumentedSummary = { status: tracedStatus === 'survived' ? 'passed' : tracedStatus };
+  const instrumentedSummary: Record<string, any> = { status: tracedStatus === 'survived' ? 'passed' : tracedStatus };
   if (tracedStatus !== 'survived') {
     if (traced?.status === 'timeout') {
       instrumentedSummary.timeoutSeconds = baselineTimeoutSeconds;
     } else if (Array.isArray(traced?.tests) && Array.isArray(baseline?.tests)) {
-      const baseMap = new Map(baseline.tests.map(t => [identity(t), t]));
-      const tracedMap = new Map(traced.tests.map(t => [identity(t), t]));
+      const baseMap = new Map<string, any>(baseline.tests.map((t: any) => [identity(t), t]));
+      const tracedMap = new Map<string, any>(traced.tests.map((t: any) => [identity(t), t]));
       const missingEntries = [...baseMap].filter(([k]) => !tracedMap.has(k)).map(([, t]) => t);
       const extraEntries = [...tracedMap].filter(([k]) => !baseMap.has(k)).map(([, t]) => t);
       const missingTests = missingEntries.map(t => `${t.file} > ${t.name}`).slice(0, 5);
@@ -1568,7 +1572,7 @@ export async function prepareAnalysis(project, files, options) {
           ...(missingTests.length ? { missing: missingTests } : {}),
           ...(extraTests.length ? { extra: extraTests } : {}),
         };
-        const byGroup = new Map();
+        const byGroup = new Map<string, { missing: string[]; extra: string[] }>();
         for (const t of missingEntries) {
           const gk = JSON.stringify([t.project ?? '', t.file ?? '']);
           const entry = byGroup.get(gk) ?? { missing: [], extra: [] };
@@ -1592,9 +1596,9 @@ export async function prepareAnalysis(project, files, options) {
   }
   report.instrumented = instrumentedSummary;
   let trace = tracedStatus === 'survived' ? traced.trace : null;
-  let coverage = new Map();
+  let coverage = new Map<any, any>();
   if (trace && (options.deterministic || options.audit)) {
-    const coverageSites = options.deterministic ? sitesForIndependentCoverage(subjects, trace, baseline) : new Set();
+    const coverageSites = options.deterministic ? sitesForIndependentCoverage(subjects, trace, baseline) : new Set<string>();
     const replay = await attempt({ tracing: true, isBaseline: true, coverageSites, synchronousTrace: traced.synchronousTrace });
     if (options.signal?.aborted) return interrupted();
     report.instrumented.stable = verdict(replay, baseline) === 'survived' && sameObservations(trace, replay.trace);
@@ -1617,10 +1621,10 @@ export async function prepareAnalysis(project, files, options) {
 
 // Prepares focused comparison trials (boundaries, integer thresholds, variable-RHS margins, displaced thresholds,
 // and Lean-checked deterministic skips) directly from an already-recorded Playwright dual-realm baseline trace.
-export function prepareAnalysisFromTrace(project, files, options, recordedBaseline) {
+export function prepareAnalysisFromTrace(project: string, files: string[] | undefined, options: Record<string, any>, recordedBaseline: any): any {
   const root = canonicalPath(project);
   const { subjects, extraction } = collectComparisons(root, files, { ...options, mutators: undefined, runner: 'vitest' });
-  const report = {
+  const report: Record<string, any> = {
     schemaVersion: 1,
     runner: options.runner ?? 'playwright',
     extraction,
@@ -1644,7 +1648,7 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
     enumerable: false,
     configurable: true,
   });
-  const allScopedSubjects = selectScope(root, files, options).map(({ file }) => {
+  const allScopedSubjects = selectScope(root, files, options).map(({ file }: any) => {
     const input = readFileSync(inside(root, file));
     return { file, input, digest: sha(input), sites: [] };
   });
@@ -1675,14 +1679,14 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
 
   const overflowSites = recordedBaseline.overflowSites ?? new Set();
   const serverStaticKeys = new Set(recordedBaseline.serverStaticComparisonKeys ?? []);
-  const serverStaticSites = new Set();
+  const serverStaticSites = new Set<string>();
   for (const subject of subjects) {
     for (const site of subject.sites) {
       const at = (site.operatorEdit ?? site.edit)[0];
       if (serverStaticKeys.has(`${subject.file}:${at}`)) serverStaticSites.add(site.id);
     }
   }
-  const coverage = new Map();
+  const coverage = new Map<string, Map<string, number>>();
   if (trace && options.deterministic && deterministicStable) {
     const byKey = recordedBaseline.deterministicCoverageByKey ?? {};
     for (const subject of subjects) {
@@ -1691,9 +1695,9 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
         const at = (site.operatorEdit ?? site.edit)[0];
         const rawCounts = byKey[`${subject.file}:${at}`];
         if (!rawCounts || typeof rawCounts !== 'object') continue;
-        const counts = new Map();
+        const counts = new Map<string, number>();
         for (const [testKey, hits] of Object.entries(rawCounts)) {
-          if (hits > 0) counts.set(testKey, Number(hits));
+          if (Number(hits) > 0) counts.set(testKey, Number(hits));
         }
         coverage.set(site.id, counts);
       }
@@ -1711,10 +1715,10 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
 // { status, tests } for the same edit, or nothing when this analysis has to run the edit itself.
 // `observationsIncomplete`: part of the suite ran where nothing was recorded (a child or Worker without the preload),
 // so a comparison without recorded operands may still have run and a surviving trial stands as survived.
-export async function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, serverStaticSites, observationsIncomplete = false }, settled = () => undefined) {
+export async function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, serverStaticSites, observationsIncomplete = false }: any, settled: (trial: any) => any = () => undefined): Promise<any> {
   report.evaluation = 'evaluated';
-  let plainFallbackBaseline = null;
-  const inputByFile = new Map((subjects ?? []).map(subject => [subject.file, subject.input]));
+  let plainFallbackBaseline: any = null;
+  const inputByFile = new Map<any, any>((subjects ?? []).map((subject: any) => [subject.file, subject.input]));
 
   const phaseStart = Date.now();
   const totalTrials = trials.length;
@@ -1723,7 +1727,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
   let witnessCount = 0;
   let completedTrials = 0;
   const phaseLabel = options.audit ? 'Audit' : 'Source-rewrite';
-  const runnableTrials = trials.filter(trial => trial.ignored === undefined || options['audit-ignores'] === true).length;
+  const runnableTrials = trials.filter((trial: any) => trial.ignored === undefined || options['audit-ignores'] === true).length;
   if (runnableTrials > 0 && options.audit) {
     options.onProgress?.(`${phaseLabel}: running ${runnableTrials} trial(s)${formatInitialEta(baselineMs, runnableTrials, 1)}...`);
   }
@@ -1737,7 +1741,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
     const mutantId = trial.rule === site.rule
       ? site.id
       : `${site.id}:${trial.rule}:${trial.edit[0]}:${trial.edit[1]}:${trial.replacement}`;
-    const result = {
+    const result: Record<string, any> = {
       id: mutantId, site: site.id, location: site.location, rule: trial.rule, operator: site.operator,
       original: editOriginal,
       ...(trial.rule === 'comparison-boundary/v1' && !observationsIncomplete && integerBoundaryPinned(trial)
@@ -1765,7 +1769,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
       replacement: trial.replacement,
     };
     const isSampledPrior = isSampledPriorMutant(options.sampledPriorKeys, priorCandidate);
-    let sampledPriorHit = null;
+    let sampledPriorHit: any = null;
     if (!options.audit && !auditIgnored && options.skipKilledMap?.size) {
       const prior = matchPriorKilled(options.skipKilledMap, priorCandidate);
       if (prior) {
@@ -1781,7 +1785,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         }
       }
     }
-    let audit;
+    let audit: any;
     if (!predicted || options.audit || auditIgnored || isSampledPrior) {
       let known = options.audit ? undefined : settled(trial);
       if (!known && !options.audit && !auditIgnored && !isSampledPrior && options.checkpointStore) {
@@ -1800,7 +1804,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
       if (source) rewriteCount++;
       let referenceBaseline = baseline;
       let interrupted = !known && cutBySignal(options.signal, source);
-      if (!known && !interrupted && report.runner === 'playwright' && report[baselineRunSymbol]?.plain === false) {
+      if (!known && !interrupted && report.runner === 'playwright' && report[baselineRunSymbol as any]?.plain === false) {
         if (!plainFallbackBaseline && !options.signal?.aborted) {
           plainFallbackBaseline = await attempt({ isBaseline: true });
           if (plainFallbackBaseline?.status === 'passed') {
@@ -1829,7 +1833,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         result.auditStatus = actual;
         if (actual === 'error') report.evaluation = 'incomplete';
         if (actual === 'killed') {
-          result.auditTests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);
+          result.auditTests = known ? known.tests : source.tests.filter((test: any) => test.status === 'failed').map(testcase);
         }
         report.mutants.push(result);
         completedTrials++;
@@ -1839,10 +1843,10 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         result.status = actual;
         if (known?.evidence) result.evidence = known.evidence;
         else if (isSampledPrior) result.evidence = 'reexecuted';
-        if (known?.[checkpointRestoredSymbol]) result[checkpointRestoredSymbol] = true;
+        if (known?.[checkpointRestoredSymbol]) result[checkpointRestoredSymbol as any] = true;
         const reason = known?.statusReason ?? source?.statusReason;
         if (reason) result.statusReason = reason;
-        if (actual === 'killed') result.tests = known ? known.tests : source.tests.filter(test => test.status === 'failed').map(testcase);
+        if (actual === 'killed') result.tests = known ? known.tests : source.tests.filter((test: any) => test.status === 'failed').map(testcase);
         if (known?.reachedTests?.length) result.reachedTests = known.reachedTests;
         if (known?.fallback) result.fallback = known.fallback;
         if (known?.warmServer === true && actual === 'survived') result.warmServer = true;
@@ -1856,7 +1860,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         const focused = needsProbe && !options.signal?.aborted
           ? await attempt({ tracing: true, activate: site.id, synchronousTrace: traced.synchronousTrace }) : null;
         if (focused) auditProbeCount++;
-        const activation = focused?.trace?.some(row => row.site === site.id && row.operator === site.replacement);
+        const activation = focused?.trace?.some((row: any) => row.site === site.id && row.operator === site.replacement);
         const verified = activation && !cutBySignal(options.signal, focused);
         audit = { source: actual, probe: needsProbe ? (verified ? verdict(focused, baseline) : 'unevaluated') : null };
       }
@@ -1892,8 +1896,8 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         witnessCount++;
         gap.verification = await verifyVitestWitness(root, attempt, baseline, trial, gap, options.signal);
       }
-      const duplicate = trial.adjustment === undefined && report.diagnostics.find(other => other.site === gap.site && other.kind === gap.kind &&
-        (gap.kind === 'ASSERTION GAP' || gap.witness.operands.every((value, index) => value === other.witness.operands[index])));
+      const duplicate = trial.adjustment === undefined && report.diagnostics.find((other: any) => other.site === gap.site && other.kind === gap.kind &&
+        (gap.kind === 'ASSERTION GAP' || gap.witness.operands.every((value: any, index: number) => value === other.witness.operands[index])));
       const mutationEntry = {
         rule: result.rule, edit: result.edit, replacement: result.replacement, evidence: result.evidence,
         ...(result.original !== undefined ? { original: result.original } : {}),
@@ -1901,7 +1905,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
       if (duplicate) {
         if (gap.tests) {
           const existing = new Set(duplicate.tests.map(identity));
-          duplicate.tests.push(...gap.tests.filter(test => !existing.has(identity(test))));
+          duplicate.tests.push(...gap.tests.filter((test: any) => !existing.has(identity(test))));
         }
         if (gap.uiDiffs?.length && !duplicate.uiDiffs?.length) duplicate.uiDiffs = gap.uiDiffs;
         if (gap.priorKilled && !duplicate.priorKilled) duplicate.priorKilled = gap.priorKilled;

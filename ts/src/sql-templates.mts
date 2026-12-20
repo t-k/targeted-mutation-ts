@@ -1,7 +1,7 @@
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
 
-function looksLikeSql(text) {
+function looksLikeSql(text: string): boolean {
   const sql = text.replace(/^[\s(]+/, '');
   if (/^where\b/i.test(sql)) return /[<>=]|\b(?:in|is|like|between|exists)\b/i.test(sql);
   if (/^update\b/i.test(sql)) return /\bset\b/i.test(sql);
@@ -12,13 +12,13 @@ function looksLikeSql(text) {
 }
 
 // Report a changed literal segment once per template. Interpolation expressions are ordinary JS mutation sites.
-export function uncheckedSqlLines(file, text, selected, dialect) {
+export function uncheckedSqlLines(file: string, text: string, selected: (line: number) => boolean, dialect?: string): number[] {
   if (!text.includes('`') || !/\b(?:select|where|update|delete)\b/i.test(text)) return [];
   const ts = loadTypeScript();
   const kind = dialect === 'tsx' ? ts.ScriptKind.TSX : dialect === 'ts' ? ts.ScriptKind.TS : undefined;
   const tree = parseSourceFile(ts, file, text, false, kind);
-  const lines = new Set();
-  function inspect(parts) {
+  const lines = new Set<number>();
+  function inspect(parts: any[]): void {
     if (!looksLikeSql(parts.map(part => part.text).join('?'))) return;
     for (const part of parts) {
       const start = part.getStart(tree);
@@ -33,13 +33,13 @@ export function uncheckedSqlLines(file, text, selected, dialect) {
       }
     }
   }
-  const pending = [tree];
+  const pending: any[] = [tree];
   while (pending.length) {
     const node = pending.pop();
     if (ts.isTypeNode(node)) continue;
     if (ts.isNoSubstitutionTemplateLiteral(node)) inspect([node]);
-    else if (ts.isTemplateExpression(node)) inspect([node.head, ...node.templateSpans.map(span => span.literal)]);
-    ts.forEachChild(node, child => { pending.push(child); });
+    else if (ts.isTemplateExpression(node)) inspect([node.head, ...node.templateSpans.map((span: any) => span.literal)]);
+    ts.forEachChild(node, (child: any) => { pending.push(child); });
   }
   return [...lines].sort((a, b) => a - b);
 }

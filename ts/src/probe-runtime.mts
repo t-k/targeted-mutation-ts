@@ -3,7 +3,13 @@ import { createRequire } from 'node:module';
 import { relative, resolve } from 'node:path';
 import * as vitestApi from 'vitest';
 
-function safeCanonicalPath(path) {
+interface ProbeTest {
+  id: unknown;
+  file: { projectName?: string | null; filepath: string };
+  context: { onTestFinished: (finish: () => void) => void };
+}
+
+function safeCanonicalPath(path: string | undefined): string | undefined {
   if (typeof path !== 'string' || !path) return path;
   try {
     const resolved = realpathSync(path);
@@ -18,24 +24,24 @@ function safeCanonicalPath(path) {
 const trace = process.env.TMT_TRACE;
 // Use the native module cache even when Vite evaluates or resets this module.
 const writer = trace && createRequire(import.meta.url)('./trace-buffer.mjs').workerTraceWriter(
-  trace, (test, finish) => test.context.onTestFinished(finish), process.env.TMT_TRACE_SYNC === '1');
+  trace, (test: ProbeTest, finish: () => void) => test.context.onTestFinished(finish), process.env.TMT_TRACE_SYNC === '1');
 const active = process.env.TMT_ACTIVE_SITE;
-const workspace = safeCanonicalPath(process.env.TMT_WORKSPACE);
+const workspace = safeCanonicalPath(process.env.TMT_WORKSPACE) ?? '';
 const getCurrentTest = vitestApi.TestRunner?.getCurrentTest ??
   createRequire(workspace ? resolve(workspace, 'package.json') : import.meta.url)('vitest/suite').getCurrentTest;
 const isSafeInteger = Number.isSafeInteger;
 
-export function loaded(ids) {
+export function loaded(ids: unknown): void {
   if (writer) writer.write({ loaded: ids });
 }
 
-function testIdentity(test) {
+function testIdentity(test: ProbeTest | null | undefined) {
   return test ? {
-    id: test.id, project: test.file.projectName ?? '', file: relative(workspace, safeCanonicalPath(test.file.filepath)),
+    id: test.id, project: test.file.projectName ?? '', file: relative(workspace, safeCanonicalPath(test.file.filepath) ?? ''),
   } : null;
 }
 
-export function hit(site) {
+export function hit<T>(site: T): T {
   if (writer) {
     const test = getCurrentTest();
     writer.write({ hit: site, identity: testIdentity(test) }, test);
@@ -43,7 +49,7 @@ export function hit(site) {
   return site;
 }
 
-export function compare(site, original, replacement, lhs, rhs) {
+export function compare(site: string, original: string, replacement: string, lhs: any, rhs: any): boolean | undefined {
   const test = getCurrentTest();
   const identity = testIdentity(test);
   const safe = isSafeInteger(lhs) && isSafeInteger(rhs);

@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { binaryPath } from './runtime-binaries.mjs';
 
-let executable;
+let executable: string | undefined;
 const boundaryFlips = new Map([['<', '<='], ['<=', '<'], ['>', '>='], ['>=', '>']]);
 
-export function runDecisionBatch(requests, args = []) {
+export function runDecisionBatch(requests: any[], args: string[] = []): any[] | null {
   if (!requests.length) return null;
   executable ??= binaryPath('tmt-decide') ?? '';
   if (!executable) return null;
@@ -20,7 +20,7 @@ export function runDecisionBatch(requests, args = []) {
   }
 }
 
-export function checkReplay(requests) {
+export function checkReplay(requests: any[]): any[] | null {
   return runDecisionBatch(requests.map(request => {
     if (request != null && Object.hasOwn(request, 'boundarySummary')) return null;
     if (!Array.isArray(request?.observations) || !boundaryFlips.has(request.original) ||

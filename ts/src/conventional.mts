@@ -22,14 +22,14 @@ const session = fileURLToPath(new URL('./standard-session.mjs', import.meta.url)
 const setupSource = new URL('./standard-setup.mjs', import.meta.url);
 const runnerSource = new URL('./standard-runner.mjs', import.meta.url);
 
-function readEvents(path) {
+function readEvents(path: string): any[] {
   if (!existsSync(path)) return [];
   const input = readFileSync(path, 'utf8');
   return input.split('\n').slice(0, -1).filter(Boolean).map(line => JSON.parse(line));
 }
 
 // The session runs beside its caller, which may block while it waits for other runs.
-function superviseSession(workspace, temp, manifest, limit, signal, extensionFile) {
+function superviseSession(workspace: string, temp: string, manifest: string, limit: number, signal: AbortSignal, extensionFile: string): Promise<{ status: number | null; signal: NodeJS.Signals | null; error?: Error; stderr: string }> {
   const log = resolve(temp, 'mutation-session.stderr');
   const descriptor = openSync(log, 'w');
   return new Promise(settle => {
@@ -45,35 +45,35 @@ function superviseSession(workspace, temp, manifest, limit, signal, extensionFil
     });
     // Five seconds after the supervisor's own deadline, including whatever the session has granted itself.
     const deadline = armExtendableDeadline({ limitMs: limit + 5_000, extensionFile, onExpire: () => child.kill('SIGTERM') });
-    const finish = result => {
+    const finish = (result: { status: number | null; signal: NodeJS.Signals | null; error?: Error }) => {
       deadline.cancel();
       closeSync(descriptor);
       const raw = readFileSync(log, 'utf8');
       settle({ ...result, stderr: raw.length > 4 * 1024 * 1024 ? raw.slice(-4 * 1024 * 1024) : raw });
     };
-    let failure;
+    let failure: Error | undefined;
     child.once('error', error => { failure = error; });
     child.once('close', (status, stopped) => finish({ status, signal: stopped, error: failure }));
   });
 }
 
-export async function analyzeConventional(project, files, options) {
+export async function analyzeConventional(project: string, files: string[], options: Record<string, any>): Promise<any> {
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
   const prefix = '.tmt-session-' + randomUUID();
-  const targets = selectScope(root, files, options).map(subject => ({
+  const targets = selectScope(root, files, options).map((subject: any) => ({
     ...subject, input: readFileSync(inside(root, subject.file)),
   }));
-  const originals = new Map(targets.map(({ file, input }) => [file, input]));
+  const originals = new Map<string, Buffer>(targets.map(({ file, input }: { file: string; input: Buffer }) => [file, input]));
   const awaitsExtras = options.extras !== undefined;
   const typeContext = options['type-check']
-    ? createTypeContext(root, targets.map(t => t.file), {
+    ? createTypeContext(root, targets.map((t: any) => t.file), {
       tsconfig: options.tsconfig,
       onWarning: options.onTypeCheckWarning,
       silent: options['type-check'] === 'auto',
-    })
+    } as any)
     : null;
-  const { sources, mutants: prepared } = prepareBuiltinSwitches(targets, {
+  const { sources, mutants: rawPrepared } = prepareBuiltinSwitches(targets, {
     dialect: options.dialect,
     shifts: awaitsExtras,
     excludeRules: options['exclude-rule'],
@@ -83,6 +83,7 @@ export async function analyzeConventional(project, files, options) {
     auditIgnores: options['audit-ignores'] === true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
+  const prepared: any[] = rawPrepared;
   const report = {
     schemaVersion: 1, runner: 'vitest', mutators: profile,
     extraction: [], mutants: [], diagnostics: [], evaluation: 'no_sites',
@@ -97,7 +98,7 @@ export async function analyzeConventional(project, files, options) {
   };
   // Shift switches belong to the session and not to the report.
   const shardKeys = options.shardKeys;
-  const inShard = mutant => !shardKeys || mutant.parametric || shardKeys.has(candidateKey({
+  const inShard = (mutant: any) => !shardKeys || mutant.parametric || shardKeys.has(candidateKey({
     location: mutant.location,
     rule: profile === 'full' ? mutant.mutatorName : mutant.mutatorName,
     replacement: mutant.replacement,
@@ -147,7 +148,7 @@ export async function analyzeConventional(project, files, options) {
     };
   }
   if (!sessionRunnable.length) {
-    const cachedDiagnostics = [];
+    const cachedDiagnostics: any[] = [];
     const mapped = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, auditIgnoreReason: _air, ...mutant }) => {
       const prior = priorKilledById.get(mutant.id);
       if (prior) {
@@ -169,7 +170,7 @@ export async function analyzeConventional(project, files, options) {
 
   // The expressions behind the switches an edit's tests newly reach or no longer reach, without the edit's own.
   const places = new Map(prepared.map(mutant => [mutant.id, mutant]));
-  const expressionsOf = (entries, own, plain) => {
+  const expressionsOf = (entries: any[], own: any, plain: boolean) => {
     const seen = new Map();
     for (const { id, test } of entries) {
       const { location, original } = places.get(id) ?? {};
@@ -181,7 +182,7 @@ export async function analyzeConventional(project, files, options) {
     }
     return [...seen.values()].slice(0, 3);
   };
-  const withEffects = (gap, mutant) => {
+  const withEffects = (gap: any, mutant: any) => {
     if (!gap || !mutant.effects) return gap;
     const plain = mutant.targeted?.operator === 'await' || mutant.targeted?.operator === 'cleanup';
     const nowRuns = expressionsOf(mutant.effects.now, mutant.location, plain);
@@ -197,9 +198,9 @@ export async function analyzeConventional(project, files, options) {
     list.push(mutant);
   }
   const persistedSessionIds = new Set();
-  let liveOutputPath = null;
+  let liveOutputPath: string | null = null;
   let liveSessionFinished = false;
-  const syncLiveCheckpoint = currentEvents => {
+  const syncLiveCheckpoint = (currentEvents: any[]) => {
     if (!ckpt || !currentEvents?.length) return;
     const base = currentEvents.find(event => event.baseline)?.baseline;
     if (base?.status !== 'passed') return;
@@ -230,11 +231,11 @@ export async function analyzeConventional(project, files, options) {
     }
   };
 
-  return withCopy(root, async (workspace, temp) => {
+  return withCopy(root, async (workspace: string, temp: string) => {
     runnerPackage(workspace, 'vitest');
     for (const { file, output } of sources) {
       const path = inside(workspace, file);
-      if (!readFileSync(path).equals(originals.get(file))) throw new Error(`Source changed during analysis: ${file}`);
+      if (!readFileSync(path).equals(originals.get(file)!)) throw new Error(`Source changed during analysis: ${file}`);
       writeFileSync(path, output);
     }
     const setup = resolve(workspace, prefix + '-setup.mjs');
@@ -269,8 +270,8 @@ export async function analyzeConventional(project, files, options) {
       ...(options['baseline-workers'] !== undefined ? { baselineWorkers: options['baseline-workers'] } : {}),
       ...(options.progressIntervalMs !== undefined ? { progressIntervalMs: options.progressIntervalMs } : {}),
       config: options.config === undefined ? undefined : inside(workspace, options.config),
-      files: [...new Set((options.test ?? []).map(file => inside(workspace, file)))],
-      ...(options.testSpecs?.length ? { selectedSpecs: options.testSpecs.map(({ project, file }) => ({ project, file: inside(workspace, file) })) } : {}),
+      files: [...new Set((options.test ?? []).map((file: string) => inside(workspace, file)))],
+      ...(options.testSpecs?.length ? { selectedSpecs: options.testSpecs.map(({ project, file }: { project: string; file: string }) => ({ project, file: inside(workspace, file) })) } : {}),
     }));
     // The supervising spawn adds five seconds to this limit for its own timer. The session extends both by the
     // hooks it measures and by the trials it adds later (see session-deadline.mjs).
@@ -315,7 +316,7 @@ export async function analyzeConventional(project, files, options) {
       let baselineReported = false;
       let lastDone = -1;
       let lastStageKey = '';
-      const formatStageSuffix = (stage, stageReason, trialTimeoutSeconds, elapsed) => {
+      const formatStageSuffix = (stage?: string, stageReason?: string, trialTimeoutSeconds?: number, elapsed?: number) => {
         const parts = [];
         if (stage === 'isolated') parts.push(stageReason ? `isolated fallback: ${stageReason}` : 'isolated fallback');
         else if (stage === 'in-worker') parts.push('in-worker');
@@ -355,7 +356,7 @@ export async function analyzeConventional(project, files, options) {
             const pendingCount = typeof planEvent?.plan?.pendingTrials === 'number'
               ? planEvent.plan.pendingTrials
               : totalRunnable;
-            const eta = formatInitialEta(baselineMs, pendingCount, etaConcurrency);
+            const eta = (formatInitialEta as any)(baselineMs, pendingCount, etaConcurrency);
             options.onProgress(`Baseline passed (${base.tests} tests${formatBaselineElapsed(baselineMs)}). Running ${pendingCount} mutant(s)${eta}...`);
           } else if (!final && !sessionComplete && now - lastReportAt >= progressIntervalMs) {
             lastReportAt = now;
@@ -412,7 +413,7 @@ export async function analyzeConventional(project, files, options) {
     const events = readEvents(output);
     const interrupted = Boolean(options.signal?.aborted);
     const completed = !interrupted && run.status === 0 && events.at(-1)?.complete === true;
-    const sessionFailure = completed ? undefined : formatSessionFailure({ runnerLabel: 'Vitest', events, run });
+    const sessionFailure = completed ? undefined : (formatSessionFailure as any)({ runnerLabel: 'Vitest', events, run });
     const baselineErrorText = events.findLast(event => event.error)?.error ?? run.error?.message ??
       (run.stderr?.trim() || `Vitest session stopped (exit ${run.status ?? run.signal})`);
     const baseline = events.find(event => event.baseline)?.baseline ?? { status: 'error', output: baselineErrorText };
@@ -499,9 +500,9 @@ export async function analyzeConventional(project, files, options) {
         if (!list) { list = []; byFile.set(f, list); }
         list.push(m);
       }
-      const unloaded = [];
+      const unloaded: string[] = [];
       for (const [f, list] of byFile) {
-        if (!loadedSet.has(f) && list.length > 0 && list.every(m => m.status === 'unreached')) {
+        if (!loadedSet.has(f) && list.length > 0 && list.every((m: any) => m.status === 'unreached')) {
           unloaded.push(f);
         }
       }
@@ -537,5 +538,5 @@ export async function analyzeConventional(project, files, options) {
     onBeforeCleanup: () => {
       if (!liveSessionFinished && liveOutputPath) syncLiveCheckpoint(readEvents(liveOutputPath));
     },
-  });
+  } as any);
 }

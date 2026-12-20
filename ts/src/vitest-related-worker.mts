@@ -20,7 +20,7 @@ const vitest = await createVitest('test', {
   api: false,
   ui: false,
   ...vitestServerCacheOptions(vitestVersion, fsModuleCacheDir),
-  related: targets.map(file => inside(workspace, file)),
+  related: targets.map((file: string) => inside(workspace, file)),
 }, { plugins: [vitestDisableFsCachePlugin(vitestVersion, fsModuleCacheDir)] });
 disableProjectFsModuleCache(vitestVersion, null, vitest);
 for (const project of vitest.projects ?? []) {

@@ -10,5 +10,5 @@ if (isMainThread) {
   parser.once('message', result => writeFileSync(3, JSON.stringify(result)));
 } else {
   const { source, options } = workerData;
-  parentPort.postMessage(extractTypeScript(source, options));
+  parentPort!.postMessage(extractTypeScript(source, options));
 }
