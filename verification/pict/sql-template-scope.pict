@@ -1,0 +1,4 @@
+Query: Select, Update, Where, Other
+Shape: Plain, Tagged, Interpolated
+Change: Head, Tail, Outside
+Dialect: TS, TSX
