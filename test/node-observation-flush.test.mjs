@@ -101,3 +101,22 @@ test('Worker dirty snapshot: a failed initial publication marks the record until
   flusher.flush();
   assert.deepEqual(h.log, ['write', 'mark', 'write', 'clear']);
 });
+
+test('Worker dirty snapshot: the exact cost boundary is eligible, and each deferred turn re-arms', async () => {
+  const { createObservationFlusher } = await import('../src/node-observation-flush.mjs');
+  const h = flusherHarness(10);
+  const flusher = createObservationFlusher(h.options);
+  flusher.beforeSend();
+  h.tick(90);
+  flusher.beforeSend();
+  assert.deepEqual(h.log, ['write', 'write']);
+  h.log.length = 0;
+  flusher.beforeSend();
+  flusher.flush();
+  h.runDeferred();
+  assert.deepEqual(h.log, ['mark', 'defer', 'write', 'clear']);
+  h.log.length = 0;
+  flusher.beforeSend();
+  h.runDeferred();
+  assert.deepEqual(h.log, ['mark', 'defer', 'write', 'clear']);
+});
