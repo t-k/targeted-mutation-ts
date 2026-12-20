@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { collectMutations } from '../src/builtin-mutations.mjs';
+import { planUndo } from '../src/change-undone.mjs';
 import { extract } from '../src/extract.mjs';
 import { needsProbePreload } from '../src/probe.mjs';
 import { comparisonThresholdSites } from '../src/prototype.mjs';
@@ -70,7 +71,7 @@ test('source imports bind only the default name and preserve the original runtim
 });
 
 test('import.source specifiers stay untouched while ordinary source calls remain mutable', () => {
-  const input = 'const wasm = import.source("wasm"); const text = other.source("text");';
+  const input = 'const wasm = import.source("wasm"); import.source(`./wasm`); import.source(`./${name}`); const text = other.source("text");';
   const strings = collectMutations(input, 'case.ts').filter(m => m.name === 'StringLiteral');
   assert.deepEqual(strings.map(m => input.slice(m.start, m.end)), ['"text"']);
 });
@@ -118,4 +119,70 @@ test('recovery leaves unrelated syntax and invalid imports visible', () => {
   }
   const ordinary = 'import source from "x"; import source other from "y"; export { source, other };';
   assert.equal(full(ordinary, { file: 'case.ts', mode: 'module' }).path, 'fallback');
+});
+
+test('empty attributes share bindings with the unqualified module and nonempty attributes survive TSX repairs', () => {
+  const body = '{ const item: string; export default item; }\n';
+  const first = 'declare module "*" ' + body;
+  const empty = 'declare module "*" with {} ' + body;
+  const css = 'declare module "*" with { type: "css" } ' + body;
+  const text = 'declare module "*" with { type: "text" } ' + body;
+  for (const parser of [full, projected]) {
+    assert.equal(parser(first + empty, { file: 'index.d.ts', mode: 'script' }).path, 'diagnostic');
+    assert.equal(parser(first + css, { file: 'index.d.ts', mode: 'script' }).path, 'fallback');
+    const mixed = css + text + 'const fn = <T>(value: T) => value;\n' + compare;
+    assert.equal(parser(mixed, { file: 'case.tsx', mode: 'module' }).candidates.length, 1);
+  }
+});
+
+test('invalid attribute tokens and unterminated strings still produce diagnostics', () => {
+  for (const attributes of [
+    'type: "\\xZZ"', 'type: "broken\n', 'type: "txt" mode: "css"', '42: "text"', 'type: "text", "type": "text"',
+  ]) {
+    const input = 'declare module "*" with { ' + attributes + ' } {}';
+    for (const parser of [full, projected]) assert.equal(parser(input, { file: 'index.d.ts', mode: 'script' }).path, 'diagnostic', input);
+  }
+});
+
+test('phase changes are undoable while trivia inside imports and attribute order are immaterial', () => {
+  const plan = (before, after) => planUndo('sample.ts', Buffer.from(before + '\n'), Buffer.from(after + '\n'), '@@ -1 +1 @@\n-' + before + '\n+' + after + '\n');
+  const ordinary = 'import wasm from "a";';
+  const phased = 'import source wasm from "a";';
+  const assets = 'declare module "*" with { type: "text", mode: "raw" } {}';
+  for (const [before, after] of [[ordinary, phased], [phased, ordinary], [assets, assets.replace('text', 'css')]]) {
+    const trials = plan(before, after);
+    assert.deepEqual(trials.map(trial => trial.parses), [true], after);
+    assert.equal(trials[0].replacement.toString(), before + '\n');
+  }
+  assert.deepEqual(plan(phased, 'import /* 🚀 */ source wasm from "a";'), []);
+  assert.deepEqual(plan(assets, 'declare module "*" with { mode: "raw", type: "text" } {}'), []);
+});
+
+test('multiple source imports preserve each binding and the correct module name', () => {
+  const source = 'import source a from "./a"\nimport source b from "./b"\nexport { a, b };\n' + compare;
+  const tree = parseSource('case.ts', source);
+  assert.deepEqual(tree.statements.slice(0, 2).map(n => [n.importClause.name.text, n.moduleSpecifier.text]), [['a', './a'], ['b', './b']]);
+  assert.equal(full(source, { file: 'case.ts', mode: 'module' }).candidates.length, 1);
+});
+
+test('a dynamic source import needs a direct call with a specifier and at most one options argument', () => {
+  const options = { file: 'case.ts', mode: 'module' };
+  for (const parser of [full, projected]) {
+    for (const value of ['import.source("m")', 'import.source("m", { with: { type: "text" } })', 'import.source("a")?.then(x => x)', 'import.meta', 'obj.source()']) {
+      assert.equal(parser('const a = ' + value, options).path, 'fallback', value);
+    }
+    for (const value of ['import.source', 'import.source()', 'import.source(...args)', 'import.source("m", {}, 1)', '(import.source)("m")', 'import.source?.("m")', 'import.source<T>("m")']) {
+      assert.equal(parser('const a = ' + value, options).path, 'diagnostic', value);
+    }
+  }
+});
+
+test('ambient shorthand declarations may follow one another without semicolons', () => {
+  const first = 'declare module "*.txt" with { type: "text" }';
+  const second = 'declare module "*.css" with { type: "css" }';
+  const options = { mode: 'script', file: 'formats.d.ts' };
+  for (const parser of [full, projected]) {
+    assert.equal(parser(first + '\n' + second, options).path, 'fallback');
+    assert.equal(parser(first.replace('with', 'w\\u0069th'), options).path, 'diagnostic');
+  }
 });
