@@ -50,13 +50,17 @@ if (obsDir && rawWorkspace) {
   ns.loadedFiles = ns.loadedFiles || [];
 
   let untrackedChildSpawned = false;
+  const noteUntrackedChild = () => {
+    ns.tmtBeforeObservation?.();
+    untrackedChildSpawned = true;
+  };
   const preloadName = 'node-test-preload.mjs';
   const checkSpawnArgs = args => {
     // Skip the executable or module URL. argv may be omitted, null, undefined or an array.
     const opts = args.slice(1).find(arg => arg && typeof arg === 'object' && !Array.isArray(arg));
     if (opts && Object.hasOwn(opts, 'env') && opts.env) {
       if (!opts.env.TMT_NODE_OBS_DIR || !String(opts.env.NODE_OPTIONS ?? '').includes(preloadName)) {
-        untrackedChildSpawned = true;
+        noteUntrackedChild();
       }
     }
   };
@@ -75,10 +79,10 @@ if (obsDir && rawWorkspace) {
   if (typeof OriginalWorker === 'function') {
     const checkWorkerOptions = opts => {
       if (!opts || typeof opts !== 'object') return;
-      if (opts.env && typeof opts.env === 'object' && !opts.env.TMT_NODE_OBS_DIR) untrackedChildSpawned = true;
-      if (Array.isArray(opts.execArgv) && !opts.execArgv.some(arg => String(arg).includes(preloadName))) untrackedChildSpawned = true;
+      if (opts.env && typeof opts.env === 'object' && !opts.env.TMT_NODE_OBS_DIR) noteUntrackedChild();
+      if (Array.isArray(opts.execArgv) && !opts.execArgv.some(arg => String(arg).includes(preloadName))) noteUntrackedChild();
       // Node does not run `--import` preloads in a Worker started from a string of code.
-      if (opts.eval === true) untrackedChildSpawned = true;
+      if (opts.eval === true) noteUntrackedChild();
     };
     workerThreads.Worker = class Worker extends OriginalWorker {
       constructor(filename, opts) {
@@ -139,12 +143,14 @@ if (obsDir && rawWorkspace) {
         loadedComparisons: ns.loadedComparisons ?? [],
         loadedFiles: ns.loadedFiles ?? [],
       });
-      if (text === written) return;
+      if (text === written) return true;
       writeFileSync(outPath + '.part', text, 'utf8');
       renameSync(outPath + '.part', outPath);
       written = text;
+      return true;
     } catch {
-      // Missing observation file is detected by the parent and safely triggers fallback.
+      // A Worker can already have an older snapshot. Keep its pending marker until publication succeeds.
+      return false;
     }
   };
   process.on('exit', flush);
@@ -155,15 +161,23 @@ if (obsDir && rawWorkspace) {
   // runner then takes its coverage as incomplete.
   if (!isMainThread) {
     const pendingPath = outPath + '.pending';
+    // A test can read shared memory and terminate this Worker without waiting for another message.
+    // Arm the callback once per snapshot, so a hot loop only writes one marker.
     const flusher = createObservationFlusher({
       write: flush,
       markPending: () => {
-        try { writeFileSync(pendingPath, ''); return true; } catch { return false; }
+        try {
+          writeFileSync(pendingPath, '');
+          ns.tmtBeforeObservation = undefined;
+          return true;
+        } catch { return false; }
       },
       clearPending: () => {
+        ns.tmtBeforeObservation = flusher.markDirty;
         try { rmSync(pendingPath, { force: true }); } catch {}
       },
     });
+    ns.tmtBeforeObservation = flusher.markDirty;
     process.removeListener('exit', flush);
     process.on('exit', flusher.flush);
     for (const Port of [workerThreads.MessagePort, globalThis.BroadcastChannel]) {

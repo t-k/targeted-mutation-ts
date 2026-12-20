@@ -21,9 +21,16 @@ export function createObservationFlusher({
   let lastEnd = -Infinity;
   let pending = false;
   let deferred = false;
+  const markDirty = () => {
+    if (!pending) pending = markPending();
+    return pending;
+  };
   const flush = () => {
     const start = now();
-    write();
+    if (write() === false) {
+      markDirty();
+      return;
+    }
     const end = now();
     cost = end - start;
     lastEnd = end;
@@ -37,12 +44,9 @@ export function createObservationFlusher({
       flush();
       return;
     }
-    if (!pending) {
-      if (!markPending()) {
-        flush();
-        return;
-      }
-      pending = true;
+    if (!markDirty()) {
+      flush();
+      return;
     }
     if (!deferred) {
       deferred = true;
@@ -52,5 +56,5 @@ export function createObservationFlusher({
       });
     }
   };
-  return { flush, beforeSend };
+  return { flush, beforeSend, markDirty };
 }

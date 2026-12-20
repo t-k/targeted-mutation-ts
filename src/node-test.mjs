@@ -255,8 +255,7 @@ export function readNodeObservations(obsDir) {
   if (!obsDir || !existsSync(obsDir)) return [];
   const records = [];
   for (const name of readdirSync(obsDir).sort()) {
-    // A Worker ended while messages it sent were not yet in its record: its coverage may be short, which is
-    // treated like a child that records nothing.
+    // A Worker ended with unpublished observations, possibly before its first message.
     if (name.endsWith('.json.pending')) {
       records.push({ isChildProcess: true, isWorker: true, untrackedChildSpawned: true });
       continue;

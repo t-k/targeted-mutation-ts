@@ -6,7 +6,7 @@ import { byteOffsets } from './source-text.mjs';
 // Runtime switches for the built-in mutation set. Expressions become `on(id) ? mutated : (cover(id), original)`;
 // blocks, case clauses and removable statements become `if (on(id)) mutated else { cover(id); original }`.
 // The helpers speak the test session's protocol: one active mutation and per-test hit counts.
-const helpers = (on, cover, shift, scope, cmp, loadedComparisons = [], fileId = '', opt = '', cond = '', rel = '', prop = '') => `
+const helpers = (on, cover, shift, scope, cmp, loadedComparisons = [], fileId = '', opt = '', cond = '', rel = '', prop = '', mark = '') => `
 function ${shift}() {
   var scope = ${scope};
   return (scope.__stryker__ && scope.__stryker__.shift) || 0;
@@ -19,6 +19,7 @@ function ${on}(id) {
 }
 function ${cover}() {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
+  ${mark}
   var coverage = ns.mutantCoverage || (ns.mutantCoverage = { static: {}, perTest: {} });
   var counts = ns.currentTestId ? (coverage.perTest[ns.currentTestId] || (coverage.perTest[ns.currentTestId] = {})) : coverage.static;
   for (var i = 0; i < arguments.length; i++) counts[arguments[i]] = (counts[arguments[i]] || 0) + 1;
@@ -31,6 +32,7 @@ function ${cover}() {
     catch (e) { scope.__stryker__ = ns; }
   }
   if (${JSON.stringify(Boolean(fileId))}) {
+    ${mark}
     var lf = ns.loadedFiles || (ns.loadedFiles = []);
     var fid = ${JSON.stringify(fileId)};
     if (lf.indexOf(fid) < 0) lf.push(fid);
@@ -61,6 +63,7 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
   } finally {
     if (rec) {
       try {
+        ${mark}
         var map = ns.comparisons || (ns.comparisons = {});
         var test = state.phase === 'boot' ? '' : (ns.currentTestId || '');
         var byTest = map[site] || (map[site] = {});
@@ -103,6 +106,7 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
   try {
     var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
     if (state && state.phase === 'baseline') {
+      ${mark}
       var seen = ns.observed || (ns.observed = {}), test = ns.currentTestId || '';
       var entry = seen[id] || (seen[id] = { tests: {} }), counts = entry.tests[test] || (entry.tests[test] = [0, 0, 0]);
       if (isNullish) {
@@ -121,6 +125,7 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
   try {
     var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
     if (state && state.phase === 'baseline') {
+      ${mark}
       var seen = ns.observed || (ns.observed = {}), test = ns.currentTestId || '';
       var useTruth = truthMode === 1 || (truthMode === 2 && typeof scope.Boolean === 'function' &&
         scope.Boolean.name === 'Boolean' && scope.Function.prototype.toString.call(scope.Boolean).indexOf('[native code]') >= 0 &&
@@ -182,7 +187,7 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
 // function, and returns what the expression gives: with the active edit when one of the site's edits is on. While
 // the baseline is recorded it also notes, for every edit of the site and per test, whether the edit would have
 // given the same value after evaluating the same operands.
-const probe = (see, table, cover, scope, rows) => `
+const probe = (see, table, cover, scope, rows, mark) => `
 function ${table}(i) {
   return (${table}.rows || (${table}.rows = ${JSON.stringify(rows)}))[i];
 }
@@ -551,6 +556,7 @@ function ${see}(i, l, r, r2, g) {
   note();
   return value;
   function note() {
+    ${mark}
     var seen = ns.observed || (ns.observed = {}), test = ns.currentTestId || '', gFn = g && (typeof g === 'function' ? g : g.g), rawR = g && g.r;
     function isBuiltinBoolean() {
       return typeof scope.Boolean === 'function' && scope.Boolean.name === 'Boolean' && isNativeFn(scope.Boolean) &&
@@ -1045,9 +1051,10 @@ export function renderBuiltinSwitches(input, file, selected = () => true, option
   const scope = /\bglobalThis\b/.test(text) ? "(0, eval)('this')" : 'globalThis';
   // A file whose mutations are all ignored keeps its source.
   const rendered = mutants.length ? render(0, text.length) : text;
+  const mark = options.trackWorkerSnapshots ? 'if (ns.tmtBeforeObservation) ns.tmtBeforeObservation();' : '';
   const output = mutants.length
     ? rendered + helpers(on, cover, shift, scope, cmp, loadedComparisons, options.trackLoadedFile ? file : '',
-      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '') + (probed.length ? probe(see, table, cover, scope, probed) : '')
+      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark) + (probed.length ? probe(see, table, cover, scope, probed, mark) : '')
     : text;
   // Ignored mutations are reported in source order with the others and get no switch unless auditing tmt:ignore.
   const reported = [...rawMutants, ...found.filter(mutation => mutation.ignored !== undefined && !shouldAuditIgnore(mutation)).map(identified)]

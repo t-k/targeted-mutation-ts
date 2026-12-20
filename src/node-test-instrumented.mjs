@@ -90,6 +90,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     shifts: true,
     recordComparisons: true,
     trackLoadedFile: true,
+    trackWorkerSnapshots: true,
     excludeRules: options['exclude-rule'],
     typeContext,
     targeted: true,
@@ -140,6 +141,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     baseline,
     trace,
     overflowSites,
+    observationsIncomplete: hasUntrackedChild,
   });
 
   // Build switch coverage lookup for comparison boundaries & shifts.
@@ -230,7 +232,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         continue;
       }
       const cached = options.checkpointStore?.get(checkpointKeyForTrial(trial));
-      if (cached) {
+      if (cached && !(hasUntrackedChild && cached.status === 'unreached')) {
         focusedVerdicts.set(index, { ...cached, [checkpointRestoredSymbol]: true });
         continue;
       }
@@ -302,9 +304,9 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
         continue;
       }
       const cached = options.checkpointStore?.get(checkpointKeyForTrial(mutant));
-      if (cached) {
+      if (cached && !(hasUntrackedChild && cached.status === 'unreached')) {
         const { diagnostic: _diag, ...outcome } = cached;
-        nonCompResults.set(mutant.id, { ...mutant, ...outcome, evidence: outcome.evidence ?? 'checkpoint', _cachedDiagnostic: cached.diagnostic, [checkpointRestoredSymbol]: true });
+        nonCompResults.set(mutant.id, { ...mutant, ...outcome, evidence: outcome.evidence ?? 'checkpoint', _cachedDiagnostic: hasUntrackedChild ? undefined : cached.diagnostic, [checkpointRestoredSymbol]: true });
         continue;
       }
     }
@@ -424,7 +426,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     ? { ...focusedPrep, options: { ...focusedPrep.options, sampledPriorKeys } }
     : focusedPrep;
   const completedFocused = focusedPrepWithSampling.trials
-    ? completeAnalysis({ ...focusedPrepWithSampling, observationsIncomplete: hasUntrackedChild }, trial => focusedVerdicts.get(trialIndexMap.get(trial)))
+    ? completeAnalysis(focusedPrepWithSampling, trial => focusedVerdicts.get(trialIndexMap.get(trial)))
     : focusedPrepWithSampling.report;
 
   const nonCompMutantsFinal = [];
@@ -435,8 +437,8 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     if (res.status === 'survived') {
       const seen = buildNamedAgreement(agreement.get(mutant.id), passedTests);
       const gap = res._cachedDiagnostic ?? targetedGap(res, seen) ?? fullBuiltinGap(res, seen);
-      if (gap) nonCompDiagnostics.push(gap);
-      else if (profile === 'targeted') {
+      if (gap && !(hasUntrackedChild && gap.kind === 'INPUT GAP')) nonCompDiagnostics.push(gap);
+      else if (profile === 'targeted' || (hasUntrackedChild && (res.targeted || gap))) {
         nonCompDiagnostics.push({
           kind: 'SURVIVED',
           site: res.id,
@@ -477,7 +479,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
   );
 
   const loadedFileSet = new Set(normalized.flatMap(n => n.loadedFiles ?? []));
-  const unloadedFiles = targets.map(t => t.file).filter(f => !loadedFileSet.has(f));
+  const unloadedFiles = hasUntrackedChild ? [] : targets.map(t => t.file).filter(f => !loadedFileSet.has(f));
   const interrupted = Boolean(options.signal?.aborted);
   const hasIncomplete = interrupted || completedFocused.evaluation === 'incomplete' ||
     mergedMutants.some(m => m.status === 'error' || m.status === 'unevaluated' || m.auditStatus === 'error');
@@ -489,7 +491,7 @@ export async function analyzeNodeInstrumentedAsync(project, files, options) {
     mutators: profile,
     operatorExecution: 'instrumented-baseline',
     // With a child or Worker that recorded nothing, a survivor may never have been reached: only a kill proves exercise.
-    capabilities: { operandRecording: true, thresholdSynthesis: true, reachability: !hasUntrackedChild },
+    capabilities: { operandRecording: true, thresholdSynthesis: !hasUntrackedChild, reachability: !hasUntrackedChild },
     instrumented: { status: 'passed' },
     extraction,
     baseline: { status: 'passed', tests: baseline.tests.length },

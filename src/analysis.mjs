@@ -317,6 +317,11 @@ function indexObservations(trace, baseline) {
   return { tests, bySite, loaded };
 }
 
+function validComparisonRow(site, row) {
+  return Array.isArray(row.operands) && row.operands.length === 2 && row.operands.every(Number.isSafeInteger) &&
+    row.operator === site.operator && compare(site.operator, ...row.operands) === row.result;
+}
+
 function matchObservations(site, { tests, bySite, loaded }) {
   const rows = bySite.get(site.id) ?? [];
   const observed = new Map();
@@ -324,9 +329,7 @@ function matchObservations(site, { tests, bySite, loaded }) {
   for (const row of rows) {
     const key = row.identity ? identity(row.identity) : null;
     const hasValidIdentity = tests.has(key) || row.concurrent === true;
-    if (!hasValidIdentity || !Array.isArray(row.operands) || row.operands.length !== 2 ||
-        !row.operands.every(Number.isSafeInteger) || row.operator !== site.operator ||
-        compare(site.operator, ...row.operands) !== row.result) {
+    if (!hasValidIdentity || !validComparisonRow(site, row)) {
       complete = false;
     } else if (tests.has(key)) {
       if (!observed.has(key)) observed.set(key, []);
@@ -455,7 +458,7 @@ export function matchComparisonSiteIgnore(subject, site, ruleName, replacement, 
   return undefined;
 }
 
-export function planFocusedTrials(subjects, trace, baseline, specification, displaceThresholds, excludeRules = []) {
+export function planFocusedTrials(subjects, trace, baseline, specification, displaceThresholds, excludeRules = [], observationsIncomplete = false) {
   const excludedRuleSet = new Set((excludeRules ?? []).map(r => String(r).trim()).filter(Boolean));
   const sites = [];
   const thresholdRequests = [];
@@ -466,10 +469,10 @@ export function planFocusedTrials(subjects, trace, baseline, specification, disp
     const lookupReachability = subjectReachability(subject.file, subject.input);
     for (const site of subject.sites) {
       const observation = matchObservations(site, observations);
-      const tightened = tightenComparison(subject.input, site, observation, displaceThresholds);
-      const callable = callableThreshold(subject, site, observation, specification, lookupThreshold);
-      const constant = constantThreshold(site, observation, callable);
-      const margin = variableMargin(site, observation, constant);
+      const tightened = observationsIncomplete ? null : tightenComparison(subject.input, site, observation, displaceThresholds);
+      const callable = observationsIncomplete ? null : callableThreshold(subject, site, observation, specification, lookupThreshold);
+      const constant = observationsIncomplete ? null : constantThreshold(site, observation, callable);
+      const margin = observationsIncomplete ? null : variableMargin(site, observation, constant);
       const lhsText = site.left ? subject.input.subarray(...site.left).toString('utf8') : '';
       const charOffset = subject.input.subarray(0, site.location?.start ?? site.edit[0]).toString('utf8').length;
       const reachability = lookupReachability(lhsText, charOffset) ??
@@ -668,8 +671,8 @@ function formatSuggestedAssertion(callExpr, expected, runner = 'vitest') {
   return `expect(${callExpr}).toBe(${formatted})`;
 }
 
-function diagnose(trial, result, root, runner = 'vitest') {
-  if (result.status !== 'survived' || !trial.observation.complete) return null;
+function diagnose(trial, result, root, runner = 'vitest', observationsIncomplete = false) {
+  if (result.status !== 'survived' || (!trial.observation.complete && runner !== 'node')) return null;
   const { site, threshold, observation } = trial;
   function values(lhs, rhs) {
     const original = compare(site.operator, lhs, rhs);
@@ -683,7 +686,8 @@ function diagnose(trial, result, root, runner = 'vitest') {
   };
   const tests = [...observation.observed].filter(([, operands]) => operands.some(differs))
     .map(([key]) => testcase(observation.tests.get(key)));
-  const differingRow = observation.rows.find(row => Array.isArray(row.operands) && differs(row.operands));
+  // A Worker can prove a difference without recording a test identity. Its absence can never prove a missing input.
+  const differingRow = observation.rows.find(row => validComparisonRow(site, row) && differs(row.operands));
   if (tests.length || differingRow) {
     const example = differingRow?.operands;
     const zeroDiffEq = trial.rule === 'comparison-boundary/v1' &&
@@ -697,6 +701,7 @@ function diagnose(trial, result, root, runner = 'vitest') {
       location: site.location,
       tests,
       ...(!tests.length && differingRow?.concurrent ? { concurrentTests: true } : {}),
+      ...(!tests.length && !differingRow?.concurrent && runner === 'node' ? { outsideTests: true } : {}),
       ...(example ? { example: { operands: example, ...values(...example) } } : {}),
       ...(zeroDiffEq ? {
         equivalenceHint: 'likely-equivalent',
@@ -705,6 +710,7 @@ function diagnose(trial, result, root, runner = 'vitest') {
       } : {}),
     };
   }
+  if (observationsIncomplete || !observation.complete) return null;
   const binary = observation.rows[0]?.operands;
   if (!binary) return null;
   const isConstantRhs = observation.rows.every(row => row.operands[1] === binary[1]);
@@ -1688,7 +1694,8 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
     trace = null;
   }
 
-  const rawTrials = planFocusedTrials(subjects, trace, baseline, specification, options['displace-thresholds'], options['exclude-rule']);
+  const observationsIncomplete = recordedBaseline.observationsIncomplete === true;
+  const rawTrials = planFocusedTrials(subjects, trace, baseline, specification, options['displace-thresholds'], options['exclude-rule'], observationsIncomplete);
   const trials = options.shardKeys
     ? rawTrials.filter(trial => {
       const parentKey = `${trial.site.location.file}:${trial.site.location.start}:${trial.site.location.end}:${trial.site.rule}:${trial.site.replacement}`;
@@ -1728,8 +1735,8 @@ export function prepareAnalysisFromTrace(project, files, options, recordedBaseli
     (overflowSites.has(trial.site.id) || serverStaticSites.has(trial.site.id))
       ? { ...trial, observation: { ...trial.observation, complete: false } }
       : trial);
-  const skips = leanSkips(eligibleTrials, baseline, !!(options.deterministic && deterministicStable), coverage);
-  return { root, report, options, attempt, baseline, traced: { status: 'passed', trace }, trace, trials, skips, subjects, specification, serverStaticSites };
+  const skips = leanSkips(eligibleTrials, baseline, !!(options.deterministic && deterministicStable && !observationsIncomplete), coverage);
+  return { root, report, options, attempt, baseline, traced: { status: 'passed', trace }, trace, trials, skips, subjects, specification, serverStaticSites, observationsIncomplete };
 }
 
 // Runs the planned trials. `settled` answers a trial that another run already decided: it returns
@@ -1902,7 +1909,7 @@ export function completeAnalysis({ root, report, options, attempt, baseline, bas
     report.mutants.push(result);
     // The runner broke down in this trial, which is neither a kill nor a survivor: the analysis is not complete.
     if (result.status === 'error') report.evaluation = 'incomplete';
-    const gap = diagnose(trial, result, root, report.runner);
+    const gap = diagnose(trial, result, root, report.runner, observationsIncomplete);
     if (gap && result.uiDiffs?.length) gap.uiDiffs = result.uiDiffs;
     if (gap && result.priorKilled) gap.priorKilled = result.priorKilled;
     if (options.checkpointStore && result.status !== 'unevaluated') {
