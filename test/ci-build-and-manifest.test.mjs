@@ -51,21 +51,34 @@ test('build-all runs task scripts concurrently and propagates the first non-zero
   }
 });
 
-test('build-all builds the native extractor, the TypeScript syntax projection and Lean by default, and nothing else', () => {
+test('build-all builds TypeScript first, then the native extractor, the TypeScript syntax projection and Lean by default, and nothing else', () => {
   const fixture = mkdtempSync(join(tmpdir(), 'tmt-build-all-defaults-'));
   try {
     mkdirSync(join(fixture, 'scripts'), { recursive: true });
     cpSync(resolve(ROOT, 'scripts/build-all.mjs'), join(fixture, 'scripts/build-all.mjs'));
     // A stub for every build script the checkout has ever run by default, including the removed compiler build.
-    const stubs = ['build-native', 'build-typescript-syntax', 'build-lean', 'build-compiler'];
+    const stubs = ['build-ts', 'build-native', 'build-typescript-syntax', 'build-lean', 'build-compiler'];
     for (const name of stubs) {
       writeFileSync(join(fixture, `scripts/${name}.mjs`),
-        `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(join(fixture, `${name}.out`))}, '');\n`);
+        `import { appendFileSync, writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(join(fixture, `${name}.out`))}, '');
+appendFileSync(${JSON.stringify(join(fixture, 'order.log'))}, ${JSON.stringify(name + '\n')});
+`);
     }
     const run = spawnSync(process.execPath, [join(fixture, 'scripts/build-all.mjs')], { cwd: fixture, encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(stubs.filter(name => existsSync(join(fixture, `${name}.out`))),
-      ['build-native', 'build-typescript-syntax', 'build-lean']);
+      ['build-ts', 'build-native', 'build-typescript-syntax', 'build-lean']);
+    const order = readFileSync(join(fixture, 'order.log'), 'utf8').trim().split('\n');
+    assert.equal(order[0], 'build-ts');
+
+    // If build-ts fails, none of the downstream tasks should run.
+    for (const name of stubs) rmSync(join(fixture, `${name}.out`), { force: true });
+    writeFileSync(join(fixture, 'scripts/build-ts.mjs'), "process.stderr.write('ts-fail\\n'); process.exit(2);\n");
+    const failed = spawnSync(process.execPath, [join(fixture, 'scripts/build-all.mjs')], { cwd: fixture, encoding: 'utf8' });
+    assert.equal(failed.status, 2);
+    assert.match(failed.stderr, /ts-fail/);
+    assert.deepEqual(stubs.filter(name => existsSync(join(fixture, `${name}.out`))), []);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

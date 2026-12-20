@@ -5,5 +5,7 @@ docs.local/
 .worktree/
 node_modules/
 build/
+bin/tmt.mjs
+src/*.mjs
 .lake/
 .stryker-tmp/
