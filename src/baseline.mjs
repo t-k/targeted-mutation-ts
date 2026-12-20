@@ -548,22 +548,27 @@ function legacyComparisonBase(entry) {
   ]);
 }
 
-// The comparison entries whose ID has the format from before comparison expressions joined the key, in baseline
-// order. Such an ID ends in an occurrence below the number of findings that shared its key when it was written, and
-// a full write records all of them, so the search stops at the size of that group (at least 64) rather than at the
-// size of the whole baseline. That keeps the check linear in the baseline instead of quadratic.
-function legacyComparisonEntries(entries) {
+// Old IDs omitted the comparison. After a partial write, their ordinal can exceed the number of retained entries.
+// Never migrate by expression alone. Verify the historical ID, then look up compatible entries in baseline order.
+function legacyComparisonLookup(entries) {
   const groups = new Map();
+  const sizes = new Map();
+  const occurrences = new Map();
   for (const entry of entries) {
     const base = legacyComparisonBase(entry);
     if (base === null) continue;
-    if (!groups.has(base)) groups.set(base, []);
-    groups.get(base).push(entry);
+    sizes.set(base, (sizes.get(base) ?? 0) + 1);
+    const key = baselineEntryKeyBase(entry);
+    const occurrence = occurrences.get(key) ?? 0;
+    occurrences.set(key, occurrence + 1);
+    if (entry.id === findingIdFromBase(key, occurrence)) continue;
+    if (!groups.has(base)) groups.set(base, new Map());
+    groups.get(base).set(entry.id, entry);
   }
   const legacy = new Set();
-  for (const [base, group] of groups) {
-    const pending = new Map(group.map(entry => [entry.id, entry]));
-    const maxOccurrence = Math.max(group.length, 64);
+  // Historical ordinals were not stored. Share an extra search budget across unresolved groups to bound work.
+  for (const [base, pending] of groups) {
+    const maxOccurrence = Math.max(65, sizes.get(base)) + Math.floor(8192 / groups.size);
     for (let occ = 0; occ <= maxOccurrence && pending.size; occ++) {
       const id = findingIdFromBase(base, occ);
       if (pending.has(id)) {
@@ -572,7 +577,36 @@ function legacyComparisonEntries(entries) {
       }
     }
   }
-  return entries.filter(entry => legacy.has(entry));
+  const index = new Map();
+  const keyOf = (file, expression) => JSON.stringify([normalizePosixPath(file), normalizeComparisonExpression(expression)]);
+  for (const [order, entry] of entries.entries()) {
+    if (!legacy.has(entry)) continue;
+    const key = keyOf(entry.file, entry.comparison);
+    if (!index.has(key)) index.set(key, { items: [], start: 0 });
+    index.get(key).items.push({ entry, order });
+  }
+  return (diagnostic, consumed) => {
+    if (!index.size) return;
+    const file = diagnostic.location?.file;
+    let first;
+    // An older entry can omit the file. Preserve the order between that bucket and the file-specific one.
+    for (const path of file ? [file, ''] : ['']) {
+      const bucket = index.get(keyOf(path, diagnostic.comparison.expression));
+      if (!bucket) continue;
+      const { items } = bucket;
+      while (bucket.start < items.length && consumed.has(items[bucket.start].entry.id)) bucket.start++;
+      for (let i = bucket.start; i < items.length; i++) {
+        const { entry, order } = items[i];
+        if (first && order > first.order) break;
+        if (entry.id === diagnostic.findingId || consumed.has(entry.id)) continue;
+        if (baselineEntryMatchesDiagnostic(entry, diagnostic)) {
+          first = items[i];
+          break;
+        }
+      }
+    }
+    return first?.entry;
+  };
 }
 
 function baselineEntryMatchesDiagnostic(entry, diagnostic, options = {}) {
@@ -614,7 +648,7 @@ export function serializeBaseline(diagnostics, existingReasons = new Map(), exis
   const annotated = annotateFindingIds(diagnostics);
   const legacyNullishCounts = new Map();
   const entriesById = new Map(existingEntries.map(e => [e.id, e]));
-  const legacyEntries = legacyComparisonEntries(existingEntries);
+  const findLegacy = legacyComparisonLookup(existingEntries);
   const consumedLegacyReasonIds = new Set();
   return {
     version: BASELINE_VERSION,
@@ -630,11 +664,7 @@ export function serializeBaseline(diagnostics, existingReasons = new Map(), exis
         }
       }
       if (!reason && normalizeComparisonExpression(item.comparison?.expression)) {
-        const legacyEntry = legacyEntries.find(e =>
-          !consumedLegacyReasonIds.has(e.id) &&
-          e.id !== item.findingId &&
-          baselineEntryMatchesDiagnostic(e, item),
-        );
+        const legacyEntry = findLegacy(item, consumedLegacyReasonIds);
         if (legacyEntry) {
           consumedLegacyReasonIds.add(legacyEntry.id);
           reason = existingReasons.get(legacyEntry.id) ?? entriesById.get(legacyEntry.id)?.reason ?? '';
@@ -1236,7 +1266,7 @@ export function applyBaseline(report, baseline, { partialScope = false, readSour
     return { ...report, diagnostics: annotated };
   }
   const entriesById = new Map(baselineEntries.map(entry => [entry.id, entry]));
-  const legacyEntries = legacyComparisonEntries(baselineEntries);
+  const findLegacy = legacyComparisonLookup(baselineEntries);
   const kept = [];
   const suppressedIds = [];
   const suppressedReasons = {};
@@ -1303,16 +1333,7 @@ export function applyBaseline(report, baseline, { partialScope = false, readSour
           break;
         }
       }
-      if (!matchedLegacyEntry) {
-        for (const entry of legacyEntries) {
-          if (consumedIds.has(entry.id)) continue;
-          if (entry.id === diagnostic.findingId) continue;
-          if (baselineEntryMatchesDiagnostic(entry, diagnostic)) {
-            matchedLegacyEntry = entry;
-            break;
-          }
-        }
-      }
+      matchedLegacyEntry ??= findLegacy(diagnostic, consumedIds);
       if (matchedLegacyEntry) {
         matchedId = matchedLegacyEntry.id;
         migrated.push({
