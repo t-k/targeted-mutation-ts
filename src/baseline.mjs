@@ -1071,10 +1071,47 @@ function withoutPinnedInputGaps(prior) {
       return false;
     });
     if (mutations.length === gap.mutations.length) diagnostics.push(gap);
-    else if (mutations.length) diagnostics.push({ ...gap, rule: mutations[0].rule, mutations });
+    else if (mutations.length) diagnostics.push({ ...gap, rule: mutations[0].rule ?? gap.rule, mutations });
+  }
+  for (const gap of diagnostics) {
+    for (const edit of gap.mutations ?? []) {
+      for (const key of priorKilledKeysForMutant({ ...edit, rule: edit.rule ?? gap.rule, location: gap.location })) retired.delete(key);
+    }
   }
   const mutants = prior.mutants.filter(m => !priorKilledKeysForMutant(m).some(key => retired.has(key)));
   return { ...prior, mutants, diagnostics };
+}
+
+// Retire obsolete inputs within each suite before deduplicating edits. Another suite can
+// have assertion evidence for the same edit, or a different survivor at the same location.
+function mergePinnedSurvivors(entries) {
+  const seen = new Set();
+  const mutants = [];
+  const diagnostics = [];
+  const sources = new Map();
+  for (const entry of entries) {
+    const filtered = withoutPinnedInputGaps(entry);
+    const fresh = new Set();
+    for (const mutant of filtered.mutants) {
+      const keys = priorKilledKeysForMutant(mutant);
+      if (keys.some(key => seen.has(key))) continue;
+      for (const key of keys) fresh.add(key);
+      mutants.push(mutant);
+      sources.set(mutant, entry.source);
+    }
+    if (!fresh.size) continue;
+    for (const gap of filtered.diagnostics) {
+      const edits = gap.mutations?.filter(edit => !priorKilledKeysForMutant({
+        ...edit, rule: edit.rule ?? gap.rule, location: gap.location,
+      }).some(key => seen.has(key)));
+      if (gap.mutations?.length && !edits.length) continue;
+      const kept = edits?.length < gap.mutations?.length ? { ...gap, mutations: edits, rule: edits[0].rule ?? gap.rule } : gap;
+      diagnostics.push(kept);
+      sources.set(kept, entry.source);
+    }
+    for (const key of fresh) seen.add(key);
+  }
+  return { mutants, diagnostics, sources };
 }
 
 // Survivors of the `--skip-killed-from` reports, by place: the edits that survived there and the gaps reported
@@ -1090,7 +1127,7 @@ export function loadPriorSurvivorsFromReports(paths = [], { root = null } = {}) 
       const key = editPlaceKey(mutant.location);
       if (!key || !unchanged(normalizePosixPath(mutant.location.file))) continue;
       if (observed) pinned.add(key);
-      if (mutant.status !== 'survived' || map.has(key)) continue;
+      if (mutant.status !== 'survived') continue;
       if (!found.has(key)) found.set(key, { source: filePath, mutants: [], diagnostics: [] });
       found.get(key).mutants.push(mutant);
     }
@@ -1098,10 +1135,13 @@ export function loadPriorSurvivorsFromReports(paths = [], { root = null } = {}) 
       const key = editPlaceKey(gap?.location);
       if (key && found.has(key)) found.get(key).diagnostics.push(gap);
     }
-    for (const [key, entry] of found) map.set(key, entry);
+    for (const [key, entry] of found) {
+      if (!map.has(key)) map.set(key, { ...entry, entries: [] });
+      map.get(key).entries.push(entry);
+    }
   }
   for (const key of pinned) {
-    if (map.has(key)) map.set(key, withoutPinnedInputGaps(map.get(key)));
+    if (map.has(key)) map.set(key, mergePinnedSurvivors(map.get(key).entries));
   }
   return map;
 }
@@ -1131,7 +1171,7 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [],
     const prior = priorSurvivors.get(key);
     if (prior && mutants.every(undecidedHere)) {
       const pinned = mutants.some(mutant => recordsPinnedBoundary(result, mutant));
-      carried.set(key, pinned ? withoutPinnedInputGaps(prior) : prior);
+      carried.set(key, pinned && !prior.sources ? mergePinnedSurvivors(prior.entries ?? [prior]) : prior);
     }
   }
   if (!carried.size) return result;
@@ -1157,7 +1197,7 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [],
     const match = prior.mutants.find(candidate => priorKilledKeysForMutant(candidate).some(k => keys.has(k)));
     // A kill reused from another report stands: some suite detects that edit, whatever a third one let survive.
     const reusedKill = mutant.status === 'killed';
-    mutants.push(match && !reusedKill ? { ...fromPrior(mutant, prior.source), ...(match.tests ? { tests: match.tests } : {}) } : mutant);
+    mutants.push(match && !reusedKill ? { ...fromPrior(mutant, prior.sources?.get(match) ?? prior.source), ...(match.tests ? { tests: match.tests } : {}) } : mutant);
     if (match) placed.add(match);
     if (match && reusedKill) for (const key of priorKilledKeysForMutant(match)) detected.add(key);
     // The first stage may have tried more edits at this place (thresholds it saw values for).
@@ -1168,7 +1208,7 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [],
           for (const key of priorKilledKeysForMutant(candidate)) detected.add(key);
           continue;
         }
-        mutants.push(fromPrior(candidate, prior.source));
+        mutants.push(fromPrior(candidate, prior.sources?.get(candidate) ?? prior.source));
       }
     }
   }
@@ -1181,7 +1221,7 @@ export function carryPriorSurvivors(result, priorSurvivors, { excludeRules = [],
       // The first report numbered its gaps among its own; here they are numbered again among both stages' gaps,
       // in source order, so two gaps on the same code never share a finding ID.
       const { findingId: _numberedInPriorReport, ...rest } = gap;
-      const carriedGap = { ...rest, priorSurvived: { source: prior.source } };
+      const carriedGap = { ...rest, priorSurvived: { source: prior.sources?.get(gap) ?? prior.source } };
       const file = normalizePosixPath(gap.location.file);
       const sameFile = other => normalizePosixPath(other.location?.file) === file;
       const later = diagnostics.findIndex(other => sameFile(other) && other.location.start > gap.location.start);

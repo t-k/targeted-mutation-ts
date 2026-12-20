@@ -1,0 +1,10 @@
+First	Assertion	Killed	Evidence	Digest
+Unit	Boundary	No	Prior	Current
+Integration	Boundary	No	Prior	Current
+Unit	Threshold	No	Prior	Current
+Unit	Margin	No	Current	Current
+Integration	Threshold	Yes	Prior	Current
+Unit	Boundary	No	Prior	Changed
+Integration	Margin	Yes	Prior	Changed
+Unit	Threshold	Yes	Current	Changed
+Integration	Boundary	Yes	Current	Changed

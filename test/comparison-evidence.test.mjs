@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { completeAnalysis } from '../src/analysis.mjs';
-import { carryPriorSurvivors, loadPriorSurvivorsFromReports } from '../src/baseline.mjs';
+import { carryPriorSurvivors, priorKilledKeysForMutant, loadPriorSurvivorsFromReports } from '../src/baseline.mjs';
 
 const rows = readFileSync(new URL('../verification/pict/comparison-evidence.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);
 const location = { file: 'limit.mjs', line: 1, start: 24, end: 26 };
@@ -100,3 +100,34 @@ test('boundary evidence requires a completed comparison trial and usable observa
     assert.equal(result.mutants[0].integerBoundaryPinned, undefined);
   }
 });
+
+for (const row of readFileSync(new URL('../verification/pict/merged-comparison.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1)) {
+  test('merged comparison ' + row.replaceAll('\t', ' '), t => {
+    const [first, target, killed, evidence, digest] = row.split('\t');
+    const root = mkdtempSync(join(tmpdir(), 'tmt-merged-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(join(root, location.file), 'source');
+    const hash = createHash('sha256').update('source').digest('hex');
+    const input = target === 'Margin' ? { ...shift, rule: 'comparison-margin/v1' } : shift;
+    const asserted = target === 'Boundary' ? { ...boundary, status: 'survived', evidence: 'reexecuted' } : input;
+    const save = (file, m, kind, extra, sha) => {
+      const path = join(root, file);
+      writeFileSync(path, JSON.stringify({ evaluation: 'evaluated', sourceDigests: { [location.file]: sha },
+        mutants: [m, ...extra], diagnostics: [{ kind, location, mutations: [m] }] }));
+      return path;
+    };
+    const unit = save('unit', input, 'INPUT GAP', [], hash);
+    const pinned = { ...boundary, integerBoundaryPinned: true };
+    const integration = save('integration', asserted, 'ASSERTION GAP', evidence === 'Prior' ? [pinned] : [], digest === 'Current' ? hash : 'changed');
+    const reports = first === 'Unit' ? [unit, integration] : [integration, unit];
+    const current = { evaluation: 'evaluated', diagnostics: [], mutants: [evidence === 'Current' ? pinned :
+      target === 'Boundary' && killed === 'No' ? { ...boundary, status: 'unreached' } : boundary] };
+    const killedKeys = new Set(killed === 'Yes' ? priorKilledKeysForMutant(asserted) : []);
+    const merged = carryPriorSurvivors(current, loadPriorSurvivorsFromReports([...reports, ...reports], { root }), { killedKeys });
+    const expected = digest === 'Current' ? killed === 'No' ? ['ASSERTION GAP'] : []
+      : evidence === 'Current' || (target !== 'Boundary' && killed === 'Yes') ? [] : ['INPUT GAP'];
+    assert.deepEqual(merged.diagnostics.map(g => g.kind), expected);
+    assert.equal(merged.mutants.filter(m => m.status === 'survived').length, expected.length);
+    if (expected[0] === 'ASSERTION GAP') assert.equal(merged.diagnostics[0].priorSurvived.source, integration);
+  });
+}

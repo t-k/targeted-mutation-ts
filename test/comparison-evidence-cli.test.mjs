@@ -75,3 +75,27 @@ test('audit reports only the present suite and still rejects a missing prior rep
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /Prior report file not found/);
 });
+
+test('a later assertion gap stays visible when the first suite only planned a missing threshold', t => {
+  const { report, write } = suites(t);
+  const unit = report('unit', 2, '--exclude-rule', 'comparison-boundary/v1');
+  assert.deepEqual(unit.diagnostics.map(gap => gap.kind), ['INPUT GAP']);
+  assert.deepEqual(unit.mutants.map(m => m.rule), ['comparison-threshold/v1']);
+  write('unit.json', JSON.stringify(unit));
+  write('assertion.test.mjs', [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { eligible } from './limit.mjs';",
+    "test('boundary', () => { assert.equal(eligible(9), false); eligible(10); });",
+  ].join('\n'));
+  const assertion = report('assertion', 2);
+  assert.deepEqual(assertion.diagnostics.map(gap => gap.kind), ['ASSERTION GAP']);
+  assert.equal(assertion.mutants[0].integerBoundaryPinned, true);
+  write('assertion.json', JSON.stringify(assertion));
+  for (const [first, second] of [['unit', 'assertion'], ['assertion', 'unit']]) {
+    const final = report('final', 2, '--skip-killed-from', first + '.json', '--skip-killed-from', second + '.json');
+    assert.deepEqual(final.diagnostics.map(gap => gap.kind), ['ASSERTION GAP']);
+    assert.deepEqual(final.mutants.map(m => [m.rule, m.status]), [['comparison-boundary/v1', 'survived']]);
+    assert.match(final.diagnostics[0].priorSurvived.source, /assertion\.json$/);
+  }
+});
