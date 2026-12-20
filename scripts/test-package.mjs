@@ -331,6 +331,7 @@ registerHooks({ load(url, context, next) {
   checkVersions('7.1.2', '7.1.2');
   writeFileSync(join(typed, 'src/source.ts'), [
     'import source wasm from "./lib.wasm";',
+    'export { wasm };',
     'export const load = () => import.source("./lib.wasm");',
     'export const ready = (n: number) => n >= 18;',
     'export const empty = (text: string | null) => text === null;',
@@ -355,6 +356,28 @@ registerHooks({ load(url, context, next) {
   assert.equal(trial.evaluation, 'evaluated');
   assert.ok(trial.mutants.some(m => m.rule === 'equality-constant/v1' && m.status === 'killed'));
   assert.ok(trial.mutants.every(m => m.rule !== 'nullish-equality/v1'));
+
+  // Node 24.5 enabled unflagged WebAssembly source imports. Older runtimes still check the syntax and mutation list above.
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major > 24 || (major === 24 && minor >= 5)) {
+    writeFileSync(join(typed, 'src/lib.wasm'), Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    writeFileSync(join(typed, 'source.test.mjs'), [
+      "import { test } from 'node:test';",
+      "import assert from 'node:assert/strict';",
+      "import { wasm, load, ready, empty } from './src/source.ts';",
+      "test('source imports', async () => {",
+      '  assert.ok(wasm instanceof WebAssembly.Module);',
+      '  assert.ok((await load()) instanceof WebAssembly.Module);',
+      '  assert.equal(ready(18), true);',
+      '  assert.equal(ready(17), false);',
+      '  assert.equal(empty(null), true);',
+      "  assert.equal(empty('ok'), false);",
+      '});',
+    ].join('\n'));
+    const imports = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/source.ts', '--runner', 'node', '--test', 'source.test.mjs']));
+    assert.equal(imports.evaluation, 'evaluated');
+    assert.ok(imports.mutants.some(m => m.rule === 'comparison-boundary/v1' && m.status === 'killed'));
+  }
 
   console.log(portable
     ? 'Installed portable runtime used the TypeScript fallback and Vitest runner'
