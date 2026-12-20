@@ -207,7 +207,7 @@ function changedRanges(root, revision, files) {
   return ranges;
 }
 
-export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], emptyScope = false, keepDeletionOnly = false } = {}) {
+export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], emptyScope = false, keepDeletionOnly = false, onChangedScope } = {}) {
   const root = canonicalPath(rawRoot);
   const exclusions = resolveCopyExclusions(root, copyExclude);
   const inclusions = resolveCopyInclusions(root, copyInclude);
@@ -306,7 +306,7 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
       discovered = file => tracked.has(file) || added.has(file);
     }
   }
-  return paths.filter(file => !discovered || discovered(file)).map(file => {
+  const scope = paths.filter(file => !discovered || discovered(file)).map(file => {
     const changed = tracked?.has(file) ? patches.get(file) ?? [] : undefined;
     return { file, selected: line =>
       (!changed || changed.some(([a, b]) => a <= line && line <= b)) &&
@@ -314,4 +314,6 @@ export function selectScope(rawRoot, files, { lines = [], since, 'copy-exclude':
     };
   // A file whose diff only deletes lines has no changed line to mutate, but undoing the change still needs its tests.
   }).filter(({ file, changed }) => changed?.length !== 0 || keepDeletionOnly && changedPaths.has(file));
+  if (since !== undefined) onChangedScope?.(scope);
+  return scope;
 }

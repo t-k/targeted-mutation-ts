@@ -454,6 +454,10 @@ try {
       process.stderr.write(`Warning: ${safe}\n`);
     };
     runValues.onTypeCheckWarning = onTypeCheckWarning;
+    const changedLines = new Map();
+    if (runValues.since !== undefined) runValues.onChangedScope = scope => {
+      for (const { file, selected } of scope) changedLines.set(file, selected);
+    };
     if (runValues.progress) runValues.onProgress = logProgress;
     let relatedCopy = null;
     let result;
@@ -686,12 +690,27 @@ try {
     if (result.evaluation !== 'baseline_error') {
       const extractedFiles = [...new Set((result.extraction ?? []).filter(entry => entry.path !== 'diagnostic' && entry.file).map(entry => entry.file))];
       const fileTexts = [];
+      const uncheckedSql = [];
+      const sql = changedLines.size ? await import('../src/sql-templates.mjs') : null;
       for (const relFile of extractedFiles) {
         try {
           const text = readFileSync(resolve(validated.root, relFile), 'utf8');
           if (/tmt:ignore/i.test(text)) fileTexts.push([relFile, text]);
+          const selected = changedLines.get(relFile);
+          if (selected) {
+            for (const line of sql.uncheckedSqlLines(relFile, text, selected, runValues.dialect)) {
+              uncheckedSql.push({ file: relFile, line });
+            }
+          }
         } catch {
           // Best-effort warning check only.
+        }
+      }
+      if (uncheckedSql.length) {
+        result = { ...result, uncheckedSql };
+        for (const { file, line } of uncheckedSql) {
+          const path = file.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+          process.stderr.write(`Warning: ${path}:${line}: changed SQL-like template. SQL predicates are not individually mutated.\n`);
         }
       }
       if (fileTexts.length) {
