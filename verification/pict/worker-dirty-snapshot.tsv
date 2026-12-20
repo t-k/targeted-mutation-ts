@@ -1,0 +1,7 @@
+Before	Hits	Publish	Finish
+Initial	One	Success	Explicit
+Saved	One	Failure	Message
+Saved	Many	Success	Message
+Initial	Many	Failure	Explicit
+Initial	One	Failure	Message
+Saved	Many	Success	Explicit

@@ -545,3 +545,124 @@ test('node runner: --after-failed-trial sees the --worker-env values of the tria
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const { Carrier, Main, Rule, Profile } of table('node-partial-evidence')) {
+  test(`node partial evidence: ${Carrier} ${Main} ${Rule} ${Profile}`, t => {
+    const expr = { Constant: 'n >= 100', Margin: 'n >= limit', Arithmetic: 'n + limit' }[Rule];
+    const workerInput = Rule === 'Arithmetic' ? '4, 1' : '100, 100';
+    const mainInputs = Rule === 'Arithmetic'
+      ? [Main === 'Diff' ? '4, 1' : '4, 0']
+      : [Main === 'Diff' ? '100, 100' : '200, 100', '80, 90'];
+    const root = project({
+      'src/limit.mjs': `export const decide = (n, limit) => ${expr};\n`,
+      'src/wk.mjs': [
+        "import { parentPort } from 'node:worker_threads';",
+        "import { decide } from './limit.mjs';",
+        `parentPort.postMessage(decide(${workerInput}));`,
+      ].join('\n'),
+      'test/carrier.test.mjs': [
+        "import test from 'node:test';",
+        "import { once } from 'node:events';",
+        "import { Worker } from 'node:worker_threads';",
+        "import { decide } from '../src/limit.mjs';",
+        "test('the API completes', async () => {",
+        ...mainInputs.map(args => `  decide(${args});`),
+        `  const worker = new Worker(new URL('../src/wk.mjs', import.meta.url), ${Carrier === 'Missing' ? '{ env: {} }' : '{}'});`,
+        "  await once(worker, 'exit');",
+        '});',
+      ].join('\n'),
+    });
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const run = spawnSync(process.execPath, [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node',
+      '--test', 'test/carrier.test.mjs', '--mutators', Profile.toLowerCase(), '--format', 'json', '--fail-on-gaps'],
+    { cwd: root, encoding: 'utf8', timeout: 120_000 });
+    assert.equal(run.status, 2, run.stderr + run.stdout);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.evaluation, 'evaluated');
+    const relevant = item => Rule === 'Arithmetic'
+      ? item.rule === 'arithmetic-swap/v1' && (item.replacement ?? item.mutations?.[0]?.replacement)?.includes('-')
+      : item.rule === 'comparison-boundary/v1';
+    assert.ok(report.mutants.some(m => relevant(m) && m.status === 'survived'), JSON.stringify(report.mutants));
+    const missing = Carrier === 'Missing';
+    const expected = missing && Main === 'Same' ? 'SURVIVED' : 'ASSERTION GAP';
+    assert.ok(report.diagnostics.some(g => relevant(g) && g.kind === expected), JSON.stringify(report.diagnostics));
+    if (!missing && Main === 'Same') {
+      const gap = report.diagnostics.find(relevant);
+      assert.deepEqual(gap.tests, []);
+      assert.equal(gap.outsideTests, true);
+    }
+    assert.equal(report.capabilities.reachability, !missing);
+    assert.equal(report.capabilities.thresholdSynthesis, !missing);
+    if (missing) {
+      assert.ok(!report.mutants.some(m => m.status === 'unreached' || /comparison-(threshold|margin|tighten)/.test(m.rule)));
+      assert.ok(!report.diagnostics.some(g => g.kind === 'INPUT GAP' || g.witness));
+    }
+  });
+}
+
+for (const { Before, Hits, Publish, Finish } of table('worker-dirty-snapshot')) {
+  test(`Worker dirty snapshot: ${Before} ${Hits} ${Publish} ${Finish}`, async () => {
+    const { createObservationFlusher } = await import('../src/node-observation-flush.mjs');
+    const h = flusherHarness(1);
+    let success = true;
+    const flusher = createObservationFlusher({ ...h.options, write() { h.options.write(); return success; } });
+    if (Before === 'Saved') flusher.flush();
+    h.log.length = 0;
+    for (let i = 0; i < (Hits === 'Many' ? 1000 : 1); i++) flusher.markDirty();
+    assert.deepEqual(h.log, ['mark']);
+    success = Publish === 'Success';
+    h.tick(100);
+    if (Finish === 'Message') flusher.beforeSend();
+    else flusher.flush();
+    if (!success) {
+      flusher.markDirty();
+      assert.deepEqual(h.log, ['mark', 'write']);
+      success = true;
+      flusher.flush();
+    }
+    assert.equal(h.log.at(-1), 'clear');
+    flusher.markDirty();
+    assert.equal(h.log.at(-1), 'mark');
+  });
+}
+
+for (const mode of ['silent', 'after-ready', 'after-answer', 'natural']) {
+  test(`Worker shared memory handoff: ${mode}`, t => {
+    const root = project({
+      'src/limit.mjs': 'export const isLarge = n => n >= 100;\n',
+      'src/wk.mjs': [
+        "import { parentPort, workerData } from 'node:worker_threads';",
+        "import { isLarge } from './limit.mjs';",
+        ...(mode === 'after-ready' ? ["parentPort.postMessage('ready');"] : []),
+        'const cells = new Int32Array(workerData);',
+        'Atomics.store(cells, 1, Number(isLarge(100)));',
+        'Atomics.store(cells, 0, 1);',
+        'Atomics.notify(cells, 0);',
+        ...(mode === 'after-answer' ? ["parentPort.postMessage('answer');"] : []),
+        ...(mode !== 'natural' ? ['Atomics.wait(cells, 0, 1, 30000);'] : []),
+      ].join('\n'),
+      'test/carrier.test.mjs': [
+        "import assert from 'node:assert/strict';",
+        "import { once } from 'node:events';",
+        "import test from 'node:test';",
+        "import { Worker } from 'node:worker_threads';",
+        "test('read the result from shared memory', async () => {",
+        '  const cells = new Int32Array(new SharedArrayBuffer(8));',
+        "  const worker = new Worker(new URL('../src/wk.mjs', import.meta.url), { workerData: cells.buffer });",
+        '  try {',
+        ...(mode === 'natural' ? ["    await once(worker, 'exit');"] : []),
+        ...(mode.startsWith('after-') ? ["    await once(worker, 'message');"] : []),
+        "    assert.notEqual(Atomics.wait(cells, 0, 0, 15000), 'timed-out');",
+        '    assert.equal(Atomics.load(cells, 1), 1);',
+        '  } finally { await worker.terminate(); }',
+        '});',
+      ].join('\n'),
+    });
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const report = analyze(root, 'test/carrier.test.mjs');
+    assert.equal(report.operatorExecution, 'instrumented-baseline');
+    assert.ok(report.mutants.some(m => m.rule === 'comparison-boundary/v1' && m.status === 'killed'), JSON.stringify(report.mutants));
+    assert.equal(report.capabilities.reachability, mode === 'natural' || mode === 'after-answer');
+    assert.equal(report.unloadedFiles, undefined);
+  });
+}

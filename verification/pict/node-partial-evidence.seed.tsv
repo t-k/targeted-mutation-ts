@@ -1,0 +1,7 @@
+Carrier	Main	Rule	Profile
+Missing	Same	Constant	Targeted
+Missing	Same	Margin	Targeted
+Missing	Diff	Constant	Targeted
+Missing	Same	Arithmetic	Targeted
+Missing	Same	Arithmetic	Full
+Tracked	Same	Constant	Targeted

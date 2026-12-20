@@ -13,10 +13,14 @@
    Part 3, the cost bound: writing before every message costs a full serialization each time, so a Worker that
    sends messages faster than its snapshot can be written (Throttle) lets some of them leave without one. With
    MarkOnSkip a small `.pending` marker is written before such a message leaves, and the next full snapshot removes
-   it; a Worker terminated in between leaves the marker, and the runner then treats its coverage as incomplete. *)
+   it; a Worker terminated in between leaves the marker, and the runner then treats its coverage as incomplete.
+
+   Part 4, shared memory: a Worker can expose results without a message. With MarkOnHit, its first new hit
+   after each successful snapshot creates a marker. The hit, write and rename run synchronously. Termination
+   can interrupt the write, and a failed publish leaves the marker in place for a later attempt. *)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS FlushOnPost, ConsumeMarker, Throttle, MarkOnSkip, Sites
+CONSTANTS FlushOnPost, ConsumeMarker, Throttle, MarkOnSkip, MarkOnHit, Sites
 
 VARIABLES
   phase,        \* "boot" | "running" (the test file's preload has run)
@@ -70,9 +74,10 @@ BootCarrier(c) ==
   /\ UNCHANGED <<phase, fileEnv, started>> /\ UNCHANGED snapshotVars
 
 Hit(s) ==
-  /\ worker = "alive"
+  /\ worker = "alive" /\ ~writing
   /\ mem' = mem \cup {s}
-  /\ UNCHANGED <<phase, fileEnv, started, hooks, part, writing, persisted, seen, worker, pending>>
+  /\ pending' = (pending \/ MarkOnHit)
+  /\ UNCHANGED <<phase, fileEnv, started, hooks, part, writing, persisted, seen, worker>>
 
 \* postMessage: with FlushOnPost the snapshot is written first (two steps: write `.part`, rename).
 BeginFlush ==
@@ -87,6 +92,11 @@ Rename ==
   /\ writing' = FALSE
   /\ pending' = FALSE
   /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, part, seen, worker>>
+
+FailedWrite ==
+  /\ worker = "alive" /\ writing
+  /\ writing' = FALSE
+  /\ UNCHANGED <<phase, fileEnv, started, hooks, mem, part, persisted, seen, worker, pending>>
 
 \* The message carries the effect of everything covered so far.
 Post ==
@@ -120,7 +130,7 @@ Next ==
   \/ \E k \in Kinds : Start(k)
   \/ \E c \in started : BootCarrier(c)
   \/ \E s \in Sites : Hit(s)
-  \/ BeginFlush \/ Rename \/ Post \/ PostSkipped \/ Terminate \/ NaturalExit
+  \/ BeginFlush \/ Rename \/ FailedWrite \/ Post \/ PostSkipped \/ Terminate \/ NaturalExit
 
 Spec == Init /\ [][Next]_vars
 
@@ -138,6 +148,9 @@ HooksOnlyInTestFile == hooks \subseteq {"testfile"}
 \* Everything the test could have seen from the Worker is in the snapshot the runner reads, however it ended,
 \* or the marker tells the runner that the snapshot may be short.
 SeenIsPersisted == worker # "alive" => (seen \subseteq persisted \/ pending)
+
+\* A test may have observed the result through shared memory even before the first message.
+AllHitsAccountedFor == worker # "alive" => (mem = persisted \/ pending)
 
 \* The file the runner reads is always a complete snapshot of a past state, never a torn write.
 PersistedIsSnapshot == persisted \subseteq mem
