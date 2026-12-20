@@ -1,0 +1,11 @@
+Receiver	Binding	Form
+Map	Global	Plain
+Map	Parameter	Plain
+Map	Pattern	Remainder
+Set	Import	Plain
+Array	Class	Remainder
+String	Write	Plain
+Object	Namespace	Plain
+Math	TypeOnly	Remainder
+Bytes	Sibling	Plain
+Literal	Parameter	Plain

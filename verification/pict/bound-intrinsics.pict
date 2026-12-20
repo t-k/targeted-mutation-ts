@@ -1,0 +1,3 @@
+Receiver: Map, Set, Array, String, Object, Math, Bytes, Literal
+Binding: Global, Parameter, Pattern, Import, Class, Namespace, Write, TypeOnly, Sibling
+Form: Plain, Remainder
