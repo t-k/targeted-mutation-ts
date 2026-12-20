@@ -1,9 +1,9 @@
 /*
  * Equivalence of the SIMD-patched scanning loops with the extracted loops they replace.
  *
- * scripts/native-simd-source.mjs inserts a 16-byte fast path into TmtPulseParser_line_comment,
+ * scripts/native-simd-source.mts inserts a 16-byte fast path into TmtPulseParser_line_comment,
  * TmtPulseParser_block_comment, and TmtPulseParser_string_end of native/generated/Custard.c. Those patched
- * functions are outside the F* proof. verification/cbmc/prepare-sources.mjs runs the real transformation, checks
+ * functions are outside the F* proof. verification/cbmc/prepare-sources.mts runs the real transformation, checks
  * that it changed nothing else, and writes the patched functions renamed with a _simd suffix into patched-scans.c.
  * This harness compiles the extracted Custard.c and the patched functions in one unit and checks, for every input
  * up to TMT_CBMC_SOURCE_MAX bytes and every start, fuel, delimiter, and line state, that

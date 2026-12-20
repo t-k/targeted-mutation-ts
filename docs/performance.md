@@ -48,7 +48,7 @@ Extraction measurements alternate nine pairs on an Apple M5 Max with Node 24.14.
 
 First extraction on the established Vite, mreact, and tachyon-dom inputs changed by less than 0.6% from the previous Pulse baseline. Focused analysis reuses the runtime-module syntax decision for an unchanged subject and reads the package type in each new trial copy. Repeated preflight on the same 49,314-byte file took 1.417 → 0.011 ms per lookup, excluding test execution. The clone-on-write copy experiment was within 1% for both measured layouts, including the one with 96 MiB of assets. Focused mutations still use their own Vitest startup and independent project copy.
 
-Run the [independent corpus audit](../scripts/audit-independent-extraction.mjs) against local checkouts at the recorded revisions. See the [pinned revisions, exact counts, and paired samples](../evidence/m1/independent-extraction.json).
+Run the [independent corpus audit](../scripts/audit-independent-extraction.mts) against local checkouts at the recorded revisions. See the [pinned revisions, exact counts, and paired samples](../evidence/m1/independent-extraction.json).
 
 ### Server, typed library, and framework cohorts
 
@@ -96,7 +96,7 @@ Oxc lazy has the lowest median on every complete corpus. On the 1,572 files acce
 
 The new BMP regex production moved 77 date-fns files into Pulse. The generator changes moved another 12 ESLint files and five Astro files onto the native route. The full 23-repository independent audit still agrees in both rule settings. The largest identified remaining fallback family was a private identifier in a class field declaration. The refusal probe identified this as the first stopping token in 84 inputs before the generator change. The count covers first refusals. In a separate feasibility probe, replacing only private-name prefixes in scratch copies let 70 files with 136 candidates transfer to native extraction with exact output parity. Production support must also validate private names against the correct enclosing class, including forward declarations and duplicate or undeclared names.
 
-Use [the pinned input builder](../scripts/prepare-parser-benchmark.mjs) with a directory of Git repositories named `hono`, `eslint`, `astro`, `svelte`, and `vite`. Set `TMT_BENCH_INPUTS` to its output directory and `TMT_BENCH_BASELINE` to the built baseline’s `src/extract.mjs`, then run `node scripts/bench-parser-comparison.mjs hono eslint astro svelte vite`. Add `--native-only` before the cohort names to reproduce the native slice. The external parsers are benchmark inputs only. The recorded run used fixed package versions and verified their registry integrity, with no package lifecycle scripts and no network access during execution. See the [exact inputs, package digests, audit counts, and timing samples](../evidence/m1/parser-comparison.json).
+Use [the pinned input builder](../scripts/prepare-parser-benchmark.mts) with a directory of Git repositories named `hono`, `eslint`, `astro`, `svelte`, and `vite`. Set `TMT_BENCH_INPUTS` to its output directory and `TMT_BENCH_BASELINE` to the built baseline’s `src/extract.mjs`, then run `node scripts/bench-parser-comparison.mts hono eslint astro svelte vite`. Add `--native-only` before the cohort names to reproduce the native slice. The external parsers are benchmark inputs only. The recorded run used fixed package versions and verified their registry integrity, with no package lifecycle scripts and no network access during execution. See the [exact inputs, package digests, audit counts, and timing samples](../evidence/m1/parser-comparison.json).
 
 ### Private names, wider grammar, and NEON
 
@@ -275,7 +275,7 @@ The projected parser also matched all candidate fields and diagnostic records of
 Use `npm run build:native -- --pgo` and `npm run build:typescript-syntax` in the current checkout. Build the former runtime at `8592705` in a separate checkout and pass its module to the benchmark.
 
 ```sh
-NODE_DISABLE_COMPILE_CACHE=1 node scripts/bench-first-extraction.mjs BASELINE/src/extract.mjs /path/to/vite /path/to/mreact /path/to/tachyon-dom
+NODE_DISABLE_COMPILE_CACHE=1 node scripts/bench-first-extraction.mts BASELINE/src/extract.mjs /path/to/vite /path/to/mreact /path/to/tachyon-dom
 ```
 
 ## First extraction and focused analysis planning
@@ -306,7 +306,7 @@ At `be13ba8`, the local checkout could opt into the Node module compile cache wi
 
 Focused analysis now indexes trace observations by site and reuses observed test identities and threshold metadata. With 200 comparison sites and 2,000 observations, generating the complete trial plan dropped from 357.70 to 40.64 ms over nine alternating samples. The full trial records matched. This measurement excludes running the tests.
 
-The [recorded samples and corpus details](../evidence/m1/cold-start.json) use `4fb291a` and the former Yuku runtime `8592705` as baselines. Reproduce first-process measurements with `node scripts/bench-first-extraction.mjs BASELINE/src/extract.mjs GIT_CHECKOUT...`. Set `NODE_DISABLE_COMPILE_CACHE=1` for the unprepared experiment. Warm measurements use `--expose-gc scripts/bench-extraction.mjs` with both native addons built using `--pgo`.
+The [recorded samples and corpus details](../evidence/m1/cold-start.json) use `4fb291a` and the former Yuku runtime `8592705` as baselines. Reproduce first-process measurements with `node scripts/bench-first-extraction.mts BASELINE/src/extract.mjs GIT_CHECKOUT...`. Set `NODE_DISABLE_COMPILE_CACHE=1` for the unprepared experiment. Warm measurements use `--expose-gc scripts/bench-extraction.mts` with both native addons built using `--pgo`.
 
 ## Extraction compared with the former Yuku runtime
 
@@ -330,7 +330,7 @@ Low★ accepted 4,117 of the 8,549 files from the five pinned checkouts and extr
 
 The compiled Lean checker also evaluates boundary-flip replay summaries through `maySkipBoundary`. Lean proves that the summary gives the same decision as evaluating all observations in the original model. Over 64 requests containing 262,144 safe integer pairs, the JSON payload decreased from 2,630,957 to 11,971 bytes and the median decision time fell from 61.47 to 19.14 ms. The CLI still requires complete, stable observations under the replay contract. This measurement covers replay decisions separately from extraction.
 
-The [audit data and paired samples](../evidence/m1/yuku-runtime-parity.json) include exact checkout revisions. The warm measurement uses `node --expose-gc scripts/bench-extraction.mjs BASELINE_MODULE GIT_CHECKOUT` after `npm run build:native -- --pgo`. The [native profile integration test](../test/native-profile.integration.mjs) includes regular builds on systems without a matching Clang and `llvm-profdata`.
+The [audit data and paired samples](../evidence/m1/yuku-runtime-parity.json) include exact checkout revisions. The warm measurement uses `node --expose-gc scripts/bench-extraction.mts BASELINE_MODULE GIT_CHECKOUT` after `npm run build:native -- --pgo`. The [native profile integration test](../test/native-profile.integration.mts) includes regular builds on systems without a matching Clang and `llvm-profdata`.
 
 ## Production extraction without Yuku or Oxc
 
@@ -607,7 +607,7 @@ The [recorded runs](../evidence/m1/broad-native-extraction.json) include revisio
 ```sh
 npm run audit:extraction -- --logical /path/to/vite /path/to/preact /path/to/typescript /path/to/mreact /path/to/tachyon-dom
 npm run audit:extraction -- --prefix packages/vite/src/ --source-only /path/to/vite
-node --expose-gc scripts/bench-extraction.mjs --prefix packages/vite/src/ --source-only BASELINE/src/extract.mjs /path/to/vite
+node --expose-gc scripts/bench-extraction.mts --prefix packages/vite/src/ --source-only BASELINE/src/extract.mjs /path/to/vite
 ```
 
 ## Earlier measurements
@@ -625,7 +625,7 @@ On the pinned Vite checkout, the validated token path extracted five candidates 
 ```sh
 npm run audit:extraction -- /path/to/vite /path/to/preact /path/to/typescript
 npm run audit:extraction -- --prefix packages/vite/src/ --source-only /path/to/vite
-node --expose-gc scripts/bench-extraction.mjs --prefix packages/vite/src/ --source-only --token-subset BASELINE/src/extract.mjs /path/to/vite
+node --expose-gc scripts/bench-extraction.mts --prefix packages/vite/src/ --source-only --token-subset BASELINE/src/extract.mjs /path/to/vite
 ```
 
 For `--since` selection over 1,000 tracked TypeScript files with one edited line, five alternating runs measured a median of 11.49 s before batched path lookup and 54 ms afterward. Both versions selected the same file and line. The measured path includes Git processes and source selection through `selectScope`.

@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "rootDirs": [".", "ts"],
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "strict": true
+  },
+  "include": [
+    "scripts/**/*.mts",
+    "verification/**/*.mts",
+    "lint.config.mts"
+  ],
+  "exclude": [
+    "node_modules",
+    "build",
+    "fixtures"
+  ]
+}

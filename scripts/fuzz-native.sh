@@ -40,14 +40,14 @@ join() {
 }
 
 # The generated parser as it ships (SIMD fast paths patched in) and as extracted (scalar), from the same steps as
-# scripts/build-native.mjs.
+# scripts/build-native.mts.
 generate() {
   local out=$1
   mkdir -p "$out"
   node --input-type=module -e '
     import { basename } from "node:path";
     import { copyFileSync } from "node:fs";
-    import { coldSource, simdSource } from "./scripts/native-simd-source.mjs";
+    import { coldSource, simdSource } from "./scripts/native-simd-source.mts";
     const [out, darwin] = process.argv.slice(1);
     const cold = coldSource(process.cwd(), "native/generated/Custard.c", out);
     const simd = simdSource(process.cwd(), cold, out, false);

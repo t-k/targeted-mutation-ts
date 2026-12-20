@@ -116,27 +116,27 @@ jobs:
           node -e 'const v = require("vitest/package.json").version; const exp = process.env.EXPECTED_VITEST; if (!v.startsWith(exp + ".")) throw new Error("Expected Vitest " + exp + ".x, got " + v); console.log("Verified Vitest", v);'
 
       - name: Build native and syntax artifacts
-        run: node scripts/build-all.mjs
+        run: node scripts/build-all.mts
 
       - name: Run Vitest session and runner compatibility tests
         run: |
           node --test \
-            test/vitest-5-compat.test.mjs \
-            test/vitest-scope.test.mjs \
-            test/vitest-copy.test.mjs \
-            test/vitest-related.test.mjs \
-            test/vitest-exact-specs.test.mjs \
-            test/weakened-pairs.test.mjs \
-            test/vitest-hook-budget.test.mjs \
-            test/commonjs-probe.test.mjs \
-            test/in-worker-trials.test.mjs \
-            test/standard-plan.test.mjs \
-            test/operator-analysis.test.mjs \
-            test/operator-profile.test.mjs \
-            test/targeted-run.test.mjs \
-            test/assertion-strength.test.mjs \
-            test/assertion-side-effects.test.mjs \
-            test/change-undone.test.mjs
+            test/vitest-5-compat.test.mts \
+            test/vitest-scope.test.mts \
+            test/vitest-copy.test.mts \
+            test/vitest-related.test.mts \
+            test/vitest-exact-specs.test.mts \
+            test/weakened-pairs.test.mts \
+            test/vitest-hook-budget.test.mts \
+            test/commonjs-probe.test.mts \
+            test/in-worker-trials.test.mts \
+            test/standard-plan.test.mts \
+            test/operator-analysis.test.mts \
+            test/operator-profile.test.mts \
+            test/targeted-run.test.mts \
+            test/assertion-strength.test.mts \
+            test/assertion-side-effects.test.mts \
+            test/change-undone.test.mts
 
   windows-portable:
     name: Windows portable package (windows-latest)
@@ -160,9 +160,9 @@ jobs:
         run: |
           npm run build:ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/pack-runtime.mjs --only main
+          node scripts/pack-runtime.mts --only main
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/test-package.mjs --portable
+          node scripts/test-package.mts --portable
 
   windows-native:
     name: Windows x64 native package (windows-2025)
@@ -205,7 +205,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:lean
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test test/runtime-binaries.test.mjs test/release-manifests.test.mjs test/ci-build-and-manifest.test.mjs test/extract.test.mjs test/positions.test.mjs test/pulse-native-limits.test.mjs test/lean.test.mjs test/margin-gaps.test.mjs
+          node --test test/runtime-binaries.test.mts test/release-manifests.test.mts test/ci-build-and-manifest.test.mts test/extract.test.mts test/positions.test.mts test/pulse-native-limits.test.mts test/lean.test.mts test/margin-gaps.test.mts
 
       - name: Pack and test the installed packages
         run: |

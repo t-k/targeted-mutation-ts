@@ -48,7 +48,7 @@ mkdir -p "$work/out" "$work/cache" "$logs"
 cpp=${CC_PRE:-$(command -v clang || command -v cc)}
 
 echo "[pal] $("$fstar" --version | head -n 1); PAL library: $home"
-node verification/pal/positions-overlay.mjs "$work"
+node verification/pal/positions-overlay.mts "$work"
 
 # The annotations must not change the C a compiler sees: compare the preprocessed copy with the original, with
 # pal.h's ordinary definitions (every annotation expands to nothing). The annotations sit outside the SIMD #if

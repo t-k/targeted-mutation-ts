@@ -72,7 +72,7 @@ mkdir -p "$gen" "$logs" "$cache"
 
 # The patched functions come from the real build-time transformation, never from a hand-written copy. It takes
 # about 0.1 s, so it runs every time; the result cache below is keyed on its output.
-node verification/cbmc/prepare-sources.mjs "$gen"
+node verification/cbmc/prepare-sources.mts "$gen"
 
 common=(--bounds-check --pointer-check --signed-overflow-check --unwinding-assertions)
 includes=(-Iverification/cbmc/simd-model -Iverification/cbmc/napi-model -Iverification/cbmc -I"$gen"
@@ -212,7 +212,7 @@ mutant parser-conflict native/parser.c 'repeated_name.first == conflict.repeated
 mutant parser-limit native/parser.c 'if (size > TMT_SOURCE_MAX)' 'if (size > TMT_SOURCE_MAX + 1)' parser-source-limit
 
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-64; else shasum -a 256 | cut -c1-64; fi; }
-script_digest=$(cat "$0" verification/cbmc/prepare-sources.mjs | sha256)
+script_digest=$(cat "$0" verification/cbmc/prepare-sources.mts | sha256)
 results=$(mktemp -d "${TMPDIR:-/tmp}/tmt-cbmc.XXXXXX")
 
 # peak_mib <log>: CBMC's peak resident memory from /usr/bin/time's report at the end of the log.

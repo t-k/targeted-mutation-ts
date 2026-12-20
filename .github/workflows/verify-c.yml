@@ -5,7 +5,7 @@ on:
     paths:
       - .github/workflows/verify-c.yml
       - native/**
-      - scripts/native-simd-source.mjs
+      - scripts/native-simd-source.mts
       - scripts/verify-cbmc.sh
       - scripts/verify-smt.sh
       - scripts/verify-pal.sh
@@ -20,7 +20,7 @@ on:
     paths:
       - .github/workflows/verify-c.yml
       - native/**
-      - scripts/native-simd-source.mjs
+      - scripts/native-simd-source.mts
       - scripts/verify-cbmc.sh
       - scripts/verify-smt.sh
       - scripts/verify-pal.sh

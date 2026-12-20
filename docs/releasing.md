@@ -44,7 +44,7 @@ If a run fails part-way, fix the cause and re-run it. Published platform package
 ```sh
 npm run pack:runtime          # build/packages/*.tgz for this machine
 npm run test:package          # install both archives in an empty project and run every profile
-node scripts/publish-packages.mjs build/packages --dry-run   # needs all six archives
+node scripts/publish-packages.mts build/packages --dry-run   # needs all six archives
 ```
 
 ## Workflow dependencies

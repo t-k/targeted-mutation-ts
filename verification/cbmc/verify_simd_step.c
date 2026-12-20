@@ -1,6 +1,6 @@
 /*
  * Step lemma for the SIMD-patched scanning loops: a fast-path step equals that many iterations of the extracted
- * loop. Together with prepare-sources.mjs, which checks that the patched function is the extracted function plus
+ * loop. Together with prepare-sources.mts, which checks that the patched function is the extracted function plus
  * one block of the fixed form
  *     if (GUARD) { const unsigned skipped = CALL; if (skipped != 0U) { at += skipped; fuel -= skipped; continue; } }
  * at the top of the loop body, this gives the equivalence for sources of any length: when the block skips k bytes,
