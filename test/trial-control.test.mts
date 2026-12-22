@@ -154,7 +154,7 @@ test('property: counts of clean runs always match, and a changed steady count ne
     const draw = () => ({ '': {}, steady: { m: 3 }, random: { b: 2, ...(next(4) ? { m: next(3) } : {}) } as Record<string, number> });
     const reference = draw();
     if (!reference.random.m) continue;
-    let expectation = { reference, varying: {} };
+    let expectation: ReturnType<typeof learnCleanRun> = { reference, varying: {} };
     const observed = Array.from({ length: 4 }, draw);
     for (const hits of observed) expectation = learnCleanRun(expectation, hits, ['steady', 'random'], false);
     for (const hits of observed) {
