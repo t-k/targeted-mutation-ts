@@ -970,8 +970,10 @@ try {
               const usable = dependent?.size ? selected.filter((spec) => !dependent.has(fileOfSpec(spec))) : selected;
               const judged = dependent?.size ? new Map([...expected].filter(([, { project, file }]) => !dependent.has(subjectKey(project, file)))) : expected;
               const hitLimit = plan.hits * 100;
-              const trial = dependent && workerLane ? await run(usable, { id, phase: 'trial', active: mutant.active ?? id, shift: mutant.shift, hitLimit,
-                staticActivation: plan.staticActivation }, workerLane) : null;
+              const trial = dependent && workerLane && usable.length > 0 && judged.size > 0
+                ? await run(usable, { id, phase: 'trial', active: mutant.active ?? id, shift: mutant.shift, hitLimit,
+                  staticActivation: plan.staticActivation }, workerLane)
+                : null;
               if (!trial) {
                 assessed = { status: 'unstable', statusReason: DEPENDENT_TESTS };
               } else if (trial.timedOut) {

@@ -712,7 +712,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
 
   await inParallel(focusedTasks, concurrency, async ({ index, trial, cov, switchId }) => {
     if (options.signal?.aborted) return;
-    const { runResult, status } = await runTrial(trial, switchId, trial.site.id);
+    const { runResult, status } = await runTrial(trial, switchId, trial.site.id ?? '');
     // A runner the signal stopped did not finish its tests; a trial that completed keeps its verdict.
     if (cutBySignal(options.signal, runResult)) return;
     const reachedTests = cov ? [...cov.covered].map(id => passedTests.get(id)).filter((t): t is NodeTestCase => Boolean(t)).map(testcase) : [];
