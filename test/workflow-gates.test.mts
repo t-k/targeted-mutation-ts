@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -128,4 +129,28 @@ test('verification/tla/manifest.json registers every .cfg accurately and rejects
   assert.equal(evaluateTlcOutcome(negEntry, 12, 'Error: Invariant NoTrialAfterAbort is violated.').ok, true);
   assert.equal(evaluateTlcOutcome(negEntry, 12, 'Error: Invariant TypeOK is violated.').ok, false);
   assert.equal(evaluateTlcOutcome(negEntry, 11, 'Error: Deadlock reached.').ok, false);
+});
+
+test('publish-packages.mts loads on a clean checkout without built src/ or node_modules/', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'tmt-clean-publish-'));
+  try {
+    mkdirSync(join(scratch, 'scripts'), { recursive: true });
+    mkdirSync(join(scratch, 'ts/src'), { recursive: true });
+    mkdirSync(join(scratch, 'empty-packages'), { recursive: true });
+    cpSync(resolve(ROOT, 'package.json'), join(scratch, 'package.json'));
+    cpSync(resolve(ROOT, 'scripts/publish-packages.mts'), join(scratch, 'scripts/publish-packages.mts'));
+    cpSync(resolve(ROOT, 'scripts/release-manifests.mts'), join(scratch, 'scripts/release-manifests.mts'));
+    cpSync(resolve(ROOT, 'ts/src/runtime-binaries.mts'), join(scratch, 'ts/src/runtime-binaries.mts'));
+
+    const res = spawnSync(process.execPath, [join(scratch, 'scripts/publish-packages.mts'), join(scratch, 'empty-packages')], {
+      cwd: scratch,
+      encoding: 'utf8',
+    });
+    // With 0 tarballs it should fail with publishOrder's domain error, NOT ERR_MODULE_NOT_FOUND.
+    assert.notEqual(res.status, 0);
+    assert.doesNotMatch(res.stderr, /ERR_MODULE_NOT_FOUND/);
+    assert.match(res.stderr, /Expected one main package, found 0/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });

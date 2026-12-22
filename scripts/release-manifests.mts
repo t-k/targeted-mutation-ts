@@ -1,4 +1,4 @@
-import { decisionBinaryName, platformPackage, supportedTargets } from '../src/runtime-binaries.mjs';
+import { decisionBinaryName, platformPackage, supportedTargets } from '../ts/src/runtime-binaries.mts';
 
 export interface PackageManifest {
   name: string;

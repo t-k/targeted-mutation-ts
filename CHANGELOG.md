@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.14.1
+## 0.14.2
 
 ### Fixed
 
@@ -8,6 +8,7 @@
 - Guard optional thresholds in `shiftOf` and tolerate type-stripped whitespace in parse-count hooks.
 - Remove stale `.mjs` outputs in `bin/` and `src/` when their corresponding `.mts` source files are deleted during `npm run build:ts` (preserving outputs on compile failure or `--noEmit`).
 - Gate npm releases on handwritten-C verification (`verify-c.yml`) and TLC model checking of all 84 TLA+ configurations (`verify-tla.yml`, `npm run verify:tla`).
+- Import `ts/src/runtime-binaries.mts` directly in `scripts/release-manifests.mts` so `publish-packages.mts` runs on a clean checkout without prebuilt `src/` artifacts (superseding unpublished tag `v0.14.1`).
 
 ## 0.14.0
 
