@@ -1,0 +1,10 @@
+Survivors	WeakenedFound	OldBaseline	Aborted	OutputFormat
+zero	zero	passed	false	json
+within_limit	zero	passed	false	text
+within_limit	positive	passed	false	json
+over_limit	zero	passed	false	json
+over_limit	zero	passed	false	text
+over_limit	zero	passed	false	markdown
+over_limit	positive	passed	false	text
+over_limit	zero	failed	false	text
+over_limit	zero	passed	true	json

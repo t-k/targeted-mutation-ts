@@ -1,0 +1,15 @@
+Mode	Signal	AnalysisError	Evaluation	RequireExercised	FailOnGaps	IgnoreLikelyEq	Exercised	GateGaps	HasReachability
+normal	none	false	evaluated	false	false	false	some	zero	true
+normal	none	false	evaluated	false	true	false	some	positive	true
+normal	none	false	evaluated	true	false	false	none	zero	true
+normal	none	false	evaluated	true	false	false	none	zero	false
+normal	none	false	no_sites	true	false	false	none	zero	true
+normal	none	false	evaluated	true	true	false	some	positive	true
+normal	SIGINT	true	incomplete	true	true	false	some	positive	true
+normal	SIGTERM	false	evaluated	false	true	false	some	positive	true
+list	none	false	evaluated	true	true	true	none	positive	true
+list	SIGTERM	true	incomplete	false	false	true	none	zero	false
+list	SIGINT	false	no_sites	false	true	true	none	zero	false
+normal	SIGTERM	true	no_sites	true	true	true	none	zero	false
+list	SIGINT	true	evaluated	false	false	true	some	positive	false
+list	none	true	incomplete	true	true	false	none	positive	true

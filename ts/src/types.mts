@@ -115,6 +115,15 @@ export interface ComparisonTraceRow {
   [key: string]: unknown;
 }
 
+export interface WeakenedSummary {
+  since: string;
+  count: number;
+  checked: number;
+  totalSurvivors: number;
+  unchecked: number;
+  changedTests: string[];
+}
+
 export interface AnalysisReport {
   schemaVersion: number;
   runner: string;
@@ -122,6 +131,7 @@ export interface AnalysisReport {
   extraction: ExtractionRecord[];
   mutants: MutantRecord[];
   diagnostics: DiagnosticRecord[];
+  weakened?: WeakenedSummary;
   baseline?: {
     status: string;
     tests: number;

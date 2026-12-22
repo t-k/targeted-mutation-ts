@@ -1,0 +1,9 @@
+Survivors: zero, within_limit, over_limit
+WeakenedFound: zero, positive
+OldBaseline: passed, failed
+Aborted: false, true
+OutputFormat: json, text, markdown
+
+IF [Survivors] = "zero" THEN [WeakenedFound] = "zero";
+IF [OldBaseline] = "failed" THEN [WeakenedFound] = "zero";
+IF [Aborted] = "true" THEN [WeakenedFound] = "zero";

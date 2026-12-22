@@ -1,0 +1,13 @@
+Mode: normal, list
+Signal: none, SIGINT, SIGTERM
+AnalysisError: false, true
+Evaluation: evaluated, no_sites, incomplete
+RequireExercised: false, true
+FailOnGaps: false, true
+IgnoreLikelyEq: false, true
+Exercised: none, some
+GateGaps: zero, positive
+HasReachability: true, false
+
+IF [Evaluation] = "no_sites" THEN [Exercised] = "none" AND [GateGaps] = "zero";
+IF [Evaluation] = "incomplete" THEN [AnalysisError] = "true";

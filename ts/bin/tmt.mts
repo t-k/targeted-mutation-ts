@@ -5,7 +5,8 @@ import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
-import type { AnalysisReport, DiagnosticRecord, ExtractionRecord, MutantRecord } from '../src/types.mjs';
+import type { AnalysisReport, DiagnosticRecord, ExtractionRecord, MutantRecord, WeakenedSummary } from '../src/types.mjs';
+import type { AnalyzeGateSummary } from '../src/cli-gate.mjs';
 
 interface RelatedSpec {
   project?: string;
@@ -28,7 +29,9 @@ type CliReport = Omit<Partial<AnalysisReport>, 'diagnostics' | 'extraction' | 'm
   operatorExecution?: string;
   capabilities?: Record<string, unknown>;
   configNotice?: Record<string, unknown>;
-  gate?: Record<string, unknown>;
+  gate?: AnalyzeGateSummary;
+  weakened?: WeakenedSummary;
+  runner?: string;
   sourceDigests?: Record<string, unknown>;
   uncheckedSql?: Array<{ file: string; line: number }>;
   functionSummary?: unknown;
@@ -719,6 +722,11 @@ try {
     if (runValues.since && !runValues.list && !runValues.witnesses && !interruptedSignal && result.evaluation === 'evaluated') {
       const { detectWeakenedTests } = await import('../src/weakened-tests.mjs');
       result = await detectWeakenedTests(project, result as AnalysisReport, runValues);
+      if (result.weakened && result.weakened.unchecked > 0) {
+        process.stderr.write(
+          `Warning: Weakened-test check (--since) checked ${result.weakened.checked} of ${result.weakened.totalSurvivors} surviving mutant(s); ${result.weakened.unchecked} unchecked (limit ${result.weakened.checked}).\n`,
+        );
+      }
     }
     if (interruptedSignal && result && !result.interrupted) {
       result = {
@@ -909,59 +917,44 @@ try {
         recommendation: 'Provide a data-only targeted-mutation.config.json for matching --list previews.',
       };
     }
-    const gateActive = !runValues.list && (runValues['fail-on-gaps'] || runValues['require-exercised'] || runValues['ignore-likely-equivalent']);
-    let computedExitCode = 0;
-    let gateReason: string | null = null;
-    let requireExercisedError: string | null = null;
     const gateGapCount = countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true });
-    if (interruptedSignal) {
-      computedExitCode = interruptedSignal === 'SIGINT' ? 130 : 143;
-      gateReason = `interrupted:${interruptedSignal}`;
-    } else if (hasAnalysisError) {
-      computedExitCode = 1;
-      gateReason = result.evaluation ?? 'error';
-    } else if (!runValues.list && runValues['require-exercised']) {
-      const mutants = result.mutants ?? [];
+    const mutantsForGate = result.mutants ?? [];
+    let hasReachability = true;
+    let exercisedCount = 0;
+    let statusBreakdown = '';
+    if (!interruptedSignal && !hasAnalysisError && !runValues.list && runValues['require-exercised']) {
       const { countExercisedMutants, reportRecordsReachability } = await import('../src/exercise-gate.mjs');
-      const hasReachability = reportRecordsReachability(result);
-      const exercised = countExercisedMutants(result);
-      if (result.evaluation === 'no_sites' || mutants.length === 0) {
-        gateReason = 'require-exercised:no-sites';
-        requireExercisedError = 'Error: --require-exercised failed: no edit sites in the selected scope.\n';
-        computedExitCode = 1;
-      } else if (exercised === 0) {
-        const counts = new Map();
-        for (const m of mutants) counts.set(m.status, (counts.get(m.status) ?? 0) + 1);
-        const breakdown = [...counts].map(([status, count]) => `${count} ${status}`).join(', ');
-        const detail = !hasReachability
-          ? `this ${result.runner === 'node' ? '--runner node ' : ''}run did not record reachability and 0 of ${mutants.length} selected edit(s) were killed (${breakdown})`
-          : `0 of ${mutants.length} selected edit(s) were exercised by tests (${breakdown})`;
-        gateReason = 'require-exercised:none-exercised';
-        requireExercisedError = `Error: --require-exercised failed: ${detail}.\n`;
-        computedExitCode = 1;
-      } else if (runValues['fail-on-gaps'] && gateGapCount > 0) {
-        gateReason = 'fail-on-gaps';
-        computedExitCode = 2;
-      } else {
-        gateReason = 'passed';
-      }
-    } else if (runValues['fail-on-gaps']) {
-      if (gateGapCount > 0) {
-        gateReason = 'fail-on-gaps';
-        computedExitCode = 2;
-      } else {
-        gateReason = 'passed';
+      hasReachability = reportRecordsReachability(result);
+      exercisedCount = countExercisedMutants(result);
+      if (mutantsForGate.length > 0 && exercisedCount === 0) {
+        const counts = new Map<string, number>();
+        for (const m of mutantsForGate) {
+          const status = m.status ?? 'unknown';
+          counts.set(status, (counts.get(status) ?? 0) + 1);
+        }
+        statusBreakdown = [...counts].map(([status, count]) => `${count} ${status}`).join(', ');
       }
     }
-    if (gateActive) {
-      result.gate = {
-        failOnGaps: runValues['fail-on-gaps'] === true,
-        requireExercised: runValues['require-exercised'] === true,
-        ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true,
-        gapCount: gateGapCount,
-        exitCode: computedExitCode,
-        ...(gateReason ? { reason: gateReason } : {}),
-      };
+    const { evaluateAnalyzeGate } = await import('../src/cli-gate.mjs');
+    const gateDecision = evaluateAnalyzeGate({
+      list: runValues.list === true,
+      interruptedSignal,
+      hasAnalysisError,
+      evaluation: result.evaluation,
+      failOnGaps: runValues['fail-on-gaps'] === true,
+      requireExercised: runValues['require-exercised'] === true,
+      ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true,
+      gateGapCount,
+      mutantCount: mutantsForGate.length,
+      exercisedCount,
+      hasReachability,
+      runner: result.runner,
+      statusBreakdown,
+    });
+    const computedExitCode = gateDecision.exitCode;
+    const requireExercisedError = gateDecision.requireExercisedError;
+    if (gateDecision.gate) {
+      result.gate = gateDecision.gate;
     }
     // Set exitCode before writing stdout so an EPIPE on a closed downstream pipe preserves the gate/error code.
     if (computedExitCode !== 0) process.exitCode = computedExitCode;

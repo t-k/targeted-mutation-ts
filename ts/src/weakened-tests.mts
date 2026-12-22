@@ -64,7 +64,7 @@ type BaselineGateResult =
   | { ok: false; fallback: boolean };
 
 const TEST_FILE_RE = /\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/;
-const MAX_WEAKENED_TRIALS = 32;
+export const MAX_WEAKENED_TRIALS = 32;
 const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
 const weakenedSessionScript = fileURLToPath(new URL('./weakened-session.mjs', import.meta.url));
 
@@ -149,7 +149,9 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
   const oldTests = rawOldTests.filter(entry => !copyPathIsExcluded(root, resolve(root, entry.file), exclusions, inclusions));
   if (!revision || !oldTests.length) return report;
 
-  const survivors: WeakenedMutant[] = (report.mutants ?? []).filter(isReplayableSurvivor).slice(0, MAX_WEAKENED_TRIALS);
+  const allSurvivors: WeakenedMutant[] = (report.mutants ?? []).filter(isReplayableSurvivor);
+  const survivors: WeakenedMutant[] = allSurvivors.slice(0, MAX_WEAKENED_TRIALS);
+  const uncheckedCount = allSurvivors.length - survivors.length;
   if (!survivors.length) return report;
 
   const safeWorkspaceTarget = (workspace: string, relFile: string): string => {
@@ -465,7 +467,7 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
     });
   }
 
-  if (!weakenedByKey.size) return report;
+  if (!weakenedByKey.size && (uncheckedCount === 0 || options.signal?.aborted)) return report;
 
   const mutants = (report.mutants ?? []).map((mutant: WeakenedMutant) => {
     const info = weakenedByKey.get(mutantKey(mutant));
@@ -489,6 +491,9 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
     weakened: {
       since: revision,
       count: weakenedByKey.size,
+      checked: survivors.length,
+      totalSurvivors: allSurvivors.length,
+      unchecked: uncheckedCount,
       changedTests: oldTests.map(entry => entry.file),
     },
   };

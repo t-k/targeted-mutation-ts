@@ -964,6 +964,9 @@ export function renderText(report: any, { verbose = false, onlyGaps = false }: {
       : '';
     lines.push(`Session failure: ${firstLine(report.sessionFailure.reason)}${activeNote}`);
   }
+  if (report.weakened && report.weakened.unchecked > 0) {
+    lines.push(`Warning: Weakened-test check (--since) checked ${report.weakened.checked} of ${report.weakened.totalSurvivors} surviving mutant(s); ${report.weakened.unchecked} unchecked (limit ${report.weakened.checked}).`);
+  }
   const editUnit = hasDynamicSeedNote ? 'static seed edit' : 'edit';
   lines.push(`${report.runner}${baselineLabel}: ` +
     `${plural(mutants.length, editUnit)} (${tally}), ${gapSummary}` +
@@ -1021,6 +1024,9 @@ export function renderMarkdown(report: any, { summaryOnly = false }: { summaryOn
   }
   if (report.sessionFailure?.reason) {
     lines.push('', `> **Session failure:** ${firstLine(report.sessionFailure.reason)}`);
+  }
+  if (report.weakened && report.weakened.unchecked > 0) {
+    lines.push('', `> **Warning:** Weakened-test check (\`--since\`) checked ${report.weakened.checked} of ${report.weakened.totalSurvivors} surviving mutant(s); ${report.weakened.unchecked} unchecked (limit ${report.weakened.checked}).`);
   }
   if (report.evaluation !== 'listed' && report.capabilities && report.capabilities.operandRecording === false) {
     lines.push('', `> **Note:** \`--runner ${printable(report.runner ?? 'node')}\` ran without operand recording (threshold/margin synthesis and reachability classification unavailable).`);
