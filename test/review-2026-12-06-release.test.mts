@@ -111,7 +111,7 @@ test('B7: the release publishes only after the CI suite and an ancestry check of
   assert.match(release, /\n {2}tag-on-main:\n/);
   assert.match(release, /git merge-base --is-ancestor/);
   const needs = release.match(/\n {2}publish:\n(?: {4}.*\n)*? {4}needs: \[([^\]]*)\]/)?.[1].split(',').map(s => s.trim());
-  assert.deepEqual(needs?.sort(), ['ci', 'package', 'tag-on-main', 'verify-fstar']);
+  assert.deepEqual(needs?.sort(), ['ci', 'package', 'tag-on-main', 'verify-c', 'verify-fstar', 'verify-tla']);
   // The README claims only what CI runs: the browser integration tests are local.
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
   assert.equal(ci.includes('test:e2e'), false);

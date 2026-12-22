@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.1
+
+### Fixed
+
+- Weakened-test detection (`--since REV`) no longer stops silently at its 32-survivor limit: when more than 32 replayable survivors exist, the report now includes `weakened.checked`, `weakened.totalSurvivors`, `weakened.unchecked`, and `weakened.limit` in JSON, JSONL, and SARIF (even when none of the first 32 were killed by old tests) and prints a warning in text, Markdown, and `stderr`. Interrupted runs report actual completed counts and suppress misleading cap-reached warnings.
+- Guard optional thresholds in `shiftOf` and tolerate type-stripped whitespace in parse-count hooks.
+- Remove stale `.mjs` outputs in `bin/` and `src/` when their corresponding `.mts` source files are deleted during `npm run build:ts` (preserving outputs on compile failure or `--noEmit`).
+- Gate npm releases on handwritten-C verification (`verify-c.yml`) and TLC model checking of all 84 TLA+ configurations (`verify-tla.yml`, `npm run verify:tla`).
+
 ## 0.14.0
 
 ### Added
