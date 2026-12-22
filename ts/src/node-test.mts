@@ -50,6 +50,7 @@ interface NodeTestEvent {
   skip?: unknown;
   todo?: unknown;
   error?: { failureType?: string; message?: string; code?: string };
+  durationMs?: unknown;
 }
 
 export interface NodeTestReport {
@@ -57,6 +58,8 @@ export interface NodeTestReport {
   error?: unknown;
   fileStderr?: Record<string, string>;
   summary?: { success?: boolean } | null;
+  // Selected files that a run with `bail` did not start, because an earlier file failed.
+  notRun?: string[];
 }
 
 export type NodeTestCaseOutcome = {
@@ -67,6 +70,8 @@ export type NodeTestCaseOutcome = {
   status: string;
   failures: string[];
   timeout: boolean;
+  // The selected test file whose process ran the test. `file` names the helper when a helper registered it.
+  testFile?: string;
 };
 
 // One snapshot of the preload (`node-test-preload.mts`), or the mark a Worker without one left behind.
@@ -75,6 +80,7 @@ export type NodeObservation = {
   isChildProcess?: boolean;
   isWorker?: boolean;
   untrackedChildSpawned?: boolean;
+  childSpawned?: boolean;
   concurrentTestsDetected?: boolean;
   coverage?: { static: Record<string, number>; perTest: Record<string, Record<string, number>> };
   observed?: Record<string, unknown>;
@@ -93,6 +99,7 @@ export type NodeTestOutcome = {
   fileErrors: Array<{ file: string; message: string }>;
   output?: string;
   observations?: NodeObservation[];
+  fileDurations?: Record<string, number>;
 };
 
 export interface NodeTestSettings {
@@ -100,10 +107,17 @@ export interface NodeTestSettings {
   timeout?: number;
   recordObservations?: boolean;
   signal?: AbortSignal;
+  // The run has an edit in place, so what its tests throw outside their own body counts as a failed suite.
+  trial?: boolean;
+  // Run the files one by one in the given order and stop after the first that fails.
+  bail?: boolean;
 }
 
+// Failures `node:test` attributes to a test or suite although no assertion in its body rejected.
+const RUNTIME_FAILURES = new Set(['hookFailed', 'uncaughtException', 'unhandledRejection']);
+
 // Classify structured events emitted by `node:test`'s `run()` into TMT's standard run outcome shape.
-export function classifyNodeTestEvents(report: NodeTestReport | null | undefined, exitCode: number | null, expectedFiles: string[] = []): NodeTestOutcome {
+export function classifyNodeTestEvents(report: NodeTestReport | null | undefined, exitCode: number | null, expectedFiles: string[] = [], { trial = false }: { trial?: boolean } = {}): NodeTestOutcome {
   if (!report || typeof report !== 'object' || !Array.isArray(report.events)) {
     return {
       status: 'error',
@@ -117,6 +131,8 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
   }
   const errors: string[] = [];
   const moduleErrors: string[] = [];
+  const runtimeFailures: string[] = [];
+  const fileDurations: Record<string, number> = {};
   const fileErrors: Array<{ file: string; message: string }> = [];
   const tests: NodeTestCaseOutcome[] = [];
   const executedFiles = new Set<string>();
@@ -127,13 +143,20 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
   let stack: Array<{ name: string; nesting: number; hasChildren: boolean }> = [];
   const occurrences = new Map<string, number>();
   let timedOut = false;
+  // Tests seen since the last file summary: they belong to the file that the next one names.
+  let unowned: NodeTestCaseOutcome[] = [];
 
   if (report.error) errors.push(String(report.error));
 
   for (const event of report.events) {
     const file = event.file ? String(event.file) : '';
     if (event.type === 'test:file-summary') {
-      if (file) executedFiles.add(file);
+      if (file) {
+        executedFiles.add(file);
+        if (typeof event.durationMs === 'number') fileDurations[file] = event.durationMs;
+        for (const test of unowned) test.testFile = file;
+      }
+      unowned = [];
       stack = [];
       continue;
     }
@@ -161,8 +184,9 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
 
     // A file-level load error in `node:test` (`isolation: 'process'`) emits a top-level `test:fail`
     // named after the file at line 1, column 1 with no child tests and no assertion error code.
-    const isModuleLoadFailure = event.type === 'test:fail' && nesting === 0 && !hasChildren &&
-      event.testType !== 'suite' && isSameFileName(event.name, file) &&
+    const isNamedAfterFile = nesting === 0 && isSameFileName(event.name, file);
+    const isModuleLoadFailure = event.type === 'test:fail' && isNamedAfterFile && !hasChildren &&
+      event.testType !== 'suite' && failureType !== 'hookFailed' &&
       event.line === 1 && (event.column === 1 || event.column === undefined) && event.error?.code !== 'ERR_ASSERTION';
 
     if (isModuleLoadFailure) {
@@ -176,7 +200,13 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
       continue;
     }
 
-    if (failureType === 'hookFailed' || failureType === 'uncaughtException' || failureType === 'unhandledRejection') {
+    const isRuntimeFailure = failureType !== undefined && RUNTIME_FAILURES.has(failureType);
+    if (isRuntimeFailure && trial) {
+      // The baseline passed without it, so the edit caused it. A failure in a todo test does not fail the suite.
+      if (event.todo === undefined && event.skip === undefined) runtimeFailures.push(errorMessage || `${failureType} in ${fullName}`);
+      // A hook of the file itself is reported as an entry named after the file, which is not a test.
+      if (isNamedAfterFile && event.testType === undefined) continue;
+    } else if (isRuntimeFailure) {
       const message = errorMessage || `${failureType} in ${fullName}`;
       if (file) fileErrors.push({ file, message });
       errors.push(message);
@@ -185,8 +215,9 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
 
     // A test can make its own assertions after awaiting subtests. Keep it in both inventories.
     if (event.testType === 'suite') {
-      if (event.type === 'test:fail' && failureType && failureType !== 'subtestsFailed' &&
-          failureType !== 'hookFailed' && failureType !== 'uncaughtException' && failureType !== 'unhandledRejection') {
+      // A suite inside one whose hook failed is cancelled with it; the hook is what failed the trial.
+      const followsParent = trial && failureType === 'cancelledByParent';
+      if (event.type === 'test:fail' && failureType && failureType !== 'subtestsFailed' && !isRuntimeFailure && !followsParent) {
         const message = errorMessage || `Suite failed: ${fullName}`;
         if (file) fileErrors.push({ file, message });
         errors.push(message);
@@ -203,7 +234,7 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
     const occurrence = occurrences.get(occKey) ?? 0;
     occurrences.set(occKey, occurrence + 1);
 
-    tests.push({
+    const outcome: NodeTestCaseOutcome = {
       id: isExecuted ? JSON.stringify([file, fullName, occurrence]) : JSON.stringify([file, fullName, status, occurrence]),
       project: '',
       file,
@@ -211,14 +242,23 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
       status,
       failures: status === 'failed' ? [errorMessage || 'Test failed'] : [],
       timeout: failureType === 'testTimeoutFailure',
-    });
+    };
+    tests.push(outcome);
+    // A file that registered no test is reported as one test named after it, without a file summary.
+    if (isNamedAfterFile && event.line === 1 && event.column === 1) outcome.testFile = file;
+    else unowned.push(outcome);
   }
 
   const effectiveFiles = executedFiles.size > 0 ? executedFiles : registeredFiles;
   const files = [...effectiveFiles].sort();
+  const failed = tests.filter(test => test.status === 'failed');
+  const passed = tests.filter(test => test.status === 'passed');
   if (expectedFiles.length) {
     const expected = new Set(expectedFiles.map(file => toPosix(file)));
-    const missing = [...expected].filter(file => !effectiveFiles.has(file));
+    // Only a failure explains files that were not started: a run without one has to cover them all.
+    const stoppedEarly = failed.length > 0 || runtimeFailures.length > 0 || errors.length > 0;
+    const notRun = new Set(stoppedEarly ? report.notRun ?? [] : []);
+    const missing = [...expected].filter(file => !effectiveFiles.has(file) && !notRun.has(file));
     const unexpected = files.filter(file => !expected.has(file));
     if (missing.length || unexpected.length) {
       const message = `Node test selection mismatch (missing: ${missing.join(', ') || 'none'}; unexpected: ${unexpected.join(', ') || 'none'})`;
@@ -227,8 +267,6 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
     }
   }
 
-  const failed = tests.filter(test => test.status === 'failed');
-  const passed = tests.filter(test => test.status === 'passed');
   const hasSummary = Boolean(report.summary);
 
   if (timedOut) {
@@ -246,10 +284,14 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
     };
   }
   if (exitCode === 0 && report.summary!.success === true && passed.length > 0 && !failed.length) {
-    return { status: 'passed', tests, files, errors, moduleErrors, fileErrors };
+    if (!runtimeFailures.length) return { status: 'passed', tests, files, errors, moduleErrors, fileErrors, fileDurations };
   }
   if (exitCode === 1 && report.summary!.success === false && failed.length > 0) {
     return { status: 'failed', tests, files, errors, moduleErrors, fileErrors };
+  }
+  // A failed hook need not fail a test, and Node 22 and 24 even exit with 0 after one in a suite's `after`.
+  if (runtimeFailures.length && (exitCode === 0 || exitCode === 1)) {
+    return { status: 'failed', ...(failed.length ? {} : { statusReason: runtimeFailures[0] }), tests, files, errors, moduleErrors, fileErrors };
   }
   return {
     status: 'error',
@@ -262,10 +304,36 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
   };
 }
 
+// Each test by the file that ran it, its name and its occurrence there. Unlike a test ID, this does not depend on
+// which other files ran, or in what order.
+function keyedByTestFile(tests: NodeTestCaseOutcome[]): Array<[string, NodeTestCaseOutcome]> {
+  const occurrences = new Map<string, number>();
+  return tests.map(test => {
+    const kind = test.status === 'skipped' || test.status === 'todo' ? test.status : 'executed';
+    const key = JSON.stringify([test.testFile, test.file, test.name, kind]);
+    const occurrence = occurrences.get(key) ?? 0;
+    occurrences.set(key, occurrence + 1);
+    return [`${key}#${occurrence}`, test];
+  });
+}
+
+// A trial that ran only some of the test files, in its own order, against the baseline of all of them: the trial's
+// tests under their baseline IDs, and the baseline tests of the files that the trial ran. A test the baseline does
+// not have gets an ID of its own, so that `verdict` finds the difference.
+export function alignNodeTrial(run: { tests?: unknown[]; files?: unknown[] }, baseline: { tests?: unknown[] }): { tests: NodeTestCaseOutcome[]; baselineTests: NodeTestCaseOutcome[] } {
+  const executed = new Set(run.files ?? []);
+  const baselineTests = keyedByTestFile((baseline.tests ?? []) as NodeTestCaseOutcome[]).filter(([, test]) => executed.has(test.testFile));
+  const baselineIds = new Map(baselineTests.map(([key, test]) => [key, test.id]));
+  return {
+    tests: keyedByTestFile((run.tests ?? []) as NodeTestCaseOutcome[]).map(([key, test]) => ({ ...test, id: baselineIds.get(key) ?? `not in baseline: ${key}` })),
+    baselineTests: baselineTests.map(([, test]) => test),
+  };
+}
+
 export function nodeTestCommand(
   rawRoot: string,
   temp: string,
-  { testFiles = [], timeout = 60_000, recordObservations = false }: NodeTestSettings = {},
+  { testFiles = [], timeout = 60_000, recordObservations = false, trial = false, bail = false }: NodeTestSettings = {},
 ) {
   const root = canonicalPath(rawRoot);
   const testsToRun = [...new Set(testFiles.map(file => inside(root, file)))];
@@ -284,6 +352,7 @@ export function nodeTestCommand(
     files: testsToRun,
     report,
     timeout: Math.max(100, timeout - 1_000),
+    ...(bail ? { bail } : {}),
     ...(recordObservations ? { execArgv: ['--import', preloadScriptUrl] } : {}),
   }), 'utf8');
   // `--worker-env NODE_OPTIONS=...` is the copy's own value; the preload is added to it, not put in its place.
@@ -308,6 +377,7 @@ export function nodeTestCommand(
     obsDir,
     expectedFiles,
     timeout,
+    trial,
     args: [supervisor, pid, String(timeout), runnerScript, manifest],
     options: {
       cwd: root,
@@ -339,7 +409,7 @@ export function readNodeObservations(obsDir: string | null | undefined): NodeObs
 }
 
 function nodeTestOutcome(
-  { report, obsDir, expectedFiles, timeout }: ReturnType<typeof nodeTestCommand>,
+  { report, obsDir, expectedFiles, timeout, trial }: ReturnType<typeof nodeTestCommand>,
   result: { status: number | null; stdout?: string; stderr?: string; error?: (Error & { code?: string }) | undefined },
 ): NodeTestOutcome {
   const output = result.error?.message ?? ((result.stderr ?? '') + (result.stdout ?? ''));
@@ -369,7 +439,7 @@ function nodeTestOutcome(
   }
   try {
     const parsed = JSON.parse(readFileSync(report, 'utf8'));
-    const classified = classifyNodeTestEvents(parsed, result.status, expectedFiles);
+    const classified = classifyNodeTestEvents(parsed, result.status, expectedFiles, { trial });
     const observations = obsDir ? readNodeObservations(obsDir) : undefined;
     return { ...classified, output, ...(observations !== undefined ? { observations } : {}) };
   } catch (error) {

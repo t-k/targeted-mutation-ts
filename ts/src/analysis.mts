@@ -327,6 +327,8 @@ interface AttemptSettings {
   collect?: string;
   isBaseline?: boolean;
   signal?: AbortSignal;
+  // `--runner node`: the test files to run instead of the selected ones, in this order, up to the first that fails.
+  reachingTestFiles?: string[];
   [key: string]: unknown;
 }
 
@@ -697,19 +699,24 @@ function plainTrials(root: string, subjects: AnalysisSubject[], options: Analysi
   const playwright = asynchronous ? runPlaywrightAsync : runPlaywright;
   const node = asynchronous ? runNodeTestAsync : runNodeTest;
   const vitest = asynchronous ? runVitestAsync : runVitest;
-  const runner = (workspace: string, temp: string, settings: RunnerSettings) => {
+  const runnerFor = ({ trial, reachingTestFiles }: AttemptSettings) => (workspace: string, temp: string, settings: RunnerSettings) => {
     const { isBaseline, witnessFile, signal } = settings;
     const timeout = ((isBaseline ? options['baseline-timeout'] : undefined) ?? options.timeout ?? 60) * 1000;
     if (options.runner === 'playwright') {
       const tests = options.test?.length && witnessFile ? [...options.test, witnessFile] : options.test;
       return playwright(workspace, temp, { config: options.config, projects: options.project, original: root, tests, timeout, signal: signal as AbortSignal | undefined });
     }
-    if (options.runner === 'node') return node(workspace, temp, { testFiles: options.test, timeout, signal: signal as AbortSignal | undefined });
+    if (options.runner === 'node') {
+      return node(workspace, temp, {
+        testFiles: reachingTestFiles ?? options.test, bail: reachingTestFiles !== undefined, trial: trial !== undefined,
+        timeout, signal: signal as AbortSignal | undefined,
+      });
+    }
     return vitest(workspace, temp, {
       ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs, timeout,
     });
   };
-  return (settings: Record<string, unknown> = {}) => makeAttempt(root, subjects, runner, options['copy-exclude'], new Map(),
+  return (settings: AttemptSettings = {}) => makeAttempt(root, subjects, runnerFor(settings), options['copy-exclude'], new Map(),
     { ...settings, signal: options.signal }, options['copy-include']);
 }
 

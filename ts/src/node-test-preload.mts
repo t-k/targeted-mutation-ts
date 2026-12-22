@@ -53,6 +53,8 @@ if (obsDir && rawWorkspace) {
   ns.loadedFiles = ns.loadedFiles || [];
 
   let untrackedChildSpawned = false;
+  // A child can end without leaving a record (SIGKILL), so the file that started it may reach more than is recorded.
+  let childSpawned = false;
   const noteUntrackedChild = () => {
     ns.tmtBeforeObservation?.();
     untrackedChildSpawned = true;
@@ -72,6 +74,7 @@ if (obsDir && rawWorkspace) {
     const orig = cpRecord[fnName];
     if (typeof orig !== 'function') continue;
     cpRecord[fnName] = function wrappedChildProcess(this: unknown, ...args: unknown[]) {
+      childSpawned = true;
       try { checkSpawnArgs(args); } catch {}
       return orig.apply(this, args);
     };
@@ -91,6 +94,7 @@ if (obsDir && rawWorkspace) {
     };
     workerThreads.Worker = class Worker extends OriginalWorker {
       constructor(filename: string | URL, opts?: workerThreads.WorkerOptions) {
+        childSpawned = true;
         try { checkWorkerOptions(opts); } catch {}
         super(filename, opts);
       }
@@ -141,6 +145,7 @@ if (obsDir && rawWorkspace) {
         isChildProcess: !isTestFile,
         ...(isMainThread ? {} : { isWorker: true }),
         ...(untrackedChildSpawned ? { untrackedChildSpawned: true } : {}),
+        ...(childSpawned ? { childSpawned: true } : {}),
         ...(concurrentTestsDetected ? { concurrentTestsDetected: true } : {}),
         coverage: ns.mutantCoverage ?? { static: {}, perTest: {} },
         observed: ns.observed ?? {},

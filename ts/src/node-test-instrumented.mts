@@ -8,7 +8,7 @@ import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { extract } from './extract.mjs';
 import { inParallel } from './in-parallel.mjs';
-import { runNodeTestAsync } from './node-test.mjs';
+import { alignNodeTrial, runNodeTestAsync } from './node-test.mjs';
 import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { selectScope } from './scope.mjs';
 import { candidateKey } from './shard.mjs';
@@ -81,6 +81,7 @@ interface NodeAgreementEntry {
 interface NodeObservationRecord {
   isChildProcess?: boolean;
   untrackedChildSpawned?: boolean;
+  childSpawned?: boolean;
   file?: string;
   coverage?: { static: Record<string, unknown>; perTest: Record<string, unknown> };
   observed?: Record<string, unknown>;
@@ -133,6 +134,44 @@ export function hasCompleteNodeObservations(baselineFiles: unknown, observations
     (observations as NodeObservationRecord[]).filter((r) => !r?.isChildProcess).map((r) => r?.file).filter(Boolean),
   );
   return baselineFiles.every(file => recordedFiles.has(file));
+}
+
+interface ReachBaseline {
+  files?: string[];
+  tests?: Array<{ testFile?: string }>;
+  fileDurations?: Record<string, number>;
+}
+
+// The test files whose run can tell an edit apart, fastest first, by the ID of its switch: those that hit it, and
+// those that started a child process or Worker, whose own hits can be missing. `undefined` where the records do not
+// settle it, and the trial then runs every test file.
+export function indexReachingTestFiles(observations: NodeObservationRecord[], baseline: ReachBaseline): (id: string) => string[] | undefined {
+  const known = new Set(baseline.files ?? []);
+  const testRecords = observations.filter(record => !record.isChildProcess);
+  const incomplete = observations.some(record => record.untrackedChildSpawned) ||
+    testRecords.some(record => !known.has(record.file ?? '')) ||
+    (baseline.tests ?? []).some(test => !known.has(test.testFile ?? ''));
+  if (incomplete) return () => undefined;
+
+  const direct = new Map<string, Set<string>>();
+  const throughChild = new Set<string>();
+  for (const { file, isChildProcess, coverage } of observations) {
+    for (const counts of [coverage?.static ?? {}, ...Object.values(coverage?.perTest ?? {})]) {
+      for (const [id, hits] of Object.entries(counts as Record<string, unknown>)) {
+        if (!hits) continue;
+        if (isChildProcess) throughChild.add(id);
+        else direct.set(id, (direct.get(id) ?? new Set()).add(file!));
+      }
+    }
+  }
+  const parents = testRecords.filter(record => record.childSpawned).map(record => record.file!);
+  const duration = (file: string) => baseline.fileDurations?.[file] ?? Number.POSITIVE_INFINITY;
+  return id => {
+    if (!direct.has(id) && !throughChild.has(id)) return undefined;
+    if (throughChild.has(id) && !parents.length) return undefined;
+    return [...new Set([...(direct.get(id) ?? []), ...parents])]
+      .sort((a, b) => (duration(a) === duration(b) ? a.localeCompare(b) : duration(a) - duration(b)));
+  };
 }
 
 function toReportedNonComparison(mutant: NodeMutant, profile: string): NodeMutant {
@@ -269,7 +308,19 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const attempt = sourceTrialsAsync(root, allSubjects.map((s) => ({
     ...s,
     digest: s.digest ?? createHashDigest(s.input),
-  })), { ...options, runner: 'node' }) as (args: { trial: unknown }) => Promise<TrialRunResult & { copyEnv?: NodeJS.ProcessEnv; tests?: NodeTestCase[] }>;
+  })), { ...options, runner: 'node' }) as (args: { trial: unknown; reachingTestFiles?: string[] }) => Promise<TrialRunResult & { copyEnv?: NodeJS.ProcessEnv; tests?: NodeTestCase[] }>;
+  const reachingFilesOf = indexReachingTestFiles(observations, baseline);
+  const runTrial = async (trial: unknown, switchId: string | undefined) => {
+    const reachingTestFiles = switchId === undefined ? undefined : reachingFilesOf(switchId);
+    if (!reachingTestFiles) {
+      const runResult = await attempt({ trial });
+      return { runResult, status: verdict(runResult, baseline) };
+    }
+    const run = await attempt({ trial, reachingTestFiles });
+    const { tests, baselineTests } = alignNodeTrial(run, baseline);
+    const runResult = { ...run, tests: tests as NodeTestCase[] };
+    return { runResult, status: verdict(runResult, { tests: baselineTests }) };
+  };
 
   const inputByFile = new Map<string, Buffer>(targets.map((t) => [t.file, t.input]));
   const concurrency = options.concurrency ?? Math.max(1, Math.min(4, availableParallelism() - 1));
@@ -328,7 +379,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   }
 
   const focusedVerdicts = new Map<number, Record<string, unknown>>();
-  const focusedTasks: Array<{ index: number; trial: NodeTrialLike; cov: NodeCoverageInfo | null }> = [];
+  const focusedTasks: Array<{ index: number; trial: NodeTrialLike; cov: NodeCoverageInfo | null; switchId: string | undefined }> = [];
   for (const [index, trial] of focusedTrials.entries()) {
     const isAuditIgnore = trial.ignored !== undefined && auditIgnores;
     if (trial.ignored !== undefined && !isAuditIgnore) continue;
@@ -354,7 +405,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       focusedVerdicts.set(index, { status: 'unreached', evidence: 'coverage' });
       continue;
     }
-    focusedTasks.push({ index, trial, cov });
+    focusedTasks.push({ index, trial, cov, switchId });
   }
 
   // 2. Evaluate non-comparison built-in targeted/full mutants.
@@ -435,12 +486,11 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${totalActive} reached trial(s)${eta}...`);
   let done = 0;
 
-  await inParallel(focusedTasks, concurrency, async ({ index, trial, cov }) => {
+  await inParallel(focusedTasks, concurrency, async ({ index, trial, cov, switchId }) => {
     if (options.signal?.aborted) return;
-    const runResult = await attempt({ trial });
+    const { runResult, status } = await runTrial(trial, switchId);
     // A runner the signal stopped did not finish its tests; a trial that completed keeps its verdict.
     if (cutBySignal(options.signal, runResult)) return;
-    const status = verdict(runResult, baseline);
     const reachedTests = cov ? [...cov.covered].map(id => passedTests.get(id)).filter((t): t is NodeTestCase => Boolean(t)).map(testcase) : [];
     const entry = {
       status,
@@ -478,7 +528,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       return;
     }
     const trial = { site: { location: mutant.location }, edit: mutant.edit, replacement: mutant.replacement, source: mutant.source };
-    const runResult = await attempt({ trial });
+    const { runResult, status } = await runTrial(trial, mutant.id);
     if (cutBySignal(options.signal, runResult)) {
       nonCompResults.set(mutant.id, {
         ...mutant,
@@ -488,7 +538,6 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       });
       return;
     }
-    const status = verdict(runResult, baseline);
     const failedList = status === 'killed' ? (runResult.tests ?? []).filter((t) => t.status === 'failed').map(testcase) : undefined;
     if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(status)) {
       const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {

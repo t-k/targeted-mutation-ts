@@ -62,18 +62,26 @@ const reportPath = manifest.report;
 const timeout = typeof manifest.timeout === 'number' && manifest.timeout > 0 ? manifest.timeout : undefined;
 const execArgv = Array.isArray(manifest.execArgv) && manifest.execArgv.length ? manifest.execArgv : undefined;
 
-const events = [];
+// One run per file, in the given order, until a file fails: a trial needs one failure, not all of them.
+const bail = manifest.bail === true && files.length > 0;
+
+const RUNTIME_FAILURES = new Set(['hookFailed', 'uncaughtException', 'unhandledRejection']);
+const events: Array<RunnerEventEntry | Record<string, unknown>> = [];
 const stderrByFile = new Map();
 const MAX_STDERR_PER_FILE = 2_000;
-let summary = null;
-let fatalError = null;
+type RunSummary = { success: boolean; counts: Record<string, number> };
+let summary: RunSummary | null = null;
+let fatalError: string | null = null;
+let notRun: string[] = [];
 
-try {
+async function runFiles(selected: string[]): Promise<{ summary: RunSummary | null; failed: boolean }> {
+  let ownSummary: RunSummary | null = null;
+  let runtimeFailure = false;
   const stream = run({
     cwd: workspace,
     isolation: 'process',
     concurrency: 1,
-    ...(files.length ? { files } : {}),
+    ...(selected.length ? { files: selected } : {}),
     ...(timeout ? { timeout } : {}),
     ...(execArgv ? { execArgv } : {}),
   });
@@ -88,13 +96,14 @@ try {
     }
     if (type === 'test:summary') {
       if (!data.file) {
-        summary = { success: Boolean(data.success), counts: data.counts ?? {} };
+        ownSummary = { success: Boolean(data.success), counts: { ...data.counts } };
       } else {
         events.push({
           type: 'test:file-summary',
           file: normalizeFile(workspace, data.file),
           success: Boolean(data.success),
           counts: data.counts ?? {},
+          durationMs: data.duration_ms,
         });
       }
       continue;
@@ -115,15 +124,37 @@ try {
       if (data.todo !== undefined && data.todo !== false) entry.todo = data.todo === true ? true : String(data.todo);
       if (data.details?.type) entry.testType = String(data.details.type);
       if (type === 'test:fail') entry.error = serializeError(data.details?.error);
+      // Node 22 and 24 count a file whose suite failed in an `after` hook as successful.
+      if (entry.todo === undefined && RUNTIME_FAILURES.has(entry.error?.failureType ?? '')) runtimeFailure = true;
     }
     events.push(entry);
+  }
+  return { summary: ownSummary, failed: ownSummary?.success !== true || runtimeFailure };
+}
+
+function addSummaries(left: RunSummary, right: RunSummary): RunSummary {
+  const counts = { ...left.counts };
+  for (const [name, count] of Object.entries(right.counts)) counts[name] = (counts[name] ?? 0) + count;
+  return { success: left.success && right.success, counts };
+}
+
+try {
+  const batches: string[][] = bail ? files.map((file: string) => [file]) : [files];
+  for (const [index, batch] of batches.entries()) {
+    const result = await runFiles(batch);
+    // A file without a summary leaves the whole run without one.
+    summary = index === 0 || !summary || !result.summary ? result.summary : addSummaries(summary, result.summary);
+    if (bail && result.failed) {
+      notRun = files.slice(index + 1).map((file: string) => normalizeFile(workspace, file) ?? file);
+      break;
+    }
   }
 } catch (error) {
   fatalError = String((error as { message?: unknown })?.message ?? error);
 }
 
 const fileStderr = Object.fromEntries([...stderrByFile].filter(([, text]) => text.trim().length > 0));
-const payload = { workspace, events, summary, ...(Object.keys(fileStderr).length ? { fileStderr } : {}), ...(fatalError ? { error: fatalError } : {}) };
+const payload = { workspace, events, summary, ...(notRun.length ? { notRun } : {}), ...(Object.keys(fileStderr).length ? { fileStderr } : {}), ...(fatalError ? { error: fatalError } : {}) };
 writeFileSync(reportPath + '.part', JSON.stringify(payload), 'utf8');
 renameSync(reportPath + '.part', reportPath);
 process.exitCode = !fatalError && summary?.success === true ? 0 : 1;
