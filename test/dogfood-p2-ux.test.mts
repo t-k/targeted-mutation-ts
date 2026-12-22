@@ -38,15 +38,16 @@ function cli(args: string[], cwd?: string) {
 
 const posix = (files: string[] | undefined) => (files ?? []).map(file => file.replaceAll('\\', '/')).sort();
 
-describe('O-1: a baseline whose tests fail is not run a second time', () => {
-  const failed = { id: 't', file: 'a.test.ts', name: 'fails', failures: ['expected 1 to be 2'] };
+describe('O-1: a baseline whose tests fail does not run the whole suite a second time', () => {
+  const failed = { file: 'a.test.ts', name: 'fails', failures: ['expected 1 to be 2'] };
   const noSites = { schemaVersion: 1, runner: 'vitest', extraction: [{ file: 'a.ts', path: 'fast' }], mutants: [], diagnostics: [], evaluation: 'no_sites' };
   const passedFocus = { ...noSites, evaluation: 'evaluated', baseline: { status: 'passed', tests: 1 } };
   const sessionWith = (baseline: object) => ({ schemaVersion: 1, runner: 'vitest', extraction: [], mutants: [], diagnostics: [], evaluation: 'baseline_error', baseline });
 
-  async function run(focused: any, baseline: object) {
-    const calls: string[] = [];
-    const report: any = await analyzeOperators('.', [], { mutators: 'targeted' }, {
+  async function run(focused: any, baseline: object, plain: object = { status: 'failed', tests: [{ ...failed, id: 't', status: 'failed' }] }, options: object = {}) {
+    const calls: Array<string | string[]> = [];
+    const report: any = await analyzeOperators('.', [], { mutators: 'targeted', ...options }, {
+      runPlainTests: async (_project: string, testFiles: string[]) => { calls.push(testFiles); return plain; },
       analyze: () => { calls.push('rewrite'); return { ...noSites, evaluation: 'evaluated' }; },
       prepareAnalysis: () => focused.evaluation === 'no_sites'
         ? { report: focused }
@@ -57,9 +58,10 @@ describe('O-1: a baseline whose tests fail is not run a second time', () => {
     return { calls, report };
   }
 
-  it('reports the failed tests of the session at once', async () => {
-    const { calls, report } = await run(noSites, { status: 'error', errors: [], output: 'x', failedTests: [failed] });
-    assert.deepEqual(calls, []);
+  it('runs only the failed files again, and reports the tests that fail there too', async () => {
+    const workerOnly = { ...failed, file: 'b.test.ts', name: 'worker only' };
+    const { calls, report } = await run(noSites, { status: 'error', errors: [], output: 'x', failedTests: [failed, workerOnly, failed] });
+    assert.deepEqual(calls, [['a.test.ts', 'b.test.ts']]);
     assert.equal(report.evaluation, 'baseline_error');
     assert.equal(report.baseline.status, 'failed');
     assert.deepEqual(report.baseline.failedTests, [failed]);
@@ -74,6 +76,7 @@ describe('O-1: a baseline whose tests fail is not run a second time', () => {
       ['worker-only restriction', noSites, { status: 'error', failedTests: [{ ...failed, failures: ['TypeError: process.chdir() is not supported in workers'] }] }],
       ['worker-only restriction beside another failure', noSites, { status: 'error', failedTests: [failed, { ...failed, failures: ['x', 'process.chdir() is not supported in workers'] }] }],
       ['plain baseline passed', passedFocus, { status: 'error', failedTests: [failed] }],
+      ['no file to run again', noSites, { status: 'error', failedTests: [{ ...failed, file: undefined }] }],
     ];
     for (const [label, focused, baseline] of cases) {
       const { calls, report } = await run(focused, baseline);
@@ -82,13 +85,53 @@ describe('O-1: a baseline whose tests fail is not run a second time', () => {
     }
   });
 
-  it('runs a failing Vitest suite exactly once from the CLI', () => withProject({
-    'subject.ts': 'export const label = (name?: string) => name ?? "anon";\n',
+  it('falls back when the failed files pass outside the session, or that run settles nothing', async () => {
+    const session = { status: 'error', failedTests: [failed] };
+    for (const plain of [{ status: 'passed', tests: [{ id: 't', status: 'passed' }] }, { status: 'error', output: 'Vitest test selection mismatch' }]) {
+      const { calls, report } = await run(noSites, session, plain);
+      assert.deepEqual(calls, [['a.test.ts'], 'rewrite'], plain.status);
+      assert.equal(report.operatorExecution, 'source-rewrite');
+    }
+    // A run that timed out would do so again; the failures of the session are all there is to report.
+    const { calls, report } = await run(noSites, session, { status: 'timeout' });
+    assert.deepEqual(calls, [['a.test.ts']]);
+    assert.deepEqual([report.evaluation, report.baseline.failedTests], ['baseline_error', [failed]]);
+    // An unhandled error beside a failed test.
+    assert.deepEqual((await run(noSites, session, { status: 'error', tests: [{ ...failed, status: 'failed' }], errors: ['x'] })).calls, [['a.test.ts']]);
+  });
+
+  const labelSource = 'export const label = (name?: string) => name ?? "anon";\n';
+  const labelTest = 'import { appendFileSync } from "node:fs"; import { expect, it } from "vitest"; import { label } from "./subject";\n' +
+    'it("labels", () => { appendFileSync(process.env.TMT_TEST_COUNTER!, "label\\n"); expect(label()).toBe("anon"); expect(label("")).toBe(""); });\n';
+  const forksOnly: Array<[string, string]> = [
+    ['the main thread', 'import { isMainThread } from "node:worker_threads"; import { expect, it } from "vitest";\nit("main", () => { expect(isMainThread).toBe(true); });\n'],
+    ['process.env.TZ', 'import { expect, it } from "vitest";\nit("zones", () => { for (const [zone, hour] of [["Asia/Tokyo", 9], ["America/New_York", 19]] as const) { process.env.TZ = zone; expect(new Date(0).getHours()).toBe(hour); } });\n'],
+  ];
+  for (const [name, source] of forksOnly) {
+    it(`completes a suite that needs ${name}, which worker threads do not give it`, { skip: process.platform === 'win32' }, () => withProject({
+      'subject.ts': labelSource, 'subject.test.ts': labelTest, 'forks.test.ts': source,
+      'vitest.config.ts': 'import { defineConfig } from "vitest/config"; export default defineConfig({ test: { pool: "forks" } });\n',
+    }, root => {
+      const result = spawnSync(process.execPath, [cliPath, 'analyze', root, 'subject.ts', '--format', 'json'], {
+        encoding: 'utf8', timeout: 120_000, env: { ...process.env, TMT_TEST_COUNTER: join(root, 'counter.log') },
+      });
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.evaluation, 'evaluated');
+      assert.equal(report.operatorExecution, 'source-rewrite');
+      assert.ok(report.mutants.length >= 1);
+      assert.ok(report.mutants.every((mutant: any) => mutant.status === 'killed'), result.stdout);
+    }));
+  }
+
+  it('runs a failing Vitest file once more from the CLI, and the other files only once', () => withProject({
+    'subject.ts': labelSource,
+    'other.test.ts': labelTest,
     'subject.test.ts': [
       'import { appendFileSync } from "node:fs";',
       'import { expect, it } from "vitest";',
       'import { label } from "./subject";',
-      'it("fails", () => { appendFileSync(process.env.TMT_TEST_COUNTER!, "run\\n"); expect(label()).toBe("nobody"); });',
+      'it("fails", () => { appendFileSync(process.env.TMT_TEST_COUNTER!, "fails\\n"); expect(label()).toBe("nobody"); });',
       '',
     ].join('\n'),
   }, root => {
@@ -101,7 +144,7 @@ describe('O-1: a baseline whose tests fail is not run a second time', () => {
     assert.equal(report.evaluation, 'baseline_error');
     assert.deepEqual(report.baseline.failedTests.map((entry: any) => entry.name), ['fails']);
     assert.ok(existsSync(counter));
-    assert.equal(readFileSync(counter, 'utf8'), 'run\n');
+    assert.deepEqual(readFileSync(counter, 'utf8').trim().split('\n').sort(), ['fails', 'fails', 'label']);
     // O-2: the failure of a run with a named source file points at the narrower selections.
     assert.ok(report.baseline.hints.some((hint: string) => /--related/.test(hint) && /--test/.test(hint)), JSON.stringify(report.baseline.hints));
   }));
@@ -237,7 +280,15 @@ describe('O-4: test files are not mutated', () => {
     assert.deepEqual(posix(selectScope(root, []).map(entry => entry.file)), sources);
     assert.deepEqual(posix(validateAndExpandInputs(root, ['src']).files), sources.filter(file => file.startsWith('src/')));
     assert.deepEqual(posix(validateAndExpandInputs(root, ['src/**/*.ts']).files), sources.filter(file => file.startsWith('src/')));
-    assert.equal(validateAndExpandInputs(root, ['tests']).emptyScope, true);
+    for (const directory of ['tests', './tests', join(root, 'tests'), 'src/__tests__']) {
+      assert.throws(() => validateAndExpandInputs(root, [directory]), new RegExp(`matched only test files: ${directory.replaceAll('\\', '\\\\')} `), directory);
+    }
+    // As with a glob, another entry that selects something does not hide the one that selects nothing.
+    assert.throws(() => validateAndExpandInputs(root, ['src', 'tests']), /matched only test files: tests /);
+    assert.throws(() => validateAndExpandInputs(root, ['src/commands'], { test: ['src/commands/test/run.ts'] }), /matched only test files: src\/commands /);
+    // A directory without any source file is still an empty scope.
+    mkdirSync(join(root, 'empty'));
+    assert.equal(validateAndExpandInputs(root, ['empty']).emptyScope, true);
     assert.throws(() => validateAndExpandInputs(root, ['tests/**/*.ts']), /matched only test files: tests\/\*\*\/\*\.ts/);
   }));
 
@@ -261,6 +312,14 @@ describe('O-4: test files are not mutated', () => {
     // In-source tests: the same file is both the source and the test.
     assert.deepEqual(posix(validateAndExpandInputs(root, ['src/checks.ts'], { test }).files), ['src/checks.ts']);
     assert.deepEqual(posix(validateAndExpandInputs(root, ['tests/foo.ts']).files), ['tests/foo.ts']);
+  }));
+
+  it('refuses a directory of test files from the CLI with the message for a glob', () => withProject(layout, root => {
+    for (const entry of ['test', 'test/*.ts']) {
+      const result = cli(['analyze', '.', entry, '--list'], root);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /matched only test files: test.* \(name a file exactly to analyze it\)/);
+    }
   }));
 
   it('lists no candidate in a test file from the CLI', () => withProject(layout, root => {

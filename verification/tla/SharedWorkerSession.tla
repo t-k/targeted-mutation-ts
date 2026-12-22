@@ -2,13 +2,15 @@
 \* The session of a project whose baseline shares one worker between test files (`isolate: false`), for one test file.
 \* Trials run in workers of the file's own. A control run follows each in-worker trial. A test file may need state
 \* that another test file leaves in the shared worker: its tests pass in the baseline and fail in their own worker.
-\* One of the file's tests may reach the switches a different number of times in every run. A changed hit count then
-\* does not say whether a trial changed the worker. The next worker first runs the file without a mutation: only a
-\* difference in that run shows that the count varies by itself, and the stopped mutation goes back to the worker.
+\* One of the file's tests may reach some switches a different number of times in every run, and others always as
+\* often. A changed hit count then does not say whether a trial changed the worker. The next worker first runs the
+\* file without a mutation: only a difference in that run shows that the count varies by itself, and the stopped
+\* mutation goes back to the worker. Each mutation has its own switch, and what a clean run showed about one switch
+\* says nothing about the others that the same test reaches.
 \* What a worker does not decide gets a fresh run, after a run of the same tests without the mutation.
 \*
-\* Assumption, as in InWorkerTrials: a changed worker shows in the control run, here as a changed count of a steady
-\* test or as a failure. The runner compares steady tests exactly also once it knows the varying ones.
+\* Assumption, as in InWorkerTrials: a changed worker shows in the control run. For a switch with a steady count that
+\* is a changed count or a failure; for one whose count varies it is a failure, since the count cannot tell.
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -16,16 +18,17 @@ CONSTANTS
   ControlRuns,     \* a control run follows each in-worker trial
   CleanProbes,     \* a changed count is explained only by a clean run (FALSE: every changed count is accepted)
   LearnsVarying,   \* clean runs are used at all (FALSE: the behavior before the change)
+  PerSwitch,       \* a varying count loosens the check of its own switch only (FALSE: of every switch of the test)
   FreshControls    \* a fresh trial needs its tests to pass without the mutation
 
 VARIABLES
   truth,       \* what each mutation deserves when its tests run in a clean worker
   dirties,     \* whether a mutation's trial changes the worker
   dependent,   \* whether the file needs state of another test file
-  varies,      \* whether the file has a test with a varying hit count
+  varies,      \* the mutations whose switch the file's test reaches a varying number of times
   worker, known, probeDue, pending, fruitless, restarts, stopped,
   status, verdict,
-  coincided    \* a clean run of a file with a varying test happened to repeat the baseline's count
+  coincided    \* a clean run happened to repeat the baseline's count of a switch that varies
 
 constant == <<truth, dirties, dependent, varies>>
 vars == <<truth, dirties, dependent, varies, worker, known, probeDue, pending, fruitless, restarts, stopped, status, verdict, coincided>>
@@ -37,8 +40,8 @@ Init ==
   /\ truth \in [Mutants -> Results]
   /\ dirties \in [Mutants -> BOOLEAN]
   /\ dependent \in BOOLEAN
-  /\ varies \in BOOLEAN
-  /\ worker = "clean" /\ known = FALSE /\ probeDue = FALSE /\ pending = 0 /\ fruitless = 0
+  /\ varies \in SUBSET Mutants
+  /\ worker = "clean" /\ known = {} /\ probeDue = FALSE /\ pending = 0 /\ fruitless = 0
   /\ restarts = 0 /\ stopped = FALSE
   /\ status = [m \in Mutants |-> "planned"]
   /\ verdict = [m \in Mutants |-> "none"]
@@ -50,6 +53,9 @@ Outcomes(m, state) == IF state = "changed" \/ dependent THEN Results ELSE {truth
 Decide(m, result) ==
   /\ status' = [status EXCEPT ![m] = "decided"]
   /\ verdict' = [verdict EXCEPT ![m] = result]
+
+\* Whether the control run of a mutation accepts another count than the baseline's.
+Loose(m, learned) == IF PerSwitch THEN m \in learned ELSE learned # {}
 
 \* The control run passed and its counts are accepted. The worker goes on with the next mutation.
 Accept(m) ==
@@ -70,27 +76,29 @@ Replace(m, countOnly) ==
 
 Trial(m) ==
   /\ ~stopped /\ ~probeDue /\ status[m] = "planned"
-  /\ \E noise \in IF varies THEN BOOLEAN ELSE {FALSE} :
-       LET changed == worker = "changed" \/ dirties[m] IN
+  /\ \E noise \in IF m \in varies THEN BOOLEAN ELSE {FALSE} :
+       LET changed == worker = "changed" \/ dirties[m]
+           loose == Loose(m, known) IN
        IF ~ControlRuns THEN Accept(m)
        ELSE IF dependent THEN Replace(m, FALSE)
        ELSE \/ changed /\ CleanProbes /\ Replace(m, FALSE)
-            \/ changed /\ CleanProbes /\ Replace(m, TRUE)
+            \/ changed /\ CleanProbes /\ ~loose /\ Replace(m, TRUE)
+            \/ changed /\ CleanProbes /\ loose /\ m \notin varies /\ Accept(m)
             \/ changed /\ ~CleanProbes /\ Accept(m)
-            \/ ~changed /\ noise /\ ~known /\ CleanProbes /\ Replace(m, TRUE)
-            \/ ~changed /\ (~noise \/ known \/ ~CleanProbes) /\ Accept(m)
+            \/ ~changed /\ noise /\ ~loose /\ CleanProbes /\ Replace(m, TRUE)
+            \/ ~changed /\ (~noise \/ loose \/ ~CleanProbes) /\ Accept(m)
 
 \* The first run of a new worker, without a mutation. A count that differs from the baseline varies by itself. The
-\* stopped mutation returns to the worker and its stop does not count, but only when that explains its control run:
-\* a changed worker shows in a steady test, whose count this run repeated.
+\* stopped mutation returns to the worker and its stop does not count, but only when the varying count is that of its
+\* own switch: a worker that it changed shows in a count that this run repeated.
 Probe ==
   /\ probeDue /\ ~stopped
   /\ probeDue' = FALSE /\ pending' = 0
-  /\ \E noise \in IF varies THEN BOOLEAN ELSE {FALSE} :
-       /\ coincided' = (coincided \/ (varies /\ ~noise))
-       /\ IF noise /\ ~known
-         THEN /\ known' = TRUE /\ fruitless' = 0
-              /\ IF dirties[pending]
+  /\ \E noisy \in SUBSET varies :
+       /\ coincided' = (coincided \/ noisy # varies)
+       /\ IF noisy \ known # {}
+         THEN /\ known' = known \cup noisy /\ fruitless' = 0
+              /\ IF dirties[pending] \/ ~Loose(pending, known \cup noisy)
                    THEN UNCHANGED <<status, restarts>>
                    ELSE /\ status' = [status EXCEPT ![pending] = "planned"]
                         /\ restarts' = restarts - 1
@@ -113,7 +121,7 @@ Next == (\E m \in Mutants : Trial(m) \/ Fresh(m)) \/ Probe \/ (Done /\ UNCHANGED
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
 TypeOK ==
-  /\ worker \in {"clean", "changed"} /\ known \in BOOLEAN /\ probeDue \in BOOLEAN /\ stopped \in BOOLEAN
+  /\ worker \in {"clean", "changed"} /\ known \subseteq varies /\ probeDue \in BOOLEAN /\ stopped \in BOOLEAN
   /\ pending \in 0..Count /\ restarts \in 0..(MaxRestarts + 1) /\ fruitless \in 0..MaxProbes
   /\ status \in [Mutants -> {"planned", "open", "decided"}]
   /\ verdict \in [Mutants -> Results \cup {"none", "unstable"}]

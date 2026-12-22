@@ -298,7 +298,8 @@ Runner (analyze):
   --test FILE                   Run only this test file or glob. Repeatable. With --related, narrows related tests.
                                 '!PATTERN' leaves test files out of the selection (e.g. --test '!test/slow/**').
   --related                     Select only Vitest test files related to the target source files (Vitest only).
-  --timeout SECONDS             Time limit for one run of the suite (default: 60).
+  --timeout SECONDS             Time limit for one run of the suite (default: 60). With --runner node, a trial
+                                without this option gets 10 times the baseline, within 5 to 60 seconds.
   --baseline-timeout SECONDS    Time limit for the baseline suite run (defaults to --timeout).
   --baseline-workers N          Vitest workers for the baseline run (default: 1 for focused trace; --concurrency for session).
   --after-failed-trial CMD      Shell command run after a failed/timed-out/errored trial (before control) to reset external state.

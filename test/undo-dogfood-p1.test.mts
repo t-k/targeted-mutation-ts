@@ -157,7 +157,9 @@ const typeEdits: EditPair[] = [
   ['declare global', () => '', n => `declare global { interface W${n} {} }`],
   ['type-only namespace', () => '', n => `namespace TN${n} { export type A = 1 }`],
   ['overload', n => `function o${n}(a) {}`, n => `function o${n}(a: string): void;\nfunction o${n}(a: any) {}`],
-  ['class property without initializer', n => `class P${n} {\n}`, n => `class P${n} {\n  a: string;\n  b?: number;\n  static s: 1;\n  declare d: 1;\n}`],
+  ['declared class field', n => `class P${n} {\n}`, n => `class P${n} {\n  declare d: 1;\n  declare static s: 1;\n}`],
+  ['abstract class field', n => `abstract class P${n} {\n}`, n => `abstract class P${n} {\n  abstract a: string;\n}`],
+  ['annotation of a class field without initializer', n => `class P${n} { a; static s }`, n => `class P${n} { a?: string; static s: number }`],
   ['class property type', n => `class Q${n} { a: string; b: number = 1 }`, n => `class Q${n} { private readonly a!: number; protected b: 1 | 2 = 1 }`],
   ['implements and abstract', n => `class R${n} { m() {} }`, n => `abstract class R${n}<T> implements I { abstract z(): T; public m(): void {} }`],
 ];
@@ -168,6 +170,11 @@ const runtimeEdits: EditPair[] = [
   ['parameter property', n => `class A${n} { constructor(x: number) {} }`, n => `class A${n} { constructor(public x: number) {} }`],
   ['readonly parameter property', n => `class A${n} { constructor(x: number) {} }`, n => `class A${n} { constructor(readonly x: number) {} }`],
   ['class field initializer', n => `class F${n} { x: number }`, n => `class F${n} { x: number = 1 }`],
+  // With `useDefineForClassFields` these define a property, and in a subclass they overwrite the inherited one.
+  ['class field without initializer', n => `class A${n} { }`, n => `class A${n} { x: string; }`],
+  ['static class field without initializer', n => `class A${n} { }`, n => `class A${n} { static x: number; }`],
+  ['field that shadows an inherited one', n => `class B${n} extends A { }`, n => `class B${n} extends A { name: string; }`],
+  ['declared field made a real one', n => `class B${n} extends A { declare name: string; }`, n => `class B${n} extends A { name: string; }`],
   ['class field value', n => `class F${n} { x = 1 }`, n => `class F${n} { x = 2 }`],
   ['static class field', n => `class F${n} { static x: number }`, n => `class F${n} { static x: number = 1 }`],
   ['field moved into the constructor', n => `class F${n} { x = 1; constructor() {} }`, n => `class F${n} { x: number; constructor() { this.x = 1; } }`],
@@ -279,6 +286,25 @@ test('a file whose types alone changed gives no UNTESTED CHANGE and no run', () 
   const mixed = analyzeUndoneChanges(root, ['subject.ts'], { since: 'HEAD' }, survives);
   assert.ok(mixed.diagnostics.length >= 1);
   assert.ok(mixed.diagnostics.every(entry => entry.kind === 'UNTESTED CHANGE'));
+}));
+
+// A helper that registers tests is their `file`; the file that `node:test` ran is their `testFile`.
+test('a Node test file whose tests a helper registers is not put back, and the helper is', () => repository(async (root, git) => {
+  const files = ['subject.mjs', 'checks.mjs', 'helper.mjs', 'plain.mjs'];
+  for (const name of files) writeFileSync(join(root, name), 'export const a = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  for (const name of files) writeFileSync(join(root, name), 'export const a = 2;\n');
+  const tests = [
+    { id: '1', file: 'helper.mjs', testFile: 'checks.mjs', name: 'registered by the helper', status: 'passed' },
+    { id: '2', file: 'plain.mjs', testFile: 'plain.mjs', name: 'registered directly', status: 'passed' },
+  ];
+  const answer = () => ({ status: 'passed', tests });
+  const reports = [
+    analyzeUndoneChanges(root, files, { since: 'HEAD', runner: 'node' }, { sourceTrials: () => answer }),
+    await analyzeUndoneChangesAsync(root, files, { since: 'HEAD', runner: 'node' }, { sourceTrialsAsync: () => async () => answer() }),
+  ];
+  for (const report of reports) assert.deepEqual(report.mutants.map(mutant => mutant.location.file).sort(), ['helper.mjs', 'subject.mjs']);
 }));
 
 // O-7.

@@ -517,14 +517,17 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
   }
 
   const expandedFiles: string[] = [];
+  const sourcesOf = (entry: string, matched: string[]): string[] => {
+    const sources = withoutTestFiles(root, matched, expandedTests);
+    if (matched.length && !sources.length) throw new Error(`Source file pattern matched only test files: ${entry} (name a file exactly to analyze it)`);
+    return sources;
+  };
   for (const entry of positiveFiles) {
     if (isPattern(entry)) {
       const matched = outsideNestedWorktrees(expandProjectGlob(root, entry));
       if (!matched.length) throw new Error(`Source file pattern matched no files: ${entry}`);
       for (const m of matched) inside(root, m);
-      const sources = withoutTestFiles(root, matched, expandedTests);
-      if (!sources.length) throw new Error(`Source file pattern matched only test files: ${entry} (name a file exactly to analyze it)`);
-      expandedFiles.push(...sources);
+      expandedFiles.push(...sourcesOf(entry, matched));
     } else {
       const candidate = resolve(root, entry);
       const st = statSync(candidate, { throwIfNoEntry: false });
@@ -535,7 +538,7 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
       if (st.isDirectory()) {
         const { exclusions, inclusions } = getDirFilters();
         const matched = listSource(root, exclusions, targetDirOrFile, inclusions).sort();
-        expandedFiles.push(...withoutTestFiles(root, matched, expandedTests));
+        expandedFiles.push(...sourcesOf(entry, matched));
       } else {
         const normalizedEntry = isAbsolute(entry) ? (lexicalRelativeInsideRoot(root, entry) ?? relative(root, targetDirOrFile)) : entry;
         expandedFiles.push(normalizedEntry);

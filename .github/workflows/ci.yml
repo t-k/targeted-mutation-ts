@@ -138,7 +138,9 @@ jobs:
             test/targeted-run.test.mts \
             test/assertion-strength.test.mts \
             test/assertion-side-effects.test.mts \
-            test/change-undone.test.mts
+            test/change-undone.test.mts \
+            test/undo-dogfood-p1.test.mts \
+            test/dogfood-p2-noise-coverage.test.mts
 
   windows-portable:
     name: Windows portable package (windows-latest)

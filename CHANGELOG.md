@@ -4,16 +4,18 @@
 
 ### Changed
 
-- Instrumented `--runner node` trials start only the test files that reached the edit, fastest first, and stop after the first file that fails. Trials still run every selected test file when a child process or `Worker` could not be recorded.
+- Instrumented `--runner node` trials start only the test files that reached the edit, fastest first, and stop after the first file that fails. Trials still run every selected test file when a child process or `Worker` could not be recorded, or when the selected files fail without the edit too because they need what another file leaves behind.
+- A directory argument that holds only test files is an error, as a glob already was, instead of an empty scope.
 - `--undo-changes` ends each Vitest trial at its first failing test instead of running the rest of the suite. A killed change lists the tests that failed until then.
 - `--undo-changes` reports its baseline and each completed change with `--progress`.
 
 ### Fixed
 
-- `--runner node`: an edit that fails the suite through an `uncaughtException` (for example an assertion in an HTTP callback), an `unhandledRejection` or a failed hook is `killed` instead of an `error` that left the evaluation `incomplete`. The same failure in the baseline, and a test file that does not load, remain errors.
-- `--undo-changes` no longer reports changes of TypeScript types alone as `UNTESTED CHANGE`. Enums, parameter properties, initialized class fields and value imports and exports are still put back.
+- `--runner node`: an edit that fails the suite through an `uncaughtException` (for example an assertion in an HTTP callback), an `unhandledRejection` or a failed hook is `killed` instead of an `error` that left the evaluation `incomplete`. The same failure in the baseline, a test file that does not load, and a failure from a port in use or exhausted resources (`EADDRINUSE`, `EMFILE`, `ENFILE`, `ENOSPC`, `ENOMEM`, `EAGAIN`) remain errors.
+- `--undo-changes` no longer reports changes of TypeScript types alone as `UNTESTED CHANGE`. Enums, parameter properties, class fields (also without an initializer) and value imports and exports are still put back. With `--runner node`, a test file whose tests a helper registers is recognized as a test file.
 - Vitest projects with `isolate: false` keep shared workers in the baseline instead of starting a worker and an environment for every test file. Trials still run each test file in its own worker, and a test file that needs state left by another one makes the mutation `unstable` instead of `killed`.
-- A Vitest test whose hit counts vary between runs, such as a property test, no longer sends the other mutations of its test file to isolated runs with `control-hits-changed`.
+- A Vitest test whose hit counts vary between runs, such as a property test, no longer sends the other mutations of its test file to isolated runs with `control-hits-changed`. Only the switches whose count varied are compared loosely.
+- A Vitest suite that fails in the session's worker threads but passes in the project's own pool is analyzed with source rewrites instead of ending as `baseline_error`. Only the failed test files run again to tell the two apart.
 
 ## 0.14.2
 

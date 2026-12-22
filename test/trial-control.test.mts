@@ -15,7 +15,7 @@ test('a control run has to repeat the count of every steady test, also when the 
 
 test('a varying test may change its count but still has to reach the switch', () => {
   const learned = learnCleanRun(steady, { '': {}, steady: { m: 2 }, random: { m: 9 } }, ['steady', 'random'], false);
-  assert.deepEqual(learned.varying, { random: ['n'] });
+  assert.deepEqual(learned.varying, { random: { m: false, n: true } });
   const both = plan('m', ['steady', 'random']);
   assert.equal(controlMatches(both, learned, { steady: 2, random: 40 }), true);
   assert.equal(controlMatches(both, learned, { steady: 2 }), false, 'every clean run reached it');
@@ -29,8 +29,34 @@ test('a varying test may change its count but still has to reach the switch', ()
   assert.equal(controlMatches(plan('other', ['random'], { static: true }), learned, {}), true, 'a varying test that never reached the switch need not');
   assert.equal(controlMatches(plan('m', ['random']), learnCleanRun({ reference: { '': {}, random: { m: 1 } }, varying: {} }, { '': {}, random: { m: 2 } }, ['random'], false), {}), false, 'a single expected hit counts');
   const again = learnCleanRun(learned, { '': {}, steady: { m: 2 }, random: { n: 3 } }, ['steady', 'random'], false);
-  assert.deepEqual(again.varying, { random: ['n', 'm'] });
+  assert.deepEqual(again.varying, { random: { m: true, n: true } });
   assert.deepEqual(steady.varying, {}, 'the earlier expectation is left alone');
+});
+
+test('a switch that varies in a test does not loosen the check of a steady switch in the same test', () => {
+  const before = { reference: { '': {}, t: { A: 7, B: 2 } }, varying: {} };
+  const learned = learnCleanRun(before, { '': {}, t: { A: 9, B: 2 } }, ['t'], false);
+  assert.equal(controlMatches(plan('A', ['t']), learned, { t: 4 }), true);
+  assert.equal(controlMatches(plan('B', ['t']), learned, { t: 2 }), true);
+  assert.equal(controlMatches(plan('B', ['t']), learned, { t: 3 }), false, 'an earlier trial changed the worker');
+  assert.equal(controlMatches(plan('extra:0', ['t'], { active: 'B' }), learned, { t: 1 }), false);
+  assert.equal(controlMatches(plan('C', ['t']), learned, { t: 1 }), false, 'no clean run reached this one');
+  // A later clean run can still show that B varies too.
+  const later = learnCleanRun(learned, { '': {}, t: { A: 7, B: 5 } }, ['t'], false);
+  assert.equal(controlMatches(plan('B', ['t']), later, { t: 3 }), true);
+  assert.equal(controlMatches(plan('B', ['t']), later, {}), false);
+});
+
+test('a clean run that did not reach a switch is remembered, whichever run it was', () => {
+  const learn = (...counts: number[]) => {
+    const [first, ...later] = counts.map(m => ({ '': {}, t: (m ? { m } : {}) as Record<string, number> }));
+    return later.reduce((expectation, hits) => learnCleanRun(expectation, hits, ['t'], false), { reference: first, varying: {} });
+  };
+  for (const [counts, missed] of [[[0, 3], true], [[7, 0], true], [[7, 0, 9], true], [[7, 9, 0], true], [[7, 0, 7], true], [[7, 9, 8], false]] as const) {
+    const learned = learn(...counts);
+    assert.deepEqual(learned.varying, { t: { m: missed } }, counts.join());
+    assert.equal(controlMatches(plan('m', ['t']), learned, {}), missed, counts.join());
+  }
 });
 
 test('a varying number of hits while the file loads is learned like that of a test', () => {
@@ -45,7 +71,7 @@ test('the first clean run replaces a baseline from shared workers, and only the 
   const rebased = learnCleanRun(steady, { '': {}, steady: { m: 5 }, random: { m: 1 } }, ['steady', 'random'], true);
   assert.deepEqual(rebased, { reference: { '': {}, steady: { m: 5 }, random: { m: 1 } }, varying: {} });
   assert.equal(controlMatches(plan('m', ['steady']), rebased, { steady: 2 }), false);
-  assert.deepEqual(learnCleanRun(rebased, { '': {}, steady: { m: 5 }, random: { m: 2 } }, ['steady', 'random'], false).varying, { random: [] });
+  assert.deepEqual(learnCleanRun(rebased, { '': {}, steady: { m: 5 }, random: { m: 2 } }, ['steady', 'random'], false).varying, { random: { m: false } });
 });
 
 test('only a stop before the clean run that explains it is dropped', () => {
@@ -82,7 +108,7 @@ test('the ledger asks every lane of a stopped file for a clean run and hands the
   hits.note([cleanRun(8), cleanRun(3)], plans);
   const later = hits.brief([plans]);
   assert.equal(later.probes, 0);
-  assert.deepEqual(later.known[0][file].expectation.varying, { r: [] });
+  assert.deepEqual(later.known[0][file].expectation.varying, { r: { m: false } });
 });
 
 test('the ledger stops asking after three clean runs that repeat the baseline', () => {
@@ -125,7 +151,7 @@ test('property: counts of clean runs always match, and a changed steady count ne
   let seed = 7;
   const next = (limit: number) => { seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648; return seed % limit; };
   for (let round = 0; round < 500; round++) {
-    const draw = () => ({ '': {}, steady: { m: 3 }, random: next(4) ? { m: next(3) } : {} });
+    const draw = () => ({ '': {}, steady: { m: 3 }, random: { b: 2, ...(next(4) ? { m: next(3) } : {}) } as Record<string, number> });
     const reference = draw();
     if (!reference.random.m) continue;
     let expectation = { reference, varying: {} };
@@ -135,6 +161,8 @@ test('property: counts of clean runs always match, and a changed steady count ne
       const seen = { steady: 3, ...(hits.random.m ? { random: hits.random.m } : {}) };
       assert.equal(controlMatches(plan('m', ['steady', 'random']), expectation, seen), true);
       assert.equal(controlMatches(plan('m', ['steady', 'random']), expectation, { ...seen, steady: 3 + 1 + next(5) }), false);
+      assert.equal(controlMatches(plan('b', ['random']), expectation, { random: 2 }), true);
+      assert.equal(controlMatches(plan('b', ['random']), expectation, { random: 3 + next(5) }), false);
     }
   }
 });

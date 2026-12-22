@@ -110,6 +110,33 @@ describe('P1-1: failures outside an assertion in the test body', { concurrency: 
       assert.equal(status, 0, detail);
     }));
 
+  it('a port that is taken only during the trials is an error, not a kill', () =>
+    withLog(log => ({
+      'src/limit.mjs': limitSource,
+      // The first run, the baseline, leaves the mark outside the copy; every later run finds the port taken.
+      'test/a.test.mjs': `${header}import { existsSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
+const mark = ${JSON.stringify(log)};
+const taken = existsSync(mark);
+writeFileSync(mark, '');
+test('serves', async t => {
+  assert.equal(typeof isLarge(100), 'boolean');
+  if (!taken) return;
+  const first = createServer().listen(0, '127.0.0.1');
+  t.after(() => first.close());
+  await once(first, 'listening');
+  createServer().listen(first.address().port, '127.0.0.1');
+  await new Promise(done => setTimeout(done, 100));
+});
+`,
+    }), async root => {
+      const { report, detail } = await analyze(root, ['test/a.test.mjs']);
+      assert.equal(boundaryOf(report)?.status, 'error', detail);
+      assert.match(boundaryOf(report)?.statusReason, /EADDRINUSE/);
+      assert.equal(report.evaluation, 'incomplete', detail);
+    }));
+
   it('O-3: a baseline with an uncaughtException stays a baseline error', () =>
     withProject({
       'src/limit.mjs': limitSource,
@@ -247,6 +274,77 @@ test('carrier', async () => {
     });
   });
 
+  // `b` needs a file that `a` writes. Neither tells the boundary apart, but the trial runs `b` alone.
+  const dependentFiles = (log: string, reader: string) => ({
+    'src/limit.mjs': limitSource,
+    'test/a-writes.test.mjs': `${logStart(log, 'writes')}import { writeFileSync } from 'node:fs';\nimport test from 'node:test';\ntest('writes', () => writeFileSync('state.txt', 'ready'));\n`,
+    'test/b-reads.test.mjs': logStart(log, 'reads') + reader,
+  });
+  const dependentTests = ['test/a-writes.test.mjs', 'test/b-reads.test.mjs'];
+  const inTest = `${header}import { readFileSync } from 'node:fs';\ntest('reads', () => { assert.equal(readFileSync('state.txt', 'utf8'), 'ready'); assert.equal(typeof isLarge(100), 'boolean'); });\n`;
+  const whileLoading = `${header}import { readFileSync } from 'node:fs';\nconst state = readFileSync('state.txt', 'utf8');\ntest('reads', () => { assert.equal(state, 'ready'); assert.equal(typeof isLarge(100), 'boolean'); });\n`;
+  for (const [name, reader] of [['in a test', inTest], ['while it loads', whileLoading]]) {
+    it(`a file that needs the state of an earlier one ${name} does not kill an edit when it runs alone`, () =>
+      withLog(log => dependentFiles(log, reader), async (root, log) => {
+        const { status, report, detail } = await analyze(root, dependentTests, ['--concurrency', '1']);
+        assert.equal(boundaryOf(report)?.status, 'survived', detail);
+        assert.equal(report.evaluation, 'evaluated', detail);
+        assert.equal(status, 0, detail);
+        const { trials } = startedFiles(log);
+        // One trial and one control alone; from then on every trial runs both files.
+        assert.deepEqual(trials.slice(0, 3), [['reads'], ['reads'], ['writes', 'reads']]);
+        assert.ok(trials.slice(3).every(started => started.join() === 'writes,reads'), JSON.stringify(trials));
+      }));
+  }
+
+  it('an edit that such a file does tell apart is killed by the full run', () =>
+    withLog(log => dependentFiles(log, inTest.replace("assert.equal(typeof isLarge(100), 'boolean');", check)), async root => {
+      const { status, report, detail } = await analyze(root, dependentTests);
+      assert.equal(boundaryOf(report)?.status, 'killed', detail);
+      assert.deepEqual(boundaryOf(report).tests.map(test => test.name), ['reads']);
+      assert.equal(status, 0, detail);
+    }));
+
+  it('the control of a file list runs once, and not at all where the baseline was that control', () => {
+    const source = 'export const isLarge = n => n >= 100;\nexport const isSmall = n => n < 10;\n';
+    const strict = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { isLarge, isSmall } from '../src/limit.mjs';\n" +
+      "test('both', () => { assert.deepEqual([99, 100, 101].map(isLarge), [false, true, true]); assert.deepEqual([9, 10, 11].map(isSmall), [true, false, false]); });\n";
+    return withLog(log => ({
+      'src/limit.mjs': source,
+      'test/a-unrelated.test.mjs': logStart(log, 'unrelated') + unrelatedTest,
+      'test/b-strict.test.mjs': logStart(log, 'strict') + strict,
+    }), async (root, log) => {
+      const tests = ['test/a-unrelated.test.mjs', 'test/b-strict.test.mjs'];
+      const settled = report => report.mutants.filter(mutant => mutant.status === 'killed').length;
+      const second = await analyze(root, tests);
+      assert.ok(settled(second.report) >= 2, second.detail);
+      assert.equal(startedFiles(log).trials.length, second.report.mutants.filter(mutant => mutant.evidence === 'reexecuted').length + 1, second.detail);
+      rmSync(log);
+      // The strict file runs first in the baseline too.
+      const first = await analyze(root, [...tests].reverse());
+      assert.equal(settled(first.report), settled(second.report), first.detail);
+      assert.equal(startedFiles(log).trials.length, first.report.mutants.filter(mutant => mutant.evidence === 'reexecuted').length, first.detail);
+    });
+  });
+
+  it('--after-failed-trial resets the state a killed trial left before the control runs', { skip: process.platform === 'win32' }, () =>
+    withLog(log => ({
+      'src/limit.mjs': limitSource,
+      'test/a-unrelated.test.mjs': logStart(log, 'unrelated') + unrelatedTest,
+      // A failed trial leaves the lock behind, and no run passes while it exists.
+      'test/b-locks.test.mjs': `${logStart(log, 'locks')}${header}import { rmSync, writeFileSync } from 'node:fs';
+const lock = ${JSON.stringify(log + '.lock')};
+test('locks', () => { writeFileSync(lock, '', { flag: 'wx' }); ${check} rmSync(lock); });
+`,
+    }), async (root, log) => {
+      const { status, report, detail } = await analyze(root, ['test/a-unrelated.test.mjs', 'test/b-locks.test.mjs'],
+        ['--concurrency', '1', '--after-failed-trial', `rm -f ${JSON.stringify(log + '.lock')}`]);
+      assert.equal(boundaryOf(report)?.status, 'killed', detail);
+      assert.equal(status, 0, detail);
+      // No trial needed the other file: the control passed.
+      assert.ok(startedFiles(log).trials.every(started => started.join() === 'locks'), detail);
+    }));
+
   it('O-6: the runner stops after the first failing file, and never calls a cut run passed', () =>
     withProject({
       'test/a.test.mjs': "import test from 'node:test';\ntest('a', () => { throw new Error('a fails'); });\n",
@@ -302,6 +400,35 @@ describe('classification of trials and cut runs', () => {
       assert.equal(both.moduleErrors.length, 1);
     });
   }
+
+  for (const failureType of ['uncaughtException', 'unhandledRejection', 'hookFailed']) {
+    it(`${failureType} from a lack of resources is an error in a trial too`, () => {
+      const withCode = (code: string, extra = {}) => failing(failureType, { error: { message: `listen ${code}`, failureType, code }, ...extra });
+      const settle = (events: object[], success: boolean) =>
+        classifyNodeTestEvents({ events: [...events, summary(file, success)], summary: { success } }, success ? 0 : 1, [file], { trial: true });
+      for (const code of ['EADDRINUSE', 'EMFILE', 'ENFILE', 'ENOSPC', 'ENOMEM', 'EAGAIN']) {
+        const trial = settle(withCode(code), false);
+        assert.equal(trial.status, 'error', code);
+        assert.deepEqual(trial.errors, [`listen ${code}`]);
+        assert.deepEqual(trial.fileErrors, [{ file, message: `listen ${code}` }]);
+      }
+      // Beside a failed assertion the run still says nothing about the edit.
+      const assertion = failing('testCodeFailure').map(event => ({ ...event, name: 'b' }));
+      assert.equal(settle([...assertion, ...withCode('EADDRINUSE')], false).status, 'error');
+      // Codes that the edited program can cause stay kills, and a todo test fails nothing.
+      for (const code of ['ERR_ASSERTION', 'ENOENT', 'ECONNREFUSED']) assert.equal(settle(withCode(code), false).status, 'failed', code);
+      assert.equal(settle([...passing(file, 'b'), ...withCode('EADDRINUSE', { todo: true })], true).status, 'passed');
+    });
+  }
+
+  it('a file-level hook that finds its port in use is an error in a trial', () => {
+    const events = [...passing(file), summary(file, true),
+      { type: 'test:fail', file, name: `/copy/${file}`, nesting: 0, line: 1, column: 1, error: { message: 'port in use', failureType: 'hookFailed', code: 'EADDRINUSE' } }];
+    const trial = classifyNodeTestEvents({ events, summary: { success: false } }, 1, [file], { trial: true });
+    assert.equal(trial.status, 'error');
+    assert.deepEqual(trial.errors, ['port in use']);
+    assert.deepEqual(trial.tests.map(test => test.name), ['a']);
+  });
 
   it('a file-level hook on the first column is a hook failure, not a load failure', () => {
     const events = [...passing(file), summary(file, true),

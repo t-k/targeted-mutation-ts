@@ -11,8 +11,9 @@ export type RunHits = Record<string, Record<string, number>>;
 
 export interface HitExpectation {
   reference: RunHits;
-  // Tests whose hits differed between two clean runs, each with the switches one of those runs did not reach.
-  varying: Record<string, string[]>;
+  // Per test, the switches whose hits differed between two clean runs, and whether one of those runs did not reach
+  // the switch. The other switches of the same test still have to repeat their count.
+  varying: Record<string, Record<string, boolean>>;
 }
 
 type ControlledPlan = Pick<WorkerPlan, 'id' | 'active' | 'static' | 'tests'>;
@@ -41,8 +42,8 @@ export function runHits(coverage: { static?: Record<string, unknown>; perTest?: 
   return { ...(coverage?.perTest ?? {}), [OUTSIDE]: coverage?.static ?? {} } as RunHits;
 }
 
-// Whether a control run reached the plan's switch as a clean worker would. A steady test has to repeat its count. A
-// varying one has to reach the switch at all, unless a clean run did not either.
+// Whether a control run reached the plan's switch as a clean worker would. A test has to repeat its count,
+// unless clean runs showed that this count varies. Then it has to reach the switch at all, if every clean run did.
 export function controlMatches(plan: ControlledPlan, expectation: HitExpectation, seen: Record<string, number>): boolean {
   const id = switchOf(plan);
   // The switch is off while the file loads, so a load that reaches it is a case only a fresh run can judge.
@@ -50,9 +51,8 @@ export function controlMatches(plan: ControlledPlan, expectation: HitExpectation
   return [OUTSIDE, ...plan.tests].every((test) => {
     const expected = expectation.reference[test]?.[id] ?? 0;
     const actual = seen[test] ?? 0;
-    const missed = expectation.varying[test];
-    if (!missed) return actual === expected;
-    return actual > 0 || expected === 0 || missed.includes(id);
+    const missed = expectation.varying[test]?.[id];
+    return missed === undefined ? actual === expected : actual > 0 || missed;
   });
 }
 
@@ -64,9 +64,9 @@ export function learnCleanRun(expectation: HitExpectation, hits: RunHits, tests:
   for (const test of [OUTSIDE, ...tests]) {
     const before = expectation.reference[test] ?? {};
     const now = hits[test] ?? {};
-    const ids = [...new Set([...Object.keys(before), ...Object.keys(now)])];
-    if (!varying[test] && ids.every(id => (before[id] ?? 0) === (now[id] ?? 0))) continue;
-    varying[test] = [...new Set([...(varying[test] ?? []), ...ids.filter(id => !now[id])])];
+    const differing = [...new Set([...Object.keys(before), ...Object.keys(now)])].filter(id => (before[id] ?? 0) !== (now[id] ?? 0));
+    if (!differing.length) continue;
+    varying[test] = { ...varying[test], ...Object.fromEntries(differing.map(id => [id, varying[test]?.[id] === true || !before[id] || !now[id]])) };
   }
   return { reference: expectation.reference, varying };
 }

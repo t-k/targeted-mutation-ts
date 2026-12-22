@@ -117,6 +117,9 @@ export interface NodeTestSettings {
 // Failures `node:test` attributes to a test or suite although no assertion in its body rejected.
 const RUNTIME_FAILURES = new Set(['hookFailed', 'uncaughtException', 'unhandledRejection']);
 
+// The machine ran out of something, or another process holds the port: no evidence that a test noticed the edit.
+const ENVIRONMENT_ERRORS = new Set(['EADDRINUSE', 'EMFILE', 'ENFILE', 'ENOSPC', 'ENOMEM', 'EAGAIN']);
+
 // Classify structured events emitted by `node:test`'s `run()` into TMT's standard run outcome shape.
 export function classifyNodeTestEvents(report: NodeTestReport | null | undefined, exitCode: number | null, expectedFiles: string[] = [], { trial = false }: { trial?: boolean } = {}): NodeTestOutcome {
   if (!report || typeof report !== 'object' || !Array.isArray(report.events)) {
@@ -203,8 +206,17 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
 
     const isRuntimeFailure = failureType !== undefined && RUNTIME_FAILURES.has(failureType);
     if (isRuntimeFailure && trial) {
-      // The baseline passed without it, so the edit caused it. A failure in a todo test does not fail the suite.
-      if (event.todo === undefined && event.skip === undefined) runtimeFailures.push(errorMessage || `${failureType} in ${fullName}`);
+      // A failure in a todo test does not fail the suite.
+      if (event.todo === undefined && event.skip === undefined) {
+        const message = errorMessage || `${failureType} in ${fullName}`;
+        if (ENVIRONMENT_ERRORS.has(event.error?.code ?? '')) {
+          if (file) fileErrors.push({ file, message });
+          errors.push(message);
+        } else {
+          // The baseline passed without it, so the edit caused it.
+          runtimeFailures.push(message);
+        }
+      }
       // A hook of the file itself is reported as an entry named after the file, which is not a test.
       if (isNamedAfterFile && event.testType === undefined) continue;
     } else if (isRuntimeFailure) {

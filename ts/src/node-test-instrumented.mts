@@ -175,6 +175,33 @@ export function indexReachingTestFiles(observations: NodeObservationRecord[], ba
   };
 }
 
+const startsWith = (files: string[], prefix: string[]): boolean => prefix.length <= files.length && prefix.every((file, index) => file === files[index]);
+
+// Whether test files pass without an edit when they run in this order and without the others. A file can need what an
+// earlier one leaves behind, and then its failure in a trial says nothing about the edit. Each list is run at most
+// once, and never when the baseline itself started with it. Trials that ask at the same time share one run.
+export function createSelectionControls(baselineOrder: string[], run: (files: string[]) => Promise<boolean>) {
+  const controls = new Map<string, Promise<boolean>>();
+  const failing: string[][] = [];
+  return {
+    passes(files: string[]): Promise<boolean> {
+      if (startsWith(baselineOrder, files)) return Promise.resolve(true);
+      const key = JSON.stringify(files);
+      let control = controls.get(key);
+      if (!control) {
+        control = run(files).then(passed => {
+          if (!passed) failing.push(files);
+          return passed;
+        });
+        controls.set(key, control);
+      }
+      return control;
+    },
+    // A list that starts like one whose control failed would fail in the same place.
+    isKnownToFail: (files: string[]): boolean => failing.some(prefix => startsWith(files, prefix)),
+  };
+}
+
 function toReportedNonComparison(mutant: NodeMutant, profile: string): NodeMutant {
   const { source: _src, operatorSwap: _swap, targeted: _t, fullDiagnostic: _fd, auditIgnoreReason: _air, ...reported } = mutant;
   return profile === 'full'
@@ -478,18 +505,45 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const attempt = sourceTrialsAsync(root, allSubjects.map((s) => ({
     ...s,
     digest: s.digest ?? createHashDigest(s.input),
-  })), { ...options, runner: 'node', timeout: adaptiveTrialTimeoutSeconds(options.timeout, suiteMs) }) as (args: { trial: unknown; reachingTestFiles?: string[] }) => Promise<TrialRunResult & { copyEnv?: NodeJS.ProcessEnv; tests?: NodeTestCase[] }>;
+  })), { ...options, runner: 'node', timeout: adaptiveTrialTimeoutSeconds(options.timeout, suiteMs) }) as (args: { trial?: unknown; reachingTestFiles?: string[] }) => Promise<TrialRunResult & { copyEnv?: NodeJS.ProcessEnv; tests?: NodeTestCase[] }>;
   const reachingFilesOf = indexReachingTestFiles(observations, baseline);
-  const runTrial = async (trial: unknown, switchId: string | undefined) => {
-    const reachingTestFiles = switchId === undefined ? undefined : reachingFilesOf(switchId);
-    if (!reachingTestFiles) {
-      const runResult = await attempt({ trial });
-      return { runResult, status: verdict(runResult, baseline) };
+  // One run and its verdict. The reset command follows a run that did not pass before anything else starts.
+  const settle = async (request: { trial?: unknown; reachingTestFiles?: string[] }, mutantId: string) => {
+    let runResult = await attempt(request);
+    let expected: { tests?: NodeTestCase[] } = baseline as { tests: NodeTestCase[] };
+    if (request.reachingTestFiles) {
+      const { tests, baselineTests } = alignNodeTrial(runResult, baseline);
+      runResult = { ...runResult, tests: tests as NodeTestCase[] };
+      expected = { tests: baselineTests };
     }
-    const run = await attempt({ trial, reachingTestFiles });
-    const { tests, baselineTests } = alignNodeTrial(run, baseline);
-    const runResult = { ...run, tests: tests as NodeTestCase[] };
-    return { runResult, status: verdict(runResult, { tests: baselineTests }) };
+    const status = verdict(runResult, expected);
+    if (options['after-failed-trial'] && status !== 'survived' && !cutBySignal(options.signal, runResult)) {
+      const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
+        cwd: root,
+        reason: request.trial === undefined ? runResult.status : status,
+        mutantId,
+        workspace: root,
+        originalRoot: root,
+        env: runResult.copyEnv ?? lastCopyEnvironment(),
+        timeoutMs: (options.timeout ?? 60) * 1000,
+        signal: options.signal,
+      });
+      recordAfterFailedTrialResult(options, hookRes);
+    }
+    return { runResult, status };
+  };
+  const baselineOrder = [...new Set(baseline.tests.map(test => test.testFile ?? test.file))];
+  const controls = createSelectionControls(baselineOrder, async files => (await settle({ reachingTestFiles: files }, '')).status === 'survived');
+  const runTrial = async (trial: unknown, switchId: string | undefined, mutantId: string) => {
+    const reachingTestFiles = switchId === undefined ? undefined : reachingFilesOf(switchId);
+    if (!reachingTestFiles || controls.isKnownToFail(reachingTestFiles)) return settle({ trial }, mutantId);
+    const narrowed = await settle({ trial, reachingTestFiles }, mutantId);
+    if (narrowed.status === 'survived' || cutBySignal(options.signal, narrowed.runResult)) return narrowed;
+    // The run ended with the first file that failed; the files after it had no part in the verdict.
+    const started = new Set((narrowed.runResult as { files?: string[] }).files ?? []);
+    const last = reachingTestFiles.findLastIndex(file => started.has(file));
+    if (await controls.passes(last < 0 ? reachingTestFiles : reachingTestFiles.slice(0, last + 1))) return narrowed;
+    return settle({ trial }, mutantId);
   };
 
   const inputByFile = new Map<string, Buffer>(targets.map((t) => [t.file, t.input]));
@@ -658,7 +712,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
 
   await inParallel(focusedTasks, concurrency, async ({ index, trial, cov, switchId }) => {
     if (options.signal?.aborted) return;
-    const { runResult, status } = await runTrial(trial, switchId);
+    const { runResult, status } = await runTrial(trial, switchId, trial.site.id);
     // A runner the signal stopped did not finish its tests; a trial that completed keeps its verdict.
     if (cutBySignal(options.signal, runResult)) return;
     const reachedTests = cov ? [...cov.covered].map(id => passedTests.get(id)).filter((t): t is NodeTestCase => Boolean(t)).map(testcase) : [];
@@ -669,19 +723,6 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       ...(status === 'killed' ? { tests: (runResult.tests ?? []).filter((t) => t.status === 'failed').map(testcase) } : {}),
       ...(reachedTests.length ? { reachedTests } : {}),
     };
-    if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(status)) {
-      const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
-        cwd: root,
-        reason: status,
-        mutantId: trial.site.id,
-        workspace: root,
-        originalRoot: root,
-        env: runResult.copyEnv ?? lastCopyEnvironment(),
-        timeoutMs: (options.timeout ?? 60) * 1000,
-        signal: options.signal,
-      });
-      recordAfterFailedTrialResult(options, hookRes);
-    }
     focusedVerdicts.set(index, entry);
     done++;
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed`);
@@ -698,7 +739,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       return;
     }
     const trial = { site: { location: mutant.location }, edit: mutant.edit, replacement: mutant.replacement, source: mutant.source };
-    const { runResult, status } = await runTrial(trial, mutant.id);
+    const { runResult, status } = await runTrial(trial, mutant.id, mutant.id);
     if (cutBySignal(options.signal, runResult)) {
       nonCompResults.set(mutant.id, {
         ...mutant,
@@ -709,19 +750,6 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       return;
     }
     const failedList = status === 'killed' ? (runResult.tests ?? []).filter((t) => t.status === 'failed').map(testcase) : undefined;
-    if (options['after-failed-trial'] && !['survived', 'ignored', 'unreached'].includes(status)) {
-      const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
-        cwd: root,
-        reason: status,
-        mutantId: mutant.id,
-        workspace: root,
-        originalRoot: root,
-        env: runResult.copyEnv ?? lastCopyEnvironment(),
-        timeoutMs: (options.timeout ?? 60) * 1000,
-        signal: options.signal,
-      });
-      recordAfterFailedTrialResult(options, hookRes);
-    }
     if (isAuditIgnore) {
       nonCompResults.set(mutant.id, {
         ...mutant,

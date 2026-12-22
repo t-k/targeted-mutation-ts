@@ -233,10 +233,6 @@ function runtimeCode(tsLib: TsModule, file: string, text: string): string | null
     target: tsLib.ScriptTarget.ESNext, module: tsLib.ModuleKind.Preserve, moduleDetection: tsLib.ModuleDetectionKind.Force,
     verbatimModuleSyntax: true, jsx: tsLib.JsxEmit.Preserve, ...options,
   } }).outputText;
-  // `name: Type;` in a class only declares the type of a property. A private name, an accessor, a computed key and
-  // a decorator each do something without an initializer.
-  const typeOnlyField = (node: ts.Node) => tsLib.isPropertyDeclaration(node) && !node.initializer && !tsLib.isPrivateIdentifier(node.name) &&
-    !tsLib.isComputedPropertyName(node.name) && !node.modifiers?.some(modifier => modifier.kind !== tsLib.SyntaxKind.StaticKeyword);
   // `(await f()) as T` leaves its parentheses behind. The tree already holds what they group, except where they end
   // an optional chain, keep a string from being a directive, or keep a function from taking the name it is assigned to.
   const ungrouped = (node: ts.Node): ts.Node => {
@@ -244,7 +240,9 @@ function runtimeCode(tsLib: TsModule, file: string, text: string): string | null
     while (tsLib.isParenthesizedExpression(inner)) inner = inner.expression;
     return tsLib.isOptionalChain(inner) || tsLib.isStringLiteral(inner) || tsLib.isIdentifier(inner) ? node : inner;
   };
-  const read = (output: string) => code(tsLib, 'output.jsx', output, node => (typeOnlyField(node) ? null : ungrouped(node)));
+  // `name: Type;` in a class stays in the output as `name;`. Whether it defines a property depends on the project
+  // (`useDefineForClassFields`), so it counts as code. `declare name: Type;` leaves nothing.
+  const read = (output: string) => code(tsLib, 'output.jsx', output, ungrouped);
   const plain = read(emit());
   // Legacy decorators can write the types beside them into the program. This emit alone would not do: it drops
   // decorators where only the standard ones are allowed.
@@ -666,6 +664,14 @@ function buildTogetherTrials(needsTogether: Set<string>, fileHunks: Map<string, 
 const reusableBaseline = ({ existingBaseline }: UndoOptions): UndoRunResult | undefined =>
   (existingBaseline?.plain === true && existingBaseline.status === 'passed' && Array.isArray(existingBaseline.tests) ? existingBaseline : undefined);
 
+// A file the suite runs as a test is not the program: its assertions stay as they are in every trial. A `node:test`
+// test names the module that registered it as its `file`, which can be a helper, and the file that ran as `testFile`.
+function testFilesOf(baseline: UndoRunResult): (file: string) => boolean {
+  const normalize = (path: unknown) => String(path ?? '').replaceAll('\\', '/');
+  const files = new Set((baseline.tests ?? []).map(entry => normalize((entry as { testFile?: string }).testFile ?? entry.file)));
+  return file => files.has(normalize(file));
+}
+
 // Announces a group of trials and returns what to call when one of them has its result.
 function trialProgress(label: string, trials: UndoTrial[], options: UndoOptions, baselineMs = NaN, concurrency = 1): () => void {
   const total = trials.filter(trial => trial.parses).length;
@@ -701,9 +707,7 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
     } };
   }
   report.evaluation = 'evaluated';
-  // A file the suite runs as a test is not the program: its assertions stay as they are in every trial.
-  const normalizeTestPath = (path: unknown) => String(path ?? '').replaceAll('\\', '/');
-  const testFiles = new Set((baseline.tests ?? []).map(entry => normalizeTestPath(entry.file)));
+  const isTestFile = testFilesOf(baseline);
   const needsTogether = new Set<string>();
   const recordOutcome = (trial: UndoTrial, result: UndoRunResult | null) => {
     const { mutant, unloadable, diagnostic, incomplete } = classifyUndoOutcome(trial, result, baseline, options, revision);
@@ -721,7 +725,7 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
       recordOutcome(trial, result);
     }
   };
-  runTrials(undoLabel, trials.filter(trial => !testFiles.has(normalizeTestPath(trial.site.location.file))));
+  runTrials(undoLabel, trials.filter(trial => !isTestFile(trial.site.location.file)));
   runTrials(togetherLabel, buildTogetherTrials(needsTogether, fileHunks));
   return applyAfterFailedTrialTotals(report, options);
 }
@@ -758,9 +762,8 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
     } };
   }
   report.evaluation = 'evaluated';
-  const normalizeTestPath = (path: unknown) => String(path ?? '').replaceAll('\\', '/');
-  const testFiles = new Set((baseline.tests ?? []).map(entry => normalizeTestPath(entry.file)));
-  const active = trials.filter(trial => !testFiles.has(normalizeTestPath(trial.site.location.file)));
+  const isTestFile = testFilesOf(baseline);
+  const active = trials.filter(trial => !isTestFile(trial.site.location.file));
   const concurrency = options.runner === 'playwright' ? 1 : (options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1)));
   const runTrials = (label: string, group: UndoTrial[]): Promise<Array<UndoRunResult | null>> => {
     const completed = trialProgress(label, group, options, baselineMs, concurrency);

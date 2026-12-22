@@ -275,6 +275,26 @@
       "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
+      "cfg": "NodeSelectionControl.cfg",
+      "module": "NodeSelectionControl.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "NodeSelectionControlNoControlBefore.cfg",
+      "module": "NodeSelectionControl.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SoundVerdicts"
+    },
+    {
+      "cfg": "NodeSelectionControlUnsharedBefore.cfg",
+      "module": "NodeSelectionControl.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "OneControlPerList"
+    },
+    {
       "cfg": "ObjectPrototypeSetters.cfg",
       "module": "ObjectPrototypeSetters.tla",
       "expect": "pass",
@@ -463,6 +483,13 @@
     },
     {
       "cfg": "SharedWorkerSessionNoFreshControlBefore.cfg",
+      "module": "SharedWorkerSession.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SoundVerdicts"
+    },
+    {
+      "cfg": "SharedWorkerSessionPerTestBefore.cfg",
       "module": "SharedWorkerSession.tla",
       "expect": "violation",
       "deadlock": true,

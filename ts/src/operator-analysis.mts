@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { analyze, analyzeNodeAsync, baselineRunSymbol, completeAnalysis, prepareAnalysis, prepareAnalysisFromTrace, verdict } from './analysis.mjs';
+import { analyze, analyzeNodeAsync, baselineRunSymbol, completeAnalysis, prepareAnalysis, prepareAnalysisFromTrace, sourceTrialsAsync, verdict, type AnalysisOptions } from './analysis.mjs';
 import type { AnalysisReport, ByteSpan, DiagnosticRecord, ExtractionRecord, MutantRecord, PriorKilledEntry, SourceLocation, TestCaseResult } from './types.mjs';
 import { analyzeNodeInstrumentedAsync } from './node-test-instrumented.mjs';
 import { isSampledPriorMutant, matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
@@ -13,6 +13,7 @@ import { analyzePlaywrightSession } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { computeShardSelection } from './shard.mjs';
 import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, mergeHookTrials, shareAfterFailedTrialTracker } from './standard-plan.mjs';
+import { failedTests } from './vitest-reporter.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 
 type AnyRecord = Record<string, unknown>;
@@ -177,6 +178,12 @@ interface OperatorRunDeps {
   prepareAnalysisFromTrace?: (project: string, files: string[], options: AnyRecord, input: AnyRecord) => PreparedAnalysis;
   completeAnalysis: (prepared: PreparedAnalysis, settled: (trial: OperatorTrial) => TrialVerdict | undefined) => Promise<SessionReport>;
   analyzeConventional: (project: string, files: string[], options: AnyRecord) => Promise<SessionReport>;
+  runPlainTests?: (project: string, testFiles: string[], options: AnyRecord) => Promise<PlainRun>;
+}
+
+interface PlainRun {
+  status: string;
+  tests?: Array<TestCaseResult & { file?: string; name?: string }>;
 }
 
 const order = (a: OperatorMutant, b: OperatorMutant): number => a.location.file.localeCompare(b.location.file) || a.location.start - b.location.start ||
@@ -693,12 +700,23 @@ interface BaselineRecordedEvent {
   deterministicCoverageByKey?: unknown;
 }
 
-// Whether the suite itself fails, so that running it once more would only repeat the failure. A session that did not
-// get as far as a test (unsupported version, configuration error, nothing collected) names no failed test, and a test
-// that needs something Node refuses inside a worker thread, where the session runs, can still pass in a source rewrite.
-function hasFailingTests(session: SessionReport): boolean {
-  const failed = (session.baseline as { failedTests?: Array<{ failures?: unknown[] }> } | undefined)?.failedTests ?? [];
-  return failed.length > 0 && !failed.some(test => (test.failures ?? []).some(failure => /is not supported in workers/i.test(String(failure))));
+// The test files with a failed test in the session's baseline that may fail in any run. A session that did not get as
+// far as a test (unsupported version, configuration error, nothing collected) names none, and a test that Node refuses
+// something inside a worker thread, where the session runs, is known to depend on it.
+function suspectTestFiles(session: SessionReport): string[] {
+  const failed = (session.baseline as { failedTests?: Array<{ file?: string; failures?: unknown[] }> } | undefined)?.failedTests ?? [];
+  if (failed.some(test => (test.failures ?? []).some(failure => /is not supported in workers/i.test(String(failure))))) return [];
+  return [...new Set(failed.flatMap(test => (test.file ? [test.file] : [])))];
+}
+
+// One run of the given Vitest files without any edit, in the pool the project configures.
+function runPlainTests(project: string, testFiles: string[], options: AnyRecord): Promise<PlainRun> {
+  const normalized = (file: string) => file.replaceAll('\\', '/');
+  const selected = new Set(testFiles.map(normalized));
+  const specs = options.testSpecs as Array<{ project?: string; file: string }> | undefined;
+  return sourceTrialsAsync(canonicalPath(project), [], {
+    ...options, test: testFiles, ...(specs ? { testSpecs: specs.filter(spec => selected.has(normalized(spec.file))) } : {}),
+  } as AnalysisOptions)() as Promise<PlainRun>;
 }
 
 async function runPlaywrightTargetedSession(
@@ -1028,13 +1046,20 @@ export async function analyzeOperators(
   if (!session) return rewriting();
   if (session.evaluation === 'baseline_error') {
     const plainBaselinePassed = [prepared?.baseline?.status, prepared?.report?.baseline?.status].includes('passed');
-    if (plainBaselinePassed || !hasFailingTests(session)) return rewriting();
+    // Tests can fail only inside the session, whose worker threads differ from the project's own pool (`process.env.TZ`,
+    // a native module). Running the failed files alone tells, without the time the whole suite takes.
+    const suspects = plainBaselinePassed ? [] : suspectTestFiles(session);
+    if (!suspects.length) return rewriting();
+    (options.onProgress as ((msg: string) => void) | undefined)?.(`Baseline tests failed in the session; running ${suspects.length} test file(s) again outside it...`);
+    const plain = await (run.runPlainTests ?? runPlainTests)(project, suspects, runOptions);
+    const failed = failedTests(plain as Parameters<typeof failedTests>[0]);
+    if (!failed.length && !['failed', 'timeout'].includes(plain.status)) return rewriting();
     return carryBaseline(finalize({
       ...session,
       mutators: profile,
       operatorExecution: 'session',
       ...(prepared?.report?.extraction ? { extraction: prepared.report.extraction } : {}),
-      baseline: { ...session.baseline!, status: 'failed' },
+      baseline: { ...session.baseline!, status: 'failed', ...(failed.length ? { failedTests: failed } : {}) },
     }), session);
   }
   const sessionSampled = session[sampledPriorKeysSymbol] as Iterable<string> | undefined;
