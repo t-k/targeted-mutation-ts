@@ -249,7 +249,7 @@ export function describeInstrumentedFailure(baseline: NodeTestOutcome): Instrume
 // have to stay in front, and a statement ends the directive prologue, so `"use strict"` is repeated before it.
 export function withLoadProbe(input: Buffer, statement: string): Buffer {
   const source = input.toString('utf8');
-  const prefix = /^\ufeff?(?:#![^\n]*(?:\n|$))?/.exec(source)![0];
+  const prefix = /^\ufeff?(?:#![^\n]*\n?)?/.exec(source)![0];
   const body = source.slice(prefix.length);
   if (!body) return input;
   const strict = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*(['"])use strict\1/.test(body) ? '"use strict";' : '';
