@@ -205,11 +205,13 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
     }
 
     const isRuntimeFailure = failureType !== undefined && RUNTIME_FAILURES.has(failureType);
+    const isEnvironmentError = event.type === 'test:fail' && event.todo === undefined && event.skip === undefined &&
+      ENVIRONMENT_ERRORS.has(event.error?.code ?? '');
     if (isRuntimeFailure && trial) {
       // A failure in a todo test does not fail the suite.
       if (event.todo === undefined && event.skip === undefined) {
         const message = errorMessage || `${failureType} in ${fullName}`;
-        if (ENVIRONMENT_ERRORS.has(event.error?.code ?? '')) {
+        if (isEnvironmentError) {
           if (file) fileErrors.push({ file, message });
           errors.push(message);
         } else {
@@ -224,6 +226,10 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
       if (file) fileErrors.push({ file, message });
       errors.push(message);
       if (hasChildren || event.testType === 'suite') continue;
+    } else if (isEnvironmentError && trial) {
+      const message = errorMessage || `${event.error?.code ?? 'environment error'} in ${fullName}`;
+      if (file) fileErrors.push({ file, message });
+      errors.push(message);
     }
 
     // A test can make its own assertions after awaiting subtests. Keep it in both inventories.

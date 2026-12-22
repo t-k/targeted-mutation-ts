@@ -401,7 +401,7 @@ describe('classification of trials and cut runs', () => {
     });
   }
 
-  for (const failureType of ['uncaughtException', 'unhandledRejection', 'hookFailed']) {
+  for (const failureType of ['uncaughtException', 'unhandledRejection', 'hookFailed', 'testCodeFailure']) {
     it(`${failureType} from a lack of resources is an error in a trial too`, () => {
       const withCode = (code: string, extra = {}) => failing(failureType, { error: { message: `listen ${code}`, failureType, code }, ...extra });
       const settle = (events: object[], success: boolean) =>
