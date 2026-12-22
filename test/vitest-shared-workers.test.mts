@@ -186,7 +186,7 @@ describe('Vitest tests whose hit counts vary between runs', { concurrency: 2 }, 
     "it('checks lengths', () => { expect(isLong('abcde')).toBe(true); });",
   ].join('\n');
   // A property test: a random number of random inputs, and every one of them reaches `isAdult` and `double` too.
-  const property = "it('holds for random input', () => { let wrong = 0; for (let left = 1 + Math.floor(Math.random() * 5_000); left > 0; left--) { if (double(left) !== left + left) wrong++; isAdult(left); } expect(wrong).toBe(0); });";
+  const property = "it('holds for random input', () => { let wrong = 0; for (let left = 100 + Math.floor(Math.random() * 400); left > 0; left--) { if (double(left) !== left + left) wrong++; isAdult(left); } expect(wrong).toBe(0); });";
   const imports = "import { expect, it } from 'vitest';\nimport { double, half, isAdult, isLong, negate } from '../src/subject.ts';";
 
   test('O-3: one property test does not send the other mutations to isolated runs', async () => {
@@ -211,7 +211,7 @@ describe('Vitest tests whose hit counts vary between runs', { concurrency: 2 }, 
 import { expect, it } from 'vitest';
 import { double, guard, load } from '../src/subject.ts';
 it('reads the table', () => { expect((globalThis as any).fixtureTable ??= load()).toBe(11); });
-it('holds for random input', () => { let wrong = 0; for (let left = 1 + Math.floor(Math.random() * 5_000); left > 0; left--) if (double(left) !== left + left) wrong++; expect(wrong).toBe(0); });
+it('holds for random input', () => { let wrong = 0; for (let left = 100 + Math.floor(Math.random() * 400); left > 0; left--) if (double(left) !== left + left) wrong++; expect(wrong).toBe(0); });
 it('fails once the worker is broken', () => { expect((globalThis as any).fixtureBroken).toBeUndefined(); expect(guard(3)).toBe(3); });
 `,
     };
