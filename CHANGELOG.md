@@ -1,21 +1,34 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
+
+### Added
+
+- `--test '!PATTERN'` excludes matching test files from glob, file, config, and `--related` selections.
+- `--suggest-assertions` now records `assertionSuggestions` (`checked`, `suggested`, `unsuggested`, `summary`) in JSON reports and emits progress and a summary on `stderr` with `--progress`.
+- `explain <id-or-prefix>` accepts a finding hash prefix with or without the leading `tmt-`.
 
 ### Changed
 
 - Instrumented `--runner node` trials start only the test files that reached the edit, fastest first, and stop after the first file that fails. Trials still run every selected test file when a child process or `Worker` could not be recorded, or when the selected files fail without the edit too because they need what another file leaves behind.
-- A directory argument that holds only test files is an error, as a glob already was, instead of an empty scope.
+- `--runner node` now adapts its default trial timeout to 10× the baseline duration clamped to 5–60 seconds when `--timeout` is not explicitly set.
+- Project discovery, directories, globs, and `--test` selections exclude test files (including `*.test-d.*`, `*.spec-d.*`, and project-level `test`/`tests`/`e2e` directories) from source mutation targets. A directory argument that holds only test files is an error, as a glob already was, instead of an empty scope.
 - `--undo-changes` ends each Vitest trial at its first failing test instead of running the rest of the suite. A killed change lists the tests that failed until then.
 - `--undo-changes` reports its baseline and each completed change with `--progress`.
+- Initial ETA estimates now account for reached test durations instead of multiplying the full baseline time by every mutant wave.
+- `nullish-fallback/v1` skips `||` expressions whose left-hand side is always boolean, and `replace-multiplicity/v1` skips `replace`/`replaceAll` on same-file constant `RegExp` bindings with the `g` flag.
 
 ### Fixed
 
-- `--runner node`: an edit that fails the suite through an `uncaughtException` (for example an assertion in an HTTP callback), an `unhandledRejection` or a failed hook is `killed` instead of an `error` that left the evaluation `incomplete`. The same failure in the baseline, a test file that does not load, and a failure from a port in use or exhausted resources (`EADDRINUSE`, `EMFILE`, `ENFILE`, `ENOSPC`, `ENOMEM`, `EAGAIN`) remain errors.
+- `--runner node`: preserve `util.promisify.custom` on wrapped `child_process` functions in the instrumentation preload so `promisify(exec)` / `promisify(execFile)` no longer fail and trigger a silent fallback; report the failing tests and reason when instrumentation falls back to source rewrites.
+- `--runner node`: detect target source files that tests never load (such as when tests import a prebuilt bundle instead of `src/`) even in uninstrumented mode, reporting `unreached` edits and `unloadedFiles` instead of false `survived` gaps.
+- `--runner node`: an edit that fails the suite through an `uncaughtException` (for example an assertion in an HTTP callback), an `unhandledRejection` or a failed hook is `killed` instead of an `error` that left the evaluation `incomplete`. The same failure in the baseline, a test file that does not load, and a failure from a port in use or exhausted resources (`EADDRINUSE`, `EMFILE`, `ENFILE`, `ENOSPC`, `ENOMEM`, `EAGAIN`, including inside test bodies) remain errors.
+- `--runner node`: prioritize `Cannot find module '...'` over stack-trace source excerpts when reporting `ERR_MODULE_NOT_FOUND` baseline failures.
+- Vitest: disable coverage collection in both the `--related` spec worker and CLI `vitest run` invocations so projects with `coverage.enabled: true` or coverage thresholds do not fail with `baseline_error`.
 - `--undo-changes` no longer reports changes of TypeScript types alone as `UNTESTED CHANGE`. Enums, parameter properties, class fields (also without an initializer) and value imports and exports are still put back. With `--runner node`, a test file whose tests a helper registers is recognized as a test file.
 - Vitest projects with `isolate: false` keep shared workers in the baseline instead of starting a worker and an environment for every test file. Trials still run each test file in its own worker, and a test file that needs state left by another one makes the mutation `unstable` instead of `killed`.
 - A Vitest test whose hit counts vary between runs, such as a property test, no longer sends the other mutations of its test file to isolated runs with `control-hits-changed`. Only the switches whose count varied are compared loosely.
-- A Vitest suite that fails in the session's worker threads but passes in the project's own pool is analyzed with source rewrites instead of ending as `baseline_error`. Only the failed test files run again to tell the two apart.
+- A Vitest suite that fails in the session's worker threads but passes in the project's own pool is analyzed with source rewrites instead of ending as `baseline_error`. Only the failed test files run again to tell the two apart; baseline failures with explicit source targets now suggest `--related` / `--test`, and missing-Vitest errors suggest `--runner node` when `package.json` uses `node --test` or `borp`.
 
 ## 0.14.2
 
