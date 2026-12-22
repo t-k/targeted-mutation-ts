@@ -250,10 +250,10 @@ describe('the trial time limit of --runner node', { concurrency: 4 }, () => {
     }));
   }
 
-  // The suite takes 6 s with the edit in place, which is more than the adaptive limit of a fast baseline.
+  // The suite takes 15 s with the edit in place, which is more than the adaptive limit of a fast baseline even on slow CI runners.
   const slowWhenEdited = {
     'src/limit.mjs': limitSource,
-    'test/limit.test.mjs': `${imports}import { isLarge } from '../src/limit.mjs';\ntest('limit', async () => { if (!isLarge(100)) await new Promise(done => setTimeout(done, 6_000)); ${strictCheck} });\n`,
+    'test/limit.test.mjs': `${imports}import { isLarge } from '../src/limit.mjs';\ntest('limit', async () => { if (!isLarge(100)) await new Promise(done => setTimeout(done, 15_000)); ${strictCheck} });\n`,
   };
   for (const [name, extra, expected] of [
     ['the adaptive limit applies without --timeout', [], 'timeout'],
