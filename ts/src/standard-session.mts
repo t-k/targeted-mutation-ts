@@ -969,8 +969,12 @@ try {
               workerLane = openAfterControl;
               const usable = dependent?.size ? selected.filter((spec) => !dependent.has(fileOfSpec(spec))) : selected;
               const judged = dependent?.size ? new Map([...expected].filter(([, { project, file }]) => !dependent.has(subjectKey(project, file)))) : expected;
+              const remainingCovered = plan.staticActivation || [...plan.covered].some((testId) => {
+                const test = tests.get(testId);
+                return Boolean(test && !dependent?.has(subjectKey(test.project, test.file)));
+              });
               const hitLimit = plan.hits * 100;
-              const trial = dependent && workerLane && usable.length > 0 && judged.size > 0
+              const trial = dependent && workerLane && usable.length > 0 && judged.size > 0 && remainingCovered
                 ? await run(usable, { id, phase: 'trial', active: mutant.active ?? id, shift: mutant.shift, hitLimit,
                   staticActivation: plan.staticActivation }, workerLane)
                 : null;
@@ -988,8 +992,10 @@ try {
                 }
               } else {
                 assessed = assessTrial(trial as TrialRun, judged, hitLimit);
-                // The files left out might have failed.
-                if (dependent?.size && assessed.status === 'survived') assessed = { status: 'unstable', statusReason: DEPENDENT_TESTS };
+                // The files left out might have failed or been the only ones reaching this mutation.
+                if (dependent?.size && (assessed.status === 'survived' || (assessed.status === 'unstable' && trial.records.reduce((n, r) => n + r.hits, 0) === 0))) {
+                  assessed = { status: 'unstable', statusReason: DEPENDENT_TESTS };
+                }
                 if (assessed.status === 'error') {
                   hadRunnerError = true;
                   lastRunnerError ??= assessed.statusReason ?? 'Vitest fresh trial error';
