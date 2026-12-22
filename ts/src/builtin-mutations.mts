@@ -235,6 +235,8 @@ const assignment = new Map([['+=', '-='], ['-=', '+='], ['*=', '/='], ['/=', '*=
 const equality = new Map([['<', ['<=', '>=']], ['<=', ['<', '>']], ['>', ['>=', '<=']], ['>=', ['>', '<']],
   ['==', ['!=']], ['!=', ['==']], ['===', ['!==']], ['!==', ['===']]]);
 const logical = new Map([['&&', '||'], ['||', '&&'], ['??', '&&']]);
+// Operators that give a boolean for any operands.
+const booleanResultOperators = new Set(['!=', '!==', '<', '<=', '==', '===', '>', '>=', 'in', 'instanceof']);
 const booleanOperators = new Set(['!=', '!==', '&&', '<', '<=', '==', '===', '>', '>=', '||']);
 const methods = new Map<string, string | null>([['charAt', null], ['endsWith', 'startsWith'], ['every', 'some'], ['filter', null], ['reverse', null],
   ['slice', null], ['sort', null], ['substr', null], ['substring', null], ['toLocaleLowerCase', 'toLocaleUpperCase'],
@@ -789,6 +791,21 @@ export function collectMutations(
     return false;
   }
 
+  // An operation whose result is `true` or `false` whatever its operands are.
+  function alwaysBoolean(node: TsNode): boolean {
+    const inner = strip(node);
+    if (ts.isDeleteExpression(inner)) return true;
+    if (ts.isPrefixUnaryExpression(inner)) return inner.operator === K.ExclamationToken;
+    if (ts.isConditionalExpression(inner)) return alwaysBoolean(inner.whenTrue) && alwaysBoolean(inner.whenFalse);
+    if (ts.isCallExpression(inner)) {
+      return ts.isIdentifier(inner.expression) && inner.expression.text === 'Boolean' && !ts.isOptionalChain(inner) && !ownBoolean();
+    }
+    if (!ts.isBinaryExpression(inner)) return false;
+    const operator = operatorOf(inner)!;
+    if (operator === '&&' || operator === '||') return alwaysBoolean(inner.left) && alwaysBoolean(inner.right);
+    return booleanResultOperators.has(operator);
+  }
+
   function isTypeofObjectTerm(term: TsNode, targetText: string, negated: boolean): boolean {
     term = strip(term);
     if (ts.isPrefixUnaryExpression(term) && term.operator === K.ExclamationToken) {
@@ -1228,6 +1245,8 @@ export function collectMutations(
       // Only `??` and non-boolean `||` can emit `nullish-fallback/v1`; avoid triggering lazy type-checking for `&&`.
       const canEmitFallback = operator === '??' || (operator === '||' && !boolean);
       if (!canEmitFallback) return;
+      // After a boolean `??` never reaches its right side, which is what `ignored-operand/v1` tries already.
+      if (operator === '||' && alwaysBoolean(node.left)) return;
       // Where only the truth is used, a written falsy fallback makes `??` and `||` the same for every value.
       if (boolean && writtenFalsy(node.right)) return;
       const rightNode = strip(node.right);
@@ -1301,6 +1320,11 @@ export function collectMutations(
   function ownBoolean(): boolean {
     if (bindsBoolean === undefined) bindsBoolean = bindsIdentifier('Boolean', /\bBoolean\b/);
     return bindsBoolean;
+  }
+  let bindsRegExp: boolean | undefined;
+  function ownRegExp(): boolean {
+    if (bindsRegExp === undefined) bindsRegExp = bindsIdentifier('RegExp', /\bRegExp\b/);
+    return bindsRegExp;
   }
   const isModuleFile = ts.isExternalModule(tree) || /\.(?:mjs|mts)$/i.test(file);
   let mayMentionUndefined: boolean | undefined;
@@ -1447,6 +1471,57 @@ export function collectMutations(
     try { new RegExp(pattern, flags); return true; } catch { return false; }
   }
 
+  // The initializer of the `const` that `ident` refers to, or null where another kind of binding may be meant.
+  function constInitializerOf(ident: TsNode): TsNode | null {
+    const target = ident.text;
+    if (insideWith(ident)) return null;
+    for (let cur = ident.parent; cur; cur = cur.parent) {
+      if (ts.isBlock(cur) || ts.isModuleBlock(cur) || ts.isSourceFile(cur)) {
+        for (const statement of cur.statements) {
+          if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+          const found = statement.declarationList.declarations.find((d) => d.name && ts.isIdentifier(d.name) && d.name.text === target);
+          if (found) return found.initializer ?? null;
+        }
+        if (cur.statements.some((statement) => ts.isModuleDeclaration(statement) && statement.name?.text === target) ||
+            hasHoistedVarInScope(cur, target) || resolveStatementsDeclaration(cur.statements, target, begin(ident), false)) return null;
+      } else if (ts.isCaseBlock(cur)) {
+        if (cur.clauses.some((clause) => resolveStatementsDeclaration(clause.statements, target, begin(ident), false))) return null;
+      } else if (ts.isFunctionLike(cur) || ts.isClassLike(cur)) {
+        // The name of a method or an accessor is not a binding inside it.
+        const bindsOwnName = ts.isFunctionExpression(cur) || ts.isFunctionDeclaration(cur) || ts.isClassLike(cur);
+        if ((bindsOwnName && bindingNameContains(cur.name, target)) || cur.parameters?.some((p) => bindingNameContains(p.name, target))) return null;
+      } else if (ts.isCatchClause(cur)) {
+        if (bindingNameContains(cur.variableDeclaration?.name, target)) return null;
+      } else if (ts.isForStatement(cur) || ts.isForInStatement(cur) || ts.isForOfStatement(cur)) {
+        if (cur.initializer && ts.isVariableDeclarationList(cur.initializer) &&
+            cur.initializer.declarations.some((d) => bindingNameContains(d.name, target))) return null;
+      }
+    }
+    return null;
+  }
+
+  // `/x/g`, `new RegExp(x, 'g')`, or a constant of this file that holds one of them. With it `replace` and
+  // `replaceAll` do the same.
+  function isGlobalRegExp(node: TsNode): boolean {
+    const written = withoutTypeAssertion(node);
+    const inner = ts.isIdentifier(written) ? withoutTypeAssertion(constInitializerOf(written) ?? written) : written;
+    if (ts.isRegularExpressionLiteral(inner)) return inner.text.slice(inner.text.lastIndexOf('/') + 1).includes('g');
+    if (!(ts.isNewExpression(inner) || (ts.isCallExpression(inner) && !ts.isOptionalChain(inner)))) return false;
+    if (!ts.isIdentifier(inner.expression) || inner.expression.text !== 'RegExp' || inner.arguments?.length !== 2) return false;
+    const [pattern, flags] = inner.arguments;
+    const flagText = strip(flags);
+    return !ts.isSpreadElement(pattern) && (ts.isStringLiteral(flagText) || ts.isNoSubstitutionTemplateLiteral(flagText)) &&
+      flagText.text.includes('g') && !ownRegExp();
+  }
+
+  function withoutTypeAssertion(node: TsNode): TsNode {
+    let inner = strip(node);
+    while (ts.isAsExpression(inner) || ts.isSatisfiesExpression?.(inner) || ts.isNonNullExpression(inner) || ts.isTypeAssertionExpression(inner)) {
+      inner = strip(inner.expression);
+    }
+    return inner;
+  }
+
   function literalPrimitiveValue(node: TsNode): { ok: boolean; value?: string | number | bigint | boolean | null } {
     const inner = strip(node);
     if (ts.isNumericLiteral(inner)) return { ok: true, value: Number(inner.text) };
@@ -1550,7 +1625,7 @@ export function collectMutations(
     } else if ((name === 'startsWith' || name === 'endsWith') && args.length === 1 && !staysInPlace(args[0])) {
       probed(node, name, [callee.expression, args[0]])(targetedRules.prefixSubstring, 'includes', rename(node, callee.name, 'includes'));
     } else if ((name === 'replace' || name === 'replaceAll') && args.length === 2 && !ts.isRegularExpressionLiteral(strip(args[0])) &&
-        !staysInPlace(args[0]) && !staysInPlace(args[1])) {
+        !isGlobalRegExp(args[0]) && !staysInPlace(args[0]) && !staysInPlace(args[1])) {
       const swapped = name === 'replace' ? 'replaceAll' : 'replace';
       probed(node, name, [callee.expression, args[0], args[1]])(targetedRules.replaceMultiplicity, swapped, rename(node, callee.name, swapped));
     } else if ((name === 'every' || name === 'some') && args.length === 1 && !staysInPlace(args[0])) {

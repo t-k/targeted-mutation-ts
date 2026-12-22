@@ -139,6 +139,7 @@ interface AssertionOptions {
   'isolated-trials'?: boolean;
   'copy-exclude'?: string[];
   'copy-include'?: string[];
+  onProgress?: (message: string) => void;
   [key: string]: unknown;
 }
 
@@ -158,6 +159,17 @@ interface AssertionDiagnostic extends DiagnosticRecord {
 
 interface AssertionReport extends Omit<AnalysisReport, 'diagnostics'> {
   diagnostics?: AssertionDiagnostic[];
+  assertionSuggestions?: AssertionSuggestionSummary;
+}
+
+type UnsuggestedReason = keyof typeof unsuggestedMessages;
+
+// What `--suggest-assertions` looked at. `checked` is `suggested` plus the counts of `unsuggested`.
+export interface AssertionSuggestionSummary {
+  checked: number;
+  suggested: number;
+  unsuggested: { reason: UnsuggestedReason; count: number; message: string }[];
+  summary: string;
 }
 
 type AttemptFn = (request?: Record<string, unknown>) => Promise<{ collected?: string; [key: string]: unknown }>;
@@ -199,6 +211,41 @@ const pinning = new Set(['toBe', 'toEqual', 'toStrictEqual', 'toBeNull', 'toBeUn
 const extension = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const sourceExtensions = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
 const defaultRun = { sourceTrialsAsync };
+const maxEditRuns = 24;
+// Why a finding got no suggestion. Of the reasons its expressions give, the one that comes last here is reported:
+// it is the one that came closest to a suggestion, or says that the finding was not checked to the end.
+const unsuggestedMessages = {
+  'already-suggested': 'the finding already has a suggested test',
+  'no-reaching-test': 'the finding names no test that reached the edit',
+  'no-replayable-edit': 'the finding has no edit that can be run again',
+  'no-comparable-expression': 'the tests have no direct call with literal arguments, weak `expect(...)` or local state to compare',
+  'value-not-recorded': 'the original value could not be recorded in a form an assertion can be written with',
+  'edited-value-not-comparable': 'the edit kept the value from being recorded or compared',
+  'same-value': 'the recorded values are the same with the edit',
+  'unstable-value': 'the value changes between runs, or holds an ID or a time',
+  'run-limit': `the limit of ${maxEditRuns} edit runs was reached`,
+} as const;
+const unsuggestedOrder = Object.keys(unsuggestedMessages) as UnsuggestedReason[];
+const furthest = (a: UnsuggestedReason, b: UnsuggestedReason): UnsuggestedReason =>
+  unsuggestedOrder.indexOf(b) > unsuggestedOrder.indexOf(a) ? b : a;
+
+function summarizeSuggestions(outcomes: Iterable<UnsuggestedReason | 'suggested'>): AssertionSuggestionSummary {
+  const counts = new Map<UnsuggestedReason | 'suggested', number>();
+  let checked = 0;
+  for (const outcome of outcomes) {
+    checked++;
+    counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+  }
+  const suggested = counts.get('suggested') ?? 0;
+  const unsuggested = unsuggestedOrder.filter(reason => counts.has(reason))
+    .map(reason => ({ reason, count: counts.get(reason)!, message: unsuggestedMessages[reason] }));
+  const findings = `${checked} finding${checked === 1 ? '' : 's'}`;
+  const reasons = unsuggested.map(({ count, message }) => `${message} (${count})`).join('; ');
+  const summary = !checked ? 'No assertion suggested: the report has no findings.'
+    : !suggested ? `No assertion suggested for ${findings}: ${reasons}.`
+      : `Suggested an assertion for ${suggested} of ${findings}.${reasons ? ` No suggestion for ${checked - suggested}: ${reasons}.` : ''}`;
+  return { checked, suggested, unsuggested, summary };
+}
 const sessionWorker = fileURLToPath(new URL('./assertion-session.mjs', import.meta.url));
 
 function loadTsPaths(root: string, fromFile: string, tsLib: TsModule, cache: ResolveCache): TsPathsInfo | null {
@@ -1503,9 +1550,18 @@ export async function strengthenAssertions(root: string, report: AssertionReport
   const resolveContext: WeakCallsContext = { root, allowBoundNonLiteral: true, cache: { tsconfigs: new Map(), resolved: new Map(), asts: new Map(), exports: new Map() } };
   const subjectsByFile = new Map<string, ScopeSubject & { digest: string }>();
   const candidates: PreparedAssertionCandidate[] = [];
+  const outcomes = new Map<AssertionDiagnostic, UnsuggestedReason | 'suggested'>();
+  const finish = (): AssertionReport => {
+    report.assertionSuggestions = summarizeSuggestions(outcomes.values());
+    options.onProgress?.(report.assertionSuggestions.summary);
+    return report;
+  };
   for (const gap of report.diagnostics ?? []) {
     const mutation = gap.mutations?.[0];
-    if (!gap.tests?.length || !mutation || gap.suggestedTest || !gap.location?.file) continue;
+    if (!gap.tests?.length || !mutation || gap.suggestedTest || !gap.location?.file) {
+      outcomes.set(gap, gap.suggestedTest ? 'already-suggested' : !gap.tests?.length ? 'no-reaching-test' : 'no-replayable-edit');
+      continue;
+    }
     let subject = subjectsByFile.get(gap.location.file);
     if (!subject) {
       const input = readFileSync(inside(root, gap.location.file));
@@ -1550,8 +1606,11 @@ export async function strengthenAssertions(root: string, report: AssertionReport
       }
     }
     if (calls.length || endTargets.length) candidates.push({ gap, trial, calls, endTargets });
+    // A candidate that no edit run is left for keeps `run-limit`.
+    outcomes.set(gap, calls.length || endTargets.length ? 'run-limit' : 'no-comparable-expression');
   }
-  if (!candidates.length) return report;
+  if (!candidates.length) return finish();
+  options.onProgress?.(`Assertion suggestions: checking ${candidates.length} of ${outcomes.size} finding(s)...`);
 
   // Runs as they are, shared across findings: the first for each call or end state, and a second one made only
   // before a suggestion is published, to leave out values that change from run to run.
@@ -1567,12 +1626,16 @@ export async function strengthenAssertions(root: string, report: AssertionReport
     return promise;
   };
   let tried = 0;
-  const evaluateCandidate = async ({ gap, trial, calls, endTargets }: PreparedAssertionCandidate, sessionRun: ((req: SessionRequest) => Promise<SessionOutcome | null>) | null) => {
+  // Puts the suggestion on the finding, or gives the reason why there is none.
+  const suggestFor = async ({ gap, trial, calls, endTargets }: PreparedAssertionCandidate, sessionRun: ((req: SessionRequest) => Promise<SessionOutcome | null>) | null): Promise<UnsuggestedReason | 'suggested'> => {
     let perGapTried = 0;
+    let reason: UnsuggestedReason = 'no-comparable-expression';
+    const skip = (next: UnsuggestedReason) => { reason = furthest(reason, next); };
     // Reserve at least one trial slot for Pass 2 end-of-test state inspection when Pass 2 targets exist.
     const pass1Limit = endTargets.length ? 3 : 4;
     for (const { id, testFile, text, call, attempt } of calls) {
-      if (tried >= 24 || perGapTried >= pass1Limit) break;
+      if (tried >= maxEditRuns) return 'run-limit';
+      if (perGapTried >= pass1Limit) break;
       const record = async () => {
         const key = randomUUID().replaceAll('-', '');
         const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
@@ -1582,8 +1645,8 @@ export async function strengthenAssertions(root: string, report: AssertionReport
         return valuesOf(outcome);
       };
       const original = await recordOnce(originalPromises, id, record);
-      if (!original?.length || original.includes(null)) continue;
-      if (tried >= 24 || perGapTried >= 4) break;
+      if (!original?.length || original.includes(null)) { skip('value-not-recorded'); continue; }
+      if (tried >= maxEditRuns) return 'run-limit';
       tried++;
       perGapTried++;
       const key = randomUUID().replaceAll('-', '');
@@ -1598,7 +1661,10 @@ export async function strengthenAssertions(root: string, report: AssertionReport
       const at = edited.length === original.length
         ? original.findIndex((value, index) => edited[index] !== null && edited[index] !== value)
         : -1;
-      if (at === -1) continue;
+      if (at === -1) {
+        skip(edited.length !== original.length || edited.includes(null) ? 'edited-value-not-comparable' : 'same-value');
+        continue;
+      }
       // A result the test keeps is compared where it is kept: calling again may give another value.
       // When a multi-key plain object differs along a single sibling field path, narrow the suggestion to that path.
       const narrowed = narrowSiblingPath(original[at], edited[at], tsLib);
@@ -1606,20 +1672,21 @@ export async function strengthenAssertions(root: string, report: AssertionReport
       const targetExpr = narrowed ? formatTargetPath(baseExpr, narrowed.path, !call.bound && call.awaited) : baseExpr;
       const expectedText = narrowed ? narrowed.original : String(original[at]);
       const editedText = narrowed ? narrowed.edited : edited[at];
-      if (looksVolatile(expectedText)) continue;
+      if (looksVolatile(expectedText)) { skip('unstable-value'); continue; }
       const again = await recordOnce(confirmPromises, id, record);
-      if (again.length !== original.length || again[at] !== original[at]) continue;
+      if (again.length !== original.length || again[at] !== original[at]) { skip('unstable-value'); continue; }
       gap.suggestedTest = `expect(${targetExpr}).${matcherFor(expectedText)}(${expectedText})`;
       gap.strengthens = {
         file: testFile, test: call.test, line: call.line, column: call.column, call: call.text,
         original: expectedText, edited: editedText, ...(narrowed ? { path: narrowed.path } : {}),
       };
-      return;
+      return 'suggested';
     }
     // Pass 2: if no direct call or weak expectation produced a suggestion, compare observable end-of-test local
     // state (Proxy stores, DOM elements, callback variables, event arrays).
     for (const { id, testFile, text, target, attempt } of endTargets) {
-      if (tried >= 24 || perGapTried >= 4) break;
+      if (tried >= maxEditRuns) return 'run-limit';
+      if (perGapTried >= 4) break;
       const record = async () => {
         const key = randomUUID().replaceAll('-', '');
         const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
@@ -1629,8 +1696,8 @@ export async function strengthenAssertions(root: string, report: AssertionReport
         return valuesOf(outcome);
       };
       const original = await recordOnce(originalPromises, id, record);
-      if (!original?.length) continue;
-      if (tried >= 24 || perGapTried >= 4) break;
+      if (!original?.length) { skip('value-not-recorded'); continue; }
+      if (tried >= maxEditRuns) return 'run-limit';
       tried++;
       perGapTried++;
       const key = randomUUID().replaceAll('-', '');
@@ -1639,43 +1706,53 @@ export async function strengthenAssertions(root: string, report: AssertionReport
       const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect, trial }) : null;
       const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect, trial });
       const edited = valuesOf(outcome);
-      if (edited.length !== original.length) continue;
+      if (edited.length !== original.length) { skip('edited-value-not-comparable'); continue; }
       let diff: EndDiffResult | null = null;
       for (let i = 0; i < original.length; i++) {
         diff = diffEndSnapshots(original[i] as Record<string, ValueSnapshot>, edited[i] as Record<string, ValueSnapshot>, tsLib);
         if (diff) break;
       }
-      if (!diff || looksVolatile(diff.original)) continue;
+      if (!diff) { skip('same-value'); continue; }
+      if (looksVolatile(diff.original)) { skip('unstable-value'); continue; }
       // Any state that differs between two runs as they are is left alone.
       const again = await recordOnce(confirmPromises, id, record);
-      if (again.length !== original.length || again.some((snapshot, i) => diffEndSnapshots(original[i] as Record<string, ValueSnapshot>, snapshot as Record<string, ValueSnapshot>, tsLib))) continue;
+      if (again.length !== original.length || again.some((snapshot, i) => diffEndSnapshots(original[i] as Record<string, ValueSnapshot>, snapshot as Record<string, ValueSnapshot>, tsLib))) { skip('unstable-value'); continue; }
       gap.suggestedTest = diff.suggestedTest;
       gap.strengthens = {
         kind: 'state', file: testFile, test: target.test, line: target.line, column: target.column,
         expression: diff.expression, original: diff.original, edited: diff.edited,
         ...(diff.path ? { path: diff.path } : {}),
       };
-      return;
+      return 'suggested';
     }
+    return reason;
+  };
+  let evaluated = 0;
+  let suggested = 0;
+  const evaluateCandidate = async (candidate: PreparedAssertionCandidate, sessionRun: Parameters<typeof suggestFor>[1]) => {
+    const outcome = await suggestFor(candidate, sessionRun);
+    outcomes.set(candidate.gap, outcome);
+    if (outcome === 'suggested') suggested++;
+    options.onProgress?.(`Assertion suggestions: ${++evaluated}/${candidates.length} checked (${suggested} suggested)`);
   };
 
   const useWarmSession = run === defaultRun && options.runner !== 'playwright' && !options['isolated-trials'];
   if (useWarmSession) {
     const completed = await withWarmAssertionSession(root, subjectsByFile, options, async sessionRun => {
       for (const candidate of candidates) {
-        if (tried >= 24) break;
+        if (tried >= maxEditRuns) break;
         await evaluateCandidate(candidate, sessionRun);
       }
       return true;
     });
-    if (completed) return report;
+    if (completed) return finish();
   }
 
   // Fallback path (custom runner, --isolated-trials, non-Vitest-4, or unit tests): run candidates in deterministic
   // order while parallelizing safe batches whose worst-case cost fits the remaining budget.
   let cursor = 0;
-  while (cursor < candidates.length && tried < 24) {
-    const remaining = 24 - tried;
+  while (cursor < candidates.length && tried < maxEditRuns) {
+    const remaining = maxEditRuns - tried;
     const batch: PreparedAssertionCandidate[] = [];
     let reserved = 0;
     while (cursor < candidates.length && batch.length < concurrency) {
@@ -1687,7 +1764,7 @@ export async function strengthenAssertions(root: string, report: AssertionReport
     }
     await inParallel(batch, batch.length, (candidate: PreparedAssertionCandidate) => evaluateCandidate(candidate, null));
   }
-  return applyAfterFailedTrialTotals(report, options);
+  return applyAfterFailedTrialTotals(finish(), options);
 }
 
 // The plain source edits are for the runs above and are not part of the report.

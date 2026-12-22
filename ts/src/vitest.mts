@@ -1069,7 +1069,8 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
     writeFileSync(input, JSON.stringify({ workspace: root, config, testSpecs, workers, bail }));
     runner = [specWorker, input];
   } else {
-    runner = [vitest, 'run', ...workerArgs, ...(bail ? ['--bail=1'] : []), ...cacheArgs, ...configuration, ...projectArgs,
+    // A project's coverage thresholds would fail a run whose tests all pass, and its provider costs time in every run.
+    runner = [vitest, 'run', '--coverage.enabled=false', ...workerArgs, ...(bail ? ['--bail=1'] : []), ...cacheArgs, ...configuration, ...projectArgs,
       ...(product ? ['--reporter', reporter] : ['--reporter=json', '--outputFile', report]), ...cliTestsToRun];
   }
   return { report, testsToRun, product, timeout, bail, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
