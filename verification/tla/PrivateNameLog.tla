@@ -35,7 +35,7 @@ Init ==
   /\ events = <<>>
   /\ current = 0
   /\ checkpoint = [count |-> 0, owner |-> 0]
-  /\ published = "pending"
+  /\ published = [done |-> FALSE, items |-> <<>>]
 
 Enter ==
   /\ Len(events) < Capacity
@@ -73,11 +73,11 @@ Retry ==
 Publish ==
   /\ current = 0
   /\ Valid(events)
-  /\ published' = events
+  /\ published' = [done |-> TRUE, items |-> events]
   /\ UNCHANGED <<events, current, checkpoint>>
 
 Next ==
-  /\ published = "pending"
+  /\ ~published.done
   /\ Enter \/ AppendName \/ Leave \/ Save \/ Rollback \/ Retry \/ Publish
 
 Spec == Init /\ [][Next]_vars
@@ -87,5 +87,5 @@ Safe ==
   /\ current = 0 \/ ScopeAt(events, current)
   /\ checkpoint.count <= Len(events)
   /\ checkpoint.owner = 0 \/ (checkpoint.owner <= checkpoint.count /\ ScopeAt(events, checkpoint.owner))
-  /\ published = "pending" \/ (published = events /\ Valid(published))
+  /\ ~published.done \/ (published.items = events /\ Valid(published.items))
 ====

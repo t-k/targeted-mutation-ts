@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { availableParallelism, homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -168,6 +168,12 @@ function runTlc(jar: string, entry: TlaModelEntry): Promise<TlcResult> {
   return new Promise(resolveResult => {
     const start = Date.now();
     const metaDir = mkdtempSync(join(tmpdir(), 'tmt-tlc-'));
+    // Copy the target .tla/.cfg into an isolated temp dir so TLC v1.8.0's SpecTE / TTrace
+    // files never pollute the repository working tree or collide across parallel runs.
+    const cfgCopy = join(metaDir, entry.cfg);
+    const modCopy = join(metaDir, entry.module);
+    copyFileSync(join(TLA_DIR, entry.cfg), cfgCopy);
+    copyFileSync(join(TLA_DIR, entry.module), modCopy);
     const args = [
       '-XX:+UseParallelGC',
       `-Djava.io.tmpdir=${metaDir}`,
@@ -176,12 +182,12 @@ function runTlc(jar: string, entry: TlaModelEntry): Promise<TlcResult> {
       '-workers', '1',
       '-cleanup',
       '-metadir', metaDir,
-      '-config', join(TLA_DIR, entry.cfg),
+      '-config', cfgCopy,
       ...(entry.deadlock ? [] : ['-deadlock']),
-      join(TLA_DIR, entry.module),
+      modCopy,
     ];
 
-    const child = spawn('java', args, { cwd: TLA_DIR, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('java', args, { cwd: metaDir, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk.toString('utf8'); });
