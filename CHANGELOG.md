@@ -12,6 +12,8 @@
 
 - `--runner node`: an edit that fails the suite through an `uncaughtException` (for example an assertion in an HTTP callback), an `unhandledRejection` or a failed hook is `killed` instead of an `error` that left the evaluation `incomplete`. The same failure in the baseline, and a test file that does not load, remain errors.
 - `--undo-changes` no longer reports changes of TypeScript types alone as `UNTESTED CHANGE`. Enums, parameter properties, initialized class fields and value imports and exports are still put back.
+- Vitest projects with `isolate: false` keep shared workers in the baseline instead of starting a worker and an environment for every test file. Trials still run each test file in its own worker, and a test file that needs state left by another one makes the mutation `unstable` instead of `killed`.
+- A Vitest test whose hit counts vary between runs, such as a property test, no longer sends the other mutations of its test file to isolated runs with `control-hits-changed`.
 
 ## 0.14.2
 

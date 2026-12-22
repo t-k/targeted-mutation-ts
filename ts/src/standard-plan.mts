@@ -168,6 +168,13 @@ export interface WorkerEvent {
   hits?: number;
   elapsed?: number;
   reached?: Record<string, string[]>;
+  // A stop for a changed hit count: the control run's hits on the switch, per test.
+  seen?: Record<string, number>;
+  // A run of the whole file without a mutation in a new worker: its hits, and the stopped mutations it explains.
+  cleanRun?: Record<string, Record<string, number>>;
+  retried?: string[];
+  // That run did not pass, so it says nothing about the hits.
+  probeFailed?: boolean;
 }
 
 interface WorkerStopSource {

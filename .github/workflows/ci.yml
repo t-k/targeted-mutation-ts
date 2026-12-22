@@ -128,6 +128,8 @@ jobs:
             test/vitest-exact-specs.test.mts \
             test/weakened-pairs.test.mts \
             test/vitest-hook-budget.test.mts \
+            test/vitest-shared-workers.test.mts \
+            test/trial-control.test.mts \
             test/commonjs-probe.test.mts \
             test/in-worker-trials.test.mts \
             test/standard-plan.test.mts \

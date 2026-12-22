@@ -1,0 +1,169 @@
+import { relative } from 'node:path';
+import type { WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
+
+// What the control run after an in-worker trial must reproduce. Its tests have to reach the switch as often as in the
+// baseline, or an earlier trial changed the worker. A property test that draws a new number of inputs in every run
+// fails that comparison in a clean worker too. Such a test is only told apart from a changed worker by runs that no
+// trial can have influenced: the baseline, and a run without a mutation that is the first thing a new worker does.
+
+// How often each switch was reached in one run of a test file: per test, and under the empty name outside the tests.
+export type RunHits = Record<string, Record<string, number>>;
+
+export interface HitExpectation {
+  reference: RunHits;
+  // Tests whose hits differed between two clean runs, each with the switches one of those runs did not reach.
+  varying: Record<string, string[]>;
+}
+
+type ControlledPlan = Pick<WorkerPlan, 'id' | 'active' | 'static' | 'tests'>;
+
+// A stop for a changed hit count, with the hits the control run counted for the plan's switch.
+export interface HitsStop {
+  plan: WorkerPlan;
+  seen: Record<string, number>;
+}
+
+// What a worker is told about a test file before it takes the file's trials.
+export interface KnownHits {
+  expectation: HitExpectation;
+  tests: string[];
+  // Set when the worker has to run the file once without a mutation first.
+  probe?: { rebase: boolean; stops: HitsStop[] };
+}
+
+const OUTSIDE = '';
+// A file whose clean runs keep agreeing with the baseline really does change its workers.
+const MAX_FRUITLESS_PROBES = 3;
+
+const switchOf = (plan: ControlledPlan): string => plan.active ?? plan.id;
+
+export function runHits(coverage: { static?: Record<string, unknown>; perTest?: Record<string, unknown> } | null | undefined): RunHits {
+  return { ...(coverage?.perTest ?? {}), [OUTSIDE]: coverage?.static ?? {} } as RunHits;
+}
+
+// Whether a control run reached the plan's switch as a clean worker would. A steady test has to repeat its count. A
+// varying one has to reach the switch at all, unless a clean run did not either.
+export function controlMatches(plan: ControlledPlan, expectation: HitExpectation, seen: Record<string, number>): boolean {
+  const id = switchOf(plan);
+  // The switch is off while the file loads, so a load that reaches it is a case only a fresh run can judge.
+  if (!plan.static && expectation.reference[OUTSIDE]?.[id]) return false;
+  return [OUTSIDE, ...plan.tests].every((test) => {
+    const expected = expectation.reference[test]?.[id] ?? 0;
+    const actual = seen[test] ?? 0;
+    const missed = expectation.varying[test];
+    if (!missed) return actual === expected;
+    return actual > 0 || expected === 0 || missed.includes(id);
+  });
+}
+
+// Adds one clean run of the whole file. With `rebase` the reference came from workers that other test files had used,
+// so the first clean run replaces it instead of counting as a difference between two clean runs.
+export function learnCleanRun(expectation: HitExpectation, hits: RunHits, tests: readonly string[], rebase: boolean): HitExpectation {
+  if (rebase) return { reference: hits, varying: {} };
+  const varying = { ...expectation.varying };
+  for (const test of [OUTSIDE, ...tests]) {
+    const before = expectation.reference[test] ?? {};
+    const now = hits[test] ?? {};
+    const ids = [...new Set([...Object.keys(before), ...Object.keys(now)])];
+    if (!varying[test] && ids.every(id => (before[id] ?? 0) === (now[id] ?? 0))) continue;
+    varying[test] = [...new Set([...(varying[test] ?? []), ...ids.filter(id => !now[id])])];
+  }
+  return { reference: expectation.reference, varying };
+}
+
+// The events without the stops that a later clean run explained: those mutations went back to a worker.
+export function withoutExplainedStops(events: readonly WorkerEvent[]): WorkerEvent[] {
+  const explained = new Set<string>();
+  const kept: WorkerEvent[] = [];
+  for (const event of [...events].reverse()) {
+    for (const id of event.retried ?? []) explained.add(JSON.stringify([event.module, id]));
+    if (event.stop !== undefined && explained.delete(JSON.stringify([event.module, event.stop]))) continue;
+    kept.push(event);
+  }
+  return kept.reverse();
+}
+
+interface FileKnowledge {
+  expectation: HitExpectation;
+  tests: string[];
+  rebase: boolean;
+  stops: HitsStop[];
+  probeDue: boolean;
+  fruitless: number;
+}
+
+interface LedgerInput {
+  records: ReadonlyArray<{ modules: ReadonlyArray<readonly string[]>; coverage?: Parameters<typeof runHits>[0] }>;
+  tests: ReadonlyMap<string, { project: string; file: string }>;
+  workspace: string;
+  // The projects whose baseline ran several test files in one worker.
+  sharedProjects: ReadonlySet<string>;
+}
+
+// Keeps what the session has learned about each test file's hits, from the first stop for a changed count on.
+export function createHitLedger({ records, tests, workspace, sharedProjects }: LedgerInput) {
+  const files = new Map<string, FileKnowledge>();
+
+  function knowledgeOf(module: string): FileKnowledge | null {
+    const known = files.get(module);
+    if (known) return known;
+    const record = records.find(({ modules }) => modules.length === 1 && JSON.stringify(modules[0]) === module);
+    if (!record) return null;
+    const [project, path] = record.modules[0];
+    const file = relative(workspace, path);
+    const created: FileKnowledge = {
+      expectation: { reference: runHits(record.coverage), varying: {} },
+      tests: [...tests].filter(([, test]) => test.project === project && test.file === file).map(([id]) => id),
+      rebase: sharedProjects.has(project), stops: [], probeDue: false, fruitless: 0,
+    };
+    files.set(module, created);
+    return created;
+  }
+
+  return {
+    // Takes in what a round of workers reported.
+    note(events: readonly WorkerEvent[], plans: WorkerPlans): void {
+      for (const event of events) {
+        if (event.cleanRun) {
+          const file = knowledgeOf(event.module);
+          if (!file) continue;
+          const before = JSON.stringify(file.expectation.varying);
+          file.expectation = learnCleanRun(file.expectation, event.cleanRun, file.tests, file.rebase);
+          file.fruitless = file.rebase || JSON.stringify(file.expectation.varying) !== before ? 0 : file.fruitless + 1;
+          file.rebase = false;
+        } else if (event.probeFailed) {
+          const file = knowledgeOf(event.module);
+          if (file) file.fruitless++;
+        } else if (event.stop && event.detail === 'control-hits-changed' && event.seen) {
+          const file = knowledgeOf(event.module);
+          const plan = plans[event.module]?.find(({ id }) => id === event.stop);
+          if (!file || file.fruitless >= MAX_FRUITLESS_PROBES) continue;
+          file.probeDue = true;
+          if (plan) file.stops.push({ plan, seen: event.seen });
+        }
+      }
+    },
+    // What each lane's workers are told. Every lane that takes a file with an open question runs the file cleanly
+    // first; only the first one takes the stopped mutations back.
+    brief(shares: readonly WorkerPlans[]): { known: Array<Record<string, KnownHits>>; probes: number } {
+      let probes = 0;
+      const known = shares.map(share => Object.fromEntries(Object.keys(share).flatMap((module) => {
+        const file = files.get(module);
+        if (!file) return [];
+        const stops = file.stops.splice(0);
+        if (file.probeDue) probes++;
+        return [[module, { expectation: file.expectation, tests: file.tests,
+          ...(file.probeDue ? { probe: { rebase: file.rebase, stops } } : {}) }]];
+      })));
+      for (const share of shares) for (const module of Object.keys(share)) {
+        const file = files.get(module);
+        if (file) file.probeDue = false;
+      }
+      return { known, probes };
+    },
+    // Stopped mutations that no later round took back have fresh runs by now.
+    settleStops(): void {
+      for (const file of files.values()) file.stops.length = 0;
+    },
+  };
+}

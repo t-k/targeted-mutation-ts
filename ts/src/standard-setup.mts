@@ -34,8 +34,8 @@ namespace.hitLimit = hitLimit;
 namespace.shift = shift ?? 0;
 
 // The baseline needs to know which test reaches which switch. A trial notes the same, so that what a surviving
-// edit changes in the code a test runs can be told per test. A control run counts all its hits together.
-if (phase === 'baseline' || phase === 'trial') {
+// edit changes in the code a test runs can be told per test, and a control run, whose hits are compared per test.
+if (phase === 'baseline' || phase === 'trial' || phase === 'control') {
   beforeEach(({ task }) => { namespace.currentTestId = task.id; });
   afterEach(() => { namespace.currentTestId = undefined; });
 }

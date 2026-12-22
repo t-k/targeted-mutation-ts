@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import * as vitestApi from 'vitest';
+import type { HitExpectation, KnownHits } from './trial-control.mjs';
 
 type SwitchCounts = Record<string, number>;
 
@@ -54,7 +55,7 @@ interface EvaluatedModule {
 
 // The parts of Vitest's test runner that are used here, in Vitest 4 and 5.
 interface VitestRunner {
-  config: { name?: string; [key: string]: unknown };
+  config: { name?: string; isolate?: boolean; [key: string]: unknown };
   cancelRun: boolean;
   moduleRunner: { mocker?: { reset(): void } };
   workerState: { evaluatedModules: { idToModuleMap: Map<string, EvaluatedModule> }; current?: unknown };
@@ -103,6 +104,9 @@ interface TrialsSession {
   workspace?: string;
   runTimeout?: number;
   hookRunner: string;
+  // What earlier rounds learned about the hits of a test file, and the module that compares them.
+  known?: Record<string, KnownHits>;
+  controlRules: string;
 }
 
 interface RunSummary {
@@ -184,13 +188,42 @@ function summarize(suite: RunnerSuite, summary: RunSummary, expected: Set<string
   return summary;
 }
 
+// A test file starts from modules that were not evaluated yet and without the mocks, timers and stubs of what ran in
+// the worker before it.
+function resetWorker(runner: VitestRunner): SwitchNamespace {
+  const namespace = globals.__stryker__ ??= {};
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.resetConfig();
+  runner.moduleRunner.mocker?.reset();
+  for (const [id, node] of runner.workerState.evaluatedModules.idToModuleMap) {
+    if (vitestModule.test(id)) continue;
+    node.promise = undefined;
+    node.exports = undefined;
+    node.evaluated = false;
+    node.importers.clear();
+  }
+  return Object.assign(namespace, { activeMutant: undefined, currentTestId: undefined, hitCount: 0, hitLimit: undefined, shift: 0,
+    mutantCoverage: { static: {}, perTest: {} } });
+}
+
+const isClean = (run: RunSummary & { unhandled: number }, expected: number): boolean =>
+  !run.timeout && !run.unhandled && !run.errors.length && !run.failed.length && !run.foreign && !run.missing && run.passed === expected;
+
 export default class StandardMutationRunner extends VitestTestRunner {
   // Every mutation planned for this test file runs here, in the worker that would otherwise run the file once.
   // A control run follows each mutation. When it differs from the baseline the file stops, and the session
   // gives that mutation and the remaining ones a fresh Vitest run each.
   async onBeforeCollect(paths: string[]) {
     const state = this.injectValue('tmtSession') as TrialsSession | undefined;
-    if (state?.phase !== 'trials') return;
+    if (state?.phase !== 'trials') {
+      // A project with `isolate: false` runs several test files in this worker. Each has its own record of what it
+      // reaches, which would lack every module an earlier file had already loaded.
+      if (this.config.isolate === false) Object.assign(resetWorker(this), { observed: undefined, loadedFiles: undefined });
+      return;
+    }
     // Vitest's own run of these files has nothing left to decide. Its tests are skipped, so a worker that the
     // mutations changed cannot fail it and end the run for the other test files.
     this.cancelRun = true;
@@ -203,7 +236,24 @@ export default class StandardMutationRunner extends VitestTestRunner {
       try {
         const { startTests } = await import(state.runnerEntry) as { startTests: StartTests };
         const inner = this.#engine(startTests, path);
-        for (const plan of plans) {
+        const known = state.known?.[module];
+        const rules = known ? await import(/* @vite-ignore */ state.controlRules) as typeof import('./trial-control.mjs') : undefined;
+        let expectation: HitExpectation | undefined = known?.expectation;
+        const queue = [...plans];
+        if (known?.probe && rules) {
+          // Nothing has run in this worker yet: hits that differ from the baseline now differ without any mutation.
+          currentMutant = known.probe.stops[0]?.plan.id ?? plans[0].id;
+          emit({ control: currentMutant });
+          const probe = await inner({ phase: 'control' }, undefined, known.tests);
+          if (isClean(probe, known.tests.length)) {
+            const cleanRun = rules.runHits(globals.__stryker__!.mutantCoverage);
+            const learned = expectation = rules.learnCleanRun(known.expectation, cleanRun, known.tests, known.probe.rebase);
+            const retried = known.probe.stops.filter(({ plan, seen }) => rules.controlMatches(plan, learned, seen)).map(({ plan }) => plan);
+            emit({ cleanRun, retried: retried.map(({ id }) => id) });
+            queue.unshift(...retried);
+          } else emit({ probeFailed: true });
+        }
+        for (const plan of queue) {
           // Past the deadline the session takes the rest back and decides how many workers it is worth.
           if (state.deadline !== undefined && Date.now() > state.deadline) {
             emit({ yielded: true });
@@ -253,25 +303,29 @@ export default class StandardMutationRunner extends VitestTestRunner {
           }
           emit({ control: plan.id });
           // The same tests without the mutation, directly afterwards. They must behave as in the baseline, or the
-          // trial ran in an environment that an earlier run, or the trial itself, had changed.
+          // trial ran in an environment that an earlier run, or the trial itself, had changed. Once clean runs of
+          // this file have been compared, the hits are judged per test, with those that vary by themselves known.
           const control = await inner({ phase: 'control' }, selected, plan.tests);
-          const controlHits = globals.__stryker__!.mutantCoverage?.static?.[active] ?? 0;
-          if (control.timeout || control.unhandled || control.errors.length || control.failed.length || control.foreign || control.missing || control.passed !== expected ||
-              controlHits !== plan.hits) {
+          const perTest = globals.__stryker__!.mutantCoverage?.perTest ?? {};
+          const outside = globals.__stryker__!.mutantCoverage?.static?.[active] ?? 0;
+          const seen: Record<string, number> = { ...(outside ? { '': outside } : {}),
+            ...Object.fromEntries(Object.entries(perTest).filter(([, counts]) => counts[active]).map(([test, counts]) => [test, counts[active]])) };
+          const controlHits = Object.values(seen).reduce((sum, count) => sum + count, 0);
+          const hitsMatch = expectation && rules ? rules.controlMatches(plan, expectation, seen) : controlHits === plan.hits;
+          if (!isClean(control, expected) || !hitsMatch) {
             const detail = control.timeout ? 'control-timeout'
               : control.unhandled ? 'control-unhandled'
                 : control.errors.length ? 'control-errors'
                   : control.failed.length ? 'control-failed'
                     : (control.foreign || control.missing || control.passed !== expected) ? 'control-tests-changed'
-                      : controlHits !== plan.hits ? 'control-hits-changed'
-                        : 'control-differs';
+                      : 'control-hits-changed';
             emit({
               stop: plan.id,
               reason: 'control',
               detail,
               ...(control.failed.length ? { failedTests: control.failed } : {}),
               ...(plan.tests?.length ? { tests: plan.tests } : {}),
-              ...(detail === 'control-hits-changed' ? { expectedHits: plan.hits, actualHits: controlHits } : {}),
+              ...(detail === 'control-hits-changed' ? { expectedHits: plan.hits, actualHits: controlHits, seen } : {}),
             });
             break;
           }
@@ -312,22 +366,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
       },
     });
     const reset = async (trial?: TrialState) => {
-      const namespace = globals.__stryker__ ??= {};
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-      vi.unstubAllGlobals();
-      vi.unstubAllEnvs();
-      vi.resetConfig();
-      this.moduleRunner.mocker?.reset();
-      for (const [id, node] of this.workerState.evaluatedModules.idToModuleMap) {
-        if (vitestModule.test(id)) continue;
-        node.promise = undefined;
-        node.exports = undefined;
-        node.evaluated = false;
-        node.importers.clear();
-      }
-      Object.assign(namespace, { activeMutant: undefined, currentTestId: undefined, hitCount: 0, hitLimit: undefined, shift: 0,
-        mutantCoverage: { static: {}, perTest: {} } });
+      resetWorker(this);
       if (trial) globals[trialKey] = trial;
       else delete globals[trialKey];
     };

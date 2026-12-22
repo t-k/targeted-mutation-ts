@@ -4,6 +4,8 @@ import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
+import { createHitLedger, withoutExplainedStops } from './trial-control.mjs';
+import type { KnownHits } from './trial-control.mjs';
 import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import type { AgreementEntry, CoveragePlan, ReachedRun, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
@@ -53,6 +55,7 @@ interface VitestProjectConfig {
   setupFiles: string[];
   globalSetup?: string | string[];
   fileParallelism?: boolean;
+  isolate?: boolean;
   [key: string]: unknown;
 }
 
@@ -180,6 +183,8 @@ interface SessionLane {
   events: string;
   serial: boolean;
   workerOverride: number | undefined;
+  // The baseline lane of a project with `isolate: false` runs several test files in one worker. No other lane does.
+  sharesWorkers?: boolean;
   // Set by `openLane` before the lane is handed out.
   context: VitestContext;
   specs?: VitestSpec[];
@@ -270,8 +275,8 @@ function filterSelectedSpecs(allSpecs: VitestSpec[]): VitestSpec[] {
 }
 
 // A lane is one Vitest instance with its own worker. The first lane also runs the baseline and the isolated trials.
-async function openLane(index: string | number, serial = false, workerOverride: number | undefined = undefined): Promise<SessionLane> {
-  const lane: SessionLane = { id: String(index), snapshot: null, events: resolve(temporary, `trials-${index}.jsonl`), serial, workerOverride } as SessionLane;
+async function openLane(index: string | number, serial = false, workerOverride: number | undefined = undefined, sharesWorkers = false): Promise<SessionLane> {
+  const lane: SessionLane = { id: String(index), snapshot: null, events: resolve(temporary, `trials-${index}.jsonl`), serial, workerOverride, sharesWorkers } as SessionLane;
   lane.context = await createContext(lane);
   lane.specs = filterSelectedSpecs(await lane.context.globTestSpecifications(files));
   return lane;
@@ -299,9 +304,10 @@ function clearVitestState(lane: SessionLane): void {
 
 // Runs a lane's share of the planned mutations inside its worker, one Vitest run per round. A worker that stops
 // answering is replaced, its mutation is a timeout, and the rest continue in the next round.
-async function runInThread(lane: SessionLane, plans: WorkerPlans, limit: number, deadline?: number, onEvent?: (event: WorkerEvent) => void, onTick?: () => void): Promise<WorkerEvent[]> {
+async function runInThread(lane: SessionLane, plans: WorkerPlans, limit: number, known: Record<string, KnownHits>, deadline?: number, onEvent?: (event: WorkerEvent) => void, onTick?: () => void): Promise<WorkerEvent[]> {
   const events: WorkerEvent[] = [];
   let remaining: WorkerPlans = plans;
+  let briefing = known;
   while (Object.keys(remaining).length) {
     rmSync(lane.events, { force: true });
     lane.snapshot = null;
@@ -312,8 +318,12 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, limit: number,
       events: lane.events,
       runnerEntry,
       deadline,
+      known: briefing,
+      controlRules: new URL('./trial-control.mjs', import.meta.url).href,
       ...(afterFailedTrial ? { afterFailedTrial, originalRoot, workspace, runTimeout, hookRunner: new URL('./standard-plan.mjs', import.meta.url).href } : {}),
     });
+    // A worker that replaces a stuck one goes on with the trials.
+    briefing = Object.fromEntries(Object.entries(briefing).map(([module, { expectation, tests }]) => [module, { expectation, tests }]));
     const chosen = (lane.specs ?? []).filter((spec) => remaining[JSON.stringify([spec.project.name, spec.moduleId])]);
     if (!chosen.length) break;
     const read = follow(lane.events);
@@ -467,6 +477,12 @@ function subjectKey(project: string, file: string): string {
   return JSON.stringify([project, file]);
 }
 
+function fileOfSpec(spec: VitestSpec): string {
+  return subjectKey(spec.project.name, relative(workspace, spec.moduleId));
+}
+
+const DEPENDENT_TESTS = 'A test file that reaches this mutation does not pass without it in a worker of its own (the project sets isolate: false, and the file needs state that another test file leaves behind)';
+
 function chooseTests(specs: VitestSpec[], tests: Map<string, TestIdentity>, plan: CoveragePlan): VitestSpec[] {
   if (plan.staticActivation || !supportsIds) return specs;
   const byModule = new Map<string, string[]>();
@@ -477,7 +493,7 @@ function chooseTests(specs: VitestSpec[], tests: Map<string, TestIdentity>, plan
     byModule.get(key)!.push(id);
   }
   return specs.flatMap((spec) => {
-    const ids = byModule.get(subjectKey(spec.project.name, relative(workspace, spec.moduleId)));
+    const ids = byModule.get(fileOfSpec(spec));
     return ids ? [spec.project.createSpecification(spec.moduleId, { testIds: ids })] : [];
   });
 }
@@ -508,7 +524,7 @@ try {
     const created: VitestContext = await createVitest('test', {
       root: workspace, config, watch: false, api: false, ui: false,
       ...vitestServerCacheOptions(version, fsModuleCacheDir),
-      pool: 'threads', isolate: true, maxConcurrency: 1, ...workers,
+      pool: 'threads', ...(lane.sharesWorkers ? {} : { isolate: true }), maxConcurrency: 1, ...workers,
       coverage: { enabled: false }, onConsoleLog: () => false, bail: 1,
       reporters: [{ onTestRunEnd(modules: ReportedModule[], errors: unknown[], reason: string) {
         lane.snapshot = snapshotVitestRun(workspace, modules, errors, reason);
@@ -525,14 +541,14 @@ try {
     }
     for (const project of created.projects) {
       Object.assign(project.config, { setupFiles: [setup, ...project.config.setupFiles],
-        runner: workerRunner, pool: 'threads', isolate: true, maxConcurrency: 1, ...workers, bail: 1 });
+        runner: workerRunner, pool: 'threads', isolate: !(lane.sharesWorkers && project.config.isolate === false), maxConcurrency: 1, ...workers, bail: 1 });
       disableProjectFsModuleCache(version, project.config, created);
     }
     return created;
   };
   const trialWorkers = concurrency === 1 || isolatedTrials ? 1 : concurrency;
   const distinctBaselineLane = baselineWorkers !== undefined && baselineWorkers !== trialWorkers;
-  const baselineLane = await openLane('baseline', false, distinctBaselineLane ? baselineWorkers : undefined);
+  const baselineLane = await openLane('baseline', false, distinctBaselineLane ? baselineWorkers : undefined, true);
   lanes.push(baselineLane);
   // The root config of a workspace runs its globalSetup once for all projects, whether or not they have their own.
   const hasGlobalSetup = (config: VitestProjectConfig | undefined) => (Array.isArray(config?.globalSetup) ? config.globalSetup.length > 0 : Boolean(config?.globalSetup));
@@ -549,6 +565,9 @@ try {
   if (files.length && (files.some((file: string) => !discovered.has(file)) || discovered.size !== files.length)) {
     throw new Error('Vitest test selection mismatch');
   }
+  // Projects that ask for `isolate: false` keep it in the baseline: starting a worker and its environment for each
+  // test file can take longer than the tests.
+  const sharedProjects = new Set(baselineLane.context.projects.filter((project) => project.config.isolate === false).map((project) => project.name));
   const baselineState = { phase: 'baseline' };
   const baselineStarted = Date.now();
   const baseline = await run(specs, baselineState, baselineLane, baselineTimeout) as CompletedRun;
@@ -589,6 +608,14 @@ try {
       lanes.length = 0;
       lanes.push(await openLane(0));
     }
+    // Trials change the worker they run in, so from here on every test file has its own, as with `isolate: true`.
+    for (const lane of lanes) {
+      lane.sharesWorkers = false;
+      for (const project of lane.context.projects) project.config.isolate = true;
+    }
+    // Per selection of tests: the files that fail without a mutation outside the shared workers of the baseline.
+    const dependentFiles = new Map<string, Set<string> | null>();
+    const hitLedger = createHitLedger({ records: baseline.records, tests, workspace, sharedProjects });
     const loadedFiles = [...new Set(baseline.records.flatMap((r) => Array.isArray(r.loadedFiles) ? r.loadedFiles : []))];
     if (loadedFiles.length) record({ loadedFiles });
     const baselineCoverage = indexCoverage(baseline.records, tests);
@@ -751,17 +778,25 @@ try {
         // every six seconds of measured work in the longest test file.
         const inLanes = async (step: WorkerPlans) => {
           if (!lanes.length) lanes.push(await openLane(0));
-          const events = await runInThread(lanes[0], step, limit, Date.now() + 2_000, onWorkerEvent, onProgressTick ?? undefined);
+          const runShares = async (shares: WorkerPlans[], deadline?: number) => {
+            const { known, probes } = hitLedger.brief(shares);
+            // A clean run of the file comes on top of the trials the estimate counted.
+            grantDeadline(probes * limit);
+            const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, limit, known[index], deadline, onWorkerEvent, onProgressTick ?? undefined)))).flat();
+            hitLedger.note(answered, plans);
+            return answered;
+          };
+          const events = await runShares([step], Date.now() + 2_000);
           for (const ev of events) tryStreamSettled(ev);
           // Each further round takes what is left: entries the deadline cut off, and test files that start again
           // in a new worker after a control run differed.
           for (let round = 0; round < 12; round++) {
-            const left = unanswered(step, events, 8);
+            const left = unanswered(step, withoutExplainedStops(events), 8);
             const entries = Object.values(left).flat();
             if (!entries.length) break;
             const timed = events.filter(event => event.elapsed !== undefined);
             const planned = new Map(Object.entries(step).flatMap(([module, list]) => list.map(plan => [JSON.stringify([module, plan.id]), plan])));
-            const paid = timed.reduce((sum, event) => sum + planned.get(JSON.stringify([event.module, event.id]))!.cost + 1, 0);
+            const paid = timed.reduce((sum, event) => sum + (planned.get(JSON.stringify([event.module, event.id]))?.cost ?? 0) + 1, 0);
             // Before anything was timed, an entry is taken as its baseline cost twice: a trial and a control run.
             const rate = timed.length ? timed.reduce((sum, event) => sum + event.elapsed!, 0) / paid : 2;
             // Test files already run beside each other inside a lane. A further lane only helps the longest file.
@@ -771,7 +806,7 @@ try {
               (_, index) => openLane(lanes.length + index).catch(() => null)));
             lanes.push(...opened.filter((lane): lane is SessionLane => lane !== null));
             const shares = sharePlans(left, Math.min(wanted, lanes.length));
-            const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, limit, undefined, onWorkerEvent, onProgressTick ?? undefined)))).flat();
+            const answered = await runShares(shares);
             if (!answered.some(event => event.id !== undefined || event.stop !== undefined)) break;
             events.push(...answered);
             for (const ev of answered) tryStreamSettled(ev);
@@ -785,7 +820,8 @@ try {
         // A mutation killed in the first step is settled by that step alone. The others need every test file's answer.
         const decisive = Object.fromEntries(Object.entries(plans).map(([module, list]) =>
           [module, list.filter(plan => !killed.has(plan.id) || first[module]?.includes(plan))]).filter(([, list]) => list.length));
-        const allEvents = [...firstEvents, ...restEvents];
+        hitLedger.settleStops();
+        const allEvents = withoutExplainedStops([...firstEvents, ...restEvents]);
         settled = settleInThread(decisive, allEvents, tests);
         reasons = openReasons(decisive, allEvents);
         stopDetails = workerStopDetails(decisive, allEvents);
@@ -857,6 +893,39 @@ try {
         lanes.push(opened);
         return opened;
       };
+      // Tests that passed beside other test files in one worker may need what those left behind. In a worker of its
+      // own their file then fails whatever the mutation does, so a selection of tests runs once without a mutation,
+      // and the files that fail are left out until the rest passes. Null when no usable rest was found.
+      const withoutDependentFiles = async (selected: VitestSpec[], expected: ReadonlyMap<string, TestIdentity>, lane: SessionLane, id: string): Promise<{ dependent: Set<string> | null; lane: SessionLane | null }> => {
+        if (!selected.some((spec) => sharedProjects.has(spec.project.name))) return { dependent: new Set(), lane };
+        const key = JSON.stringify([...expected.keys()].sort());
+        const known = dependentFiles.get(key);
+        if (known !== undefined) return { dependent: known, lane };
+        const dependent = new Set<string>();
+        const settle = (found: Set<string> | null, open: SessionLane | null) => {
+          dependentFiles.set(key, found);
+          return { dependent: found, lane: open };
+        };
+        for (;;) {
+          const rest = selected.filter((spec) => !dependent.has(fileOfSpec(spec)));
+          if (!rest.length) return settle(null, lane);
+          grantDeadline(runTimeout + 10_000);
+          const control = await run(rest, { id, phase: 'control' }, lane);
+          if (control.timedOut) {
+            if (!control.disposed) throw teardownOverran();
+            return settle(null, null);
+          }
+          const { tests: ran, errors, reason } = control.snapshot;
+          const passedNow = new Set(ran.filter(({ status }) => status === 'passed').map((test) => test.id));
+          if (reason === 'passed' && !errors.length && [...expected].every(([test, { project, file }]) => passedNow.has(test) || dependent.has(subjectKey(project, file)))) return settle(dependent, lane);
+          const failing = [...ran.filter(({ status }) => status === 'failed').map(({ project, file }) => subjectKey(project, file)),
+            // A file that fails while it loads, or in a hook, has no failed test.
+            ...rest.filter((spec) => lane.failedModules?.includes(JSON.stringify([spec.project.name, spec.moduleId]))).map(fileOfSpec)];
+          const before = dependent.size;
+          for (const file of failing) dependent.add(file);
+          if (dependent.size === before) return settle(null, lane);
+        }
+      };
       const runFreshWorker = async (workerSlot: number) => {
         let workerLane: SessionLane | null = null;
         try {
@@ -896,10 +965,16 @@ try {
             try {
               workerLane ??= await acquireFreshLane(workerSlot);
               const selected = chooseTests(workerLane.specs ?? [], tests, plan);
+              const { dependent, lane: openAfterControl } = await withoutDependentFiles(selected, expected, workerLane, id);
+              workerLane = openAfterControl;
+              const usable = dependent?.size ? selected.filter((spec) => !dependent.has(fileOfSpec(spec))) : selected;
+              const judged = dependent?.size ? new Map([...expected].filter(([, { project, file }]) => !dependent.has(subjectKey(project, file)))) : expected;
               const hitLimit = plan.hits * 100;
-              const trial = await run(selected, { id, phase: 'trial', active: mutant.active ?? id, shift: mutant.shift, hitLimit,
-                staticActivation: plan.staticActivation }, workerLane);
-              if (trial.timedOut) {
+              const trial = dependent && workerLane ? await run(usable, { id, phase: 'trial', active: mutant.active ?? id, shift: mutant.shift, hitLimit,
+                staticActivation: plan.staticActivation }, workerLane) : null;
+              if (!trial) {
+                assessed = { status: 'unstable', statusReason: DEPENDENT_TESTS };
+              } else if (trial.timedOut) {
                 workerLane = null;
                 assessed = { status: 'timeout', statusReason: 'Vitest did not finish before its deadline' };
                 if (!trial.disposed) {
@@ -910,14 +985,16 @@ try {
                   abortSession = true;
                 }
               } else {
-                assessed = assessTrial(trial as TrialRun, expected, hitLimit);
+                assessed = assessTrial(trial as TrialRun, judged, hitLimit);
+                // The files left out might have failed.
+                if (dependent?.size && assessed.status === 'survived') assessed = { status: 'unstable', statusReason: DEPENDENT_TESTS };
                 if (assessed.status === 'error') {
                   hadRunnerError = true;
                   lastRunnerError ??= assessed.statusReason ?? 'Vitest fresh trial error';
                   recordFailedMutant(id);
                 }
                 if (mutant.effects && assessed.status === 'survived') {
-                  changed = { effects: effectsOf(reachOfRecords(trial.records, expected.keys())) };
+                  changed = { effects: effectsOf(reachOfRecords(trial.records, judged.keys())) };
                 }
               }
             } catch (trialError) {

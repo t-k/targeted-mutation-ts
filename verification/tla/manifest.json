@@ -435,6 +435,40 @@
       "deadlock": true
     },
     {
+      "cfg": "SharedWorkerSession.cfg",
+      "module": "SharedWorkerSession.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "SharedWorkerSessionBefore.cfg",
+      "module": "SharedWorkerSession.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "StopsHaveCauses"
+    },
+    {
+      "cfg": "SharedWorkerSessionNoControlBefore.cfg",
+      "module": "SharedWorkerSession.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SoundVerdicts"
+    },
+    {
+      "cfg": "SharedWorkerSessionNoCleanProbeBefore.cfg",
+      "module": "SharedWorkerSession.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SoundVerdicts"
+    },
+    {
+      "cfg": "SharedWorkerSessionNoFreshControlBefore.cfg",
+      "module": "SharedWorkerSession.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SoundVerdicts"
+    },
+    {
       "cfg": "SignatureBindingFingerprints.cfg",
       "module": "SignatureBindingFingerprints.tla",
       "expect": "pass",
