@@ -8,7 +8,7 @@ const rows = readFileSync(new URL('../verification/pict/session-plan.tsv', impor
 
 for (const [activation, coverage, result] of rows) {
   test(`session plan: ${activation} ${coverage} ${result}`, () => {
-    const tests = new Map([['baseline', { id: 'baseline' }]]);
+    const tests = new Map<string, any>([['baseline', { id: 'baseline' }]]);
     const id = 'mutant';
     const testId = coverage === 'Unknown' ? 'unmapped' : 'baseline';
     const records = [{ coverage: {
@@ -19,7 +19,7 @@ for (const [activation, coverage, result] of rows) {
     assert.equal(plan.staticActivation, activation === 'Static' || activation === 'Runtime' && coverage === 'Unknown');
     assert.equal(plan.hits, { Static: 2, Runtime: 3, Missing: 0 }[activation]);
     if (activation === 'Missing') return;
-    const trial = { records: [{ hits: result === 'Timeout' ? 301 : result === 'Error' ? 0 : 1 }], snapshot: {
+    const trial: any = { records: [{ hits: result === 'Timeout' ? 301 : result === 'Error' ? 0 : 1 }], snapshot: {
       reason: result === 'Passed' ? 'passed' : 'failed',
       errors: result === 'Error' ? ['bad environment'] : [],
       tests: [{ id: 'baseline', status: result === 'Failed' ? 'failed' : 'passed' }],
@@ -30,9 +30,9 @@ for (const [activation, coverage, result] of rows) {
 }
 
 test('a replay with missing expected tests or missing activation is unstable', () => {
-  const snapshot = { reason: 'passed', errors: [], tests: [{ id: 'test', status: 'passed' }] };
-  assert.equal(assessTrial({ snapshot, records: [{ hits: 1 }] }, new Map([['another', {}]]), 100).status, 'unstable');
-  assert.equal(assessTrial({ snapshot, records: [] }, new Map([['test', {}]]), 100).status, 'unstable');
+  const snapshot: any = { reason: 'passed', errors: [], tests: [{ id: 'test', status: 'passed' }] };
+  assert.equal(assessTrial({ snapshot, records: [{ hits: 1 }] }, new Map<string, any>([['another', {}]]), 100).status, 'unstable');
+  assert.equal(assessTrial({ snapshot, records: [] }, new Map<string, any>([['test', {}]]), 100).status, 'unstable');
 });
 
 const inWorkerRows = readFileSync(new URL('../verification/pict/in-worker-trials.tsv', import.meta.url), 'utf8')
@@ -113,7 +113,7 @@ test('the in-worker plan gives each test file its own hits, tests and activation
 });
 
 test('shares cut every test file across the lanes and keep each planned entry once', () => {
-  const plans = { a: Array.from({ length: 7 }, (_, id) => ({ id })), b: [{ id: 7 }, { id: 8 }], c: [{ id: 9 }] };
+  const plans: any = { a: Array.from({ length: 7 }, (_, id) => ({ id })), b: [{ id: 7 }, { id: 8 }], c: [{ id: 9 }] };
   for (const count of [1, 2, 3, 4, 10, 40]) {
     const shares = sharePlans(plans, count);
     assert.equal(shares.length, Math.min(count, 7));
@@ -156,7 +156,7 @@ test('shares follow the estimated cost, and the cheapest test file takes each mu
     even: [{ id: 'z', cost: 10 }],
   };
   // Within a file the cut follows cost: one expensive entry weighs as much as the cheap ones together.
-  const uneven = sharePlans({ a: [{ id: 1, cost: 300 }, { id: 2, cost: 100 }, { id: 3, cost: 100 }, { id: 4, cost: 100 }] }, 2);
+  const uneven = sharePlans({ a: [{ id: 1, cost: 300 }, { id: 2, cost: 100 }, { id: 3, cost: 100 }, { id: 4, cost: 100 }] } as any, 2);
   assert.deepEqual(uneven.map(share => share.a.map(plan => plan.id)), [[1], [2, 3, 4]]);
   const { first, rest } = cheapestFirst(plans);
   assert.deepEqual(first, { slow: [plans.slow[2]], fast: plans.fast });
@@ -168,19 +168,19 @@ test('shares follow the estimated cost, and the cheapest test file takes each mu
 });
 
 test('a run hands back what it did not answer, except in test files that stopped', () => {
-  const plans = { a: [{ id: 1 }, { id: 2 }, { id: 3 }], b: [{ id: 1 }, { id: 4 }], c: [{ id: 5 }] };
-  const events = [
+  const plans: any = { a: [{ id: 1 }, { id: 2 }, { id: 3 }], b: [{ id: 1 }, { id: 4 }], c: [{ id: 5 }] };
+  const events: any[] = [
     { module: 'a', start: 1 }, { module: 'a', id: 1, failed: [], hits: 1 }, { module: 'a', start: 2 }, { module: 'a', yielded: true },
     { module: 'b', id: 1, stuckControl: true }, { module: 'c', stop: 5, reason: 'control' },
   ];
   assert.deepEqual(unanswered(plans, events), { a: [{ id: 2 }, { id: 3 }], b: [{ id: 4 }] });
   // With restarts allowed a stopped test file comes back without the mutation it stopped at, a limited number of times.
-  const twice = { c: [{ id: 5 }, { id: 6 }, { id: 7 }] };
-  assert.deepEqual(unanswered(twice, [{ module: 'c', stop: 5 }], 1), { c: [{ id: 6 }, { id: 7 }] });
-  assert.deepEqual(unanswered(twice, [{ module: 'c', stop: 5 }, { module: 'c', stop: 6 }], 1), {});
-  assert.deepEqual(unanswered(twice, [{ module: 'c', stop: 5 }, { module: 'c', stop: 6 }], 2), { c: [{ id: 7 }] });
+  const twice: any = { c: [{ id: 5 }, { id: 6 }, { id: 7 }] };
+  assert.deepEqual(unanswered(twice, [{ module: 'c', stop: 5 }] as any, 1), { c: [{ id: 6 }, { id: 7 }] });
+  assert.deepEqual(unanswered(twice, [{ module: 'c', stop: 5 }, { module: 'c', stop: 6 }] as any, 1), {});
+  assert.deepEqual(unanswered(twice, [{ module: 'c', stop: 5 }, { module: 'c', stop: 6 }] as any, 2), { c: [{ id: 7 }] });
   assert.deepEqual(unanswered(plans, []), plans);
-  assert.deepEqual(unanswered({ a: [{ id: 1 }] }, [{ module: 'a', id: 1, stuck: true }]), {});
+  assert.deepEqual(unanswered({ a: [{ id: 1 }] } as any, [{ module: 'a', id: 1, stuck: true }] as any), {});
   // A control run that hung leaves its mutation for a fresh run, and no other answer replaces it.
   const entry = { id: 'm', hits: 1, hitLimit: 100, static: false, tests: ['t1'] };
   assert.equal(settleInThread({ a: [entry] }, [{ module: 'a', id: 'm', stuckControl: true }], names).has('m'), false);

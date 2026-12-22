@@ -33,7 +33,7 @@ for (const [text, sites, trace] of matrix) {
     const observations = candidates.map((site, index) => ({
       site: site.id, operator: site.operator, identity: passing, operands: [20, 10 + index], result: site.operator === '>=',
     }));
-    const rows = [{ loaded: candidates.map(site => site.id) }];
+    const rows: any[] = [{ loaded: candidates.map(site => site.id) }];
     if (trace !== 'LoadedOnly') {
       rows.push(...observations.toReversed(), ...observations.map(row => ({ ...row, identity: second, operands: [21, row.operands[1]] })));
       if (trace === 'Invalid') rows.push({ ...observations[0], operands: [20, '10'] });

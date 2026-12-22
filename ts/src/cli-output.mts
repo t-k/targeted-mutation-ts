@@ -1,5 +1,5 @@
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
-import type { ByteSpan, SourceLocation } from './types.mjs';
+import type { SourceLocation } from './types.mjs';
 
 // The report as the renderers read it. It may come from a JSON file or an earlier version, so every field is
 // optional, and text fields are printed through `printable` whatever they hold.
@@ -13,7 +13,7 @@ export type ReportedTest = string | ReportedTestCase;
 
 export interface ReportedMutation {
   rule?: string;
-  edit?: ByteSpan;
+  edit?: readonly number[];
   original?: string;
   replacement?: string;
   [key: string]: unknown;
@@ -29,7 +29,7 @@ export interface ReportedMutant {
   operatorSwap?: unknown;
   original?: string;
   replacement?: string;
-  edit?: ByteSpan;
+  edit?: readonly number[];
   location?: Partial<SourceLocation>;
   status?: string;
   statusReason?: string;
@@ -51,7 +51,7 @@ export interface ReportedMutant {
 interface ReachedCode {
   test?: string;
   expression?: string;
-  location: { file?: string; line?: number };
+  location: { file?: string; line?: number; column?: number };
 }
 
 export interface ReportedGap {
@@ -99,13 +99,13 @@ export interface ReportedGap {
   strengthens?: { kind?: string; file?: string; test?: string; expression?: string; call?: string; original?: unknown; edited?: unknown };
   seed?: { file?: string; test?: string };
   uiDiffs?: Array<{ locator?: unknown; originalText?: unknown; editedText?: unknown }>;
-  priorKilled?: { tests?: ReportedTest[] };
+  priorKilled?: { status?: string; tests?: ReportedTest[] };
   priorSurvived?: { source?: string };
   weakened?: { since?: unknown };
   since?: string;
   together?: boolean;
   addedOnly?: boolean;
-  subhunk?: boolean;
+  subhunk?: string;
   snippet?: string;
   [key: string]: unknown;
 }
@@ -136,6 +136,8 @@ interface ReportedWorkerStop {
 }
 
 interface ReportedTrials {
+  workers?: number;
+  inWorker?: number;
   isolated?: number;
   fallbackReasons?: Record<string, number>;
   workerStopReasons?: Record<string, number>;
@@ -163,10 +165,10 @@ export interface RenderableReport {
   diagnostics?: ReportedGap[];
   baseline?: ReportedBaseline;
   trials?: ReportedTrials;
-  capabilities?: { operandRecording?: unknown };
+  capabilities?: { operandRecording?: unknown; [key: string]: unknown };
   checkpoint?: { applied?: number; resumed?: unknown; reused?: number };
   functionSummary?: unknown;
-  instrumented?: { hint?: unknown };
+  instrumented?: { hint?: unknown; [key: string]: unknown };
   interrupted?: boolean;
   interruptedSignal?: unknown;
   unevaluatedCount?: number;
@@ -179,7 +181,7 @@ export interface RenderableReport {
   dynamicEditsPossible?: boolean;
   suppressed?: { baseline?: number; [key: string]: unknown };
   weakened?: { checked: number; totalSurvivors: number; unchecked: number; limit?: number };
-  witnessSearch?: { candidates: number; matched?: number };
+  witnessSearch?: { candidates: number; matched?: number; [key: string]: unknown };
   [key: string]: unknown;
 }
 
@@ -188,6 +190,7 @@ interface SessionLogEvent {
   error?: unknown;
   activeMutants?: unknown;
   teardownOverran?: unknown;
+  [key: string]: unknown;
 }
 
 interface SessionProcessResult {
@@ -756,7 +759,7 @@ function dedupeRenderedGaps(gaps: ReportedGap[]): ReportedGap[] {
   return out;
 }
 
-function editSpanOf(gap: ReportedGap | null | undefined): [number, number] | null {
+function editSpanOf(gap: ReportedGap | null | undefined): readonly number[] | null {
   const edit = gap?.mutations?.[0]?.edit;
   if (Array.isArray(edit) && Number.isInteger(edit[0]) && Number.isInteger(edit[1]) && edit[1] >= edit[0]) {
     return edit;

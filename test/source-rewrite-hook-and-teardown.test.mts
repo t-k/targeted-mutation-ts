@@ -202,7 +202,7 @@ test('makeAttempt invokes afterRun before retrying an overlapping failed trace r
     const afterRun = (attempt, settings) => {
       events.push(`afterRun:${attempt.status}:sync=${Boolean(settings.synchronousTrace)}`);
     };
-    const result = makeAttempt(
+    const result: any = makeAttempt(
       dir,
       [],
       runner,

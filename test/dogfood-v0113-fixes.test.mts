@@ -58,7 +58,7 @@ describe('v0.11.3 dogfood fixes: SARIF, witness columns, and witness tmt:ignore'
     assert.match(assertionGap.message.text, /\[2000, 2000\]/);
     assert.match(assertionGap.message.text, /prints an insured parcel label/);
     assert.equal(assertionGap.properties.rule, 'comparison-boundary/v1');
-    assert.equal(assertionGap.properties.tests.length, 1);
+    assert.equal((assertionGap.properties.tests as any[]).length, 1);
   });
 
   it('Finding #6: witness contracts compute 1-based column and renderers avoid :undefined or fabricated startColumn', async () => {

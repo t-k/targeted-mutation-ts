@@ -49,7 +49,7 @@ for (const [activation, inventory, recordsShape, replay] of rows) {
       assert.deepEqual([...actual.perTestHits], [...expected.perTestHits]);
     }
     const plan = coverageFor(id);
-    let observations = [...plan.perTestHits].flatMap(([coveredId, hits]) => Array.from({ length: hits }, () => [coveredId, 2, 0]));
+    let observations = [...plan.perTestHits].flatMap(([coveredId, hits]) => Array.from({ length: hits }, (): [string, number, number] => [coveredId, 2, 0]));
     if (replay === 'NoRows') observations = undefined;
     if (replay === 'WrongTest') observations[0] = ['neglected', 2, 0];
     if (replay === 'WrongCount') observations.pop();

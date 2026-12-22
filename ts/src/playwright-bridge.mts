@@ -125,7 +125,8 @@ export interface ComparisonSubject {
   sites?: Array<{ id: string; operator?: string; edit: ByteSpan; operatorEdit?: ByteSpan; unobserved?: boolean }>;
 }
 
-export interface BridgeTraceRow {
+// A type alias, so that a row is also accepted where any trace record is (an interface has no implicit index signature).
+export type BridgeTraceRow = {
   hit?: number;
   site?: string;
   identity?: Pick<TestIdentity, 'id' | 'project' | 'file'> | null;
@@ -134,7 +135,7 @@ export interface BridgeTraceRow {
   operator?: string;
   concurrent?: boolean;
   loaded?: string[];
-}
+};
 
 export function createEmptyBucket(): RealmBucket {
   return {

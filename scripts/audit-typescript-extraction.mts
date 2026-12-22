@@ -73,15 +73,16 @@ function audit(name: string, inputs: AuditInput[]): void {
       if (result.path === 'diagnostic') {
         report.diagnostic++;
         const size = Buffer.byteLength(text);
-        for (const diagnostic of result.diagnostics) {
+        const diagnostics = result.diagnostics ?? [];
+        for (const diagnostic of diagnostics) {
           assert.equal(diagnostic.path, options.file ?? null);
           assert.ok(diagnostic.start >= 0 && diagnostic.start <= diagnostic.end && diagnostic.end <= size);
-          for (const label of diagnostic.labels) {
+          for (const label of diagnostic.labels ?? []) {
             assert.ok(label.start >= 0 && label.start <= label.end && label.end <= size);
           }
         }
-        const messages = (diagnostics: { message: string }[]) => diagnostics.map(diagnostic => diagnostic.message);
-        if (JSON.stringify(messages(result.diagnostics)) === JSON.stringify(messages(reference.diagnostics))) {
+        const messages = (list: { message: string }[]) => list.map(diagnostic => diagnostic.message);
+        if (JSON.stringify(messages(diagnostics)) === JSON.stringify(messages(reference.diagnostics))) {
           report.sameOrderedMessages++;
         }
       } else {

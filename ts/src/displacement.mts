@@ -1,8 +1,6 @@
-import type { ByteSpan } from './types.mjs';
-
 export interface DisplacementSite {
   operator?: string;
-  right?: ByteSpan;
+  right?: readonly number[];
 }
 
 // Callers pass comparison sites, whose right operand is always known.

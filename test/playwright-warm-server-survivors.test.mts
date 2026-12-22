@@ -53,8 +53,8 @@ test('indexPlaywrightBaseline marks plans whose edit the webServer process evalu
 test('indexPlaywrightBaseline ignores a malformed serverCoverage field', () => {
   const passedTests = new Map([['t1', { id: 't1', status: 'passed' }]]);
   const indexed = indexPlaywrightBaseline([
-    { testId: 't1', serverCooperating: true, serverCoverage: '7', coverage: { static: {}, perTest: { t1: { 7: 1 } } } },
-    { testId: 't1', serverCooperating: true, serverCoverage: [8, null, '9'], coverage: { static: {}, perTest: { t1: { 8: 1, 9: 1 } } } },
+    { testId: 't1', serverCooperating: true, serverCoverage: '7' as any, coverage: { static: {}, perTest: { t1: { 7: 1 } } } },
+    { testId: 't1', serverCooperating: true, serverCoverage: [8, null, '9'] as any, coverage: { static: {}, perTest: { t1: { 8: 1, 9: 1 } } } },
   ], passedTests);
   assert.equal(indexed.planMutant('7').serverSide, false);
   assert.equal(indexed.planMutant('8').serverSide, false, 'edit ids are strings');
@@ -177,7 +177,7 @@ for (const [side, warmVerdict, budget, checkpoint] of warmServerRows) {
     assert.equal(classified.result.status, killed ? 'killed' : 'survived');
     assert.equal(classified.result.warmServer === true, marked);
 
-    let outcome = classified.result;
+    let outcome: any = classified.result;
     if (checkpoint === 'Resumed') {
       const dir = mkdtempSync(join(tmpdir(), 'tmt-ckpt-pict-'));
       try {

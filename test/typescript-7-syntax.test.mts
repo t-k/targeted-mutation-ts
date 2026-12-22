@@ -271,7 +271,7 @@ test('ordinary files keep the single parse path and avoid an extra scanner', () 
   };
   let calls = 0;
   for (const input of ['const source = "from"', 'import source from "from";', 'import { source } from "from";', 'import "side-effects";', 'import ordinary from "ordinary";']) {
-    assert.equal(parseSourceFile(counted, 'file.ts', input).text, input);
+    assert.equal((parseSourceFile(counted, 'file.ts', input) as any).text, input);
   }
   assert.equal(calls, 5);
 });

@@ -135,7 +135,7 @@ test('the installed probe flushes ordered observations from different Vitest fil
       const comparisons = rows.filter(row => row.site === 'subject');
       assert.equal(rows.length - comparisons.length, 2);
       for (const name of ['first', 'second']) {
-        const matching = comparisons.filter(row => row.identity.file === name + '.test.mjs');
+        const matching = comparisons.filter((row: any) => row.identity.file === name + '.test.mjs');
         assert.deepEqual(matching.map(row => row.operands), Array.from({ length: 400 }, (_, index) => [index + 2, 2]));
       }
     });

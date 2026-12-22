@@ -24,6 +24,8 @@ import { ignoredSwaps, renderBuiltinSwitches } from './builtin-switches.mjs';
 import { inspectTrace, pendingTraceDirectory, sameObservations } from './trace-buffer.mjs';
 import type { ReachabilityConstraint, ThresholdGapLike } from './reachability.mjs';
 import type { CheckpointOutcome } from './checkpoint.mjs';
+import type { BridgeTraceRow } from './playwright-bridge.mjs';
+import type { HookTrialTotals } from './standard-plan.mjs';
 import type { ByteSpan, DiagnosticRecord, ExtractionRecord, MutantRecord, PriorKilledEntry, SourceLocation } from './types.mjs';
 
 export const baselineRunSymbol = Symbol.for('targeted-mutation-ts/baseline-run');
@@ -120,6 +122,12 @@ interface AnalysisSubject {
   digest?: string;
 }
 
+// A subject as planning accepts it. A site may lack its location only if the source has no `tmt:ignore` comment:
+// matching such a comment reads the line and column.
+interface PlannableSubject extends Omit<AnalysisSubject, 'sites'> {
+  sites: Array<CandidateLike & { id: string; location?: Partial<SourceLocation> }>;
+}
+
 interface ThresholdMeta {
   functionName: string;
   threshold: number | null;
@@ -213,6 +221,7 @@ interface FocusedTrial {
 
 interface AnalyzedMutant extends MutantRecord {
   site?: string;
+  audit?: { status: string; [key: string]: unknown };
   [key: symbol]: unknown;
 }
 
@@ -223,6 +232,8 @@ interface AnalysisReportState {
   mutants: AnalyzedMutant[];
   diagnostics: DiagnosticRecord[];
   evaluation: string;
+  capabilities?: Record<string, unknown>;
+  trials?: HookTrialTotals;
   instrumented?: Record<string, unknown>;
   [baselineRunSymbol]?: { status: string; tests: TestCaseInfo[]; plain?: boolean };
   [key: string]: unknown;
@@ -416,6 +427,7 @@ interface PlannedTrial {
   edit: ByteSpan;
   rule: string;
   replacement: string;
+  adjustment?: number;
 }
 
 // The callers keep their own views of the trials and subjects, so only the shared parts are named here.
@@ -424,6 +436,7 @@ interface PreparedAnalysis {
   options?: Record<string, unknown>;
   subjects?: Array<{ file: string; input: Buffer }>;
   trials?: PlannedTrial[];
+  skips?: Set<number>;
   [key: string]: unknown;
 }
 
@@ -881,7 +894,7 @@ export function matchComparisonSiteIgnore(subject: AnalysisSubject, site: Candid
   return undefined;
 }
 
-export function planFocusedTrials(subjects: AnalysisSubject[], trace: TraceRow[] | null | undefined, baseline: { tests: TestCaseInfo[] }, specification: Record<string, ThresholdContract>, displaceThresholds: boolean | undefined, excludeRules: unknown[] = [], observationsIncomplete = false): FocusedTrial[] {
+export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyArray<TraceRow | BridgeTraceRow> | null | undefined, baseline: { tests: TestCaseInfo[] }, specification: Record<string, ThresholdContract>, displaceThresholds: boolean | undefined, excludeRules: unknown[] = [], observationsIncomplete = false): FocusedTrial[] {
   const excludedRuleSet = new Set((excludeRules ?? []).map(r => String(r).trim()).filter(Boolean));
   const sites: Array<{
     subject: AnalysisSubject;
@@ -895,8 +908,8 @@ export function planFocusedTrials(subjects: AnalysisSubject[], trace: TraceRow[]
   }> = [];
   const thresholdRequests: ConstantThresholdInfo[] = [];
   const marginRequests: VariableMarginInfo[] = [];
-  const observations = indexObservations(trace, baseline);
-  for (const subject of subjects) {
+  const observations = indexObservations(trace as TraceRow[] | null | undefined, baseline);
+  for (const subject of subjects as AnalysisSubject[]) {
     const lookupThreshold = thresholdLookup(subject);
     const lookupReachability = subjectReachability(subject.file, subject.input);
     for (const site of subject.sites) {

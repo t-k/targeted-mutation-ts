@@ -110,6 +110,7 @@ export interface FunctionSummaryRow {
 interface ReportEntry {
   status?: string;
   location?: Partial<SourcePosition> & { file?: string };
+  [key: string]: unknown;
 }
 
 interface SummarizedReport {

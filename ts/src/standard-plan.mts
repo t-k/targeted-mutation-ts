@@ -38,11 +38,11 @@ interface ObservationRecord {
   observed?: Record<string, unknown> | null;
 }
 
-// The [project name, absolute file] of a test file.
-type ModuleIdentity = [project: string, file: string];
+// The [project name, absolute file] of a test file, as parsed from a worker's JSON line.
+type ModuleIdentity = readonly string[];
 
 interface ModuleRecord extends CoverageRecord {
-  modules?: ModuleIdentity[];
+  modules?: readonly ModuleIdentity[];
 }
 
 interface CoverageTally {
@@ -129,6 +129,11 @@ export interface WorkerPlan {
 }
 
 export type WorkerPlans = Record<string, WorkerPlan[]>;
+
+// The parts of a plan entry that sharing and settling read. The entries themselves are handed on as they came.
+type PlanEntry = Pick<WorkerPlan, 'id'> & Partial<Pick<WorkerPlan, 'cost'>>;
+type JudgedEntry = Pick<WorkerPlan, 'id' | 'hitLimit'>;
+type PlansOf<Entry> = Record<string, Entry[]>;
 
 // A line that standard-runner.mts appends to its lane's log, or an entry the session adds for a hung worker.
 export interface WorkerEvent {
@@ -346,7 +351,7 @@ export function assessTrial(trial: TrialRun, expectedTests: ReadonlyMap<string, 
 
 // Splits each pending mutation over the test files that reach it. A test file runs its share inside one worker.
 // Returns null when the baseline did not report exactly one record per test file.
-export function planInThread(records: readonly ModuleRecord[], tests: ReadonlyMap<string, TestIdentity>, pending: readonly PendingTrial[], workspace: string, timing: { tests: Record<string, number>; collection: Record<string, number> } = { tests: {}, collection: {} }): WorkerPlans | null {
+export function planInThread(records: readonly ModuleRecord[], tests: ReadonlyMap<string, Pick<TestIdentity, 'project' | 'file'>>, pending: readonly PendingTrial[], workspace: string, timing: { tests: Record<string, number>; collection: Record<string, number> } = { tests: {}, collection: {} }): WorkerPlans | null {
   const modules = new Map<string, { coverage: ReturnType<typeof indexCoverage>; own: string[] }>();
   for (const record of records) {
     if (record.modules?.length !== 1) return null;
@@ -374,7 +379,7 @@ export function planInThread(records: readonly ModuleRecord[], tests: ReadonlyMa
   return plans;
 }
 
-function classify(plan: WorkerPlan, event: WorkerEvent | undefined): string {
+function classify(plan: JudgedEntry, event: WorkerEvent | undefined): string {
   if (!event) return 'open';
   if (event.stuck) return 'timeout';
   if (event.stuckControl) return 'open';
@@ -387,7 +392,7 @@ function classify(plan: WorkerPlan, event: WorkerEvent | undefined): string {
 
 // A mutation is settled when one test file killed it, or when every test file that reaches it answered.
 // The others are left for an isolated run.
-export function settleInThread(plans: WorkerPlans, events: readonly WorkerEvent[], tests: ReadonlyMap<string, TestIdentity>): Map<string, TrialVerdict> {
+export function settleInThread(plans: PlansOf<JudgedEntry>, events: readonly WorkerEvent[], tests: ReadonlyMap<string, TestIdentity>): Map<string, TrialVerdict> {
   const answers = new Map(events.filter(event => event.id !== undefined).map(event => [JSON.stringify([event.module, event.id]), event]));
   const parts = new Map<string, Array<{ verdict: string; event: WorkerEvent | undefined }>>();
   for (const [module, list] of Object.entries(plans)) {
@@ -426,11 +431,11 @@ export function laneLimits({ concurrency = 1, isolatedTrials = false, sharedReso
   };
 }
 
-export function sharePlans(plans: WorkerPlans, count: number): WorkerPlans[] {
-  const shares: WorkerPlans[] = [];
+export function sharePlans<Entry extends PlanEntry>(plans: PlansOf<Entry>, count: number): PlansOf<Entry>[] {
+  const shares: PlansOf<Entry>[] = [];
   for (const [module, list] of Object.entries(plans)) {
     const lanes = Math.max(1, Math.min(count, list.length));
-    const weight = (plan: WorkerPlan) => (plan.cost ?? 0) + 1;
+    const weight = (plan: Entry) => (plan.cost ?? 0) + 1;
     const total = list.reduce((sum, plan) => sum + weight(plan), 0);
     let spent = 0;
     for (const plan of list) {
@@ -445,16 +450,16 @@ export function sharePlans(plans: WorkerPlans, count: number): WorkerPlans[] {
 
 // The first step runs each mutation only in the test file where it is cheapest. Most mutations are killed there,
 // and the other test files then run only what is left.
-export function cheapestFirst(plans: WorkerPlans): { first: WorkerPlans; rest: WorkerPlans } {
-  const cheapest = new Map<string, { module: string; plan: WorkerPlan }>();
+export function cheapestFirst<Entry extends PlanEntry>(plans: PlansOf<Entry>): { first: PlansOf<Entry>; rest: PlansOf<Entry> } {
+  const cheapest = new Map<string, { module: string; plan: Entry }>();
   for (const [module, list] of Object.entries(plans)) {
     for (const plan of list) {
       const best = cheapest.get(plan.id);
       if (!best || (plan.cost ?? 0) < (best.plan.cost ?? 0)) cheapest.set(plan.id, { module, plan });
     }
   }
-  const first: WorkerPlans = {};
-  const rest: WorkerPlans = {};
+  const first: PlansOf<Entry> = {};
+  const rest: PlansOf<Entry> = {};
   for (const [module, list] of Object.entries(plans)) {
     for (const plan of list) ((cheapest.get(plan.id)!.module === module ? first : rest)[module] ??= []).push(plan);
   }
@@ -462,7 +467,7 @@ export function cheapestFirst(plans: WorkerPlans): { first: WorkerPlans; rest: W
 }
 
 // The plan without the entries of the given mutations.
-export function withoutMutations(plans: WorkerPlans, ids: Set<string>): WorkerPlans {
+export function withoutMutations<Entry extends PlanEntry>(plans: PlansOf<Entry>, ids: ReadonlySet<string>): PlansOf<Entry> {
   return Object.fromEntries(Object.entries(plans).map(([module, list]) => [module, list.filter(plan => !ids.has(plan.id))])
     .filter(([, list]) => list.length));
 }
@@ -470,7 +475,7 @@ export function withoutMutations(plans: WorkerPlans, ids: Set<string>): WorkerPl
 // What the runs so far left for another one: entries without an answer. A test file whose control run differed
 // starts again in a new worker without the mutation it stopped at, up to `restarts` times; after that its
 // unanswered entries wait for fresh runs. A worker that hung has its mutation settled.
-export function unanswered(plans: WorkerPlans, events: readonly WorkerEvent[], restarts = 0): WorkerPlans {
+export function unanswered<Entry extends PlanEntry>(plans: PlansOf<Entry>, events: readonly WorkerEvent[], restarts = 0): PlansOf<Entry> {
   const stops = new Map<string, Set<string | null>>();
   for (const event of events) {
     if (event.stop === undefined) continue;
@@ -484,7 +489,7 @@ export function unanswered(plans: WorkerPlans, events: readonly WorkerEvent[], r
 }
 
 // Why a worker left a mutation for a fresh run, for the report. The first reason found among its test files is given.
-export function openReasons(plans: WorkerPlans, events: readonly WorkerEvent[]): Map<string, string> {
+export function openReasons(plans: PlansOf<JudgedEntry>, events: readonly WorkerEvent[]): Map<string, string> {
   const answers = new Map(events.filter(event => event.id !== undefined).map(event => [JSON.stringify([event.module, event.id]), event]));
   const stops = new Map<string, Set<string | null>>();
   for (const event of events) {
@@ -510,7 +515,7 @@ export function openReasons(plans: WorkerPlans, events: readonly WorkerEvent[]):
 
 // Specific sub-reason why a module's worker stopped (e.g., `control-failed`, `control-timeout`, `runner-error`),
 // keyed by mutation id for entries whose openReason is `worker-stopped`.
-export function workerStopDetails(plans: WorkerPlans, events: readonly WorkerEvent[]): Map<string, string> {
+export function workerStopDetails(plans: PlansOf<PlanEntry>, events: readonly WorkerEvent[]): Map<string, string> {
   const answers = new Map(events.filter(event => event.id !== undefined).map(event => [JSON.stringify([event.module, event.id]), event]));
   const stops = new Map<string, Set<string | null>>();
   const detailById = new Map<string, string>();
@@ -658,14 +663,20 @@ interface HookSpawnOptions {
 }
 
 // How a hook is started, or why it is not.
-type HookTask = { skip: AfterFailedTrialHookResult } | {
-  skip?: undefined;
+interface SkippedHook {
+  skip: AfterFailedTrialHookResult;
+}
+
+interface RunnableHook {
   file: string;
   args: string[];
   options: HookSpawnOptions;
   effectiveTimeout?: number;
   deadline: number;
-};
+}
+
+// Only a skipped hook has the `skip` key, so `in` tells the two apart with and without strictNullChecks.
+type HookTask = SkippedHook | RunnableHook;
 
 interface HookProcessResult {
   status: number | null;
@@ -749,14 +760,14 @@ function hookOutcome({ options, effectiveTimeout }: { options: HookSpawnOptions;
 // only to the CLI can interrupt a reset while it is running.
 export function runAfterFailedTrialHook(command: unknown, settings?: AfterFailedTrialHookSettings): AfterFailedTrialHookResult {
   const task = hookCommand(command, settings);
-  if (task.skip) return task.skip;
+  if ('skip' in task) return task.skip;
   const result = spawnSync(task.file, task.args, { ...task.options, encoding: 'utf8', timeout: task.deadline });
   return hookOutcome(task, result);
 }
 
 export async function runAfterFailedTrialHookAsync(command: unknown, settings?: AfterFailedTrialHookSettings): Promise<AfterFailedTrialHookResult> {
   const task = hookCommand(command, settings);
-  if (task.skip) return task.skip;
+  if ('skip' in task) return task.skip;
   const signal = settings?.signal;
   const result = await new Promise<HookProcessResult>(resolve => {
     const child = spawn(task.file, task.args, task.options);

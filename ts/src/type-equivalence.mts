@@ -220,6 +220,7 @@ interface LoadedConfig {
   fileNames: Set<string>;
 }
 
+// Only a loaded config has the `parsed` key, so `in` tells it apart with and without strictNullChecks.
 type ConfigInfo = MissingConfig | FailedConfig | LoadedConfig;
 type ConfigCache = Map<string, ConfigInfo>;
 
@@ -289,12 +290,12 @@ function findConfigViaReferences(ts: TypeScriptApi, configPath: string, absFile:
   if (visited.has(key)) return null;
   visited.add(key);
   const info = readParsedConfig(ts, key, cache);
-  if (info.missing || info.error) return null;
+  if (!('parsed' in info)) return null;
   for (const ref of info.projectReferences) {
     const refConfigPath = resolveReferenceConfigPath(ref.path);
     if (!existsSync(refConfigPath)) continue;
     const refInfo = readParsedConfig(ts, refConfigPath, cache);
-    if (refInfo.missing || refInfo.error) continue;
+    if (!('parsed' in refInfo)) continue;
     if (refInfo.fileNames.has(absFile)) return refInfo.configPath;
     if (refInfo.projectReferences.length) {
       const nested = findConfigViaReferences(ts, refInfo.configPath, absFile, cache, visited);
@@ -330,7 +331,7 @@ function resolveConfigForFile(ts: TypeScriptApi, realRoot: string, absFile: stri
   // referenced config before falling back to an ancestor config that merely includes absFile.
   for (const configPath of ancestors) {
     const info = readParsedConfig(ts, configPath, cache);
-    if (info.missing || info.error) continue;
+    if (!('parsed' in info)) continue;
     if (info.projectReferences.length) {
       const fromRef = findConfigViaReferences(ts, configPath, absFile, cache);
       if (fromRef) return fromRef;

@@ -142,7 +142,7 @@ export function readCompletedTrace(trace: string): TraceRecord[] | null {
   return inspectTrace(trace).rows;
 }
 
-export function sameObservations(reference: ReadonlyArray<{ hit?: unknown }> | null | undefined, replay: ReadonlyArray<{ hit?: unknown }> | null | undefined): boolean {
+export function sameObservations(reference: ReadonlyArray<TraceRecord | null> | null | undefined, replay: ReadonlyArray<TraceRecord | null> | null | undefined): boolean {
   if (!reference || !replay) return reference === replay;
   let index = 0;
   for (const row of reference) {

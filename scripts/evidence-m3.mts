@@ -13,8 +13,8 @@ if (!process.env.PORT) throw new Error('Assign PORT before running this fixture'
 mkdirSync(output, { recursive: true });
 
 const analysis = await analyze(fixture, ['src/eligibility.tsx', 'src/save.tsx'], { runner: 'playwright', spec: 'spec.json', audit: true });
-assert.equal(analysis.evaluation, 'evaluated', analysis.baseline?.output);
-assert.deepEqual(analysis.diagnostics.map((gap: { verification: unknown }) => gap.verification), [
+assert.equal(analysis.evaluation, 'evaluated', String((analysis.baseline as { output?: string } | undefined)?.output ?? ''));
+assert.deepEqual(analysis.diagnostics.map(gap => gap.verification), [
   { baselineWithWitness: 'passed', rewriteWithWitness: 'failed' },
   { baselineWithWitness: 'passed', rewriteWithWitness: 'failed' },
 ]);

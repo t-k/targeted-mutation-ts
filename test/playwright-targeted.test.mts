@@ -298,7 +298,7 @@ test('Round 1 review regressions: per-test control check, isolated inventory/hit
       trace: [],
       deterministicStable: true,
     });
-    const siteId = probe.subjects[0].sites[0].id;
+    const siteId = (probe.subjects[0] as any).sites[0].id;
     // Only `tA` has recorded trace rows (`tB` is another passing test), and independent switch coverage says `tA` had 2 hits (mismatch with 1 trace row!).
     const mismatched = prepareAnalysisFromTrace(dir, ['src/a.ts'], { runner: 'playwright', deterministic: true }, {
       baseline: { status: 'passed', tests: [...passedMap.values()] },

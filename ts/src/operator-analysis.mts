@@ -805,7 +805,7 @@ async function runPlaywrightTargetedSession(
     }
     return verdictResult;
   };
-  const completed = activePrepared.trials ? await completeFn(activePrepared, settled) : activePrepared.report!;
+  const completed: SessionReport = activePrepared.trials ? await completeFn(activePrepared, settled) : activePrepared.report!;
   if (checkpointStore) {
     for (const mutant of completed.mutants ?? []) {
       if (mutant.evidence === 'prior-report' || mutant.status === 'ignored' || mutant.status === 'unevaluated') continue;

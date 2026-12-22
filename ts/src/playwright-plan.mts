@@ -40,6 +40,7 @@ export type WarmTrialDecision =
 
 // Project entries hold the options themselves or under `project`, depending on the Playwright version.
 interface ProjectOptions {
+  name?: string;
   timeout?: unknown;
   project?: ProjectOptions;
 }
@@ -555,7 +556,7 @@ export function playwrightSessionEndEvent(outcomes: Array<{ id: string; outcome:
 
 export function classifyIsolatedStartupFailure({ plan, started, startupHitCount, passedTests, fallbackReason, serverStartMs }: {
   plan?: TrialPlan;
-  started?: { errors?: unknown[] };
+  started?: Pick<PlaywrightPass, 'status' | 'errors'>;
   startupHitCount?: number;
   passedTests: Map<string, TestIdentity>;
   fallbackReason?: string;

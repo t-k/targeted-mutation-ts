@@ -64,9 +64,9 @@ interface SeenAgreement {
   unsure?: GapTest[];
   outside?: unknown;
   outsideUnsure?: unknown;
-  differ?: unknown;
-  agree?: unknown;
-  unknown?: unknown;
+  differ?: unknown[];
+  agree?: unknown[];
+  unknown?: unknown[];
   realCopy?: unknown;
   nonArray?: unknown;
   nonPlain?: unknown;
@@ -84,8 +84,8 @@ export interface GapDiagnostic extends DiagnosticRecord {
   tests?: GapTest[];
   outsideTests?: boolean;
   reachedBy?: number;
-  example?: { operands: unknown };
-  observed?: { operands: unknown };
+  example?: { operands: unknown[] };
+  observed?: { operands: unknown[] };
   equivalenceHint?: string;
   equivalenceReason?: string;
   ignoreSelector?: string;
@@ -264,7 +264,7 @@ export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDi
       logicalOperator: mutant.targeted.operator,
     } : {}),
     ...(mutant.mutatorName === 'equality-constant/v1' && (mutant.targeted?.form === 'true' || mutant.targeted?.form === 'false') ? {
-      constantForm: mutant.targeted.form,
+      constantForm: mutant.targeted.form as 'true' | 'false',
     } : {}),
     ...(useEquivalenceHint ? {
       equivalenceHint: mutant.targeted.equivalenceHint,

@@ -276,7 +276,7 @@ test('shard size', () => {
     });
     assert.equal(report.runner, 'node');
     assert.equal(report.evaluation, 'evaluated');
-    assert.equal(report.baseline.tests, 2);
+    assert.equal((report.baseline as any).tests, 2);
     const boundary = report.mutants.find(m => m.rule === 'comparison-boundary/v1' && m.replacement === '>');
     assert.equal(boundary?.status, 'survived');
     const floorTruncDiag = report.diagnostics.find(d => d.rule === 'rounding-swap/v1' && d.mutations?.[0]?.replacement?.includes('Math.trunc'));
@@ -372,7 +372,7 @@ describe('suite b', () => { registerBoundary(ok, 5, false); });
 
     // 3. Baseline error on missing import surfaces real stderr detail in fileErrors
     writeFileSync(join(dir, 'test/broken.test.mjs'), "import './does-not-exist.mjs';\n");
-    const broken = await analyzeNodeAsync(dir, ['src/check.mjs'], {
+    const broken: any = await analyzeNodeAsync(dir, ['src/check.mjs'], {
       runner: 'node', mutators: 'targeted', test: ['test/broken.test.mjs'], timeout: 10,
     });
     assert.equal(broken.evaluation, 'baseline_error');
@@ -381,7 +381,7 @@ describe('suite b', () => { registerBoundary(ok, 5, false); });
 
     // 4. All-skipped baseline surfaces statusReason in baseline.errors
     writeFileSync(join(dir, 'test/skipped.test.mjs'), "import { it } from 'node:test'; it.skip('only skipped', () => {});\n");
-    const skipped = await analyzeNodeAsync(dir, ['src/check.mjs'], {
+    const skipped: any = await analyzeNodeAsync(dir, ['src/check.mjs'], {
       runner: 'node', mutators: 'targeted', test: ['test/skipped.test.mjs'], timeout: 10,
     });
     assert.equal(skipped.evaluation, 'baseline_error');

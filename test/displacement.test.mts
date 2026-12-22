@@ -32,7 +32,7 @@ for (const [kind, scenario, flag] of matrix) {
 }
 
 test('declines a shift that would leave the safe-integer range', () => {
-  for (const [operator, rhs] of [['<', Number.MIN_SAFE_INTEGER], ['>', Number.MAX_SAFE_INTEGER]]) {
+  for (const [operator, rhs] of [['<', Number.MIN_SAFE_INTEGER], ['>', Number.MAX_SAFE_INTEGER]] as [string, number][]) {
     assert.equal(tightenComparison(Buffer.from('rhs'), { operator, right: [0, 3] },
       { complete: true, rows: [{ operands: [0, rhs] }] }, true), null);
   }

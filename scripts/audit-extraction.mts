@@ -37,8 +37,9 @@ const reports = projects.map(project => {
     if (result.reason === 'duplicate-lexical' || result.reason === 'invalid-utf8') {
       assert.deepEqual(result.diagnostics, reference.diagnostics, `${root}/${file}`);
     } else if (result.path === 'diagnostic') {
-      assert.ok(result.diagnostics.length > 0, `${root}/${file}`);
-      for (const diagnostic of result.diagnostics) {
+      const diagnostics = result.diagnostics ?? [];
+      assert.ok(diagnostics.length > 0, `${root}/${file}`);
+      for (const diagnostic of diagnostics) {
         assert.equal(diagnostic.severity, 'error');
         assert.equal(diagnostic.path, file);
         assert.ok(diagnostic.start >= 0 && diagnostic.start <= diagnostic.end && diagnostic.end <= source.length);
@@ -54,11 +55,11 @@ const reports = projects.map(project => {
       report.fastBytes += source.length;
       report.fastCandidates += result.candidates.length;
       if (result.candidates.length) report.fastCandidateFiles.push({ file, candidates: result.candidates.length });
-      report.maxDepth = Math.max(report.maxDepth, result.metrics.maxDepth);
+      report.maxDepth = Math.max(report.maxDepth, result.metrics?.maxDepth ?? 0);
     } else if (result.path === 'native') {
       report.nativeFiles++;
       report.nativeCandidates += result.candidates.length;
-      report.maxDepth = Math.max(report.maxDepth, result.metrics.maxDepth);
+      report.maxDepth = Math.max(report.maxDepth, result.metrics?.maxDepth ?? 0);
     } else if (result.reason === 'duplicate-lexical') {
       report.nativeDiagnosticFiles++;
     } else {
@@ -67,7 +68,8 @@ const reports = projects.map(project => {
         report.compatibilityCandidates += result.candidates.length;
         if (result.candidates.length) report.compatibilityCandidateFiles++;
       }
-      report.fallbackReasons[result.reason] = (report.fallbackReasons[result.reason] ?? 0) + 1;
+      const reasonKey = result.reason ?? 'unknown';
+      report.fallbackReasons[reasonKey] = (report.fallbackReasons[reasonKey] ?? 0) + 1;
     }
     if (result.path === 'diagnostic') report.diagnostics++;
   }
