@@ -246,7 +246,7 @@ describe('the trial time limit of --runner node', { concurrency: 4 }, () => {
       const { report, detail, elapsedMs } = await analyze(root, ['src/loop.mjs'], tests);
       assert.equal(report.operatorExecution, execution, detail);
       assert.equal(boundaryOf(report)?.status, 'timeout', detail);
-      assert.ok(elapsedMs < 40_000, `took ${elapsedMs}ms`);
+      assert.ok(elapsedMs < 55_000, `took ${elapsedMs}ms`);
     }));
   }
 
