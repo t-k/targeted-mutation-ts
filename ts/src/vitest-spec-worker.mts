@@ -19,6 +19,8 @@ const vitest = await createVitest('test', {
   watch: false, api: false, ui: false, maxWorkers: workers, maxConcurrency: 1,
   ...(workers === 1 ? { fileParallelism: false } : {}),
   ...vitestServerCacheOptions(version, cache),
+  // `runTestSpecifications` skips the setup that creates the coverage directory, so a project's coverage would fail here.
+  coverage: { enabled: false },
   reporters: [{ onTestRunEnd(modules: Iterable<unknown>, errors: Iterable<unknown>, reason: string) {
     reporter.onTestRunEnd(modules, errors, reason);
     if (reason === 'failed') process.exitCode = 1;

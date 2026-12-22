@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import test from 'node:test';
@@ -100,6 +100,79 @@ test('CLI --related runs discovery in CI=true copy and preserves Vitest project 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A coverage provider with the contract of `@vitest/coverage-v8` in Vitest 5: `clean()` in the main process creates the
+// directory for raw coverage, and each test worker writes its own file there. Vitest calls `clean()` from `vitest run`
+// but not from `runTestSpecifications()`, so a runner that leaves coverage enabled there fails every test file.
+const coverageProviderSource = `
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+const rawDirectory = root => resolve(root, 'coverage/.tmp');
+export default {
+  takeCoverage() {
+    const file = resolve(rawDirectory(process.cwd()), randomUUID() + '.json');
+    writeFileSync(file, '{}');
+    return file;
+  },
+  getProvider() {
+    let context;
+    return {
+      name: 'custom',
+      initialize(vitest) { context = vitest; },
+      resolveOptions() { return context.config.coverage; },
+      clean() { mkdirSync(rawDirectory(context.config.root), { recursive: true }); },
+      onAfterSuiteRun() {},
+      generateCoverage() { return {}; },
+      reportCoverage() {},
+    };
+  },
+};
+`;
+
+function makeCoverageProject() {
+  const dir = makeSampleProject();
+  writeFileSync(resolve(dir, 'coverage-provider.mjs'), coverageProviderSource);
+  writeFileSync(resolve(dir, 'vitest.config.mjs'), [
+    'export default {',
+    '  test: {',
+    "    coverage: { enabled: true, provider: 'custom', customProviderModule: './coverage-provider.mjs' },",
+    "    projects: [{ extends: true, test: { name: 'main', include: ['src/**/*.test.ts'] } }],",
+    '  },',
+    '};',
+  ].join('\n') + '\n');
+  return dir;
+}
+
+test('the coverage fixture passes and records coverage under plain `vitest run`', () => {
+  const dir = makeCoverageProject();
+  try {
+    const run = spawnSync(process.execPath, [resolve(repoNodeModules, 'vitest/vitest.mjs'), 'run'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.equal(readdirSync(resolve(dir, 'coverage/.tmp')).length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const [label, concurrency] of [['default concurrency', []], ['--concurrency 1', ['--concurrency', '1']]] as const) {
+  test(`CLI --related evaluates a project that enables coverage (${label})`, () => {
+    const dir = makeCoverageProject();
+    try {
+      const run = spawnSync(process.execPath, [
+        cli, 'analyze', dir, 'src/lib/math.ts', '--related', ...concurrency, '--format', 'json',
+      ], { encoding: 'utf8' });
+      const report = JSON.parse(run.stdout);
+      assert.equal(report.evaluation, 'evaluated', JSON.stringify(report.baseline));
+      assert.equal(run.status, 0, run.stderr);
+      assert.deepEqual(report.selection.tests, ['src/lib/math.test.ts', 'src/test/integration.test.ts']);
+      assert.equal(report.baseline.tests, 2);
+      assert.deepEqual(report.mutants.map(({ rule, status }) => ({ rule, status })), [{ rule: 'comparison-boundary/v1', status: 'killed' }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test('vitest-related PICT matrix: CLI/config validation, precedence, unmatched, empty scope, and --list', () => {
   const dir = makeSampleProject();
