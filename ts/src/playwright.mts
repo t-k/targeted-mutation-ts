@@ -446,7 +446,7 @@ function playwrightCommand(root: string, temp: string, { config, projects = [], 
   return { args, options, report, pid, server, timeout, attempt, pidsFile };
 }
 
-type PlaywrightRunOutcome = Omit<TrialRunResult, 'attempt'> & { attempt?: string; [key: string]: unknown };
+type PlaywrightRunOutcome = Omit<TrialRunResult, 'attempt'> & { status: string; attempt?: string; [key: string]: unknown };
 
 export function runPlaywright(root: string, temp: string, settings?: PlaywrightRunSettings): PlaywrightRunOutcome {
   const command = playwrightCommand(root, temp, settings);

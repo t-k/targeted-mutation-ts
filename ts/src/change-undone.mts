@@ -96,7 +96,7 @@ interface UndoRunResult {
   durationMs?: number;
   timedOut?: boolean;
   interrupted?: boolean;
-  attempt?: number;
+  attempt?: number | string;
   runnerPid?: number;
   serverPid?: number;
   statusReason?: string;

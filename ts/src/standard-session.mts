@@ -5,44 +5,203 @@ import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
 import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
+import type { AgreementEntry, CoveragePlan, ReachedRun, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
 try { enableCompileCache?.(); } catch { /* The cache is an optimisation only. */ }
-const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+
+interface SessionMutant {
+  id: string;
+  active?: string;
+  shift?: number;
+  // The position of a derived edit in the list the parent wrote.
+  index?: number;
+  effects?: unknown;
+  sequenceIndex?: unknown;
+  parametric?: { file: string; at: number };
+  location?: { file?: string; line?: number };
+}
+
+// The JSON file the parent process writes for this session.
+interface SessionInput {
+  workspace: string;
+  originalRoot?: string;
+  config?: string;
+  files: string[];
+  selectedSpecs?: unknown[];
+  mutants: SessionMutant[];
+  setup: string;
+  workerRunner: string;
+  output: string;
+  temporary: string;
+  isolatedTrials?: boolean;
+  concurrency?: number;
+  workerEnv?: boolean;
+  verifyTrials?: number;
+  awaitsExtras?: boolean;
+  runTimeout?: number;
+  baselineTimeout?: number;
+  baselineWorkers?: number;
+  progressIntervalMs?: number;
+  afterFailedTrial?: string;
+  deadlineExtensionFile?: string;
+}
+
+// The parts of Vitest's node API the session uses, which differ between the supported versions.
+interface VitestProjectConfig {
+  setupFiles: string[];
+  globalSetup?: string | string[];
+  fileParallelism?: boolean;
+  [key: string]: unknown;
+}
+
+interface VitestSpec {
+  moduleId: string;
+  project: VitestProject;
+}
+
+interface VitestProject {
+  name: string;
+  config: VitestProjectConfig;
+  createSpecification: (moduleId: string, options: { testIds: string[] }) => VitestSpec;
+}
+
+interface VitestState {
+  filesMap?: { clear?: () => void };
+  idMap?: { clear?: () => void };
+  taskFileMap?: { clear?: () => void };
+  reportedTasksMap?: { clear?: () => void };
+  clearErrors?: () => void;
+}
+
+interface VitestContext {
+  config: VitestProjectConfig;
+  projects: VitestProject[];
+  state?: VitestState;
+  provide: (key: string, value: unknown) => void;
+  globTestSpecifications: (files: string[]) => Promise<VitestSpec[]>;
+  runTestSpecifications: (specs: VitestSpec[]) => Promise<unknown>;
+  cancelCurrentRun?: (reason: string) => unknown;
+  close: () => Promise<void>;
+}
+
+interface ReportedModule {
+  moduleId: string;
+  project: { name: string };
+  errors: () => unknown[];
+}
+
+type SessionSnapshot = ReturnType<typeof snapshotVitestRun>;
+
+// One line of the coverage file a run writes.
+type SessionRecord = TrialRun['records'][number] & Parameters<typeof indexReach>[0][number] & {
+  modules: Array<[project: string, file: string]>;
+  observed?: Record<string, unknown> | null;
+  loadedFiles?: unknown;
+};
+
+interface CompletedRun {
+  snapshot: SessionSnapshot;
+  records: SessionRecord[];
+  timedOut?: undefined;
+}
+
+interface TimedOutRun {
+  timedOut: true;
+  disposed: boolean;
+}
+
+interface RunState {
+  phase: string;
+  id?: string;
+  active?: string;
+  shift?: number;
+  hitLimit?: number;
+  staticActivation?: boolean;
+}
+
+interface PendingEntry {
+  mutant: SessionMutant;
+  plan: CoveragePlan;
+}
+
+interface ActiveMutant {
+  id: string;
+  file?: string;
+  line?: number;
+}
+
+interface StartedTrial {
+  id: string;
+  at: number;
+  control?: boolean;
+  hook?: boolean;
+}
+
+// A threshold edit of the focused analysis, as the parent writes it.
+interface DerivedEdit {
+  file: string;
+  line?: number;
+  at: number;
+  shift: number;
+}
+
+interface TrialEffects {
+  now: Array<{ id: string; test?: string }>;
+  gone: Array<{ id: string; test?: string }>;
+}
+
+type SessionResult = TrialVerdict & { effects?: TrialEffects; fallback?: string };
+
+interface SessionTotals {
+  inWorker: number;
+  isolated: number;
+  sampled: number;
+  mismatches: Array<{ id: string; worker: string; fresh: string }>;
+  inWorkerUsed: boolean;
+  fallbackReasons: Record<string, number>;
+  workerStopReasons: Record<string, number>;
+  stopEvents: WorkerEvent[];
+  afterFailedTrialRuns?: number;
+  afterFailedTrialFailures?: number;
+}
+
+const input: SessionInput = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const { workspace, originalRoot, config, files, selectedSpecs, mutants, setup, workerRunner, output, temporary, isolatedTrials, concurrency = 1, workerEnv = false, verifyTrials = 0, awaitsExtras = false, runTimeout = 60_000, baselineTimeout = runTimeout, baselineWorkers, progressIntervalMs, afterFailedTrial, deadlineExtensionFile } = input;
 // Grants the supervisor more time for work its estimate leaves out: hooks, derived edits, verification re-runs and
 // fresh runs after an in-worker attempt.
 const grantDeadline = createDeadlineGrant(deadlineExtensionFile);
 const destination = resolve(temporary, 'coverage.jsonl');
-const record = (event: Record<string, any>): void => appendFileSync(output, JSON.stringify(event) + '\n');
+const record = (event: Record<string, unknown>): void => appendFileSync(output, JSON.stringify(event) + '\n');
 interface SessionLane {
   id: string;
-  snapshot: any;
+  snapshot: SessionSnapshot | null;
   events: string;
   serial: boolean;
   workerOverride: number | undefined;
-  context?: any;
-  specs?: any[];
-  timing?: any;
+  // Set by `openLane` before the lane is handed out.
+  context: VitestContext;
+  specs?: VitestSpec[];
+  timing?: ReturnType<typeof timeVitestRun>;
   unhandled?: number;
   failedModules?: string[];
 }
 const lanes: SessionLane[] = [];
 let supportsIds: boolean;
-let createContext: (lane: SessionLane) => Promise<any>;
+let createContext: (lane: SessionLane) => Promise<VitestContext>;
 let runnerEntry: string;
 let trialSeq = 0;
 let freshLaneSeq = 0;
 
-const shiftSwitches = new Map<string, string>(mutants.filter((mutant: any) => mutant.parametric).map((mutant: any) => [`${mutant.parametric.file}:${mutant.parametric.at}`, mutant.id]));
-const mutantSummaryById = new Map<string, Record<string, any>>(mutants.map((mutant: any) => [mutant.id, {
+const shiftSwitches = new Map<string, string>(mutants.filter((mutant) => mutant.parametric).map((mutant) => [`${mutant.parametric!.file}:${mutant.parametric!.at}`, mutant.id]));
+const mutantSummaryById = new Map<string, ActiveMutant>(mutants.map((mutant) => [mutant.id, {
   id: mutant.id,
   ...(mutant.location?.file ? { file: mutant.location.file } : {}),
   ...(mutant.location?.line ? { line: mutant.location.line } : {}),
 }]));
-const activeInWorker = new Map();
-const activeFresh = new Map();
+const activeInWorker = new Map<string, { id: string }>();
+const activeFresh = new Map<number, { id: string }>();
 const snapshotActiveMutants = () => {
   const seen = new Set();
   const list = [];
@@ -59,7 +218,7 @@ const handleFatalSessionError = (label: string, err: unknown): void => {
   if (fatalHandled) return;
   fatalHandled = true;
   const activeMutants = snapshotActiveMutants();
-  const message = String((err as any)?.message ?? err ?? label);
+  const message = String((err as Error | null | undefined)?.message ?? err ?? label);
   try {
     record({
       error: `${label}: ${message}`,
@@ -74,7 +233,7 @@ process.on('uncaughtException', err => handleFatalSessionError('Uncaught excepti
 process.on('unhandledRejection', err => handleFatalSessionError('Unhandled rejection in Vitest session', err));
 
 // The parent writes the list when the focused analysis has planned its trials, or an empty one when it has none.
-async function extrasFromParent() {
+async function extrasFromParent(): Promise<DerivedEdit[]> {
   const path = resolve(temporary, 'extras.json');
   for (let waited = 0; waited < 600_000 && !existsSync(path); waited += 25) await new Promise(resolveWait => setTimeout(resolveWait, 25));
   try {
@@ -85,7 +244,7 @@ async function extrasFromParent() {
 }
 
 // Reads the lines appended since the last call, so a long trial log is never read twice.
-function follow(path: string): () => any[] {
+function follow(path: string): () => WorkerEvent[] {
   let position = 0;
   let rest = '';
   return () => {
@@ -106,13 +265,13 @@ function follow(path: string): () => any[] {
   };
 }
 
-function filterSelectedSpecs(allSpecs: any[]): any[] {
+function filterSelectedSpecs(allSpecs: VitestSpec[]): VitestSpec[] {
   return selectVitestSpecs(workspace, allSpecs, selectedSpecs);
 }
 
 // A lane is one Vitest instance with its own worker. The first lane also runs the baseline and the isolated trials.
 async function openLane(index: string | number, serial = false, workerOverride: number | undefined = undefined): Promise<SessionLane> {
-  const lane: SessionLane = { id: String(index), snapshot: null, events: resolve(temporary, `trials-${index}.jsonl`), serial, workerOverride };
+  const lane: SessionLane = { id: String(index), snapshot: null, events: resolve(temporary, `trials-${index}.jsonl`), serial, workerOverride } as SessionLane;
   lane.context = await createContext(lane);
   lane.specs = filterSelectedSpecs(await lane.context.globTestSpecifications(files));
   return lane;
@@ -140,9 +299,9 @@ function clearVitestState(lane: SessionLane): void {
 
 // Runs a lane's share of the planned mutations inside its worker, one Vitest run per round. A worker that stops
 // answering is replaced, its mutation is a timeout, and the rest continue in the next round.
-async function runInThread(lane: SessionLane, plans: Record<string, any[]>, limit: number, deadline?: number, onEvent?: (event: any) => void, onTick?: () => void): Promise<any[]> {
-  const events: any[] = [];
-  let remaining: Record<string, any[]> = plans;
+async function runInThread(lane: SessionLane, plans: WorkerPlans, limit: number, deadline?: number, onEvent?: (event: WorkerEvent) => void, onTick?: () => void): Promise<WorkerEvent[]> {
+  const events: WorkerEvent[] = [];
+  let remaining: WorkerPlans = plans;
   while (Object.keys(remaining).length) {
     rmSync(lane.events, { force: true });
     lane.snapshot = null;
@@ -155,13 +314,13 @@ async function runInThread(lane: SessionLane, plans: Record<string, any[]>, limi
       deadline,
       ...(afterFailedTrial ? { afterFailedTrial, originalRoot, workspace, runTimeout, hookRunner: new URL('./standard-plan.mjs', import.meta.url).href } : {}),
     });
-    const chosen = (lane.specs ?? []).filter((spec: any) => remaining[JSON.stringify([spec.project.name, spec.moduleId])]);
+    const chosen = (lane.specs ?? []).filter((spec) => remaining[JSON.stringify([spec.project.name, spec.moduleId])]);
     if (!chosen.length) break;
     const read = follow(lane.events);
-    const started = new Map();
-    const round = [];
+    const started = new Map<string, StartedTrial>();
+    const round: WorkerEvent[] = [];
     let finished = false;
-    let stuck;
+    let stuck: [string, StartedTrial] | undefined;
     const running = lane.context.runTestSpecifications(chosen).then(() => { finished = true; }, () => { finished = true; });
     while (!stuck) {
       const ended = finished;
@@ -189,9 +348,9 @@ async function runInThread(lane: SessionLane, plans: Record<string, any[]>, limi
       if (!stuck) await Promise.race([running, new Promise(resolvePoll => setTimeout(resolvePoll, 50))]);
     }
     clearLaneActive(lane);
-    const annotateStops = (list: any[]) => list.map((event: any) =>
+    const annotateStops = (list: WorkerEvent[]) => list.map((event) =>
       event.stop !== undefined && remaining[event.module]?.length
-        ? { ...event, laneIds: remaining[event.module].map((plan: any) => plan.id) }
+        ? { ...event, laneIds: remaining[event.module].map((plan) => plan.id) }
         : event);
     if (!stuck) {
       const flagged = round.reduce((sum, event) => sum + (event.unhandled ?? 0), 0);
@@ -209,7 +368,7 @@ async function runInThread(lane: SessionLane, plans: Record<string, any[]>, limi
     const answered = new Set(round.filter(event => event.id !== undefined).map(event => JSON.stringify([event.module, event.id])));
     const stopped = new Set(round.filter(event => event.stop !== undefined).map(event => event.module));
     remaining = Object.fromEntries(Object.entries(remaining).filter(([module]) => !stopped.has(module))
-      .map(([module, list]) => [module, (list as any[]).filter((plan: any) => plan.id !== stuck[1].id && !answered.has(JSON.stringify([module, plan.id])))])
+      .map(([module, list]) => [module, (list as WorkerPlan[]).filter((plan) => plan.id !== stuck[1].id && !answered.has(JSON.stringify([module, plan.id])))])
       .filter(([, list]) => list.length));
     const closeStarted = Date.now();
     const closed = await closeContext(lane.context);
@@ -233,7 +392,7 @@ const teardownOverran = () => {
 };
 
 // Closes a Vitest instance that is being replaced. False when it did not finish in time.
-async function closeContext(context: any): Promise<boolean> {
+async function closeContext(context: VitestContext | undefined): Promise<boolean> {
   let closed = false;
   let waiting: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
@@ -254,7 +413,7 @@ async function disposeLane(lane: SessionLane | null | undefined): Promise<boolea
   return closeContext(lane.context);
 }
 
-async function run(specs: any[], state: Record<string, any>, lane: SessionLane = lanes[0], timeoutMs = runTimeout): Promise<any> {
+async function run(specs: VitestSpec[], state: RunState, lane: SessionLane = lanes[0], timeoutMs = runTimeout): Promise<CompletedRun | TimedOutRun> {
   lane.snapshot = null;
   const runDestination = state.id === undefined
     ? destination
@@ -308,16 +467,16 @@ function subjectKey(project: string, file: string): string {
   return JSON.stringify([project, file]);
 }
 
-function chooseTests(specs: any[], tests: Map<string, any>, plan: any): any[] {
+function chooseTests(specs: VitestSpec[], tests: Map<string, TestIdentity>, plan: CoveragePlan): VitestSpec[] {
   if (plan.staticActivation || !supportsIds) return specs;
   const byModule = new Map<string, string[]>();
   for (const id of plan.covered) {
-    const { file, project } = tests.get(id);
+    const { file, project } = tests.get(id)!;
     const key = subjectKey(project, file);
     if (!byModule.has(key)) byModule.set(key, []);
     byModule.get(key)!.push(id);
   }
-  return specs.flatMap((spec: any) => {
+  return specs.flatMap((spec) => {
     const ids = byModule.get(subjectKey(spec.project.name, relative(workspace, spec.moduleId)));
     return ids ? [spec.project.createSpecification(spec.moduleId, { testIds: ids })] : [];
   });
@@ -346,20 +505,20 @@ try {
   };
   createContext = async (lane: SessionLane) => {
     const workers = resolveWorkers(lane);
-    const created = await createVitest('test', {
+    const created: VitestContext = await createVitest('test', {
       root: workspace, config, watch: false, api: false, ui: false,
       ...vitestServerCacheOptions(version, fsModuleCacheDir),
       pool: 'threads', isolate: true, maxConcurrency: 1, ...workers,
       coverage: { enabled: false }, onConsoleLog: () => false, bail: 1,
-      reporters: [{ onTestRunEnd(modules: any, errors: any, reason: any) {
+      reporters: [{ onTestRunEnd(modules: ReportedModule[], errors: unknown[], reason: string) {
         lane.snapshot = snapshotVitestRun(workspace, modules, errors, reason);
         lane.timing = timeVitestRun(modules);
         lane.unhandled = errors.length;
-        lane.failedModules = modules.filter((module: any) => module.errors().length).map((module: any) => JSON.stringify([module.project.name, module.moduleId]));
+        lane.failedModules = modules.filter((module) => module.errors().length).map((module) => JSON.stringify([module.project.name, module.moduleId]));
       } }],
     }, { plugins: [vitestDisableFsCachePlugin(version, fsModuleCacheDir)] });
     disableProjectFsModuleCache(version, null, created);
-    const configSupport = classifyVitestSessionSupport(version, created.projects.map((project: any) => project.config));
+    const configSupport = classifyVitestSessionSupport(version, created.projects.map((project) => project.config));
     if (!configSupport.supported) {
       await created.close();
       throw new Error(configSupport.reason ?? 'Unsupported Vitest configuration');
@@ -376,8 +535,8 @@ try {
   const baselineLane = await openLane('baseline', false, distinctBaselineLane ? baselineWorkers : undefined);
   lanes.push(baselineLane);
   // The root config of a workspace runs its globalSetup once for all projects, whether or not they have their own.
-  const hasGlobalSetup = (config: any) => (Array.isArray(config?.globalSetup) ? config.globalSetup.length > 0 : Boolean(config?.globalSetup));
-  const projectHasSharedStateConfig = hasGlobalSetup(baselineLane.context.config) || baselineLane.context.projects.some((project: any) =>
+  const hasGlobalSetup = (config: VitestProjectConfig | undefined) => (Array.isArray(config?.globalSetup) ? config.globalSetup.length > 0 : Boolean(config?.globalSetup));
+  const projectHasSharedStateConfig = hasGlobalSetup(baselineLane.context.config) || baselineLane.context.projects.some((project) =>
     hasGlobalSetup(project.config) || project.config?.fileParallelism === false);
   const limits = laneLimits({ concurrency, isolatedTrials, sharedResources: projectHasSharedStateConfig || workerEnv });
   if (limits.oneInstanceAtATime) {
@@ -386,25 +545,25 @@ try {
   }
   const freshLanePool: SessionLane[] = [];
   const specs = baselineLane.specs ?? [];
-  const discovered = new Set(specs.map((spec: any) => inside(workspace, spec.moduleId)));
+  const discovered = new Set(specs.map((spec) => inside(workspace, spec.moduleId)));
   if (files.length && (files.some((file: string) => !discovered.has(file)) || discovered.size !== files.length)) {
     throw new Error('Vitest test selection mismatch');
   }
   const baselineState = { phase: 'baseline' };
   const baselineStarted = Date.now();
-  const baseline = await run(specs, baselineState, baselineLane, baselineTimeout);
+  const baseline = await run(specs, baselineState, baselineLane, baselineTimeout) as CompletedRun;
   const baselineTiming = baselineLane.timing;
   const baselineTime = Date.now() - baselineStarted;
-  const passed: any[] = baseline.snapshot.tests.filter((test: any) => test.status === 'passed');
-  const tests = new Map<string, any>(passed.map((test: any) => [test.id, test]));
-  const coveredModules = new Set(baseline.records.flatMap((record: any) => record.modules.map(([project, file]: [string, string]) =>
+  const passed = baseline.snapshot.tests.filter((test) => test.status === 'passed');
+  const tests = new Map<string, TestIdentity>(passed.map((test) => [test.id, test]));
+  const coveredModules = new Set(baseline.records.flatMap((record) => record.modules.map(([project, file]) =>
     subjectKey(project, relative(workspace, file)))));
-  if (!passed.length || tests.size !== passed.length || passed.some((test: any) => !coveredModules.has(subjectKey(test.project, test.file))) ||
+  if (!passed.length || tests.size !== passed.length || passed.some((test) => !coveredModules.has(subjectKey(test.project, test.file))) ||
       baseline.snapshot.errors.length || baseline.snapshot.reason !== 'passed') {
     const failed = failedTests(baseline.snapshot);
     const errors = [...(baseline.snapshot.errors ?? [])];
     if (!passed.length && !failed.length && !errors.length) {
-      const skippedCount = baseline.snapshot.tests.filter((test: any) => ['skipped', 'skip', 'todo', 'pending'].includes(test.status)).length;
+      const skippedCount = baseline.snapshot.tests.filter((test) => ['skipped', 'skip', 'todo', 'pending'].includes(test.status)).length;
       if (skippedCount > 0) {
         errors.push(`No runnable tests were executed (0 passed, ${skippedCount} skipped).`);
       } else if (baseline.snapshot.tests.length === 0) {
@@ -415,7 +574,7 @@ try {
       ...(baseline.snapshot.modules?.length ? { files: baseline.snapshot.modules } : {}),
       ...(baseline.snapshot.fileErrors?.length ? { fileErrors: baseline.snapshot.fileErrors } : {}),
       errors,
-      output: baseline.snapshot.tests.flatMap((test: any) => test.failures).join('\n'),
+      output: baseline.snapshot.tests.flatMap((test) => test.failures).join('\n'),
       failedTests: failed } });
   } else {
     record({ baseline: { status: 'passed', tests: baseline.snapshot.tests.length, elapsedMs: baselineTime } });
@@ -430,20 +589,20 @@ try {
       lanes.length = 0;
       lanes.push(await openLane(0));
     }
-    const loadedFiles = [...new Set(baseline.records.flatMap((r: any) => Array.isArray(r.loadedFiles) ? r.loadedFiles : []))];
+    const loadedFiles = [...new Set(baseline.records.flatMap((r) => Array.isArray(r.loadedFiles) ? r.loadedFiles : []))];
     if (loadedFiles.length) record({ loadedFiles });
     const baselineCoverage = indexCoverage(baseline.records, tests);
-    const agreement = indexAgreement(baseline.records, tests);
+    const agreement: Map<string, AgreementEntry> = indexAgreement(baseline.records, tests);
     const reach = indexReach(baseline.records);
     if (agreement.size) {
-      const named = (ids: Iterable<string>) => [...ids].map(id => tests.get(id)).map(({ id, project, file, name }: any) => ({ id, project, file, name }));
+      const named = (ids: Iterable<string>) => [...ids].map(id => tests.get(id)!).map(({ id, project, file, name }) => ({ id, project, file, name }));
       record({ observed: Object.fromEntries([...agreement].map(([id, seen]) => [id, { agreeing: seen.agreeing.size,
         differing: named(seen.differing), unsure: named(seen.unsure), outside: seen.outside, outsideUnsure: seen.outsideUnsure, differ: seen.differ, agree: seen.agree,
         unknown: seen.unknown, ...(seen.realCopy ? { realCopy: true } : {}), ...(seen.nonArray ? { nonArray: true } : {}), ...(seen.nonPlain ? { nonPlain: true } : {}), ...(seen.absorbed ? { absorbed: true } : {}), ...(seen.sameValueSkip ? { sameValueSkip: true } : {}), ...(seen.valueDiffer ? { valueDiffer: true } : {}) }])) });
     }
-    const pending: any[] = [];
+    const pending: PendingEntry[] = [];
     let settledBeforeDecide = 0;
-    for (const mutant of mutants.filter((candidate: any) => !candidate.parametric)) {
+    for (const mutant of mutants.filter((candidate) => !candidate.parametric)) {
       const { id } = mutant;
       const plan = baselineCoverage(id);
       if (!plan.hits) {
@@ -465,27 +624,27 @@ try {
     let hadRunnerError = false;
     let hadTeardownOverrun = false;
     let lastRunnerError: string | null = null;
-    const failedMutants: Record<string, any>[] = [];
+    const failedMutants: ActiveMutant[] = [];
     const recordFailedMutant = (id: string | undefined) => {
       if (!id || failedMutants.some(m => m.id === id)) return;
       failedMutants.push(mutantSummaryById.get(id) ?? { id });
     };
     let abortSession = false;
-    const totals: Record<string, any> = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], inWorkerUsed: false, fallbackReasons: Object.create(null), workerStopReasons: Object.create(null), stopEvents: [] };
+    const totals: SessionTotals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], inWorkerUsed: false, fallbackReasons: Object.create(null), workerStopReasons: Object.create(null), stopEvents: [] };
     // Decides a list of reached trials: inside workers where that holds, in fresh runs for the rest.
     // What a surviving edit changed in the code its tests run, with the tests by name.
-    const effectsOf = (runs: any[]) => {
-      const named = (list: any[]) => list.map(({ test, id }: any) => ({ id, ...(tests.has(test) ? { test: tests.get(test).name } : {}) }));
+    const effectsOf = (runs: ReachedRun[]): TrialEffects => {
+      const named = (list: Array<{ test: string; id: string }>) => list.map(({ test, id }) => ({ id, ...(tests.has(test) ? { test: tests.get(test)!.name } : {}) }));
       const { now, gone } = changedReach(reach, runs);
       return { now: named(now), gone: named(gone) };
     };
-    const decide = async (pending: any[], report: (mutant: any, result: any) => void, trackProgress = false) => {
-      const plans: Record<string, any[]> | null = isolatedTrials ? null : planInThread(baseline.records, tests, pending, workspace, baselineTiming);
+    const decide = async (pending: PendingEntry[], report: (mutant: SessionMutant, result: SessionResult) => void, trackProgress = false) => {
+      const plans: WorkerPlans | null = isolatedTrials ? null : planInThread(baseline.records, tests, pending, workspace, baselineTiming);
       const streamedIds = new Set<string>();
-      let settled = new Map<string, any>();
+      let settled = new Map<string, TrialVerdict>();
       let reasons = new Map<string, string>();
       let stopDetails = new Map<string, string>();
-      const effects = new Map<string, any>();
+      const effects = new Map<string, TrialEffects>();
       // A sample of the workers' verdicts is run again in fresh runs when asked for. A difference is reported and
       // the fresh run's verdict is the one kept.
       const sampled = new Set<string>();
@@ -493,10 +652,10 @@ try {
       const inWorkerPlanned = new Set<string>();
       if (plans) {
         const limit = inWorkerWatchdogLimit(baselineTime, runTimeout);
-        let onTrialEvent: ((event: any) => void) | null = null;
+        let onTrialEvent: ((event: WorkerEvent) => void) | null = null;
         let onProgressTick: (() => void) | null = null;
-        const mutantById = new Map<string, any>(pending.map(({ mutant }) => [mutant.id, mutant]));
-        const plansById = new Map<string, Record<string, any[]>>();
+        const mutantById = new Map<string, SessionMutant>(pending.map(({ mutant }) => [mutant.id, mutant]));
+        const plansById = new Map<string, WorkerPlans>();
         for (const [module, list] of Object.entries(plans)) {
           for (const plan of list) {
             inWorkerPlanned.add(plan.id);
@@ -507,8 +666,8 @@ try {
         }
         // The estimate counted one test module per edit; the plans say how many reach each.
         grantDeadline([...plansById.values()].reduce((sum, entry) => sum + furtherModulesGrantMs(Object.keys(entry).length, limit), 0));
-        const liveEventsById = new Map<string, any[]>();
-        const tryStreamSettled = (event: any) => {
+        const liveEventsById = new Map<string, WorkerEvent[]>();
+        const tryStreamSettled = (event: WorkerEvent) => {
           if (verifyTrials || event.id === undefined || streamedIds.has(event.id)) return;
           const singlePlans = plansById.get(event.id);
           const mutant = mutantById.get(event.id);
@@ -527,7 +686,7 @@ try {
           streamedIds.add(event.id);
           let effectObj;
           if (verdict.status === 'survived') {
-            const reachedList = list.filter(ev => ev.reached).map(ev => ({ module: ev.module, reached: ev.reached }));
+            const reachedList = list.filter(ev => ev.reached).map(ev => ({ module: ev.module, reached: ev.reached! }));
             if (reachedList.length) effectObj = effectsOf(reachedList);
           }
           report(mutant, { ...verdict, ...(effectObj ? { effects: effectObj } : {}) });
@@ -555,9 +714,9 @@ try {
             }
           };
           onProgressTick = flushProgress;
-          onTrialEvent = (event: any) => {
+          onTrialEvent = (event: WorkerEvent) => {
             if (event.id === undefined || !remainingFiles.has(event.id)) return;
-            const cleanAnswer = event.elapsed !== undefined && event.hits > 0 && !event.unhandled &&
+            const cleanAnswer = event.elapsed !== undefined && event.hits! > 0 && !event.unhandled &&
               !(event.errors?.length) && !event.foreign && !event.missing;
             const isKilled = cleanAnswer && Array.isArray(event.failed) && event.failed.length > 0;
             if (isKilled) {
@@ -575,9 +734,9 @@ try {
           };
         }
         // Count resets at completion, even if the round loses its verdicts or needs a fresh run.
-        const onWorkerEvent = (event: any) => {
+        const onWorkerEvent = (event: WorkerEvent) => {
           if (event.hookEnd !== undefined) {
-            grantDeadline(event.hookMs);
+            grantDeadline(event.hookMs!);
             totals.afterFailedTrialRuns = (totals.afterFailedTrialRuns ?? 0) + 1;
             if (event.failedHook) totals.afterFailedTrialFailures = (totals.afterFailedTrialFailures ?? 0) + 1;
           }
@@ -586,7 +745,7 @@ try {
         // The first lane starts alone with a deadline. Most plans end within it. What is left is timed by then, and a
         // further lane, which costs a Vitest instance, its transforms and an environment per test file, opens for
         // every six seconds of measured work in the longest test file.
-        const inLanes = async (step: Record<string, any[]>) => {
+        const inLanes = async (step: WorkerPlans) => {
           if (!lanes.length) lanes.push(await openLane(0));
           const events = await runInThread(lanes[0], step, limit, Date.now() + 2_000, onWorkerEvent, onProgressTick ?? undefined);
           for (const ev of events) tryStreamSettled(ev);
@@ -598,9 +757,9 @@ try {
             if (!entries.length) break;
             const timed = events.filter(event => event.elapsed !== undefined);
             const planned = new Map(Object.entries(step).flatMap(([module, list]) => list.map(plan => [JSON.stringify([module, plan.id]), plan])));
-            const paid = timed.reduce((sum, event) => sum + planned.get(JSON.stringify([event.module, event.id])).cost + 1, 0);
+            const paid = timed.reduce((sum, event) => sum + planned.get(JSON.stringify([event.module, event.id]))!.cost + 1, 0);
             // Before anything was timed, an entry is taken as its baseline cost twice: a trial and a control run.
-            const rate = timed.length ? timed.reduce((sum, event) => sum + event.elapsed, 0) / paid : 2;
+            const rate = timed.length ? timed.reduce((sum, event) => sum + event.elapsed!, 0) / paid : 2;
             // Test files already run beside each other inside a lane. A further lane only helps the longest file.
             const work = Math.max(...Object.values(left).map(list => list.reduce((sum, plan) => sum + (plan.cost + 1) * rate, 0)));
             const wanted = Math.max(1, Math.min(limits.trialLanes, Math.ceil(work / 6_000)));
@@ -641,11 +800,11 @@ try {
           });
         }
         // What each surviving edit of the targeted rules changed in the code its tests run.
-        const runs = new Map();
+        const runs = new Map<string, ReachedRun[]>();
         for (const event of [...firstEvents, ...restEvents]) {
-          if (!event.reached || settled.get(event.id)?.status !== 'survived') continue;
-          if (!runs.has(event.id)) runs.set(event.id, []);
-          runs.get(event.id).push({ module: event.module, reached: event.reached });
+          if (!event.reached || settled.get(event.id!)?.status !== 'survived') continue;
+          if (!runs.has(event.id!)) runs.set(event.id!, []);
+          runs.get(event.id!)!.push({ module: event.module, reached: event.reached });
         }
         for (const [id, list] of runs) effects.set(id, effectsOf(list));
       }
@@ -653,7 +812,7 @@ try {
       // A verification re-run is a fresh trial on top of the in-worker one the estimate counted.
       if (sampled.size) grantDeadline((runTimeout + 10_000) * sampled.size);
       let persistedWarm = 0;
-      const freshQueue: any[] = [];
+      const freshQueue: PendingEntry[] = [];
       // Persist all completed warm verdicts before starting any isolated/fresh fallback trial so a later
       // timeout or crash never loses already-decided in-worker results.
       for (const entry of pending) {
@@ -662,7 +821,7 @@ try {
         if (streamedIds.has(id)) {
           persistedWarm++;
         } else if (settled.has(id) && !sampled.has(id)) {
-          report(mutant, { ...settled.get(id), ...(effects.has(id) ? { effects: effects.get(id) } : {}) });
+          report(mutant, { ...settled.get(id)!, ...(effects.has(id) ? { effects: effects.get(id) } : {}) });
           persistedWarm++;
         } else {
           freshQueue.push(entry);
@@ -702,7 +861,7 @@ try {
             if (idx >= freshQueue.length) break;
             const { mutant, plan } = freshQueue[idx];
             const { id } = mutant;
-            const expected = plan.staticActivation || !supportsIds ? tests : new Map([...plan.covered].map(testId => [testId, tests.get(testId)]));
+            const expected = plan.staticActivation || !supportsIds ? tests : new Map([...plan.covered].map(testId => [testId, tests.get(testId)!]));
             const fallbackReason = sampled.has(id)
               ? undefined
               : (reasons.get(id) ?? (isolatedTrials ? 'isolated-trials' : (plans === null ? 'baseline-records-unmatched' : 'not-answered')));
@@ -727,8 +886,8 @@ try {
               });
             }
             grantDeadline(freshRunGrantMs({ runTimeoutMs: runTimeout, inWorkerAttempted: inWorkerPlanned.has(id), sampled: sampled.has(id) }));
-            let assessed;
-            let changed = {};
+            let assessed: TrialVerdict;
+            let changed: { effects?: TrialEffects } = {};
             activeFresh.set(workerSlot, { id });
             try {
               workerLane ??= await acquireFreshLane(workerSlot);
@@ -747,7 +906,7 @@ try {
                   abortSession = true;
                 }
               } else {
-                assessed = assessTrial(trial, expected, hitLimit);
+                assessed = assessTrial(trial as TrialRun, expected, hitLimit);
                 if (assessed.status === 'error') {
                   hadRunnerError = true;
                   lastRunnerError ??= assessed.statusReason ?? 'Vitest fresh trial error';
@@ -761,8 +920,8 @@ try {
               const disposed = await disposeLane(workerLane);
               workerLane = null;
               hadRunnerError = true;
-              if ((trialError as any)?.teardownOverran || !disposed) hadTeardownOverrun = true;
-              lastRunnerError = String((trialError as any)?.message ?? trialError);
+              if ((trialError as { teardownOverran?: boolean } | null | undefined)?.teardownOverran || !disposed) hadTeardownOverrun = true;
+              lastRunnerError = String((trialError as Error | null | undefined)?.message ?? trialError);
               recordFailedMutant(id);
               assessed = { status: 'error', statusReason: lastRunnerError };
               if (!disposed) abortSession = true;
@@ -787,7 +946,7 @@ try {
               }
               grantDeadline(Date.now() - hookStartedAt);
             }
-            if (sampled.has(id) && assessed.status !== settled.get(id).status) totals.mismatches.push({ id, worker: settled.get(id).status, fresh: assessed.status });
+            if (sampled.has(id) && assessed.status !== settled.get(id)!.status) totals.mismatches.push({ id, worker: settled.get(id)!.status, fresh: assessed.status });
             report(mutant, { ...assessed, ...changed, ...(fallbackReason ? { fallback: fallbackReason } : {}) });
             freshDone++;
           }
@@ -807,7 +966,7 @@ try {
     await decide(pending, (mutant, result) => record({ id: mutant.id, ...result }), true);
     if (awaitsExtras && !abortSession) {
       // Threshold edits of the focused analysis: each names a comparison and how far its right side moves.
-      const extras: any[] = [];
+      const extras: PendingEntry[] = [];
       const extrasWaitStartedAt = Date.now();
       const derived = await extrasFromParent();
       grantDeadline(Date.now() - extrasWaitStartedAt);
@@ -865,7 +1024,7 @@ try {
   exitStatus = 0;
 } catch (error) {
   const activeMutants = snapshotActiveMutants();
-  record({ error: (error as any).message, ...((error as any)?.teardownOverran ? { teardownOverran: true } : {}), ...(activeMutants.length ? { activeMutants } : {}) });
+  record({ error: (error as Error).message, ...((error as { teardownOverran?: boolean } | null | undefined)?.teardownOverran ? { teardownOverran: true } : {}), ...(activeMutants.length ? { activeMutants } : {}) });
 } finally {
   await Promise.race([Promise.all(lanes.map(lane => Promise.resolve().then(() => lane.context?.close?.()).catch(() => {}))), new Promise(resolveClose => setTimeout(resolveClose, 5_000))]);
   // Vitest sets the exit code of a run with failures, and a worker caught in an endless loop outlives its

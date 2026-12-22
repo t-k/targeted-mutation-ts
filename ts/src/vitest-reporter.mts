@@ -1,6 +1,42 @@
 import { realpathSync, writeFileSync } from 'node:fs';
 import { relative } from 'node:path';
 
+interface ReportedError {
+  name?: string;
+  message: string;
+  actual?: unknown;
+  expected?: unknown;
+}
+
+interface ReportedTest {
+  id: string;
+  fullName: string;
+  project: { name: string };
+  options: { retry?: unknown; repeats?: number; concurrent?: boolean };
+  result(): { state: string; errors?: ReportedError[] };
+  diagnostic(): { duration?: number } | undefined;
+}
+
+// The parts of Vitest's reported `TestModule` that are read here.
+interface ReportedModule {
+  moduleId: string;
+  project: { name: string };
+  children: {
+    allTests(): Iterable<ReportedTest>;
+    allSuites(): Iterable<{ errors(): ReportedError[] }>;
+  };
+  task?: { result?: { hooks?: unknown } };
+  errors(): ReportedError[];
+  diagnostic?(): { collectDuration: number } | undefined;
+}
+
+interface TestOutcome {
+  file?: unknown;
+  name?: unknown;
+  status?: string;
+  failures?: unknown;
+}
+
 const primitive = (value: unknown): string | number | boolean | null | undefined => ['string', 'number', 'boolean'].includes(typeof value) || value === null ? value as string | number | boolean | null : undefined;
 const vitestTimeoutMessage = /^(?:(?:Hook|Test) timed out in \d+ms(?: while waiting for [^\n]+)?\.\nIf this is a long-running|The (?:setup|teardown) phase of "around(?:Each|All)" hook timed out after \d+ms\.)/;
 
@@ -16,14 +52,14 @@ function safeCanonicalPath(path: string): string {
   }
 }
 
-export function snapshotVitestRun(root: string, modules: Iterable<any>, unhandled: Iterable<any>, reason?: any) {
+export function snapshotVitestRun(root: string, modules: Iterable<unknown>, unhandled: Iterable<unknown>, reason?: string) {
   const canonicalRoot = safeCanonicalPath(root);
-  const errors = [...unhandled];
+  const errors = [...unhandled as Iterable<ReportedError>];
   const moduleErrors = [];
   const fileErrors = [];
   const tests = [];
   const files = [];
-  for (const module of modules) {
+  for (const module of modules as Iterable<ReportedModule>) {
     const file = relative(canonicalRoot, safeCanonicalPath(module.moduleId));
     files.push(file);
     const moduleTests = [...module.children.allTests()];
@@ -46,10 +82,10 @@ export function snapshotVitestRun(root: string, modules: Iterable<any>, unhandle
       tests.push({
         id: test.id, file,
         project: test.project.name, name: test.fullName, status: result.state,
-        failures: result.errors?.map((error: any) => error.message) ?? [],
-        assertions: result.errors?.filter((error: any) => error.name === 'AssertionError')
-          .map(({ actual, expected, message }: any) => ({ actual: primitive(actual), expected: primitive(expected), message })),
-        timeout: result.errors?.some((error: any) => vitestTimeoutMessage.test(error.message ?? '')) ?? false,
+        failures: result.errors?.map(error => error.message) ?? [],
+        assertions: result.errors?.filter(error => error.name === 'AssertionError')
+          .map(({ actual, expected, message }) => ({ actual: primitive(actual), expected: primitive(expected), message })),
+        timeout: result.errors?.some(error => vitestTimeoutMessage.test(error.message ?? '')) ?? false,
         retry: test.options.retry ?? 0, repeats: test.options.repeats ?? 0,
         concurrent: test.options.concurrent ?? false,
       });
@@ -60,25 +96,25 @@ export function snapshotVitestRun(root: string, modules: Iterable<any>, unhandle
 }
 
 // How long each test and each test file's collection took, for ordering later work by cost.
-export function timeVitestRun(modules: Iterable<any>) {
+export function timeVitestRun(modules: Iterable<unknown>) {
   const tests: Record<string, number> = {};
   const collection: Record<string, number> = {};
-  for (const module of modules) {
-    collection[JSON.stringify([module.project.name, module.moduleId])] = module.diagnostic()?.collectDuration ?? 0;
+  for (const module of modules as Iterable<ReportedModule>) {
+    collection[JSON.stringify([module.project.name, module.moduleId])] = module.diagnostic!()?.collectDuration ?? 0;
     for (const test of module.children.allTests()) tests[test.id] = test.diagnostic()?.duration ?? 0;
   }
   return { tests, collection };
 }
 
 // A baseline report names what failed so the suite can be fixed without a second run.
-export function failedTests(run: Record<string, any>, limit = 20) {
-  return (run.tests ?? []).filter((test: any) => test.status === 'failed').slice(0, limit).map((test: any) => ({
-    file: test.file, name: test.name, failures: (test.failures ?? []).slice(0, 5).map((failure: unknown) => String(failure).slice(0, 2000)),
+export function failedTests(run: { tests?: readonly TestOutcome[] | null }, limit = 20) {
+  return (run.tests ?? []).filter(test => test.status === 'failed').slice(0, limit).map(test => ({
+    file: test.file, name: test.name, failures: ((test.failures ?? []) as unknown[]).slice(0, 5).map((failure: unknown) => String(failure).slice(0, 2000)),
   }));
 }
 
 export default class TmtReporter {
-  onTestRunEnd(modules: Iterable<any>, unhandled: Iterable<any>, reason?: any) {
+  onTestRunEnd(modules: Iterable<unknown>, unhandled: Iterable<unknown>, reason?: string) {
     const run = snapshotVitestRun(process.env.TMT_WORKSPACE!, modules, unhandled, reason);
     writeFileSync(process.env.TMT_REPORT!, JSON.stringify(run));
   }

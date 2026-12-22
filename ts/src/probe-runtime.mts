@@ -9,6 +9,11 @@ interface ProbeTest {
   context: { onTestFinished: (finish: () => void) => void };
 }
 
+type CurrentTest = () => ProbeTest | null | undefined;
+
+// The operands of a relational operator in the project's code. At run time they can be of any type.
+type Comparable = string | number | bigint;
+
 function safeCanonicalPath(path: string | undefined): string | undefined {
   if (typeof path !== 'string' || !path) return path;
   try {
@@ -27,7 +32,7 @@ const writer = trace && createRequire(import.meta.url)('./trace-buffer.mjs').wor
   trace, (test: ProbeTest, finish: () => void) => test.context.onTestFinished(finish), process.env.TMT_TRACE_SYNC === '1');
 const active = process.env.TMT_ACTIVE_SITE;
 const workspace = safeCanonicalPath(process.env.TMT_WORKSPACE) ?? '';
-const getCurrentTest = (vitestApi as Record<string, any>).TestRunner?.getCurrentTest ??
+const getCurrentTest: CurrentTest = ((vitestApi as Record<string, unknown>).TestRunner as { getCurrentTest?: CurrentTest } | undefined)?.getCurrentTest ??
   createRequire(workspace ? resolve(workspace, 'package.json') : import.meta.url)('vitest/suite').getCurrentTest;
 const isSafeInteger = Number.isSafeInteger;
 
@@ -49,7 +54,7 @@ export function hit<T>(site: T): T {
   return site;
 }
 
-export function compare(site: string, original: string, replacement: string, lhs: any, rhs: any): boolean | undefined {
+export function compare(site: string, original: string, replacement: string, lhs: Comparable, rhs: Comparable): boolean | undefined {
   const test = getCurrentTest();
   const identity = testIdentity(test);
   const safe = isSafeInteger(lhs) && isSafeInteger(rhs);

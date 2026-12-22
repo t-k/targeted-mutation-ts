@@ -11,9 +11,18 @@ import { writeSync } from 'node:fs';
 import type { Readable } from 'node:stream';
 import { clampTimerMs } from './timer-limit.mjs';
 
+interface HookOutcome {
+  status?: number | null;
+  signal?: NodeJS.Signals | null;
+  error?: string;
+  timedOut?: boolean;
+  interrupted?: string;
+  killRefused?: string;
+}
+
 const [timeout, command] = process.argv.slice(2);
 const parent = process.ppid;
-let outcome: Record<string, any> | undefined;
+let outcome: HookOutcome | undefined;
 let hook: ChildProcessByStdio<null, null, Readable> | undefined;
 
 let hookExited = false;
@@ -53,7 +62,7 @@ function stopHookGroup(): string | undefined {
   return refused;
 }
 
-function settle(result: Record<string, any>, code: number): void {
+function settle(result: HookOutcome, code: number): void {
   if (outcome) return;
   outcome = result;
   clearTimeout(deadline);
@@ -66,7 +75,7 @@ function settle(result: Record<string, any>, code: number): void {
   process.exitCode = code;
 }
 
-function interrupt(result: Record<string, any>, code: number): void {
+function interrupt(result: HookOutcome, code: number): void {
   if (outcome) return;
   const refused = stopHookGroup();
   settle(refused ? { ...result, killRefused: refused } : result, code);

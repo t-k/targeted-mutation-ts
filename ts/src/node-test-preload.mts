@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join, relative, resolve, sep } from 'node:path';
 import workerThreads from 'node:worker_threads';
 import { createObservationFlusher } from './node-observation-flush.mjs';
+import type { RuntimeNamespace } from './playwright-bridge.mjs';
 
 const obsDir = process.env.TMT_NODE_OBS_DIR;
 const rawWorkspace = process.env.TMT_WORKSPACE;
@@ -18,7 +19,7 @@ const { isMainThread, threadId } = workerThreads;
 const isTestFile = isMainThread && Boolean(process.env.NODE_TEST_CONTEXT) && process.env.TMT_NODE_TEST_FILE === '1';
 if (isMainThread && process.env.NODE_TEST_CONTEXT) delete process.env.TMT_NODE_TEST_FILE;
 
-const g = globalThis as Record<PropertyKey, any>;
+const g = globalThis as typeof globalThis & { __stryker__?: RuntimeNamespace; [key: symbol]: unknown };
 
 function canonicalPath(p: string): string {
   try {
@@ -42,7 +43,7 @@ if (obsDir && rawWorkspace) {
   const workspace = canonicalPath(rawWorkspace);
   const sessionKey = Symbol.for('targeted-mutation-ts/session');
   g[sessionKey] = { phase: 'baseline' };
-  const ns: Record<string, any> = g.__stryker__ || (g.__stryker__ = {});
+  const ns: RuntimeNamespace = g.__stryker__ || (g.__stryker__ = {});
   ns.activeMutant = undefined;
   ns.currentTestId = undefined;
   ns.mutantCoverage = ns.mutantCoverage || { static: {}, perTest: {} };
@@ -59,14 +60,14 @@ if (obsDir && rawWorkspace) {
   const preloadName = 'node-test-preload.mjs';
   const checkSpawnArgs = (args: unknown[]) => {
     // Skip the executable or module URL. argv may be omitted, null, undefined or an array.
-    const opts = args.slice(1).find(arg => arg && typeof arg === 'object' && !Array.isArray(arg)) as Record<string, any> | undefined;
+    const opts = args.slice(1).find(arg => arg && typeof arg === 'object' && !Array.isArray(arg)) as { env?: NodeJS.ProcessEnv } | undefined;
     if (opts && Object.hasOwn(opts, 'env') && opts.env) {
       if (!opts.env.TMT_NODE_OBS_DIR || !String(opts.env.NODE_OPTIONS ?? '').includes(preloadName)) {
         noteUntrackedChild();
       }
     }
   };
-  const cpRecord = cp as unknown as Record<string, any>;
+  const cpRecord = cp as unknown as Record<string, unknown>;
   for (const fnName of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
     const orig = cpRecord[fnName];
     if (typeof orig !== 'function') continue;
@@ -82,7 +83,7 @@ if (obsDir && rawWorkspace) {
   if (typeof OriginalWorker === 'function') {
     const checkWorkerOptions = (opts: unknown) => {
       if (!opts || typeof opts !== 'object') return;
-      const o = opts as Record<string, any>;
+      const o = opts as { env?: NodeJS.ProcessEnv; execArgv?: unknown; eval?: unknown };
       if (o.env && typeof o.env === 'object' && !o.env.TMT_NODE_OBS_DIR) noteUntrackedChild();
       if (Array.isArray(o.execArgv) && !o.execArgv.some((arg: unknown) => String(arg).includes(preloadName))) noteUntrackedChild();
       // Node does not run `--import` preloads in a Worker started from a string of code.
@@ -105,7 +106,7 @@ if (obsDir && rawWorkspace) {
   // Only register node:test hooks in the main thread of a test file (not in processes or Workers its tests start).
   if (isTestFile) {
     const { afterEach, beforeEach } = await import('node:test');
-    beforeEach((t: any) => {
+    beforeEach((t: { filePath?: string; fullName?: string; name?: string } | undefined) => {
       const relFile = normalizeFile(workspace, t?.filePath) || observedFile;
       if (relFile && !observedFile) observedFile = relFile;
       const fullName = String(t?.fullName ?? t?.name ?? '');

@@ -1,10 +1,20 @@
 import { spawnSync } from 'node:child_process';
 import { binaryPath } from './runtime-binaries.mjs';
+import type { ThresholdGapResult } from './threshold.mjs';
+
+interface ReplayRequest {
+  original?: string;
+  replacement?: unknown;
+  observations?: unknown;
+  [key: string]: unknown;
+}
 
 let executable: string | undefined;
 const boundaryFlips = new Map([['<', '<='], ['<=', '<'], ['>', '>='], ['>=', '>']]);
 
-export function runDecisionBatch(requests: any[], args: string[] = []): any[] | null {
+export function runDecisionBatch(requests: unknown[], args: ['thresholds' | 'margins']): (ThresholdGapResult | null)[] | null;
+export function runDecisionBatch(requests: unknown[], args?: string[]): unknown[] | null;
+export function runDecisionBatch(requests: unknown[], args: string[] = []): unknown[] | null {
   if (!requests.length) return null;
   executable ??= binaryPath('tmt-decide') ?? '';
   if (!executable) return null;
@@ -20,11 +30,11 @@ export function runDecisionBatch(requests: any[], args: string[] = []): any[] | 
   }
 }
 
-export function checkReplay(requests: any[]): any[] | null {
+export function checkReplay(requests: (ReplayRequest | null | undefined)[]): unknown[] | null {
   return runDecisionBatch(requests.map(request => {
     if (request != null && Object.hasOwn(request, 'boundarySummary')) return null;
-    if (!Array.isArray(request?.observations) || !boundaryFlips.has(request.original) ||
-        boundaryFlips.get(request.original) !== request.replacement) return request;
+    if (!Array.isArray(request?.observations) || !boundaryFlips.has(request.original!) ||
+        boundaryFlips.get(request.original!) !== request.replacement) return request;
     const { observations, ...header } = request;
     let safeAndUnequal = true;
     for (const pair of observations) {

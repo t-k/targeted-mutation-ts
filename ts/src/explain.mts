@@ -1,4 +1,30 @@
 import { annotateFindingIds } from './baseline.mjs';
+import type { RenderableReport, ReportedGap, ReportedMutant, ReportedMutation, ReportedTest } from './cli-output.mjs';
+import type { SourceLocation } from './types.mjs';
+
+type AnnotatableGaps = Parameters<typeof annotateFindingIds>[0];
+
+interface LinkedDiagnostic {
+  diag: ReportedGap;
+  findingId?: string;
+}
+
+// One thing `explain` can show: a finding with its mutant, or a mutant with its findings.
+interface ExplainEntry {
+  kind: string;
+  primaryId: string;
+  ids: string[];
+  mutantId?: string | null;
+  siteId?: string | null;
+  mutant: ReportedMutant | null;
+  diagnostics: LinkedDiagnostic[];
+}
+
+interface LocationQuery {
+  file: string;
+  line: number;
+  column: number | null;
+}
 
 const printable = (value: unknown): string => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
 const singleLine = (value: unknown): string => printable(value).replace(/\s+/g, ' ').trim();
@@ -7,14 +33,14 @@ function shortRuleName(rule: unknown): string {
   return String(rule ?? '').replace(/\/v\d+$/, '');
 }
 
-function formatComparison(comparison: any): string | null {
+function formatComparison(comparison: string | { expression?: unknown } | null | undefined): string | null {
   if (!comparison) return null;
   if (typeof comparison === 'string') return singleLine(comparison);
   if (typeof comparison === 'object' && comparison.expression) return singleLine(comparison.expression);
   return null;
 }
 
-function defaultIgnoreSelector(mutant: any, diagnostic: any): string {
+function defaultIgnoreSelector(mutant: ReportedMutant | null, diagnostic: ReportedGap | null): string {
   if (diagnostic?.ignoreSelector) {
     const raw = singleLine(diagnostic.ignoreSelector);
     if (raw.startsWith('// tmt:ignore') || raw.startsWith('/* tmt:ignore')) return raw;
@@ -25,19 +51,19 @@ function defaultIgnoreSelector(mutant: any, diagnostic: any): string {
     return 'not supported via tmt:ignore (use --baseline to suppress diff-reversion findings)';
   }
   const col = diagnostic?.location?.column ?? mutant?.location?.column;
-  if (rule && Number.isInteger(col) && col > 0) return `// tmt:ignore[${singleLine(rule)}@${col}] <reason>`;
+  if (rule && Number.isInteger(col) && col! > 0) return `// tmt:ignore[${singleLine(rule)}@${col}] <reason>`;
   if (rule) return `// tmt:ignore[${singleLine(rule)}] <reason>`;
   return '// tmt:ignore <reason>';
 }
 
-function locationLabel(loc: any): string {
+function locationLabel(loc: Partial<SourceLocation> | null | undefined): string {
   if (!loc?.file) return '<unknown>';
   if (loc.line !== undefined && loc.column !== undefined) return `${printable(loc.file)}:${loc.line}:${loc.column}`;
   if (loc.line !== undefined) return `${printable(loc.file)}:${loc.line}`;
   return printable(loc.file);
 }
 
-function matchesDiagMutation(mutant: any, diagMut: any): boolean {
+function matchesDiagMutation(mutant: ReportedMutant | null | undefined, diagMut: ReportedMutation | null | undefined): boolean {
   if (!mutant || !diagMut) return false;
   const mRule = mutant.rule ?? mutant.mutatorName;
   if (diagMut.rule && mRule && diagMut.rule !== mRule) return false;
@@ -50,12 +76,12 @@ function matchesDiagMutation(mutant: any, diagMut: any): boolean {
   return true;
 }
 
-function findLinkedMutant(mutants: any[], diag: any): any {
+function findLinkedMutant(mutants: ReportedMutant[], diag: ReportedGap): ReportedMutant | null {
   const siteCandidates = diag?.site
     ? mutants.filter(m => m.id === diag.site || m.site === diag.site || m.sharedWith === diag.site)
     : mutants;
   if (Array.isArray(diag?.mutations) && diag.mutations.length === 1) {
-    const exact = siteCandidates.find(m => matchesDiagMutation(m, diag.mutations[0]));
+    const exact = siteCandidates.find(m => matchesDiagMutation(m, diag.mutations![0]));
     if (exact) return exact;
   }
   if (Array.isArray(diag?.mutations) && diag.mutations.length > 1) {
@@ -74,9 +100,9 @@ function findLinkedMutant(mutants: any[], diag: any): any {
     ?? null;
 }
 
-function collectExplainIndexes(report: any): { findingEntries: any[]; mutantEntries: any[] } {
-  const mutants: any[] = Array.isArray(report?.mutants) ? report.mutants : [];
-  const diagnostics: any[] = annotateFindingIds(Array.isArray(report?.diagnostics) ? report.diagnostics : []);
+function collectExplainIndexes(report: RenderableReport | null | undefined): { findingEntries: ExplainEntry[]; mutantEntries: ExplainEntry[] } {
+  const mutants: ReportedMutant[] = Array.isArray(report?.mutants) ? report!.mutants : [];
+  const diagnostics = annotateFindingIds((Array.isArray(report?.diagnostics) ? report!.diagnostics : []) as AnnotatableGaps) as ReportedGap[];
 
   const findingEntries = diagnostics.map(diag => ({
     kind: 'finding',
@@ -94,7 +120,7 @@ function collectExplainIndexes(report: any): { findingEntries: any[]; mutantEntr
           (mutant.sharedWith && diag.site === mutant.sharedWith);
         if (!sameSite) return false;
         if (Array.isArray(diag.mutations) && diag.mutations.length) {
-          return diag.mutations.some((dm: any) => matchesDiagMutation(mutant, dm));
+          return diag.mutations.some(dm => matchesDiagMutation(mutant, dm));
         }
         if (diag.rule && (mutant.rule ?? mutant.mutatorName)) {
           return diag.rule === (mutant.rule ?? mutant.mutatorName);
@@ -119,7 +145,7 @@ function collectExplainIndexes(report: any): { findingEntries: any[]; mutantEntr
   return { findingEntries, mutantEntries };
 }
 
-function describeCandidateEntry(entry: any): string {
+function describeCandidateEntry(entry: ExplainEntry): string {
   const diag = entry.diagnostics?.[0]?.diag;
   const fid = entry.diagnostics?.[0]?.findingId;
   const rule = diag?.rule ?? entry.mutant?.rule ?? entry.mutant?.mutatorName ?? 'unknown';
@@ -131,7 +157,7 @@ function describeCandidateEntry(entry: any): string {
   return `${printable(idLabel)} (${printable(rule)})`;
 }
 
-function parseLocationQuery(query: string): { file: string; line: number; column: number | null } | null {
+function parseLocationQuery(query: string): LocationQuery | null {
   const match = /^(.+?):(\d+)(?::(\d+))?$/.exec(query);
   if (!match) return null;
   const file = match[1].replaceAll('\\', '/').replace(/^\.\//, '');
@@ -142,7 +168,7 @@ function parseLocationQuery(query: string): { file: string; line: number; column
   return { file, line, column };
 }
 
-function entryMatchesLocation(entry: any, locQuery: { file: string; line: number; column: number | null }): boolean {
+function entryMatchesLocation(entry: ExplainEntry, locQuery: LocationQuery): boolean {
   const loc = entry.mutant?.location ?? entry.diagnostics?.[0]?.diag?.location;
   if (!loc?.file) return false;
   const normFile = String(loc.file).replaceAll('\\', '/').replace(/^\.\//, '');
@@ -152,7 +178,7 @@ function entryMatchesLocation(entry: any, locQuery: { file: string; line: number
   return true;
 }
 
-export function resolveExplainTarget(report: any, query: unknown): any {
+export function resolveExplainTarget(report: RenderableReport | null | undefined, query: unknown): ExplainEntry {
   const trimmed = String(query ?? '').trim();
   if (!trimmed) throw new Error('Expected a mutant ID, site ID, finding ID, or file:line[:col] location to explain.');
   const { findingEntries, mutantEntries } = collectExplainIndexes(report);
@@ -183,8 +209,8 @@ export function resolveExplainTarget(report: any, query: unknown): any {
 
   // 4. Unique prefix match across findingIds and mutant ids.
   const prefixMatches = [
-    ...findingEntries.filter(entry => entry.ids.some((id: string) => id.startsWith(trimmed))),
-    ...mutantEntries.filter(entry => entry.ids.some((id: string) => id.startsWith(trimmed))),
+    ...findingEntries.filter(entry => entry.ids.some(id => id.startsWith(trimmed))),
+    ...mutantEntries.filter(entry => entry.ids.some(id => id.startsWith(trimmed))),
   ];
   if (prefixMatches.length === 1) return prefixMatches[0];
   if (prefixMatches.length > 1) {
@@ -209,13 +235,13 @@ export function resolveExplainTarget(report: any, query: unknown): any {
   throw new Error(`No mutant or finding matched "${printable(trimmed)}".`);
 }
 
-function formatTestLabel(test: any): string {
+function formatTestLabel(test: ReportedTest | null | undefined): string {
   if (typeof test === 'string') return printable(test);
   if (test?.file && test?.name) return `${printable(test.file)} > ${printable(test.name)}`;
   return printable(test?.name ?? test?.file ?? '');
 }
 
-export function renderExplain(report: any, query: unknown): string {
+export function renderExplain(report: RenderableReport | null | undefined, query: unknown): string {
   const target = resolveExplainTarget(report, query);
   const { mutant, diagnostics } = target;
   const primaryDiag = diagnostics[0]?.diag ?? null;
@@ -277,7 +303,7 @@ export function renderExplain(report: any, query: unknown): string {
       lines.push('Differing tests:');
       for (const test of diag.tests.slice(0, 10)) {
         const name = formatTestLabel(test);
-        const obs = test.operands ? ` (operands ${singleLine(JSON.stringify(test.operands))})` : '';
+        const obs = (test as Exclude<ReportedTest, string>).operands ? ` (operands ${singleLine(JSON.stringify((test as Exclude<ReportedTest, string>).operands))})` : '';
         lines.push(`  - ${name}${obs}`);
       }
       if (diag.tests.length > 10) lines.push(`  - ... +${diag.tests.length - 10} more`);
@@ -320,7 +346,7 @@ export function renderExplain(report: any, query: unknown): string {
   return lines.join('\n');
 }
 
-function formatSuggestedForRunner(diag: any, runner: string): string | null {
+function formatSuggestedForRunner(diag: ReportedGap, runner: string): string | null {
   if (runner === 'node') {
     if (diag.witness?.call && diag.witness?.original !== undefined) {
       const expected = Object.is(diag.witness.original, -0) ? '-0' : JSON.stringify(diag.witness.original);
@@ -334,7 +360,7 @@ function formatSuggestedForRunner(diag: any, runner: string): string | null {
   return diag.suggestedTest ? singleLine(diag.suggestedTest) : null;
 }
 
-function sourceTestLabel(diag: any): string | null {
+function sourceTestLabel(diag: ReportedGap): string | null {
   if (diag.strengthens?.file && diag.strengthens?.test) {
     return `${printable(diag.strengthens.file)} > ${singleLine(diag.strengthens.test)}`;
   }
@@ -350,7 +376,7 @@ function sourceTestLabel(diag: any): string | null {
   return null;
 }
 
-function todoTitleForGap(diag: any, runner = 'vitest'): string {
+function todoTitleForGap(diag: ReportedGap, runner = 'vitest'): string {
   const line = diag.location?.line !== undefined ? `L${diag.location.line}` : 'L?';
   const kind = singleLine(diag.kind ?? 'TEST GAP');
   const rule = singleLine(shortRuleName(diag.rule ?? diag.mutations?.[0]?.rule ?? 'mutation'));
@@ -377,8 +403,8 @@ function todoTitleForGap(diag: any, runner = 'vitest'): string {
   return raw.length > 180 ? raw.slice(0, 177) + '...' : raw;
 }
 
-export function renderTodos(report: any): string {
-  const diagnostics: any[] = annotateFindingIds(Array.isArray(report?.diagnostics) ? report.diagnostics : []);
+export function renderTodos(report: RenderableReport | null | undefined): string {
+  const diagnostics = annotateFindingIds((Array.isArray(report?.diagnostics) ? report!.diagnostics : []) as AnnotatableGaps) as ReportedGap[];
   const runner: string = report?.runner ?? 'vitest';
   const lines = ['// Generated by targeted-mutation --emit-todos'];
   if (!diagnostics.length) {

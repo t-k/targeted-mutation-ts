@@ -1,11 +1,16 @@
 import { statSync } from 'node:fs';
 import { dirname, extname, resolve } from 'node:path';
+import type TS from 'typescript';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { canonicalPath } from './vitest.mjs';
-import { bare, integer } from './witness-rules.mjs';
-import { orderProjection, type OrderProjection } from './witness-order.mjs';
+import { bare, integer, type WitnessProposalEdit, type WitnessRule } from './witness-rules.mjs';
+import { orderProjection, type OrderProjection, type RecordShape, type WitnessParameter, type WitnessShape } from './witness-order.mjs';
 
-const ts: any = loadTypeScript();
+// Compiler internals the public typings leave out.
+type BoundNode = TS.Node & { locals?: Map<TS.__String, TS.Symbol> };
+type ParsedSource = TS.SourceFile & { parseDiagnostics: readonly unknown[] };
+
+const ts: typeof TS & { bindSourceFile(file: TS.SourceFile, options: TS.CompilerOptions): void } = loadTypeScript();
 
 export interface ImportedBinding {
   name: string;
@@ -14,8 +19,16 @@ export interface ImportedBinding {
 
 export interface RegisteredTest {
   name: string;
-  callback: any;
+  callback: TS.ArrowFunction | TS.FunctionExpression;
   imports: Map<string, ImportedBinding>;
+}
+
+// A literal argument: its node and value, with the parts of an array or object kept for edits.
+export interface LiteralDatum {
+  node: TS.Node;
+  value: unknown;
+  items?: LiteralDatum[];
+  fields?: Map<string, LiteralDatum>;
 }
 
 export interface FixtureCall {
@@ -24,13 +37,39 @@ export interface FixtureCall {
   module: string;
   bindingName: string;
   expectEnd: number;
-  args: any[];
+  args: LiteralDatum[];
   expected: string | number | boolean;
   projection: OrderProjection | null;
   suffix: string;
 }
 
-function literal(node: any, shape: any): any {
+// Callers hold discovered rules under narrower types of their own, so the rule's fields are optional here.
+export interface FixtureCandidate {
+  name?: string;
+  order?: boolean;
+  parameters?: WitnessParameter[];
+  propose?: WitnessRule['propose'];
+}
+
+export interface SourceRewrite {
+  start: number;
+  end: number;
+  original: string;
+  replacement: string;
+}
+
+export interface WitnessProposal extends WitnessProposalEdit {
+  fixture: FixtureCall;
+  arguments: unknown[];
+  rewrite?: SourceRewrite;
+  distance: number;
+}
+
+// Every shape, with the parts only some of them have readable as undefined on the others.
+type LiteralShape = WitnessShape & { items?: RecordShape; record?: Record<string, string> };
+type Indexed = Record<string | number, unknown>;
+
+function literal(node: TS.Node, shape: LiteralShape): LiteralDatum | null {
   node = bare(node);
   if (shape === 'string') return ts.isStringLiteral(node) ? { node, value: node.text } : null;
   if (shape === 'number') {
@@ -38,26 +77,26 @@ function literal(node: any, shape: any): any {
     return value === undefined ? null : { node, value };
   }
   if ((shape === 'array' || shape.items) && ts.isArrayLiteralExpression(node) && node.elements.length <= 256) {
-    const items = node.elements.map((item: any) => literal(item, shape.items ?? 'number'));
-    return items.includes(null) ? null : { node, value: items.map((item: any) => item.value), items };
+    const items = node.elements.map(item => literal(item, (shape.items ?? 'number') as LiteralShape)) as LiteralDatum[];
+    return (items as Array<LiteralDatum | null>).includes(null) ? null : { node, value: items.map(item => item.value), items };
   }
   if ((!Array.isArray(shape) && !shape.record) || !ts.isObjectLiteralExpression(node)) return null;
-  const fields = new Map<string, any>();
+  const fields = new Map<string, LiteralDatum>();
   for (const field of node.properties) {
     if (!ts.isPropertyAssignment(field) || !ts.isIdentifier(field.name) || fields.has(field.name.text) ||
         field.name.text === '__proto__') return null;
     const type = shape.record ? Object.hasOwn(shape.record, field.name.text) && shape.record[field.name.text] : 'number';
     if (!type) return null;
-    const datum = literal(field.initializer, type);
+    const datum = literal(field.initializer, type as LiteralShape);
     if (!datum) return null;
     fields.set(field.name.text, datum);
   }
-  if ((shape.record ? Object.keys(shape.record) : shape).some((field: string) => !fields.has(field))) return null;
+  if ((shape.record ? Object.keys(shape.record) : shape as string[]).some((field: string) => !fields.has(field))) return null;
   return { node, value: Object.fromEntries([...fields].map(([key, datum]) => [key, datum.value])), fields };
 }
 
-export function importedBindings(tree: any): Map<string, ImportedBinding> {
-  if (!tree.locals) ts.bindSourceFile(tree, {});
+export function importedBindings(tree: TS.SourceFile): Map<string, ImportedBinding> {
+  if (!(tree as BoundNode).locals) ts.bindSourceFile(tree, {});
   const names = new Map<string, ImportedBinding>();
   for (const declaration of tree.statements) {
     if (!ts.isImportDeclaration(declaration) || !ts.isStringLiteral(declaration.moduleSpecifier) ||
@@ -93,14 +132,14 @@ export function importMatches(file: string, specifier: string, subject: string, 
   return existing.size === 1 && existing.has(canonicalSource);
 }
 
-function callbackImports(callback: any, imports: Map<string, ImportedBinding>): Map<string, ImportedBinding> {
+function callbackImports(callback: RegisteredTest['callback'], imports: Map<string, ImportedBinding>): Map<string, ImportedBinding> {
   return new Map([...imports].filter(([name]) => {
-    const local = callback.locals?.get(ts.escapeLeadingUnderscores(name));
-    return name !== callback.name?.text && !(local?.flags & ts.SymbolFlags.Value);
+    const local = (callback as BoundNode).locals?.get(ts.escapeLeadingUnderscores(name));
+    return name !== callback.name?.text && !(local?.flags! & ts.SymbolFlags.Value);
   }));
 }
 
-export function* registeredTests(statements: any, imports: Map<string, ImportedBinding>, parents: string[] = []): Generator<RegisteredTest> {
+export function* registeredTests(statements: Iterable<TS.Statement>, imports: Map<string, ImportedBinding>, parents: string[] = []): Generator<RegisteredTest> {
   for (const statement of statements) {
     if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression) || statement.expression.questionDotToken) continue;
     const { expression, arguments: args } = statement.expression;
@@ -118,8 +157,8 @@ export function* registeredTests(statements: any, imports: Map<string, ImportedB
   }
 }
 
-export function fixtureCalls(tree: any, file: string, candidate: any, subject: string, project?: string): FixtureCall[] {
-  if (tree.parseDiagnostics.length) return [];
+export function fixtureCalls(tree: TS.SourceFile, file: string, candidate: FixtureCandidate, subject: string, project?: string): FixtureCall[] {
+  if ((tree as ParsedSource).parseDiagnostics.length) return [];
   const results: FixtureCall[] = [];
   for (const { name, callback: { body }, imports } of registeredTests(tree.statements, importedBindings(tree))) {
     const assertion = ts.isBlock(body) ? body.statements.length === 1 && ts.isExpressionStatement(body.statements[0])
@@ -134,39 +173,40 @@ export function fixtureCalls(tree: any, file: string, candidate: any, subject: s
     const projection = candidate.order ? orderProjection(root) : null;
     if (candidate.order && !projection) continue;
     const call = projection?.call ?? root;
-    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || call.arguments.length !== candidate.parameters.length) continue;
+    if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || call.arguments.length !== candidate.parameters!.length) continue;
     const binding = imports.get(call.expression.text);
     if (!binding || binding.name !== candidate.name || !importMatches(file, binding.module, subject, project)) continue;
-    const arguments_ = call.arguments.map((arg: any, index: number) => literal(arg, candidate.parameters[index].shape));
+    const arguments_ = call.arguments.map((arg, index) => literal(arg, candidate.parameters![index].shape as LiteralShape));
     if (arguments_.includes(null)) continue;
     const expected = bare(assertion.arguments[0]);
     const value = expected.kind === ts.SyntaxKind.TrueKeyword ? true
       : expected.kind === ts.SyntaxKind.FalseKeyword ? false : ts.isStringLiteral(expected) ? expected.text : integer(expected);
     if (value === undefined) continue;
     results.push({ file, name, module: binding.module, bindingName: call.expression.text,
-      expectEnd: expect.arguments[0].getEnd(), args: arguments_, expected: value, projection,
+      expectEnd: expect.arguments[0].getEnd(), args: arguments_ as LiteralDatum[], expected: value, projection,
       suffix: projection ? `.map(row => row.${projection.field}).join(${JSON.stringify(projection.separator)})` : '' });
   }
   return results;
 }
 
-export function witnessProposals(candidate: any, fixtures: FixtureCall[]): any[] {
+export function witnessProposals(candidate: FixtureCandidate, fixtures: FixtureCall[]): WitnessProposal[] {
   return fixtures.flatMap(fixture => {
     const args = fixture.args.map(datum => datum.value);
-    return candidate.propose(args, fixture).flatMap((proposal: any) => {
+    return candidate.propose!(args, fixture).flatMap((proposal): WitnessProposal[] => {
       if (!proposal.append && !Object.is(proposal.original, fixture.expected)) return [];
-      const datum = fixture.args[proposal.path[0]];
-      const previous = proposal.path.slice(1).reduce((current: any, item: any) => current?.items?.[item] ?? current?.fields?.get(item), datum);
+      const datum = fixture.args[proposal.path[0] as number];
+      const previous = proposal.path.slice(1).reduce<LiteralDatum | undefined>((current, item) => current?.items?.[item as number] ?? current?.fields?.get(item as string), datum);
       const arguments_ = structuredClone(args);
-      const parent = proposal.path.slice(0, -1).reduce((value: any, index: any) => value[index], arguments_);
-      parent[proposal.path.at(-1)] = proposal.next;
+      const parent = proposal.path.slice(0, -1).reduce<unknown>((value, index) => (value as Indexed)[index], arguments_) as Indexed;
+      parent[proposal.path.at(-1)!] = proposal.next;
       const node = previous?.node;
       const pos = datum.node.getEnd() - 1;
-      const rewrite = proposal.append ? null
+      // Null stands for "no rewrite"; callers only test whether there is one.
+      const rewrite = (proposal.append ? null
         : node ? { start: node.getStart(), end: node.getEnd(), original: node.getText(), replacement: JSON.stringify(proposal.next) }
-        : proposal.insert && datum.items.length && !datum.node.elements.hasTrailingComma
-          ? { start: pos, end: pos, original: '', replacement: ', ' + proposal.next } : null;
-      const distance = previous && typeof proposal.next === 'number' ? Math.abs(previous.value - proposal.next) : previous ? 1 : Infinity;
+        : proposal.insert && datum.items!.length && !(datum.node as TS.ArrayLiteralExpression).elements.hasTrailingComma
+          ? { start: pos, end: pos, original: '', replacement: ', ' + proposal.next } : null) as SourceRewrite | undefined;
+      const distance = previous && typeof proposal.next === 'number' ? Math.abs((previous.value as number) - proposal.next) : previous ? 1 : Infinity;
       return [{ ...proposal, fixture, arguments: arguments_, rewrite, distance }];
     });
   }).sort((a, b) => Number(!!b.rewrite) - Number(!!a.rewrite) || a.distance - b.distance);

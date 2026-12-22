@@ -37,7 +37,7 @@ export function createDeadlineGrant(file?: string | null): (ms: number) => numbe
 }
 
 // Arms a timer for `limitMs` that, when it fires, waits on for any part of the cumulative grant not yet applied.
-export interface ExtendableDeadlineOptions<T = any> {
+export interface ExtendableDeadlineOptions<T = ReturnType<typeof setTimeout>> {
   limitMs: number;
   extensionFile?: string | null;
   onExpire: () => void;
@@ -45,7 +45,7 @@ export interface ExtendableDeadlineOptions<T = any> {
   clearTimer?: (timer: T) => void;
 }
 
-export function armExtendableDeadline<T = any>({ limitMs, extensionFile, onExpire, setTimer = setTimeout as unknown as (fn: () => void, ms: number) => T, clearTimer = clearTimeout as unknown as (timer: T) => void }: ExtendableDeadlineOptions<T>): { cancel(): void } {
+export function armExtendableDeadline<T = ReturnType<typeof setTimeout>>({ limitMs, extensionFile, onExpire, setTimer = setTimeout as unknown as (fn: () => void, ms: number) => T, clearTimer = clearTimeout as unknown as (timer: T) => void }: ExtendableDeadlineOptions<T>): { cancel(): void } {
   let applied = 0;
   let owed = Math.max(1, Number(limitMs) || 0);
   let timer: T | null = null;

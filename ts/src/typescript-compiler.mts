@@ -2,6 +2,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire, enableCompileCache, getCompileCacheDir } from 'node:module';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type ts from 'typescript';
+
+export type TypeScriptApi = typeof ts;
 
 const require = createRequire(import.meta.url);
 const cacheRoot = new URL('../build/typescript-cache/', import.meta.url);
@@ -12,7 +15,7 @@ export const supportsPortableCompileCache = major >= 25 || (major === 24 && mino
 const preload = /^(?:-r.*|--(?:require|import|loader|experimental-loader|experimental-config-file|experimental-default-config-file)(?:=.*)?)$/;
 let prepareOnLoad = false;
 let compilerPath: string | undefined;
-let projected: Record<string, any> | null | undefined;
+let projected: unknown;
 
 export function enablePreparedTypeScript() {
   const environment = (process.env.NODE_OPTIONS ?? '').split(/\s+/).map(flag => flag.replace(/^["']|["']$/g, ''));
@@ -54,7 +57,8 @@ export function loadTypeScript() {
   return requireCompilerApi();
 }
 
-export function withTypeScriptSyntax<T = any>(read: (ts: any) => T): T {
+// A caller can declare its own structural view of the compiler as `Api`.
+export function withTypeScriptSyntax<T, Api = TypeScriptApi>(read: (ts: Api) => T): T {
   compilerPath ??= require.resolve('typescript');
   if (!require.cache[compilerPath]) {
     try {
@@ -62,7 +66,7 @@ export function withTypeScriptSyntax<T = any>(read: (ts: any) => T): T {
         const parser = existsSync(syntaxPath) ? require(syntaxPath) : null;
         projected = parser?.version === require('typescript/package.json').version ? parser : null;
       }
-      if (projected) return read(projected);
+      if (projected) return read(projected as Api);
     } catch (error) {
       if (error instanceof RangeError && error.message === 'Maximum call stack size exceeded') throw error;
       // The full compiler owns error recovery when the optional parser cannot complete.

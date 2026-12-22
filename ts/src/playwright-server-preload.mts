@@ -3,16 +3,16 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs
 import http from 'node:http';
 import https from 'node:https';
 import { join } from 'node:path';
-import { isLoopbackRemoteAddress, readProcessStartSignature, snapshotAndResetNamespace, verifyBridgeToken } from './playwright-bridge.mjs';
+import { isLoopbackRemoteAddress, readProcessStartSignature, snapshotAndResetNamespace, verifyBridgeToken, type RealmBucket, type RuntimeNamespace } from './playwright-bridge.mjs';
 
 const stateFile = process.env.TMT_PW_STATE_FILE;
 const token = process.env.TMT_PW_TOKEN;
 const spoolDir = process.env.TMT_PW_SPOOL_DIR;
 const pidsFile = process.env.TMT_PW_PIDS_FILE;
 const sessionKey = Symbol.for('targeted-mutation-ts/session');
-const g = globalThis as Record<PropertyKey, any>;
+const g = globalThis as typeof globalThis & { __stryker__?: RuntimeNamespace; [sessionKey]?: { phase: string } };
 
-function ensureNamespace(): Record<string, any> {
+function ensureNamespace(): RuntimeNamespace & RealmBucket {
   let ns = g.__stryker__;
   if (!ns) {
     ns = {};
@@ -28,7 +28,7 @@ function ensureNamespace(): Record<string, any> {
   ns.loadedComparisons ??= [];
   ns.loadedFiles ??= [];
   if (ns.hitCount === undefined) ns.hitCount = 0;
-  return ns;
+  return ns as RuntimeNamespace & RealmBucket;
 }
 
 let lastSeq = -1;
@@ -62,11 +62,16 @@ function recordServerPid(): void {
   } catch {}
 }
 
-function wrapServerEmit(Proto: any): void {
+interface ServerPrototype {
+  __tmtWrapped?: boolean;
+  emit(this: unknown, event: unknown, ...args: unknown[]): boolean;
+}
+
+function wrapServerEmit(Proto: ServerPrototype | undefined): void {
   if (!Proto || Proto.__tmtWrapped) return;
   const origEmit = Proto.emit;
   Object.defineProperty(Proto, '__tmtWrapped', { value: true });
-  Proto.emit = function tmtServerEmit(this: unknown, event: unknown, req: any, res: any, ...rest: unknown[]) {
+  Proto.emit = function tmtServerEmit(this: unknown, event: unknown, req?: http.IncomingMessage, res?: http.ServerResponse, ...rest: unknown[]) {
     if (event === 'listening') {
       recordServerPid();
     }

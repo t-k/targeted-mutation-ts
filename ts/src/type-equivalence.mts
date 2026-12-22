@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
-import { loadTypeScript } from './typescript-compiler.mjs';
+import type ts from 'typescript';
+import { loadTypeScript, type TypeScriptApi } from './typescript-compiler.mjs';
 import { canonicalPath } from './vitest.mjs';
 
 const PRIMITIVE_PROTOTYPE_KEYS = new Set([
@@ -14,7 +15,7 @@ const PRIMITIVE_PROTOTYPE_KEYS = new Set([
   ...Object.getOwnPropertyNames(Symbol.prototype),
 ]);
 
-function isGuaranteedNonPrimitiveObject(ts: any, checker: any, type: any): boolean {
+function isGuaranteedNonPrimitiveObject(ts: TypeScriptApi, checker: ts.TypeChecker, type: ts.Type): boolean {
   if (checker.isArrayType(type) || checker.isTupleType(type)) return true;
   if (type.getCallSignatures().length > 0 || type.getConstructSignatures().length > 0) return true;
   // Require at least one non-optional property that does not exist on built-in primitive prototypes;
@@ -26,7 +27,7 @@ function isGuaranteedNonPrimitiveObject(ts: any, checker: any, type: any): boole
   return false;
 }
 
-function canContainNullish(ts: any, checker: any, type: any, kind: 'null' | 'undefined', seen = new Set<any>()): boolean {
+function canContainNullish(ts: TypeScriptApi, checker: ts.TypeChecker, type: ts.Type | undefined, kind: 'null' | 'undefined', seen = new Set<ts.Type>()): boolean {
   if (!type || seen.has(type)) return true;
   seen.add(type);
   const flags = type.flags;
@@ -35,8 +36,8 @@ function canContainNullish(ts: any, checker: any, type: any, kind: 'null' | 'und
   if (flags & ts.TypeFlags.Never) return false;
   if (kind === 'null' && (flags & ts.TypeFlags.Null)) return true;
   if (kind === 'undefined' && (flags & ts.TypeFlags.Undefined)) return true;
-  if (type.isUnion()) return type.types.some((member: any) => canContainNullish(ts, checker, member, kind, new Set(seen)));
-  if (type.isIntersection()) return type.types.every((member: any) => canContainNullish(ts, checker, member, kind, new Set(seen)));
+  if (type.isUnion()) return type.types.some(member => canContainNullish(ts, checker, member, kind, new Set(seen)));
+  if (type.isIntersection()) return type.types.every(member => canContainNullish(ts, checker, member, kind, new Set(seen)));
   if (flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.IndexedAccess | ts.TypeFlags.Conditional | ts.TypeFlags.Substitution | ts.TypeFlags.TemplateLiteral)) {
     const constraint = checker.getBaseConstraintOfType(type);
     return constraint ? canContainNullish(ts, checker, constraint, kind, seen) : true;
@@ -44,7 +45,7 @@ function canContainNullish(ts: any, checker: any, type: any, kind: 'null' | 'und
   return false;
 }
 
-function collectNonNullishFalsy(ts: any, checker: any, type: any, out = new Set<string>(), seen = new Set<any>()): Set<string> | 'any' {
+function collectNonNullishFalsy(ts: TypeScriptApi, checker: ts.TypeChecker, type: ts.Type | undefined, out = new Set<string>(), seen = new Set<ts.Type>()): Set<string> | 'any' {
   if (!type || seen.has(type)) return 'any';
   seen.add(type);
   const flags = type.flags;
@@ -58,7 +59,7 @@ function collectNonNullishFalsy(ts: any, checker: any, type: any, out = new Set<
     return out;
   }
   if (type.isIntersection()) {
-    if (type.types.some((member: any) => member.flags & ts.TypeFlags.Never)) return out;
+    if (type.types.some(member => member.flags & ts.TypeFlags.Never)) return out;
     // Branded primitives (e.g. `string & { __brand: 'id' }`) still carry the primitive's runtime values,
     // so over-approximating by collecting from all constituents is sound.
     for (const member of type.types) {
@@ -75,7 +76,7 @@ function collectNonNullishFalsy(ts: any, checker: any, type: any, out = new Set<
     return out;
   }
   if (flags & ts.TypeFlags.StringLiteral) {
-    if (type.value === '') out.add('string');
+    if ((type as ts.StringLiteralType).value === '') out.add('string');
     return out;
   }
   if (flags & ts.TypeFlags.Boolean) {
@@ -91,7 +92,7 @@ function collectNonNullishFalsy(ts: any, checker: any, type: any, out = new Set<
     return out;
   }
   if (flags & ts.TypeFlags.BigIntLiteral) {
-    if (type.value?.base10Value === '0') out.add('bigint');
+    if ((type as ts.BigIntLiteralType).value?.base10Value === '0') out.add('bigint');
     return out;
   }
   if (flags & ts.TypeFlags.Number) {
@@ -104,9 +105,9 @@ function collectNonNullishFalsy(ts: any, checker: any, type: any, out = new Set<
     if (flags & (ts.TypeFlags.Enum | ts.TypeFlags.EnumLiteral)) {
       out.add('number_zero');
       out.add('number_nan');
-    } else if (type.value === 0 || Object.is(type.value, -0)) {
+    } else if ((type as ts.NumberLiteralType).value === 0 || Object.is((type as ts.NumberLiteralType).value, -0)) {
       out.add('number_zero');
-    } else if (Number.isNaN(type.value)) {
+    } else if (Number.isNaN((type as ts.NumberLiteralType).value)) {
       out.add('number_nan');
     }
     return out;
@@ -131,15 +132,15 @@ function falsyLabelsFromSet(falsy: Set<string> | 'any'): string[] | null {
   return labels;
 }
 
-function hasLocalValueBinding(ts: any, checker: any, node: any, name: string): boolean {
+function hasLocalValueBinding(ts: TypeScriptApi, checker: ts.TypeChecker, node: ts.Node, name: string): boolean {
   if (typeof checker.resolveName === 'function') {
     const sym = checker.resolveName(name, node, ts.SymbolFlags.Value, false);
-    if (sym?.declarations?.some((decl: any) => !decl.getSourceFile().isDeclarationFile)) return true;
+    if (sym?.declarations?.some(decl => !decl.getSourceFile().isDeclarationFile)) return true;
   }
   if (typeof checker.getSymbolsInScope === 'function') {
     const inScope = checker.getSymbolsInScope(node, ts.SymbolFlags.Value);
     for (const sym of inScope) {
-      if (sym.name === name && sym.declarations?.some((decl: any) => !decl.getSourceFile().isDeclarationFile)) {
+      if (sym.name === name && sym.declarations?.some(decl => !decl.getSourceFile().isDeclarationFile)) {
         return true;
       }
     }
@@ -147,11 +148,11 @@ function hasLocalValueBinding(ts: any, checker: any, node: any, name: string): b
   return false;
 }
 
-function hasLocalUndefinedBinding(ts: any, checker: any, node: any): boolean {
+function hasLocalUndefinedBinding(ts: TypeScriptApi, checker: ts.TypeChecker, node: ts.Node): boolean {
   return hasLocalValueBinding(ts, checker, node, 'undefined');
 }
 
-function isUncheckedIndexedRead(ts: any, checker: any, node: any): boolean {
+function isUncheckedIndexedRead(ts: TypeScriptApi, checker: ts.TypeChecker, node: ts.Node | undefined): boolean {
   while (node && ts.isParenthesizedExpression(node)) node = node.expression;
   if (!node) return false;
   if (ts.isElementAccessExpression(node)) return true;
@@ -171,9 +172,9 @@ function isUncheckedIndexedRead(ts: any, checker: any, node: any): boolean {
   return false;
 }
 
-function indexExpressions(ts: any, sourceFile: any): Map<string, any> {
-  const nodes = new Map<string, any>();
-  (function walk(node: any) {
+function indexExpressions(ts: TypeScriptApi, sourceFile: ts.SourceFile): Map<string, ts.Node> {
+  const nodes = new Map<string, ts.Node>();
+  (function walk(node: ts.Node) {
     if (!ts.isParenthesizedExpression(node)) {
       const start = node.getStart(sourceFile);
       const key = `${start}:${node.end}`;
@@ -193,17 +194,46 @@ function normalizePath(filePath: string): string {
   return existsSync(filePath) ? canonicalPath(filePath) : resolve(filePath);
 }
 
-function readParsedConfig(ts: any, configPath: string, cache: Map<string, any>): any {
+interface MissingConfig {
+  configPath: string;
+  missing: true;
+  error?: undefined;
+  strictNullChecks: false;
+}
+
+interface FailedConfig {
+  configPath: string;
+  missing?: undefined;
+  error: true;
+  strictNullChecks: false;
+}
+
+interface LoadedConfig {
+  configPath: string;
+  missing?: undefined;
+  error?: undefined;
+  parsed: ts.ParsedCommandLine;
+  compilerOptions: ts.CompilerOptions;
+  strictNullChecks: boolean;
+  noUncheckedIndexedAccess: boolean;
+  projectReferences: readonly ts.ProjectReference[];
+  fileNames: Set<string>;
+}
+
+type ConfigInfo = MissingConfig | FailedConfig | LoadedConfig;
+type ConfigCache = Map<string, ConfigInfo>;
+
+function readParsedConfig(ts: TypeScriptApi, configPath: string, cache: ConfigCache): ConfigInfo {
   const key = normalizePath(configPath);
-  if (cache.has(key)) return cache.get(key);
+  if (cache.has(key)) return cache.get(key)!;
   if (!existsSync(key)) {
-    const missing = { configPath: key, missing: true, strictNullChecks: false };
+    const missing: MissingConfig = { configPath: key, missing: true, strictNullChecks: false };
     cache.set(key, missing);
     return missing;
   }
   const read = ts.readConfigFile(key, ts.sys.readFile);
   if (read.error || !read.config) {
-    const failed = { configPath: key, error: true, strictNullChecks: false };
+    const failed: FailedConfig = { configPath: key, error: true, strictNullChecks: false };
     cache.set(key, failed);
     return failed;
   }
@@ -211,7 +241,7 @@ function readParsedConfig(ts: any, configPath: string, cache: Map<string, any>):
   const compilerOptions = parsed.options ?? {};
   const strictNullChecks = resolveStrictNullChecks(compilerOptions, key);
   const fileNames = new Set((parsed.fileNames ?? []).map(normalizePath));
-  const info = {
+  const info: LoadedConfig = {
     configPath: key,
     parsed,
     compilerOptions,
@@ -236,7 +266,7 @@ function resolveProjectTypeScriptMajor(configPath: string): number | null {
   }
 }
 
-function resolveStrictNullChecks(compilerOptions: any, configPath: string): boolean {
+function resolveStrictNullChecks(compilerOptions: ts.CompilerOptions, configPath: string): boolean {
   if (compilerOptions.strictNullChecks === true) return true;
   if (compilerOptions.strictNullChecks === false) return false;
   if (compilerOptions.strict === true) return true;
@@ -254,7 +284,7 @@ function resolveReferenceConfigPath(refPath: string): string {
   return resolved;
 }
 
-function findConfigViaReferences(ts: any, configPath: string, absFile: string, cache: Map<string, any>, visited = new Set<string>()): string | null {
+function findConfigViaReferences(ts: TypeScriptApi, configPath: string, absFile: string, cache: ConfigCache, visited = new Set<string>()): string | null {
   const key = normalizePath(configPath);
   if (visited.has(key)) return null;
   visited.add(key);
@@ -274,7 +304,7 @@ function findConfigViaReferences(ts: any, configPath: string, absFile: string, c
   return null;
 }
 
-function collectAncestorConfigsInRoot(ts: any, realRoot: string, startDir: string): string[] {
+function collectAncestorConfigsInRoot(ts: TypeScriptApi, realRoot: string, startDir: string): string[] {
   const configs: string[] = [];
   let dir = startDir;
   while (isWithinRoot(realRoot, dir)) {
@@ -287,7 +317,7 @@ function collectAncestorConfigsInRoot(ts: any, realRoot: string, startDir: strin
   return configs;
 }
 
-function resolveConfigForFile(ts: any, realRoot: string, absFile: string, explicitConfigPath: string | null, cache: Map<string, any>): string | null {
+function resolveConfigForFile(ts: TypeScriptApi, realRoot: string, absFile: string, explicitConfigPath: string | null, cache: ConfigCache): string | null {
   if (explicitConfigPath) return explicitConfigPath;
   const ancestors = collectAncestorConfigsInRoot(ts, realRoot, dirname(absFile));
   if (!ancestors.length) {
@@ -314,12 +344,12 @@ function resolveConfigForFile(ts: any, realRoot: string, absFile: string, explic
   return ancestors[0];
 }
 
-function isMutableBindingDeclaration(ts: any, decl: any): boolean {
+function isMutableBindingDeclaration(ts: TypeScriptApi, decl: ts.Node | undefined): boolean {
   if (!decl) return false;
   if (ts.isParameter(decl)) return true;
   if (ts.isVariableDeclaration(decl)) return (decl.parent.flags & ts.NodeFlags.Const) === 0;
   if (ts.isBindingElement(decl)) {
-    let cur = decl.parent;
+    let cur: ts.Node = decl.parent;
     while (cur && (ts.isObjectBindingPattern(cur) || ts.isArrayBindingPattern(cur) || ts.isBindingElement(cur))) {
       cur = cur.parent;
     }
@@ -328,52 +358,66 @@ function isMutableBindingDeclaration(ts: any, decl: any): boolean {
   return false;
 }
 
-function soundTypeAtLocation(ts: any, checker: any, node: any): any {
+function soundTypeAtLocation(ts: TypeScriptApi, checker: ts.TypeChecker, node: ts.Node): ts.Type {
   let inner = node;
   while (inner && ts.isParenthesizedExpression(inner)) inner = inner.expression;
   if (inner && ts.isIdentifier(inner)) {
     const sym = checker.getSymbolAtLocation(inner);
     const decl = sym?.valueDeclaration;
     if (isMutableBindingDeclaration(ts, decl)) {
-      const declaredType = checker.getTypeOfSymbolAtLocation(sym, decl);
+      const declaredType = checker.getTypeOfSymbolAtLocation(sym!, decl!);
       if (declaredType) return declaredType;
     }
   } else if (inner && ts.isPropertyAccessExpression(inner)) {
     const sym = checker.getSymbolAtLocation(inner);
     const decl = sym?.valueDeclaration;
     if (decl && (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl) || ts.isPropertyAssignment(decl) || ts.isShorthandPropertyAssignment(decl))) {
-      const declaredType = checker.getTypeOfSymbolAtLocation(sym, decl);
+      const declaredType = checker.getTypeOfSymbolAtLocation(sym!, decl!);
       if (declaredType) return declaredType;
     }
   }
   return checker.getTypeAtLocation(node);
 }
 
-function buildGroupContext(ts: any, info: any, absTargets: string[]): (absFile: string, resolved: string) => any {
+export interface TypeEquivalence {
+  isNullishEqualityEquivalent(subjectStart: number, subjectEnd: number, differsFor: string): boolean;
+  isNullishFallbackEquivalent(leftStart: number, leftEnd: number, rightFalsy: string): boolean;
+  possibleNullishFallbackFalsy(leftStart: number, leftEnd: number): string[] | null;
+  hasLocalNaNBinding(nodeStart: number, nodeEnd: number): boolean;
+}
+
+type FileLookup = (absFile: string, resolved: string) => TypeEquivalence | null;
+
+interface CheckedFile {
+  checker: ts.TypeChecker;
+  nodes: Map<string, ts.Node>;
+}
+
+function buildGroupContext(ts: TypeScriptApi, info: LoadedConfig, absTargets: string[]): FileLookup {
   const { compilerOptions, noUncheckedIndexedAccess, parsed } = info;
-  const ambientDts = (parsed.fileNames ?? []).filter((file: string) => file.endsWith('.d.ts'));
+  const ambientDts = (parsed.fileNames ?? []).filter(file => file.endsWith('.d.ts'));
   const rootNames = [...new Set([...absTargets, ...ambientDts])];
   if (!rootNames.length) return () => null;
-  let program: any = null;
-  let checker: any = null;
-  const sourceCache = new Map<string, any>();
+  let program: ts.Program | null = null;
+  let checker: ts.TypeChecker | null = null;
+  const sourceCache = new Map<string, CheckedFile | null>();
 
-  const ensureLoaded = (absFile: string, resolved: string): any => {
-    if (sourceCache.has(absFile)) return sourceCache.get(absFile);
+  const ensureLoaded = (absFile: string, resolved: string): CheckedFile | null => {
+    if (sourceCache.has(absFile)) return sourceCache.get(absFile)!;
     if (!program) {
       program = ts.createProgram(rootNames, { ...compilerOptions, strictNullChecks: true, noEmit: true });
       checker = program.getTypeChecker();
     }
     const sourceFile = program.getSourceFile(absFile) ?? program.getSourceFile(resolved);
-    const entry = sourceFile ? { checker, nodes: indexExpressions(ts, sourceFile) } : null;
+    const entry = sourceFile ? { checker, nodes: indexExpressions(ts, sourceFile) } as CheckedFile : null;
     sourceCache.set(absFile, entry);
     return entry;
   };
 
-  const fileCache = new Map<string, any>();
+  const fileCache = new Map<string, TypeEquivalence>();
   return (absFile: string, resolved: string) => {
-    if (fileCache.has(absFile)) return fileCache.get(absFile);
-    const helper = {
+    if (fileCache.has(absFile)) return fileCache.get(absFile)!;
+    const helper: TypeEquivalence = {
       isNullishEqualityEquivalent(subjectStart: number, subjectEnd: number, differsFor: string) {
         if (differsFor !== 'null' && differsFor !== 'undefined') return false;
         const loaded = ensureLoaded(absFile, resolved);
@@ -430,18 +474,18 @@ export interface CreateTypeContextOptions {
   tsconfig?: string;
   onWarning?: (message: string) => void;
   silent?: boolean;
-  ts?: any;
+  ts?: TypeScriptApi;
 }
 
 export interface TypeContext {
   strictNullChecks: boolean;
   warnings: string[];
-  forFile: (file: string) => any;
+  forFile: (file: string) => TypeEquivalence | null;
 }
 
 export function createTypeContext(root: string, targetFiles: string[] = [], { tsconfig, onWarning, silent = false, ts = loadTypeScript() }: CreateTypeContextOptions = {}): TypeContext {
   const realRoot = existsSync(root) ? canonicalPath(root) : resolve(root);
-  const configCache = new Map<string, any>();
+  const configCache: ConfigCache = new Map();
   const warnings: string[] = [];
   const seenWarnings = new Set<string>();
   const warn = (message: string) => {
@@ -492,7 +536,7 @@ export function createTypeContext(root: string, targetFiles: string[] = [], { ts
     grouped.get(key)!.push(absFile);
   }
 
-  const groupLookups = new Map<string, (absFile: string, resolved: string) => any>();
+  const groupLookups = new Map<string, FileLookup>();
   let anyStrictNullChecks = false;
   for (const [configPath, absTargets] of grouped) {
     const info = readParsedConfig(ts, configPath, configCache);
@@ -515,7 +559,7 @@ export function createTypeContext(root: string, targetFiles: string[] = [], { ts
     groupLookups.set(configPath, buildGroupContext(ts, info, absTargets));
   }
 
-  function forFile(file: string): any {
+  function forFile(file: string): TypeEquivalence | null {
     const resolved = resolve(realRoot, file);
     const absFile = normalizePath(resolved);
     const configKey = fileToConfig.get(absFile);

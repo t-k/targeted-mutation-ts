@@ -1,4 +1,5 @@
-import { loadTypeScript } from './typescript-compiler.mjs';
+import type ts from 'typescript';
+import { loadTypeScript, type TypeScriptApi } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
 
 function looksLikeSql(text: string): boolean {
@@ -14,11 +15,11 @@ function looksLikeSql(text: string): boolean {
 // Report a changed literal segment once per template. Interpolation expressions are ordinary JS mutation sites.
 export function uncheckedSqlLines(file: string, text: string, selected: (line: number) => boolean, dialect?: string): number[] {
   if (!text.includes('`') || !/\b(?:select|where|update|delete)\b/i.test(text)) return [];
-  const ts = loadTypeScript();
+  const ts: TypeScriptApi = loadTypeScript();
   const kind = dialect === 'tsx' ? ts.ScriptKind.TSX : dialect === 'ts' ? ts.ScriptKind.TS : undefined;
   const tree = parseSourceFile(ts, file, text, false, kind);
   const lines = new Set<number>();
-  function inspect(parts: any[]): void {
+  function inspect(parts: ts.TemplateLiteralLikeNode[]): void {
     if (!looksLikeSql(parts.map(part => part.text).join('?'))) return;
     for (const part of parts) {
       const start = part.getStart(tree);
@@ -33,13 +34,13 @@ export function uncheckedSqlLines(file: string, text: string, selected: (line: n
       }
     }
   }
-  const pending: any[] = [tree];
+  const pending: ts.Node[] = [tree];
   while (pending.length) {
-    const node = pending.pop();
+    const node = pending.pop()!;
     if (ts.isTypeNode(node)) continue;
     if (ts.isNoSubstitutionTemplateLiteral(node)) inspect([node]);
-    else if (ts.isTemplateExpression(node)) inspect([node.head, ...node.templateSpans.map((span: any) => span.literal)]);
-    ts.forEachChild(node, (child: any) => { pending.push(child); });
+    else if (ts.isTemplateExpression(node)) inspect([node.head, ...node.templateSpans.map(span => span.literal)]);
+    ts.forEachChild(node, child => { pending.push(child); });
   }
   return [...lines].sort((a, b) => a - b);
 }

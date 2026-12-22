@@ -9,6 +9,22 @@ const COPIED_RUNTIME_FILES = new Set([
   'standard-runner.mts',
 ]);
 
+// Disallow explicit `any` type annotations across ts/ so strict mode stays effective.
+const noExplicitAny = defineRule({
+  name: 'no-explicit-any',
+  typed: false,
+  create(ctx) {
+    return {
+      AnyKeyword(node) {
+        ctx.report({
+          node,
+          message: 'Avoid explicit `any`; use a concrete interface, union, or `unknown` with narrowing.',
+        });
+      },
+    };
+  },
+});
+
 // Prevent temporary `(fn as any)(...)` workarounds at module boundaries.
 const noFunctionAsAny = defineRule({
   name: 'no-function-as-any',
@@ -74,6 +90,7 @@ const noCopiedRuntimeImports = defineRule({
 export default {
   rules: [
     ...recommended,
+    noExplicitAny,
     noFunctionAsAny,
     noDirectVitestTestRunner,
     noCopiedRuntimeImports,

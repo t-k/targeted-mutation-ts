@@ -1,15 +1,36 @@
+import type ts from 'typescript';
+import type { TypeScriptApi } from './typescript-compiler.mjs';
+
 // Keep the phase and attributes on their declarations so binding checks and change detection can distinguish them.
 export const declarationModifier = Symbol('declarationModifier');
 const original = Symbol('original');
 
-// A subsequent TSX or assignment repair must be able to parse the original declarations again.
-export const unmaskedText = (tree: any): string => tree[original] ?? tree.text;
+export type DeclarationModifier = 'source' | [string, string][];
+export interface ModifiedDeclaration { [declarationModifier]?: DeclarationModifier }
 
-export function isImportSource(ts: any, node: any): boolean {
+// `parseDiagnostics` is not part of the compiler's public declarations.
+export interface ParsedSourceFile extends ts.SourceFile {
+  readonly parseDiagnostics: readonly ts.Diagnostic[];
+  [original]?: string;
+}
+
+// The parser accepts only a block as the body of a module with a string name.
+interface StringModule extends ts.ModuleDeclaration {
+  readonly name: ts.StringLiteral;
+  readonly body?: ts.ModuleBlock;
+}
+
+// A subsequent TSX or assignment repair must be able to parse the original declarations again.
+export const unmaskedText = (tree: ParsedSourceFile): string => tree[original] ?? tree.text;
+
+// Callers that declare their own structural view of the compiler use the second overload here and in parseSourceFile.
+export function isImportSource(ts: TypeScriptApi, node: ts.Node): boolean;
+export function isImportSource<Api extends object, Node extends object>(ts: Api, node: Node): boolean;
+export function isImportSource(ts: TypeScriptApi, node: ts.Node): boolean {
   return ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.ImportKeyword && node.name.text === 'source';
 }
 
-function readAttributes(scanner: any, kind: any): [string, string][] | undefined {
+function readAttributes(scanner: ts.Scanner, kind: TypeScriptApi['SyntaxKind']): [string, string][] | undefined {
   if (scanner.scan() !== kind.OpenBraceToken) return;
   const entries = new Map<string, string>();
   let key = scanner.scan();
@@ -28,19 +49,21 @@ function readAttributes(scanner: any, kind: any): [string, string][] | undefined
 
 // Restrict recovery to declaration nodes so comments, strings and JSX text cannot trigger a rewrite.
 // Blanking preserves line breaks and UTF-16 positions. Callers compute byte offsets and emit edits from the original input.
-export function parseSourceFile(ts: any, file: string, source: string, parents: boolean = true, scriptKind?: number): any {
-  const read = (text: string): any => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, parents, scriptKind);
+export function parseSourceFile(ts: TypeScriptApi, file: string, source: string, parents?: boolean, scriptKind?: ts.ScriptKind): ParsedSourceFile;
+export function parseSourceFile<Api extends object>(ts: Api, file: string, source: string, parents?: boolean, scriptKind?: number): unknown;
+export function parseSourceFile(ts: TypeScriptApi, file: string, source: string, parents: boolean = true, scriptKind?: ts.ScriptKind): ParsedSourceFile {
+  const read = (text: string) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, parents, scriptKind) as ParsedSourceFile;
   const tree = read(source);
-  const stringModule = (node: any): boolean => ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name);
-  const members = (node: any): any[] | undefined => stringModule(node) ? node.body?.statements : undefined;
+  const stringModule = (node: ts.Node): node is StringModule => ts.isModuleDeclaration(node) && ts.isStringLiteral(node.name);
+  const members = (node: ts.Node): ts.NodeArray<ts.Statement> | undefined => stringModule(node) ? node.body?.statements : undefined;
   // In 'import source from from\n"x"', automatic semicolon insertion lets older parsers accept the second 'from' as a module specifier.
-  const ambiguous = (node: any): boolean => ts.isImportDeclaration(node) && node.importClause?.name?.text === 'source' && ts.isIdentifier(node.moduleSpecifier);
-  if (!tree.parseDiagnostics.length && !tree.statements.some((node: any) => ambiguous(node) || members(node)?.some(ambiguous))) return tree;
+  const ambiguous = (node: ts.Node): boolean => ts.isImportDeclaration(node) && node.importClause?.name?.text === 'source' && ts.isIdentifier(node.moduleSpecifier);
+  if (!tree.parseDiagnostics.length && !tree.statements.some(node => ambiguous(node) || members(node)?.some(ambiguous))) return tree;
 
   const kind = ts.SyntaxKind;
   let scanError: boolean | undefined;
   const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, source, () => { scanError = true; });
-  const modifiers = new Map<number, any>();
+  const modifiers = new Map<number, DeclarationModifier>();
   const pieces: string[] = [];
   let last = 0;
   function blank(start: number, end: number): void {
@@ -48,7 +71,7 @@ export function parseSourceFile(ts: any, file: string, source: string, parents: 
     last = end;
   }
 
-  function sourceImport(statement: any): void {
+  function sourceImport(statement: ts.Statement): void {
     if (!ts.isImportEqualsDeclaration(statement) && !ts.isImportDeclaration(statement)) return;
     const position = statement.getStart(tree);
     scanner.setTextPos(position);
@@ -64,7 +87,7 @@ export function parseSourceFile(ts: any, file: string, source: string, parents: 
     blank(start, end);
   }
 
-  function moduleAttributes(statement: any): void {
+  function moduleAttributes(statement: StringModule): void {
     const pattern = statement.name.text;
     if (pattern.indexOf('*') < 0 || pattern.indexOf('*') !== pattern.lastIndexOf('*')) return;
     scanner.setTextPos(statement.name.end);
@@ -96,7 +119,7 @@ export function parseSourceFile(ts: any, file: string, source: string, parents: 
   pieces.push(source.slice(last));
   const parsed = read(pieces.join(''));
   parsed[original] = source;
-  function annotate(statement: any): void {
+  function annotate(statement: ts.Statement & ModifiedDeclaration): void {
     const modifier = modifiers.get(statement.getStart(parsed));
     if (modifier) statement[declarationModifier] = modifier;
   }

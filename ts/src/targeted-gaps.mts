@@ -2,6 +2,102 @@
 // the edit would have given the same value as the original after evaluating the same operands.
 // No test in which it would not: the input that tells the two apart is missing. Otherwise the tests that had
 // such an input passed all the same, so an assertion is missing.
+import type { ByteSpan, DiagnosticRecord, SourceLocation } from './types.mjs';
+
+// What the rule that proposed an edit noted about it (see `builtin-mutations.mts`).
+interface TargetedMeta {
+  operator?: string;
+  form?: string;
+  boolean?: boolean;
+  left?: string;
+  right?: string;
+  rightText?: string;
+  differsFor?: string;
+  subject?: string;
+  pureRight?: boolean;
+  rightFalsy?: string;
+  possibleFalsy?: string[];
+  key?: string;
+  boundKind?: string;
+  pruned?: string;
+  argName?: string;
+  nonNegativeArg?: boolean;
+  leftSpan?: ByteSpan;
+  equivalenceHint?: string;
+  equivalenceReason?: string;
+  guardExpression?: string;
+}
+
+interface FullDiagnosticMeta {
+  kind?: string;
+  left?: string;
+  expression?: string;
+  target?: string;
+  truthMode?: number;
+}
+
+interface GapMutant {
+  id: string;
+  mutatorName: string;
+  status?: string;
+  location?: SourceLocation;
+  original?: string;
+  replacement?: string;
+  edit?: ByteSpan;
+  evidence?: string;
+  source?: unknown;
+  targeted?: TargetedMeta;
+  fullDiagnostic?: FullDiagnosticMeta;
+}
+
+interface GapTest {
+  id?: string;
+  project?: string;
+  file?: string;
+  name?: string;
+}
+
+// What the recording run saw of one edit, with the tests named. `agreeing` counts tests.
+interface SeenAgreement {
+  agreeing?: number;
+  differing: GapTest[];
+  unsure?: GapTest[];
+  outside?: unknown;
+  outsideUnsure?: unknown;
+  differ?: unknown;
+  agree?: unknown;
+  unknown?: unknown;
+  realCopy?: unknown;
+  nonArray?: unknown;
+  nonPlain?: unknown;
+  absorbed?: unknown;
+  sameValueSkip?: unknown;
+  valueDiffer?: unknown;
+}
+
+export interface GapDiagnostic extends DiagnosticRecord {
+  site?: string;
+  expression?: string;
+  missing?: string;
+  advice?: string;
+  uncertain?: boolean;
+  tests?: GapTest[];
+  outsideTests?: boolean;
+  reachedBy?: number;
+  example?: { operands: unknown };
+  observed?: { operands: unknown };
+  equivalenceHint?: string;
+  equivalenceReason?: string;
+  ignoreSelector?: string;
+}
+
+// Every profile keeps its own mutant type, and `seen` arrives as session JSON; the fields read here are the same.
+interface MutantInput {
+  id?: string;
+  status?: string;
+  [key: string]: unknown;
+}
+
 const clip = (text: unknown): string => {
   const line = String(text).replace(/\s+/g, ' ').trim();
   return line.length > 60 ? line.slice(0, 57) + '...' : line;
@@ -27,7 +123,7 @@ const roundingDiffers: Record<string, string> = { 'floor trunc': 'negative and n
 const roundingDiffersNonNeg: Record<string, string> = { 'floor round': 'a number that rounds up (1.5)', 'ceil round': 'a number that rounds down (1.4)',
   'round trunc': 'a number that rounds away from zero (1.5)' };
 
-function missingInput({ operator, form, boolean, left, right: rightExpr, rightText, differsFor, subject, pureRight, rightFalsy, possibleFalsy, key, boundKind, pruned, argName, nonNegativeArg }: any, expression: any, rule: string, replacement: any): string {
+function missingInput({ operator, form, boolean, left, right: rightExpr, rightText, differsFor, subject, pureRight, rightFalsy, possibleFalsy, key, boundKind, pruned, argName, nonNegativeArg }: TargetedMeta, expression: unknown, rule: string, replacement: unknown): string {
   const side = '`' + clip(left) + '`';
   if (rule === rules.spreadDrop) return `a test in which \`${clip(left)}.${key}\` is missing or differs from its updated value`;
   if (rule === rules.prefixSubstring) {
@@ -50,8 +146,8 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
     return `a test in which ${side} is ${desc}`;
   }
   if (rule === rules.ends) {
-    return operator.startsWith('find') ? `a test in which ${side} has two or more elements`
-      : operator.endsWith('ndexOf') ? `a test in which ${side} holds the searched value more than once`
+    return operator!.startsWith('find') ? `a test in which ${side} has two or more elements`
+      : operator!.endsWith('ndexOf') ? `a test in which ${side} holds the searched value more than once`
         : `a test in which ${side} has two or more elements and the first is not the last`;
   }
   if (form === 'true' || form === 'false') return `a test in which \`${clip(expression)}\` is ${form === 'true' ? 'false' : 'true'}`;
@@ -73,18 +169,20 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
     }
     return `a test in which ${side} is ${formatList(baseValues)}${pureRight ? ' and not the right side\'s value' : ''}`;
   }
-  const takesRight = ({ '&&': 'truthy', '||': 'falsy', '??': 'null or undefined' } as Record<string, string>)[operator];
-  if (form === 'left') return `a test in which ${side} is ${({ '&&': 'falsy', '||': 'truthy', '??': 'neither null nor undefined' } as Record<string, string>)[operator]}`;
+  const takesRight = ({ '&&': 'truthy', '||': 'falsy', '??': 'null or undefined' } as Record<string, string>)[operator!];
+  if (form === 'left') return `a test in which ${side} is ${({ '&&': 'falsy', '||': 'truthy', '??': 'neither null nor undefined' } as Record<string, string>)[operator!]}`;
   if (operator === '??' && pureRight && rightText !== undefined && rightText.trim() !== 'undefined' &&
       !(boolean && ['false', '0', '0n', "''", '""', '``', 'null'].includes(rightText.trim()))) {
     return `a test in which ${side} is null or undefined so the fallback \`${clip(rightText)}\` is used`;
   }
-  const kept = ({ '&&': 'true', '||': 'false', '??': 'undefined' } as Record<string, string>)[operator];
+  const kept = ({ '&&': 'true', '||': 'false', '??': 'undefined' } as Record<string, string>)[operator!];
   const right = boolean ? (operator === '&&' ? 'falsy' : 'truthy') : `not ${kept}`;
   return `a test in which ${side} is ${takesRight} and the right side is ${right}`;
 }
 
-export function fullBuiltinGap(mutant: any, seen: any): any {
+export function fullBuiltinGap(mutantInput: MutantInput, seenInput: unknown): GapDiagnostic | null {
+  const mutant = mutantInput as MutantInput & GapMutant;
+  const seen = seenInput as SeenAgreement | null | undefined;
   if (!mutant.fullDiagnostic || mutant.status !== 'survived' || !seen) return null;
   const meta = mutant.fullDiagnostic;
   const common = {
@@ -141,11 +239,13 @@ export function fullBuiltinGap(mutant: any, seen: any): any {
   return null;
 }
 
-export function targetedGap(mutant: any, seen: any): any {
+export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDiagnostic | null {
+  const mutant = mutantInput as MutantInput & GapMutant;
+  const seen = seenInput as SeenAgreement | null | undefined;
   if (!mutant.targeted || mutant.status !== 'survived' || (!seen && !advice[mutant.mutatorName])) return null;
   const baseRule = String(mutant.mutatorName ?? '').replace(/\/v\d+$/, '');
-  const colSuffix = Number.isInteger(mutant.location?.column) && mutant.location.column > 0
-    ? `@${mutant.location.column}`
+  const colSuffix = Number.isInteger(mutant.location?.column) && mutant.location!.column > 0
+    ? `@${mutant.location!.column}`
     : '';
   const observedDiff = Boolean(seen && (
     (Array.isArray(seen.differ) ? seen.differ.length > 0 : Boolean(seen.differ)) ||

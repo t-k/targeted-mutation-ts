@@ -1,9 +1,30 @@
 import { afterEach, beforeAll, beforeEach, inject } from 'vitest';
 
-const session = (inject as (key: string) => any)('tmtSession');
+interface TrialState {
+  active?: string;
+  hitLimit?: number;
+  phase?: string;
+  staticActivation?: boolean;
+  shift?: number;
+}
+
+interface SwitchNamespace {
+  activeMutant?: string;
+  currentTestId?: string;
+  hitCount?: number;
+  hitLimit?: number;
+  shift?: number;
+}
+
+interface SessionGlobals {
+  __stryker__?: SwitchNamespace;
+  [key: symbol]: unknown;
+}
+
+const session = (inject as (key: string) => unknown)('tmtSession') as TrialState;
 // The in-thread engine replaces the injected state for each control and trial it starts.
-const globals = globalThis as Record<PropertyKey, any>;
-const state = globals[Symbol.for('targeted-mutation-ts/trial')] ?? session;
+const globals = globalThis as SessionGlobals;
+const state = (globals[Symbol.for('targeted-mutation-ts/trial')] as TrialState | undefined) ?? session;
 globals[Symbol.for('targeted-mutation-ts/session')] = session;
 const { active, hitLimit, phase, staticActivation, shift } = state;
 const namespace = globals.__stryker__ ??= {};

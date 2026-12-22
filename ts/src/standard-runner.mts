@@ -4,8 +4,118 @@ import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import * as vitestApi from 'vitest';
 
+type SwitchCounts = Record<string, number>;
+
+// What the switches of the instrumented sources read and write.
+interface SwitchNamespace {
+  activeMutant?: string;
+  currentTestId?: string;
+  hitCount?: number;
+  hitLimit?: number;
+  shift?: number;
+  mutantCoverage?: { static?: SwitchCounts; perTest?: Record<string, SwitchCounts> };
+  observed?: unknown;
+  loadedFiles?: unknown;
+}
+
+interface RunnerGlobals {
+  __stryker__?: SwitchNamespace;
+  [key: symbol]: unknown;
+}
+
+interface TaskError {
+  message?: string;
+}
+
+interface RunnerTask {
+  type: string;
+  id: string;
+  mode: string;
+  result?: { state?: string; errors?: TaskError[] };
+}
+
+interface RunnerSuite extends RunnerTask {
+  tasks: Array<RunnerTask | RunnerSuite>;
+  suite?: RunnerSuite;
+  file: RunnerFile;
+}
+
+interface RunnerFile extends RunnerSuite {
+  filepath: string;
+  projectName?: string;
+}
+
+interface EvaluatedModule {
+  promise?: unknown;
+  exports?: unknown;
+  evaluated: boolean;
+  importers: Set<string>;
+}
+
+// The parts of Vitest's test runner that are used here, in Vitest 4 and 5.
+interface VitestRunner {
+  config: { name?: string; [key: string]: unknown };
+  cancelRun: boolean;
+  moduleRunner: { mocker?: { reset(): void } };
+  workerState: { evaluatedModules: { idToModuleMap: Map<string, EvaluatedModule> }; current?: unknown };
+  snapshotClient: { finish(path: string): Promise<unknown> };
+  injectValue(key: string): unknown;
+  onCollectStart(file: RunnerFile): unknown;
+  onAfterRunTask(test: RunnerTask): unknown;
+  onAfterRunFiles(files?: RunnerFile[]): unknown;
+}
+
+interface VitestRunnerConstructor {
+  new (...args: unknown[]): VitestRunner;
+  readonly prototype: VitestRunner;
+}
+
+type StartTests = (paths: string[], runner: VitestRunner) => Promise<RunnerFile[]>;
+
+interface TrialState {
+  phase: string;
+  active?: string;
+  shift?: number;
+  hitLimit?: number;
+  staticActivation?: boolean;
+}
+
+interface TrialPlan {
+  id: string;
+  hits: number;
+  hitLimit: number;
+  static: boolean;
+  tests: string[];
+  active?: string;
+  shift?: number;
+  effects?: boolean;
+}
+
+// The value the session provides as `tmtSession` while the planned trials run.
+interface TrialsSession {
+  phase: 'trials';
+  plans: Record<string, TrialPlan[]>;
+  events: string;
+  runnerEntry: string;
+  deadline?: number;
+  afterFailedTrial?: string;
+  originalRoot?: string;
+  workspace?: string;
+  runTimeout?: number;
+  hookRunner: string;
+}
+
+interface RunSummary {
+  passed: number;
+  failed: string[];
+  errors: string[];
+  timeout: boolean;
+  foreign: number;
+  missing: number;
+}
+
 const { vi } = vitestApi;
-const globals = globalThis as Record<PropertyKey, any>;
+const globals = globalThis as RunnerGlobals;
 function canonicalRunnerPath(path: string): string {
   const resolved = realpathSync(path);
   if (process.platform !== 'win32') return resolved;
@@ -16,7 +126,7 @@ function canonicalRunnerPath(path: string): string {
     return resolved;
   }
 }
-const VitestTestRunner: any = (vitestApi as Record<string, any>).TestRunner ?? (await import(
+const VitestTestRunner: VitestRunnerConstructor = ((vitestApi as Record<string, unknown>).TestRunner as VitestRunnerConstructor | undefined) ?? (await import(
   /* @vite-ignore */ pathToFileURL(canonicalRunnerPath(createRequire(import.meta.url).resolve('vitest/runners'))).href
 )).VitestTestRunner;
 
@@ -25,13 +135,13 @@ const trialKey = Symbol.for('targeted-mutation-ts/trial');
 const unhandledKey = Symbol.for('targeted-mutation-ts/unhandled');
 const immediate = setImmediate;
 const base = VitestTestRunner.prototype;
-const runs = (task: any): boolean => task.mode === 'run' || task.mode === 'queued';
+const runs = (task: RunnerTask): boolean => task.mode === 'run' || task.mode === 'queued';
 const timeoutMessage = /^(?:(?:Hook|Test) timed out in \d+ms(?: while waiting for [^\n]+)?\.|The (?:setup|teardown) phase of "around(?:Each|All)" hook timed out after \d+ms\.)/;
 const vitestModule = /\/vitest\/dist\/|vitest-virtual-\w+\/dist|@vitest\/dist/;
-const timedOut = (error: any): boolean => timeoutMessage.test(error?.message ?? '');
+const timedOut = (error: TaskError): boolean => timeoutMessage.test(error?.message ?? '');
 
 function watchUnhandled(): { count: number } {
-  if (globals[unhandledKey]) return globals[unhandledKey];
+  if (globals[unhandledKey]) return globals[unhandledKey] as { count: number };
   const counter = globals[unhandledKey] = { count: 0 };
   process.on('unhandledRejection', () => { counter.count++; });
   process.on('uncaughtException', () => { counter.count++; });
@@ -39,10 +149,10 @@ function watchUnhandled(): { count: number } {
 }
 
 // Leaves only the chosen tests runnable. A suite with nothing left to run is skipped, so its hooks stay quiet.
-function choose(suite: any, selected: Set<string>): boolean {
+function choose(suite: RunnerSuite, selected: Set<string>): boolean {
   let any = false;
   for (const task of suite.tasks) {
-    if (task.type !== 'test') any = choose(task, selected) || any;
+    if (task.type !== 'test') any = choose(task as RunnerSuite, selected) || any;
     else if (runs(task)) {
       if (selected.has(task.id)) any = true;
       else task.mode = 'skip';
@@ -54,13 +164,13 @@ function choose(suite: any, selected: Set<string>): boolean {
 
 // `expected` holds the tests the baseline ran for this entry. A test outside it that ran, or one of them that is
 // no longer registered, means the file now holds different tests, which only a fresh run can judge.
-function summarize(suite: any, summary: { passed: number; failed: string[]; errors: string[]; timeout: boolean; foreign: number; missing: number }, expected: Set<string>) {
+function summarize(suite: RunnerSuite, summary: RunSummary, expected: Set<string>) {
   for (const error of suite.result?.errors ?? []) {
     if (timedOut(error)) summary.timeout = true;
     else summary.errors.push(String(error.message ?? error));
   }
   for (const task of suite.tasks) {
-    if (task.type !== 'test') summarize(task, summary, expected);
+    if (task.type !== 'test') summarize(task as RunnerSuite, summary, expected);
     else if (expected.has(task.id)) summary.missing--;
     if (task.type === 'test' && (task.result?.state === 'pass' || task.result?.state === 'fail')) {
       if (!expected.has(task.id)) summary.foreign++;
@@ -79,7 +189,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
   // A control run follows each mutation. When it differs from the baseline the file stops, and the session
   // gives that mutation and the remaining ones a fresh Vitest run each.
   async onBeforeCollect(paths: string[]) {
-    const state = this.injectValue('tmtSession');
+    const state = this.injectValue('tmtSession') as TrialsSession | undefined;
     if (state?.phase !== 'trials') return;
     // Vitest's own run of these files has nothing left to decide. Its tests are skipped, so a worker that the
     // mutations changed cannot fail it and end the run for the other test files.
@@ -87,11 +197,11 @@ export default class StandardMutationRunner extends VitestTestRunner {
     for (const path of paths) {
       const module = JSON.stringify([this.config.name ?? '', path]);
       const plans = state.plans[module] ?? [];
-      const emit = (event: Record<string, any>) => appendFileSync(state.events, JSON.stringify({ module, ...event }) + '\n');
+      const emit = (event: Record<string, unknown>) => appendFileSync(state.events, JSON.stringify({ module, ...event }) + '\n');
       if (!plans.length) continue;
       let currentMutant: string | null = null;
       try {
-        const { startTests } = await import(state.runnerEntry);
+        const { startTests } = await import(state.runnerEntry) as { startTests: StartTests };
         const inner = this.#engine(startTests, path);
         for (const plan of plans) {
           // Past the deadline the session takes the rest back and decides how many workers it is worth.
@@ -106,13 +216,13 @@ export default class StandardMutationRunner extends VitestTestRunner {
           const selected = plan.static ? undefined : plan.tests;
           const active = plan.active ?? plan.id;
           const trial = await inner({ phase: 'trial', active, shift: plan.shift, hitLimit: plan.hitLimit, staticActivation: plan.static }, selected, plan.tests);
-          const hits = globals.__stryker__.hitCount;
+          const hits = globals.__stryker__!.hitCount;
           // For an edit whose tests all passed, the switches each test reached say what the edit changed on the way.
-          const reachedIds = (counts: Record<string, any> | undefined) => Object.entries(counts ?? {}).filter(([, count]) => count).map(([id]) => id);
-          const coverage = globals.__stryker__.mutantCoverage;
+          const reachedIds = (counts: SwitchCounts | undefined) => Object.entries(counts ?? {}).filter(([, count]) => count).map(([id]) => id);
+          const coverage = globals.__stryker__!.mutantCoverage;
           // A test that ran and reached no switch at all is listed with none.
-          const reached = plan.effects && !trial.failed.length ? { ...Object.fromEntries(plan.tests.map((test: string) => [test, []])),
-            ...Object.fromEntries(Object.entries(coverage?.perTest ?? {}).map(([test, counts]) => [test, reachedIds(counts as Record<string, any>)])),
+          const reached = plan.effects && !trial.failed.length ? { ...Object.fromEntries(plan.tests.map(test => [test, []])),
+            ...Object.fromEntries(Object.entries(coverage?.perTest ?? {}).map(([test, counts]) => [test, reachedIds(counts)])),
             '': reachedIds(coverage?.static) } : undefined;
           // From here on a silent worker is a failed control, not a mutation that never returns.
           if (state.afterFailedTrial && (trial.failed.length || trial.timeout || trial.unhandled || trial.errors.length)) {
@@ -145,7 +255,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
           // The same tests without the mutation, directly afterwards. They must behave as in the baseline, or the
           // trial ran in an environment that an earlier run, or the trial itself, had changed.
           const control = await inner({ phase: 'control' }, selected, plan.tests);
-          const controlHits = globals.__stryker__.mutantCoverage?.static?.[active] ?? 0;
+          const controlHits = globals.__stryker__!.mutantCoverage?.static?.[active] ?? 0;
           if (control.timeout || control.unhandled || control.errors.length || control.failed.length || control.foreign || control.missing || control.passed !== expected ||
               controlHits !== plan.hits) {
             const detail = control.timeout ? 'control-timeout'
@@ -171,37 +281,37 @@ export default class StandardMutationRunner extends VitestTestRunner {
         currentMutant = null;
         await inner.reset();
       } catch (error) {
-        emit({ stop: null, reason: String((error as any)?.message ?? error), detail: 'runner-error', ...(currentMutant ? { activeMutant: currentMutant } : {}) });
+        emit({ stop: null, reason: String((error as Error | null | undefined)?.message ?? error), detail: 'runner-error', ...(currentMutant ? { activeMutant: currentMutant } : {}) });
       } finally {
         delete globals[trialKey];
       }
     }
   }
 
-  #engine(startTests: any, path: string) {
+  #engine(startTests: StartTests, path: string) {
     const unhandled = watchUnhandled();
-    const quiet = Object.create(this);
+    const quiet = Object.create(this) as VitestRunner;
     let selected: Set<string> | undefined;
     // The worker reports nothing of these runs to Vitest.
     Object.assign(quiet, {
       config: { ...this.config, bail: 0 },
       onTaskUpdate: async () => {},
-      onTestAnnotate: async (_test: any, annotation: any) => annotation,
-      onTestArtifactRecord: async (_test: any, artifact: any) => artifact,
-      onCollectStart: (file: any) => base.onCollectStart.call(quiet, file),
-      onCollected: (files: any[]) => { if (selected) for (const file of files) choose(file, selected); },
+      onTestAnnotate: async (_test: unknown, annotation: unknown) => annotation,
+      onTestArtifactRecord: async (_test: unknown, artifact: unknown) => artifact,
+      onCollectStart: (file: RunnerFile) => base.onCollectStart.call(quiet, file),
+      onCollected: (files: RunnerFile[]) => { if (selected) for (const file of files) choose(file, selected); },
       onBeforeCollect: () => {},
       onAfterRunFiles: () => base.onAfterRunFiles.call(quiet),
-      onAfterRunTask: (test: any) => {
+      onAfterRunTask: (test: RunnerTask) => {
         if (test.result?.state === 'fail') quiet.cancelRun = true;
         return base.onAfterRunTask.call(quiet, test);
       },
-      onAfterRunSuite: async (suite: any) => {
+      onAfterRunSuite: async (suite: RunnerSuite) => {
         if (suite.mode !== 'skip' && 'filepath' in suite) await quiet.snapshotClient.finish(suite.file.filepath);
         quiet.workerState.current = suite.suite || suite.file;
       },
     });
-    const reset = async (trial?: any) => {
+    const reset = async (trial?: TrialState) => {
       const namespace = globals.__stryker__ ??= {};
       vi.useRealTimers();
       vi.restoreAllMocks();
@@ -221,7 +331,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
       if (trial) globals[trialKey] = trial;
       else delete globals[trialKey];
     };
-    const inner = async (trial: any, tests: string[] | undefined, baselineTests: string[]) => {
+    const inner = async (trial: TrialState, tests: string[] | undefined, baselineTests: string[]) => {
       await reset(trial);
       selected = tests ? new Set(tests) : undefined;
       const expected = new Set(baselineTests);
@@ -229,7 +339,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
       const before = unhandled.count;
       const files = await startTests([path], quiet);
       await new Promise(resolve => immediate(resolve));
-      const summary = { passed: 0, failed: [] as string[], errors: [] as string[], timeout: false, foreign: 0, missing: expected.size };
+      const summary: RunSummary = { passed: 0, failed: [], errors: [], timeout: false, foreign: 0, missing: expected.size };
       for (const file of files) summarize(file, summary, expected);
       return { ...summary, unhandled: unhandled.count - before };
     };
@@ -237,13 +347,13 @@ export default class StandardMutationRunner extends VitestTestRunner {
     return inner;
   }
 
-  onAfterRunFiles(files: any[]) {
+  onAfterRunFiles(files: RunnerFile[]) {
     super.onAfterRunFiles(files);
-    const state = globals[sessionKey];
+    const state = globals[sessionKey] as { phase?: string; destination: string } | undefined;
     if (!state || state.phase === 'trials') return;
-    const { mutantCoverage, hitCount, observed, loadedFiles } = globals.__stryker__;
+    const { mutantCoverage, hitCount, observed, loadedFiles } = globals.__stryker__!;
     appendFileSync(state.destination, JSON.stringify({
-      modules: files.map((file: any) => [file.projectName ?? '', file.filepath]),
+      modules: files.map(file => [file.projectName ?? '', file.filepath]),
       coverage: mutantCoverage, hits: hitCount, observed,
       ...(Array.isArray(loadedFiles) && loadedFiles.length ? { loadedFiles } : {}),
     }) + '\n');

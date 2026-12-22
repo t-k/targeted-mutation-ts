@@ -16,6 +16,14 @@ export interface TraceWriter {
   write: (row: unknown, task?: object | null) => void;
 }
 
+// One line of the trace: a recorded comparison, a hit, the loaded sites, or a buffer marker.
+export interface TraceRecord {
+  hit?: unknown;
+  traceWriter?: string;
+  traceBuffer?: string;
+  [key: string]: unknown;
+}
+
 const chunkSize = 64 * 1024;
 const workerWriters = new Map<string, TraceWriter>();
 
@@ -103,15 +111,15 @@ export function workerTraceWriter(
   return writer;
 }
 
-export function inspectTrace(trace: string): { rows: any[] | null; overlap: boolean } {
+export function inspectTrace(trace: string): { rows: TraceRecord[] | null; overlap: boolean } {
   try {
     if (readdirSync(pendingTraceDirectory(trace)).length) return { rows: null, overlap: false };
     const outstanding = new Set<string | undefined>();
-    const rows: any[] = [];
+    const rows: TraceRecord[] = [];
     let writer: string | undefined;
     let overlap = false;
     for (const line of readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean)) {
-      const row = JSON.parse(line);
+      const row = JSON.parse(line) as TraceRecord;
       if (row?.traceWriter) {
         writer = row.traceWriter;
         // A foreign append during an open chunk may have passed an earlier observation.
@@ -130,11 +138,11 @@ export function inspectTrace(trace: string): { rows: any[] | null; overlap: bool
   }
 }
 
-export function readCompletedTrace(trace: string): any[] | null {
+export function readCompletedTrace(trace: string): TraceRecord[] | null {
   return inspectTrace(trace).rows;
 }
 
-export function sameObservations(reference: any[] | null | undefined, replay: any[] | null | undefined): boolean {
+export function sameObservations(reference: ReadonlyArray<{ hit?: unknown }> | null | undefined, replay: ReadonlyArray<{ hit?: unknown }> | null | undefined): boolean {
   if (!reference || !replay) return reference === replay;
   let index = 0;
   for (const row of reference) {

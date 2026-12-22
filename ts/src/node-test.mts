@@ -38,6 +38,63 @@ function extractStderrDetail(stderrText: unknown): string {
   return summary;
 }
 
+// What `node-test-runner.mts` writes: the `node:test` events it kept, and the final summary.
+interface NodeTestEvent {
+  type?: string;
+  file?: unknown;
+  name?: unknown;
+  nesting?: unknown;
+  testType?: string;
+  line?: number;
+  column?: number;
+  skip?: unknown;
+  todo?: unknown;
+  error?: { failureType?: string; message?: string; code?: string };
+}
+
+export interface NodeTestReport {
+  events?: NodeTestEvent[];
+  error?: unknown;
+  fileStderr?: Record<string, string>;
+  summary?: { success?: boolean } | null;
+}
+
+export type NodeTestCaseOutcome = {
+  id: string;
+  project: string;
+  file: string;
+  name: string;
+  status: string;
+  failures: string[];
+  timeout: boolean;
+};
+
+// One snapshot of the preload (`node-test-preload.mts`), or the mark a Worker without one left behind.
+export type NodeObservation = {
+  file?: string;
+  isChildProcess?: boolean;
+  isWorker?: boolean;
+  untrackedChildSpawned?: boolean;
+  concurrentTestsDetected?: boolean;
+  coverage?: { static: Record<string, number>; perTest: Record<string, Record<string, number>> };
+  observed?: Record<string, unknown>;
+  comparisons?: Record<string, unknown>;
+  loadedComparisons?: string[];
+  loadedFiles?: string[];
+};
+
+export type NodeTestOutcome = {
+  status: string;
+  statusReason?: string;
+  tests: NodeTestCaseOutcome[];
+  files: string[];
+  errors: string[];
+  moduleErrors: string[];
+  fileErrors: Array<{ file: string; message: string }>;
+  output?: string;
+  observations?: NodeObservation[];
+};
+
 export interface NodeTestSettings {
   testFiles?: string[];
   timeout?: number;
@@ -46,7 +103,7 @@ export interface NodeTestSettings {
 }
 
 // Classify structured events emitted by `node:test`'s `run()` into TMT's standard run outcome shape.
-export function classifyNodeTestEvents(report: any, exitCode: number | null, expectedFiles: string[] = []): any {
+export function classifyNodeTestEvents(report: NodeTestReport | null | undefined, exitCode: number | null, expectedFiles: string[] = []): NodeTestOutcome {
   if (!report || typeof report !== 'object' || !Array.isArray(report.events)) {
     return {
       status: 'error',
@@ -61,7 +118,7 @@ export function classifyNodeTestEvents(report: any, exitCode: number | null, exp
   const errors: string[] = [];
   const moduleErrors: string[] = [];
   const fileErrors: Array<{ file: string; message: string }> = [];
-  const tests: any[] = [];
+  const tests: NodeTestCaseOutcome[] = [];
   const executedFiles = new Set<string>();
   const registeredFiles = new Set<string>();
   const fileStderr: Record<string, string> = report.fileStderr ?? {};
@@ -188,10 +245,10 @@ export function classifyNodeTestEvents(report: any, exitCode: number | null, exp
       fileErrors,
     };
   }
-  if (exitCode === 0 && report.summary.success === true && passed.length > 0 && !failed.length) {
+  if (exitCode === 0 && report.summary!.success === true && passed.length > 0 && !failed.length) {
     return { status: 'passed', tests, files, errors, moduleErrors, fileErrors };
   }
-  if (exitCode === 1 && report.summary.success === false && failed.length > 0) {
+  if (exitCode === 1 && report.summary!.success === false && failed.length > 0) {
     return { status: 'failed', tests, files, errors, moduleErrors, fileErrors };
   }
   return {
@@ -262,9 +319,9 @@ export function nodeTestCommand(
   };
 }
 
-export function readNodeObservations(obsDir: string | null | undefined): any[] {
+export function readNodeObservations(obsDir: string | null | undefined): NodeObservation[] {
   if (!obsDir || !existsSync(obsDir)) return [];
-  const records: any[] = [];
+  const records: NodeObservation[] = [];
   for (const name of readdirSync(obsDir).sort()) {
     // A Worker ended with unpublished observations, possibly before its first message.
     if (name.endsWith('.json.pending')) {
@@ -284,7 +341,7 @@ export function readNodeObservations(obsDir: string | null | undefined): any[] {
 function nodeTestOutcome(
   { report, obsDir, expectedFiles, timeout }: ReturnType<typeof nodeTestCommand>,
   result: { status: number | null; stdout?: string; stderr?: string; error?: (Error & { code?: string }) | undefined },
-): any {
+): NodeTestOutcome {
   const output = result.error?.message ?? ((result.stderr ?? '') + (result.stdout ?? ''));
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
     return {
@@ -330,12 +387,12 @@ function nodeTestOutcome(
   }
 }
 
-export function runNodeTest(root: string, temp: string, settings?: NodeTestSettings): any {
+export function runNodeTest(root: string, temp: string, settings?: NodeTestSettings): NodeTestOutcome {
   const command = nodeTestCommand(root, temp, settings);
   return nodeTestOutcome(command, spawnSync(process.execPath, command.args, command.options));
 }
 
-export async function runNodeTestAsync(root: string, temp: string, settings?: NodeTestSettings): Promise<any> {
+export async function runNodeTestAsync(root: string, temp: string, settings?: NodeTestSettings): Promise<NodeTestOutcome> {
   const command = nodeTestCommand(root, temp, settings);
   const result = await new Promise<{ status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; error?: Error & { code?: string } }>(settle => {
     const child = spawn(process.execPath, command.args, {

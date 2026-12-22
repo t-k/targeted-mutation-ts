@@ -1,7 +1,7 @@
 import type ts from 'typescript';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
-import { orderRules, type SortConstraint, type WitnessParameter } from './witness-order.mjs';
+import { orderRules, type OrderProjection, type SortConstraint, type WitnessParameter } from './witness-order.mjs';
 
 const tsCompiler: typeof ts = loadTypeScript();
 
@@ -21,8 +21,9 @@ export interface WitnessRule {
   name?: string;
   parameters?: WitnessParameter[];
   constraints?: unknown[];
+  order?: boolean;
   outcome?: (args: unknown[], expected: unknown) => string | null;
-  propose: (args: unknown[], fixture?: { expected?: unknown }) => WitnessProposalEdit[];
+  propose: (args: unknown[], fixture?: { expected?: unknown; projection?: OrderProjection | null }) => WitnessProposalEdit[];
 }
 
 interface OperandRef {
@@ -37,7 +38,9 @@ type TypeDeclNode = ts.InterfaceDeclaration | ts.TypeAliasDeclaration;
 
 export const parseSource = (file: string, source: string): ts.SourceFile => parseSourceFile(tsCompiler, file, source);
 
-export function bare(node: ts.Node | undefined): any {
+export function bare(node: ts.Node): ts.Node;
+export function bare(node: ts.Node | undefined): ts.Node | undefined;
+export function bare(node: ts.Node | undefined): ts.Node | undefined {
   while (node && tsCompiler.isParenthesizedExpression(node)) node = node.expression;
   return node;
 }

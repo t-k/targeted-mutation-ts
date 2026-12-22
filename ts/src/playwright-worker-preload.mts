@@ -10,6 +10,7 @@ import {
   mergeRealmSnapshots,
   snapshotCoverageIds,
   writeAtomicJson,
+  type RealmSnapshot,
 } from './playwright-bridge.mjs';
 import { runnerPackage } from './vitest.mjs';
 
@@ -38,6 +39,51 @@ interface TrialSpec {
   shift: number;
   hitLimit?: number;
   origins: string[];
+}
+
+// The coverage bucket of the test that is running, which page flushes go to.
+interface TestSlot {
+  spec: TrialSpec;
+  testId: string;
+  bucket: ReturnType<typeof createEmptyBucket>;
+  locatorSnapshot?: Record<string, string>;
+}
+
+// The parts of the workspace's own Playwright API this preload uses. The version is the project's, not ours.
+type Navigation = 'close' | 'goto' | 'reload' | 'goBack' | 'goForward' | 'setContent';
+
+interface FrameLike {
+  evaluate<A>(callback: (arg: A) => unknown, arg?: A): Promise<unknown>;
+}
+
+interface PageLike extends Partial<Record<Navigation, (...args: unknown[]) => unknown>> {
+  isClosed?: () => boolean;
+  frames(): FrameLike[];
+  evaluate<T>(callback: () => T): Promise<T>;
+  context(): ContextLike;
+}
+
+interface ContextLike {
+  pages(): PageLike[];
+  on?: (event: 'page', listener: (page: PageLike) => void) => unknown;
+  exposeBinding(name: string, callback: (source: unknown, payload: RealmSnapshot | undefined) => void): Promise<unknown>;
+  addInitScript(script: { content: string }): Promise<unknown>;
+  close(...args: unknown[]): Promise<unknown>;
+}
+
+interface BrowserLike {
+  newContext(...args: unknown[]): Promise<ContextLike>;
+  newPage(...args: unknown[]): Promise<PageLike>;
+}
+
+interface TestInfoLike {
+  testId: string;
+  file?: string;
+  project?: { name?: string };
+}
+
+interface HarvestBody {
+  snapshot?: RealmSnapshot;
 }
 
 function readTrialSpec(): TrialSpec {
@@ -95,7 +141,7 @@ export function allowsUnverifiedHarvest(origin: string, error: unknown): boolean
   return typeof code === 'string' && untrustedCertificateCodes.has(code);
 }
 
-function harvestUnverified(origin: string, authToken: string | undefined): Promise<{ body: any } | null> {
+function harvestUnverified(origin: string, authToken: string | undefined): Promise<{ body: HarvestBody | null } | null> {
   return new Promise(resolveHarvest => {
     const request = httpsRequest(`${origin}/__tmt_harvest__`, {
       headers: { 'x-tmt-token': authToken },
@@ -124,7 +170,7 @@ function harvestUnverified(origin: string, authToken: string | undefined): Promi
 }
 
 export async function harvestOrigins(origins: string[] | undefined, authToken: string | undefined = token) {
-  const snapshots: any[] = [];
+  const snapshots: RealmSnapshot[] = [];
   const list = origins ?? [];
   let cooperatedCount = 0;
   for (const origin of list) {
@@ -135,7 +181,7 @@ export async function harvestOrigins(origins: string[] | undefined, authToken: s
         signal: AbortSignal.timeout(3_000),
       });
       if (res.ok && res.headers.get('x-tmt-harvested') === '1') {
-        const body = await res.json() as { snapshot?: any } | null;
+        const body = await res.json() as HarvestBody | null;
         cooperatedCount++;
         if (body?.snapshot) snapshots.push(body.snapshot);
       }
@@ -246,9 +292,9 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
     const instrumentedPages = new WeakSet();
     // Persistent worker-wide set of manually created contexts (`browser.newContext()` in `beforeAll`, etc.)
     // so reused pages across tests always flush into the currently active test's bucket!
-    const openManualContexts = new Set<any>();
+    const openManualContexts = new Set<ContextLike>();
     let bootChecked = false;
-    let activeTestSlot: { spec: TrialSpec; testId: string; bucket: ReturnType<typeof createEmptyBucket>; locatorSnapshot?: Record<string, string> } | null = null;
+    let activeTestSlot: TestSlot | null = null;
     const bindingRouter = createBindingRouter();
 
     // The test Playwright reports as running. Playwright runs `beforeAll` hooks under the test they precede and
@@ -262,11 +308,11 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       }
     }
 
-    async function flushPageFrames(page: any): Promise<void> {
+    async function flushPageFrames(page: PageLike): Promise<void> {
       if (!page || (typeof page.isClosed === 'function' && page.isClosed())) return;
       for (const frame of page.frames()) {
         await frame.evaluate(async () => {
-          const fn = (globalThis as Record<PropertyKey, any>)[Symbol.for('targeted-mutation-ts/flush')];
+          const fn = (globalThis as { [key: symbol]: unknown })[Symbol.for('targeted-mutation-ts/flush')];
           if (typeof fn === 'function') await fn();
         }).catch(() => {});
       }
@@ -290,7 +336,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       }
     }
 
-    async function syncPageFrames(page: any, spec: TrialSpec, testId: string | undefined): Promise<void> {
+    async function syncPageFrames(page: PageLike, spec: TrialSpec, testId: string | undefined): Promise<void> {
       if (!page || (typeof page.isClosed === 'function' && page.isClosed())) return;
       const syncPayload = {
         phase: spec.phase ?? 'baseline',
@@ -301,18 +347,18 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       };
       for (const frame of page.frames()) {
         await frame.evaluate((nextCfg: typeof syncPayload) => {
-          const fn = (globalThis as Record<PropertyKey, any>)[Symbol.for('targeted-mutation-ts/sync')];
+          const fn = (globalThis as { [key: symbol]: unknown })[Symbol.for('targeted-mutation-ts/sync')];
           if (typeof fn === 'function') fn(nextCfg);
         }, syncPayload).catch(() => {});
       }
     }
 
-    function wrapPageLifecycle(page: any): void {
+    function wrapPageLifecycle(page: PageLike): void {
       if (!page || instrumentedPages.has(page)) return;
       instrumentedPages.add(page);
-      for (const method of ['close', 'goto', 'reload', 'goBack', 'goForward', 'setContent']) {
+      for (const method of ['close', 'goto', 'reload', 'goBack', 'goForward', 'setContent'] as const) {
         if (typeof page[method] !== 'function') continue;
-        const orig = page[method].bind(page);
+        const orig = page[method]!.bind(page);
         page[method] = async (...args: unknown[]) => {
           await flushPageFrames(page);
           return orig(...args);
@@ -321,7 +367,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
     }
 
     async function instrumentContext(
-      ctx: any,
+      ctx: ContextLike,
       initialSpec: TrialSpec,
       initialTestId?: string,
       fallbackBucket?: ReturnType<typeof createEmptyBucket>,
@@ -331,13 +377,13 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       const bindingName = `__tmtPush_${randomBytes(8).toString('hex')}`;
       // Route browser flushes dynamically to `activeTestSlot` so contexts reused across tests attribute each
       // test's evaluations to that test rather than a closed earlier test bucket.
-      await ctx.exposeBinding(bindingName, (_source: unknown, payload: unknown) => {
+      await ctx.exposeBinding(bindingName, (_source, payload) => {
         bindingRouter.route(payload, { slot: activeTestSlot, fallbackBucket, initialTestId, hookTestId: runningTestId() });
       });
       await ctx.addInitScript({ content: buildBrowserInitScript(bindingName, initialSpec, initialTestId) });
       for (const existingPage of ctx.pages()) wrapPageLifecycle(existingPage);
       if (typeof ctx.on === 'function') {
-        ctx.on('page', (page: any) => {
+        ctx.on('page', page => {
           wrapPageLifecycle(page);
           if (activeTestSlot) {
             syncPageFrames(page, activeTestSlot.spec, activeTestSlot.testId).catch(() => {});
@@ -346,7 +392,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
       }
     }
 
-    async function flushContextFrames(ctx: any): Promise<void> {
+    async function flushContextFrames(ctx: ContextLike): Promise<void> {
       if (!ctx) return;
       for (const page of ctx.pages()) {
         await flushPageFrames(page);
@@ -354,7 +400,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
     }
 
     const extended = pw.test.extend({
-      _tmtLifecycle: [async ({}: Record<string, never>, use: (val: any) => Promise<void>, testInfo: any) => {
+      _tmtLifecycle: [async ({}: Record<string, never>, use: (slot: TestSlot) => Promise<void>, testInfo: TestInfoLike) => {
         const spec = readTrialSpec();
         const testId = testInfo.testId;
         const bucket = createEmptyBucket();
@@ -402,7 +448,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
         // Coverage that pages opened in `beforeAll` reported before this test's slot started belongs to this test.
         bindingRouter.drainPendingInto(bucket, testId);
 
-        const slot: { spec: TrialSpec; testId: string; bucket: ReturnType<typeof createEmptyBucket>; locatorSnapshot?: Record<string, string> } = { spec, testId, bucket };
+        const slot: TestSlot = { spec, testId, bucket };
         activeTestSlot = slot;
         publishState(spec, testId);
         try {
@@ -445,7 +491,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
 
       // A nested beforeAll can use a document that still names the preceding test. Playwright runs
       // all-hooks-included fixtures for each suite hook, including afterAll after the last test's teardown.
-      _tmtManualHooks: [async ({}: Record<string, never>, use: () => Promise<void>, testInfo: any) => {
+      _tmtManualHooks: [async ({}: Record<string, never>, use: () => Promise<void>, testInfo: TestInfoLike) => {
         if (activeTestSlot) return use();
         const spec = readTrialSpec();
         for (const ctx of openManualContexts) {
@@ -459,7 +505,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
         }
       }, { auto: 'all-hooks-included', box: true }],
 
-      browser: [async ({ browser }: { browser: any }, use: (val: any) => Promise<void>) => {
+      browser: [async ({ browser }: { browser: BrowserLike }, use: (browser: BrowserLike) => Promise<void>) => {
         if (!browser) {
           await use(browser);
           return;
@@ -508,7 +554,7 @@ if (isPlaywrightWorker && workspace && recordsFile && token) {
         await use(wrapped);
       }, { scope: 'worker', box: true }],
 
-      context: [async ({ context, _tmtLifecycle }: { context: any; _tmtLifecycle: any }, use: (val: any) => Promise<void>) => {
+      context: [async ({ context, _tmtLifecycle }: { context: ContextLike; _tmtLifecycle: TestSlot }, use: (context: ContextLike) => Promise<void>) => {
         if (context && _tmtLifecycle) {
           await instrumentContext(context, _tmtLifecycle.spec, _tmtLifecycle.testId, _tmtLifecycle.bucket);
         }

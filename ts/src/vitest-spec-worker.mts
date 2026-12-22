@@ -19,7 +19,7 @@ const vitest = await createVitest('test', {
   watch: false, api: false, ui: false, maxWorkers: workers, maxConcurrency: 1,
   ...(workers === 1 ? { fileParallelism: false } : {}),
   ...vitestServerCacheOptions(version, cache),
-  reporters: [{ onTestRunEnd(modules: any, errors: any, reason: any) {
+  reporters: [{ onTestRunEnd(modules: Iterable<unknown>, errors: Iterable<unknown>, reason: string) {
     reporter.onTestRunEnd(modules, errors, reason);
     if (reason === 'failed') process.exitCode = 1;
   } }],

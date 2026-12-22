@@ -5,18 +5,33 @@ import { types } from 'node:util';
 import { isMainThread } from 'node:worker_threads';
 import { binaryPath } from './runtime-binaries.mjs';
 import { invalidEncoding, normalize, optionsFor } from './source-text.mjs';
+import type { ExtractedCandidate, ExtractionResult, ExtractorOptions } from './typescript-extraction.mjs';
 
 export { byteOffsets, sourceDialect } from './source-text.mjs';
 
 const load = createRequire(import.meta.url);
 const nativePath = binaryPath('tmt.node');
-let native: any = null;
-let nativeLoadError: any = null;
+
+interface NativeExtractor {
+  parse(source: Buffer, tsx: boolean, module: boolean): unknown;
+  locations?(source: Buffer, offsets: Uint32Array): number[];
+  standalone?: boolean;
+}
+
+// Command-line values arrive unchecked. `optionsFor` validates the dialect and the mode.
+export interface ExtractOptions extends Omit<ExtractorOptions, 'dialect' | 'mode'> {
+  dialect?: unknown;
+  mode?: unknown;
+  requireNative?: boolean;
+}
+
+let native: NativeExtractor | null = null;
+let nativeLoadError: NodeJS.ErrnoException | null = null;
 if (nativePath) {
   try {
     native = load(nativePath);
   } catch (error) {
-    nativeLoadError = error;
+    nativeLoadError = error as NodeJS.ErrnoException;
   }
 }
 const operators = ['', '<', '<=', '>', '>='];
@@ -33,7 +48,7 @@ export function byteLocations(source: Buffer, offsets: number[]): number[] {
   });
 }
 
-function duplicateLexical(source: Buffer, rows: Uint32Array, file: string | undefined, metrics: Record<string, any>): Record<string, any> {
+function duplicateLexical(source: Buffer, rows: Uint32Array, file: string | undefined, metrics: ExtractionResult['metrics']): ExtractionResult {
   const [, , , , first, firstEnd, start, end] = rows;
   const name = source.toString('utf8', start, end);
   return { path: 'diagnostic', reason: 'duplicate-lexical', metrics, candidates: [], diagnostics: [{
@@ -46,7 +61,7 @@ function duplicateLexical(source: Buffer, rows: Uint32Array, file: string | unde
   }] };
 }
 
-export function extractFallback(input: any, options: Record<string, any> = {}): Record<string, any> {
+export function extractFallback(input: unknown, options: ExtractOptions = {}): ExtractionResult {
   const source = normalize(input);
   if (source === null) return invalidEncoding();
   const { dialect, mode } = optionsFor(options);
@@ -85,14 +100,14 @@ export function extractFallback(input: any, options: Record<string, any> = {}): 
   }
 }
 
-export function extract(input: any, options: Record<string, any> = {}): Record<string, any> {
+export function extract(input: unknown, options: ExtractOptions = {}): ExtractionResult {
   if (!native && options.requireNative) throw new Error(`The native extractor is not available for ${process.platform} ${process.arch}. ` +
       (nativeLoadError ? `Loading ${nativePath} failed (${nativeLoadError.code ?? nativeLoadError.message}). ` : '') +
       'Prebuilt binaries cover Windows x64 and macOS and Linux (glibc) on arm64 and x64. Check that optional dependencies were installed. ' +
       'In a source checkout, run npm run build:native to build the extractor.');
   const { dialect, mode } = optionsFor(options);
   let reason = 'native-unavailable';
-  let metrics: Record<string, any> | undefined;
+  let metrics: ExtractionResult['metrics'];
   let fallbackInput = input;
   if (native) {
     const inputString = typeof input === 'string';
@@ -117,7 +132,7 @@ export function extract(input: any, options: Record<string, any> = {}): Record<s
     const status = rows[0];
     metrics = { maxDepth: rows[1], astNodes: rows[2], candidateBytes: rows[3] };
     if (status === 0) {
-      const candidates: Record<string, any>[] = [];
+      const candidates: ExtractedCandidate[] = [];
       for (let i = 4; i < rows.length; i += 8) {
         candidates.push({
           rule, operator: operators[rows[i]], replacement: operators[rows[i + 1]],

@@ -3,6 +3,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import type { ByteSpan } from './types.mjs';
 
 export const MAX_COMPARISON_ROWS_PER_TEST = 1024;
 
@@ -37,13 +38,20 @@ export function readProcessStartSignature(pid: number, { platform = process.plat
   }
 }
 
+// Per test: how often the edit agreed, differed, and could not be judged. The other keys are the first operands
+// sampled (`agree`, `differ`, `unsure`) and flags of the probe.
+export interface ObservedEntry {
+  tests: Record<string, number[]>;
+  [key: string]: unknown;
+}
+
 export interface RealmBucket {
   hitCount: number;
   mutantCoverage: {
     static: Record<string, number>;
     perTest: Record<string, Record<string, number>>;
   };
-  observed: Record<string, any>;
+  observed: Record<string, ObservedEntry>;
   comparisons: Record<string, Record<string, ComparisonSlot>>;
   loadedComparisons: string[];
   loadedFiles: string[];
@@ -66,6 +74,68 @@ export interface ComparisonSlot {
   extrema?: ComparisonExtrema;
 }
 
+// A bucket as another realm sent it (parsed JSON or a page binding). Each part may be missing or malformed, so
+// the merge checks each one.
+export interface RealmSnapshot {
+  hitCount?: number;
+  mutantCoverage?: {
+    static?: Record<string, number>;
+    perTest?: Record<string, Record<string, number>>;
+  };
+  observed?: Record<string, unknown>;
+  comparisons?: Record<string, unknown>;
+  loadedComparisons?: unknown[];
+  loadedFiles?: unknown[];
+}
+
+// The `__stryker__` global that instrumented code writes to.
+export interface RuntimeNamespace extends Partial<RealmBucket> {
+  currentTestId?: string;
+  activeMutant?: string;
+  shift?: number;
+  hitLimit?: number;
+  tmtBeforeObservation?: () => void;
+}
+
+// One line of the worker records file.
+export interface WorkerRecord {
+  testId?: string;
+  file?: string;
+  project?: string;
+  serverCooperating?: boolean;
+  serverBootStatic?: Record<string, number>;
+  serverCoverage?: string[];
+  hitCount?: number;
+  coverage?: RealmSnapshot['mutantCoverage'];
+  observed?: Record<string, { tests?: Record<string, unknown> }>;
+  comparisons?: Record<string, unknown>;
+  loadedComparisons?: string[];
+  loadedFiles?: string[];
+}
+
+export interface TestIdentity {
+  id?: string;
+  project?: string;
+  file?: string;
+  name?: string;
+}
+
+export interface ComparisonSubject {
+  file: string;
+  sites?: Array<{ id: string; operator?: string; edit: ByteSpan; operatorEdit?: ByteSpan; unobserved?: boolean }>;
+}
+
+export interface BridgeTraceRow {
+  hit?: number;
+  site?: string;
+  identity?: Pick<TestIdentity, 'id' | 'project' | 'file'> | null;
+  operands?: [number, number] | null;
+  result?: boolean | null;
+  operator?: string;
+  concurrent?: boolean;
+  loaded?: string[];
+}
+
 export function createEmptyBucket(): RealmBucket {
   return {
     hitCount: 0,
@@ -77,7 +147,7 @@ export function createEmptyBucket(): RealmBucket {
   };
 }
 
-export function snapshotAndResetNamespace(ns: any, { keepLoaded = true }: { keepLoaded?: boolean } = {}): RealmBucket {
+export function snapshotAndResetNamespace(ns: RuntimeNamespace | null | undefined, { keepLoaded = true }: { keepLoaded?: boolean } = {}): RealmBucket {
   if (!ns || typeof ns !== 'object') return createEmptyBucket();
   const snapshot: RealmBucket = {
     hitCount: Number(ns.hitCount ?? 0),
@@ -129,7 +199,7 @@ function updateExtrema(ex: ComparisonExtrema, pair: ComparisonPair): void {
   }
 }
 
-export function mergeComparisonSlot(targetSlot: ComparisonSlot, incomingSlot: any): ComparisonSlot {
+export function mergeComparisonSlot(targetSlot: ComparisonSlot, incomingSlot: Partial<ComparisonSlot> | null | undefined): ComparisonSlot {
   if (!incomingSlot || typeof incomingSlot !== 'object') return targetSlot;
   if (incomingSlot.invalid) targetSlot.invalid = true;
   const incomingRows = Array.isArray(incomingSlot.rows) ? incomingSlot.rows : [];
@@ -161,8 +231,8 @@ export function mergeComparisonSlot(targetSlot: ComparisonSlot, incomingSlot: an
 
 export function mergeRealmSnapshots(
   target: RealmBucket,
-  incoming: any,
-  { defaultTestId }: { defaultTestId?: string; onSnapshot?: (snapshot: any) => void } = {},
+  incoming: RealmSnapshot | null | undefined,
+  { defaultTestId }: { defaultTestId?: string; onSnapshot?: (snapshot: RealmSnapshot) => void } = {},
 ): RealmBucket {
   if (!incoming || typeof incoming !== 'object') return target;
   target.hitCount = (target.hitCount ?? 0) + Number(incoming.hitCount ?? 0);
@@ -196,7 +266,7 @@ export function mergeRealmSnapshots(
 
   for (const [id, entry] of Object.entries(incoming.observed ?? {})) {
     if (!entry || typeof entry !== 'object') continue;
-    const e = entry as Record<string, any>;
+    const e = entry as Partial<ObservedEntry>;
     const dst = target.observed[id] ?? (target.observed[id] = { tests: {} });
     for (const [rawTestId, tuple] of Object.entries(e.tests ?? {})) {
       const t = tuple as unknown[];
@@ -220,7 +290,7 @@ export function mergeRealmSnapshots(
     for (const [rawTestId, slot] of Object.entries(byTest as Record<string, unknown>)) {
       const testId = rawTestId || defaultTestId || '';
       const dstSlot = dstByTest[testId] ?? (dstByTest[testId] = { rows: [], overflow: false, invalid: false });
-      mergeComparisonSlot(dstSlot, slot);
+      mergeComparisonSlot(dstSlot, slot as Partial<ComparisonSlot> | null | undefined);
     }
   }
 
@@ -256,7 +326,7 @@ export interface BindingRouteOptions {
 export function createBindingRouter() {
   const pending = new Map<string, RealmBucket>();
   return {
-    route(payload: any, { slot, fallbackBucket, initialTestId, hookTestId }: BindingRouteOptions = {}) {
+    route(payload: RealmSnapshot | null | undefined, { slot, fallbackBucket, initialTestId, hookTestId }: BindingRouteOptions = {}) {
       if (!payload || typeof payload !== 'object') return;
       if (slot?.bucket) {
         mergeRealmSnapshots(slot.bucket, payload, { defaultTestId: slot.testId });
@@ -285,7 +355,7 @@ export function writeAtomicJson(filePath: string, value: unknown): void {
 }
 
 // The edit ids a set of webServer snapshots hit (static or in any test), each once, in first-seen order.
-export function snapshotCoverageIds(snapshots: Iterable<any>): string[] {
+export function snapshotCoverageIds(snapshots: Iterable<RealmSnapshot | null | undefined>): string[] {
   const ids = new Set<string>();
   for (const snapshot of snapshots) {
     const coverage = snapshot?.mutantCoverage;
@@ -302,7 +372,7 @@ export function snapshotCoverageIds(snapshots: Iterable<any>): string[] {
 export function drainSpoolDirectory(
   spoolDir: string | null | undefined,
   target: RealmBucket,
-  options?: { defaultTestId?: string; onSnapshot?: (snapshot: any) => void },
+  options?: { defaultTestId?: string; onSnapshot?: (snapshot: RealmSnapshot) => void },
 ): boolean {
   if (!spoolDir || !existsSync(spoolDir)) return false;
   let any = false;
@@ -324,25 +394,26 @@ export function drainSpoolDirectory(
 
 // Convert dual-realm (browser + server) in-memory comparison snapshots into `analysis.mjs` trace rows.
 export function comparisonRecordsToTrace(
-  records: any[] | undefined,
-  tests: Map<string, any>,
-  subjects: any[] | undefined,
-): { rows: any[]; overflowSites: Set<string> } {
-  const sitesByKey = new Map<string, any[]>();
+  records: readonly unknown[] | undefined,
+  tests: Map<string, TestIdentity>,
+  subjects: ComparisonSubject[] | undefined,
+): { rows: BridgeTraceRow[]; overflowSites: Set<string> } {
+  const sitesByKey = new Map<string, NonNullable<ComparisonSubject['sites']>>();
   for (const subject of subjects ?? []) {
     for (const site of subject.sites ?? []) {
-      if (site.unobserved || !['<', '<=', '>', '>='].includes(site.operator)) continue;
+      if (site.unobserved || !['<', '<=', '>', '>='].includes(site.operator!)) continue;
       const at = (site.operatorEdit ?? site.edit)[0];
       const key = `${subject.file}:${at}`;
       if (!sitesByKey.has(key)) sitesByKey.set(key, []);
       sitesByKey.get(key)!.push(site);
     }
   }
-  const rows: any[] = [];
+  const rows: BridgeTraceRow[] = [];
   const loadedIds = new Set<string>();
   const overflowSites = new Set<string>();
 
-  for (const record of records ?? []) {
+  // Records come from worker files and session events, and each caller has its own type for them.
+  for (const record of (records ?? []) as Array<WorkerRecord | null | undefined>) {
     for (const cmpKey of record?.loadedComparisons ?? []) {
       for (const site of sitesByKey.get(cmpKey) ?? []) loadedIds.add(site.id);
     }
@@ -351,7 +422,7 @@ export function comparisonRecordsToTrace(
       if (!targetSites?.length || !byTest || typeof byTest !== 'object') continue;
       for (const site of targetSites) {
         loadedIds.add(site.id);
-        for (const [testId, rawSlot] of Object.entries(byTest as Record<string, any>)) {
+        for (const [testId, rawSlot] of Object.entries(byTest as Record<string, Partial<ComparisonSlot> | null | undefined>)) {
           const slot = rawSlot;
           const isConcurrent = testId === '__tmt_concurrent__';
           const test = testId && !isConcurrent ? tests.get(testId) : null;
@@ -399,7 +470,7 @@ export async function createPlaywrightCoordinator(
   if (spoolDir) mkdirSync(spoolDir, { recursive: true });
   let state: PlaywrightCoordinatorState = { seq: 0, phase: 'baseline', currentTestId: undefined, activeMutant: undefined, shift: 0, hitLimit: undefined };
   if (stateFile) writeAtomicJson(stateFile, state);
-  const records: any[] = [];
+  const records: WorkerRecord[] = [];
 
   const server = createServer((req, res) => {
     // Reject any browser-originated request (CORS/DNS-rebinding defense) or unauthenticated caller.

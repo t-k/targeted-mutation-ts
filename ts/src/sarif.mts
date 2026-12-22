@@ -1,5 +1,22 @@
 import { spawnSync } from 'node:child_process';
 import { annotateFindingIds } from './baseline.mjs';
+import type { RenderableReport, ReportedGap, ReportedMutant } from './cli-output.mjs';
+
+type AnnotatableGaps = Parameters<typeof annotateFindingIds>[0];
+
+interface SarifResult {
+  ruleId: string;
+  level: string;
+  message: { text: string };
+  partialFingerprints: { tmtFindingId?: string };
+  properties: Record<string, unknown>;
+  locations?: Array<{
+    physicalLocation: {
+      artifactLocation: { uri: string; uriBaseId: string };
+      region: { startLine: number; startColumn?: number };
+    };
+  }>;
+}
 
 const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 const SARIF_VERSION = '2.1.0';
@@ -79,13 +96,13 @@ function prefixedUri(prefix: string, uri: string): string {
   return [...prefix.split('/').filter(Boolean).map(segment => encodeURIComponent(segment)), uri].join('/');
 }
 
-function isConfirmedWitness(diagnostic: any): boolean {
+function isConfirmedWitness(diagnostic: ReportedGap | null | undefined): boolean {
   const v = diagnostic?.verification;
   if (!v || typeof v !== 'object') return false;
   return v.status === 'confirmed' || (v.baselineWithWitness === 'passed' && v.rewriteWithWitness === 'failed');
 }
 
-function ruleIdFor(diagnostic: any): string {
+function ruleIdFor(diagnostic: ReportedGap): string {
   if (diagnostic.weakened) return 'weakened-test';
   switch (diagnostic.kind) {
     case 'INPUT GAP': return 'input-gap';
@@ -95,16 +112,16 @@ function ruleIdFor(diagnostic: any): string {
   }
 }
 
-function formatWitnessSummary(diagnostic: any): string {
+function formatWitnessSummary(diagnostic: ReportedGap): string {
   const w = diagnostic.witness;
   if (!w) return '';
   const lhs = diagnostic.comparison?.left;
   const target = w.input !== undefined
     ? (lhs ? `${lhs} = ${JSON.stringify(w.input)}` : JSON.stringify(w.input))
     : Array.isArray(w.operands)
-      ? `[${w.operands.map((v: any) => JSON.stringify(v)).join(', ')}]`
+      ? `[${w.operands.map(v => JSON.stringify(v)).join(', ')}]`
       : Array.isArray(w.arguments)
-        ? `(${w.arguments.map((v: any) => JSON.stringify(v)).join(', ')})`
+        ? `(${w.arguments.map(v => JSON.stringify(v)).join(', ')})`
         : w.expression ?? '';
   if (!target) return '';
   if (w.original !== undefined && w.mutant !== undefined) {
@@ -113,7 +130,7 @@ function formatWitnessSummary(diagnostic: any): string {
   return target;
 }
 
-function messageFor(diagnostic: any): string {
+function messageFor(diagnostic: ReportedGap): string {
   const parts: string[] = [];
   const kind = diagnostic.kind ?? 'GAP';
   const ruleName = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
@@ -131,9 +148,9 @@ function messageFor(diagnostic: any): string {
     } else if (kind === 'ASSERTION GAP') {
       const ex = diagnostic.example;
       const exText = ex?.operands
-        ? `[${ex.operands.map((v: any) => JSON.stringify(v)).join(', ')}] (original ${JSON.stringify(ex.original)}, edited ${JSON.stringify(ex.mutant)})`
+        ? `[${ex.operands.map(v => JSON.stringify(v)).join(', ')}] (original ${JSON.stringify(ex.original)}, edited ${JSON.stringify(ex.mutant)})`
         : '';
-      const testNames = (diagnostic.tests ?? []).map((t: any) => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
+      const testNames = (diagnostic.tests ?? []).map(t => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
       const testText = testNames.length ? ` in ${testNames.slice(0, 2).join(', ')}` : '';
       parts.push(exText
         ? `${kind}${rule}: \`${expr}\` saw ${exText}${testText}, but no assertion failed.`
@@ -158,13 +175,13 @@ function messageFor(diagnostic: any): string {
   return parts.join(' ');
 }
 
-export function renderSarif(report: any, { version = '0.0.0', uriPrefix = '' }: { version?: string; uriPrefix?: string } = {}) {
-  const annotated: any[] = annotateFindingIds(report.diagnostics ?? []);
+export function renderSarif(report: RenderableReport, { version = '0.0.0', uriPrefix = '' }: { version?: string; uriPrefix?: string } = {}) {
+  const annotated = annotateFindingIds((report.diagnostics ?? []) as AnnotatableGaps) as ReportedGap[];
   const results = annotated.map(diagnostic => {
     const ruleId = ruleIdFor(diagnostic);
     const ruleName = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
     const location = diagnostic.location ?? {};
-    const result: Record<string, any> = {
+    const result: SarifResult = {
       ruleId,
       level: ruleId === 'weakened-test' ? 'error' : 'warning',
       message: { text: messageFor(diagnostic) },
@@ -200,7 +217,7 @@ export function renderSarif(report: any, { version = '0.0.0', uriPrefix = '' }: 
       const region: { startLine: number; startColumn?: number } = {
         startLine: Math.max(1, Number(location.line) || 1),
       };
-      if (Number.isInteger(location.column) && location.column >= 1) {
+      if (Number.isInteger(location.column) && location.column! >= 1) {
         region.startColumn = location.column;
       }
       result.locations = [{
@@ -214,7 +231,7 @@ export function renderSarif(report: any, { version = '0.0.0', uriPrefix = '' }: 
   });
 
   const executionSuccessful = report.evaluation !== 'baseline_error' && report.evaluation !== 'incomplete' &&
-    !(report.extraction ?? []).some((entry: any) => entry.path === 'diagnostic');
+    !(report.extraction ?? []).some(entry => entry.path === 'diagnostic');
 
   return {
     $schema: SARIF_SCHEMA,
@@ -252,14 +269,14 @@ export function renderSarif(report: any, { version = '0.0.0', uriPrefix = '' }: 
   };
 }
 
-export function renderJsonl(report: any): string {
+export function renderJsonl(report: RenderableReport): string {
   const lines = [];
-  const { mutants = [], diagnostics = [], ...summary } = report;
+  const { mutants = [] as ReportedMutant[], diagnostics = [] as ReportedGap[], ...summary } = report;
   lines.push(JSON.stringify({ event: 'summary', ...summary }));
   for (const mutant of mutants) {
     lines.push(JSON.stringify({ event: 'mutant', ...mutant }));
   }
-  for (const diagnostic of annotateFindingIds(diagnostics)) {
+  for (const diagnostic of annotateFindingIds(diagnostics as AnnotatableGaps)) {
     lines.push(JSON.stringify({ event: 'diagnostic', ...diagnostic }));
   }
   lines.push(JSON.stringify({

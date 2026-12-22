@@ -4,12 +4,188 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
 import { HOOK_ESCALATION_MS, HOOK_SUPERVISOR_GRACE_MS, hookTimeoutMs } from './timer-limit.mjs';
 
+type SwitchCounts = Record<string, number>;
+
+// Read from the workers' JSON lines: `static` holds hits per switch, `perTest` the same per test.
+interface CoverageCounts {
+  static?: Record<string, unknown>;
+  perTest?: Record<string, unknown>;
+}
+
+// What the probes recorded for one edit: per test, how often the edit agreed, differed, and could not be judged.
+interface ObservedEdit {
+  tests?: Record<string, [agreed: number, differed: number, unknown?: number]>;
+  differ?: unknown;
+  agree?: unknown;
+  unsure?: unknown;
+  typed?: boolean;
+  realCopy?: boolean;
+  nonArray?: boolean;
+  nonPlain?: boolean;
+  sequence?: boolean;
+  nonSequence?: boolean;
+  threw?: boolean;
+  absorbed?: boolean;
+  sameValueSkip?: boolean;
+  valueDiffer?: boolean;
+}
+
+interface CoverageRecord {
+  coverage?: CoverageCounts | null;
+}
+
+interface ObservationRecord {
+  observed?: Record<string, unknown> | null;
+}
+
+// The [project name, absolute file] of a test file.
+type ModuleIdentity = [project: string, file: string];
+
+interface ModuleRecord extends CoverageRecord {
+  modules?: ModuleIdentity[];
+}
+
+interface CoverageTally {
+  hits: number;
+  staticHits: number;
+  unknown: boolean;
+  perTestHits: Map<string, number>;
+}
+
+export interface CoveragePlan {
+  hits: number;
+  staticActivation: boolean;
+  covered: Set<string>;
+  perTestHits: Map<string, number>;
+}
+
+export interface AgreementEntry {
+  agreeing: Set<string>;
+  differing: Set<string>;
+  unsure: Set<string>;
+  outside: boolean;
+  outsideUnsure: boolean;
+  typed: boolean;
+  realCopy: boolean;
+  nonArray: boolean;
+  nonPlain: boolean;
+  sequence: boolean;
+  nonSequence: boolean;
+  threw: boolean;
+  absorbed: boolean;
+  sameValueSkip: boolean;
+  valueDiffer: boolean;
+  differ?: unknown;
+  agree?: unknown;
+  unknown?: unknown;
+}
+
+// What each test of one test file reached; the empty name stands for the loading of the file.
+export interface ReachedRun {
+  module: string | null;
+  reached: Record<string, string[]>;
+}
+
+export interface TestIdentity {
+  id: string;
+  name: string;
+  file: string;
+  project: string;
+}
+
+interface TrialTest extends TestIdentity {
+  status: string;
+  timeout?: boolean;
+}
+
+export interface TrialRun {
+  snapshot: { tests: TrialTest[]; errors: string[]; reason?: string; timeout?: boolean };
+  records: Array<{ hits: number }>;
+}
+
+export interface TrialVerdict {
+  status: string;
+  statusReason?: string;
+  killedBy?: string;
+  tests?: TestIdentity[];
+}
+
+export interface PendingTrial {
+  mutant: { id: string; active?: string; shift?: number; effects?: unknown };
+  plan: { hits: number };
+}
+
+// One entry of a test file's list: an edit and the tests of that file that reach it.
+export interface WorkerPlan {
+  id: string;
+  hits: number;
+  hitLimit: number;
+  static: boolean;
+  cost: number;
+  tests: string[];
+  active?: string;
+  shift?: number;
+  effects?: boolean;
+}
+
+export type WorkerPlans = Record<string, WorkerPlan[]>;
+
+// A line that standard-runner.mts appends to its lane's log, or an entry the session adds for a hung worker.
+export interface WorkerEvent {
+  module: string;
+  id?: string;
+  start?: string;
+  hook?: string;
+  hookEnd?: string;
+  hookMs?: number;
+  failedHook?: boolean;
+  control?: string;
+  yielded?: boolean;
+  stop?: string | null;
+  reason?: string;
+  detail?: string;
+  activeMutant?: string;
+  failedTests?: string[];
+  tests?: string[];
+  expectedHits?: number;
+  actualHits?: number;
+  laneIds?: string[];
+  stuck?: boolean;
+  stuckControl?: boolean;
+  expected?: number;
+  passed?: number;
+  failed?: string[];
+  errors?: string[];
+  timeout?: boolean;
+  foreign?: number;
+  missing?: number;
+  unhandled?: number;
+  hits?: number;
+  elapsed?: number;
+  reached?: Record<string, string[]>;
+}
+
+interface WorkerStopSource {
+  detail: string;
+  file: string;
+  test?: string;
+  sampleTests?: string[];
+  testCount?: number;
+}
+
+interface WorkerStopBucket extends WorkerStopSource {
+  count: number;
+  mutants: string[];
+  expectedHits?: number;
+  actualHits?: number;
+}
+
 const hookSupervisor = fileURLToPath(new URL('./hook-process.mjs', import.meta.url));
 
-export function indexCoverage(records: any[], tests: Map<string, any>) {
-  const plans = new Map<string, any>();
+export function indexCoverage(records: readonly CoverageRecord[], tests: ReadonlyMap<string, unknown>) {
+  const plans = new Map<string, CoverageTally | CoveragePlan>();
   function entry(id: string) {
-    let plan = plans.get(id);
+    let plan = plans.get(id) as CoverageTally | undefined;
     if (!plan) {
       plan = { hits: 0, staticHits: 0, unknown: false, perTestHits: new Map<string, number>() };
       plans.set(id, plan);
@@ -21,7 +197,7 @@ export function indexCoverage(records: any[], tests: Map<string, any>) {
     for (const [id, hits] of Object.entries(coverage.static ?? {}) as [string, number][]) {
       if (hits) entry(id).staticHits += hits;
     }
-    for (const [testId, mutations] of Object.entries(coverage.perTest ?? {}) as [string, Record<string, number>][]) {
+    for (const [testId, mutations] of Object.entries(coverage.perTest ?? {}) as [string, SwitchCounts][]) {
       const unknown = !tests.has(testId);
       for (const [id, hits] of Object.entries(mutations)) {
         if (!hits) continue;
@@ -32,24 +208,24 @@ export function indexCoverage(records: any[], tests: Map<string, any>) {
       }
     }
   }
-  for (const [id, { hits, staticHits, unknown, perTestHits }] of plans) {
+  for (const [id, { hits, staticHits, unknown, perTestHits }] of plans as Map<string, CoverageTally>) {
     plans.set(id, { hits: hits + staticHits, staticActivation: staticHits > 0 || unknown,
       covered: new Set(perTestHits.keys()), perTestHits });
   }
-  return (id: string | number) => plans.get(String(id)) ?? { hits: 0, staticActivation: false, covered: new Set<string>(), perTestHits: new Map<string, number>() };
+  return (id: string | number): CoveragePlan => (plans.get(String(id)) as CoveragePlan | undefined) ?? { hits: 0, staticActivation: false, covered: new Set<string>(), perTestHits: new Map<string, number>() };
 }
 
 // What the probes of the targeted rules recorded, per edit: the passing tests in which the edit would have given
 // the same as the original every time, those in which it would not, those in which that is not known, and
 // whether it would not, or that is not known, outside any of them (while a file loads, in a hook, in a test
 // that did not pass).
-export function indexAgreement(records: any[], tests: Map<string, any>) {
-  const merged = new Map<string, any>();
+export function indexAgreement(records: readonly ObservationRecord[], tests: ReadonlyMap<string, unknown>): Map<string, AgreementEntry> {
+  const merged = new Map<string, AgreementEntry>();
   for (const { observed } of records) {
-    for (const [id, entry] of Object.entries(observed ?? {}) as [string, any][]) {
+    for (const [id, entry] of Object.entries(observed ?? {}) as [string, ObservedEdit][]) {
       if (!merged.has(id)) merged.set(id, { agreeing: new Set<string>(), differing: new Set<string>(), unsure: new Set<string>(), outside: false, outsideUnsure: false, typed: false, realCopy: false, nonArray: false, nonPlain: false, sequence: false, nonSequence: false, threw: false, absorbed: false, sameValueSkip: false, valueDiffer: false });
       const into = merged.get(id)!;
-      for (const [test, [, differed, unknown = 0]] of Object.entries(entry.tests ?? {}) as [string, [number, number, number?]][]) {
+      for (const [test, [, differed, unknown = 0]] of Object.entries(entry.tests ?? {})) {
         if (!tests.has(test)) (into.outside ||= differed > 0, into.outsideUnsure ||= unknown > 0);
         else if (differed > 0) into.differing.add(test);
         else if (unknown > 0) into.unsure.add(test);
@@ -79,13 +255,13 @@ export function indexAgreement(records: any[], tests: Map<string, any>) {
 }
 
 // Which switches each passing test reached in the baseline, and which each test file reached while it loaded.
-export function indexReach(records: any[]) {
+export function indexReach(records: readonly ModuleRecord[]) {
   const byTest = new Map<string, Set<string>>();
   const whileLoading = new Map<string, Set<string>>();
   for (const { modules = [], coverage } of records) {
     const loaded = Object.entries(coverage?.static ?? {}).filter(([, hits]) => hits).map(([id]) => id);
     for (const module of modules) whileLoading.set(JSON.stringify(module), new Set(loaded));
-    for (const [test, counts] of Object.entries(coverage?.perTest ?? {}) as [string, Record<string, any>][]) {
+    for (const [test, counts] of Object.entries(coverage?.perTest ?? {}) as [string, SwitchCounts][]) {
       if (!byTest.has(test)) byTest.set(test, new Set());
       for (const [id, hits] of Object.entries(counts)) if (hits) byTest.get(test)!.add(id);
     }
@@ -96,12 +272,12 @@ export function indexReach(records: any[]) {
 // What a surviving edit changed in the code its tests run: per test, the switches it reaches only with the edit
 // and those it reached only without it. `runs` holds, per test file, what each test reached with the edit
 // (under an empty name: while the file loaded).
-export function changedReach({ byTest, whileLoading }: { byTest: Map<string, Set<string>>; whileLoading: Map<string, Set<string>> }, runs: any[], limit = 8) {
+export function changedReach({ byTest, whileLoading }: { byTest: Map<string, Set<string>>; whileLoading: Map<string, Set<string>> }, runs: readonly ReachedRun[], limit = 8) {
   const now: { test: string; id: string }[] = [];
   const gone: { test: string; id: string }[] = [];
   for (const { module, reached } of runs) {
-    for (const [test, ids] of Object.entries(reached) as [string, Iterable<string>][]) {
-      const before = (test === '' ? whileLoading.get(module) : byTest.get(test)) ?? new Set<string>();
+    for (const [test, ids] of Object.entries(reached)) {
+      const before = (test === '' ? whileLoading.get(module!) : byTest.get(test)) ?? new Set<string>();
       const after = new Set<string>(ids);
       for (const id of after) if (!before.has(id)) now.push({ test, id });
       // A trial runs only the tests that reach the edit, so the hooks of the others do not run: what is missing
@@ -113,51 +289,51 @@ export function changedReach({ byTest, whileLoading }: { byTest: Map<string, Set
 }
 
 // The same from the records of a fresh run of the given tests: per test file, what each test reached.
-export function reachOfRecords(records: any[], tests: Iterable<string>) {
-  const runs = records.flatMap(({ modules = [], coverage }) => modules.map((module: any) => ({ module: JSON.stringify(module), reached: {
-    ...Object.fromEntries((Object.entries(coverage?.perTest ?? {}) as [string, Record<string, any>][]).map(([test, counts]) => [test, Object.keys(counts).filter(id => counts[id])])),
-    '': Object.keys(coverage?.static ?? {}).filter(id => coverage.static[id]) } })));
-  const seen = new Set(runs.flatMap(({ reached }: any) => Object.keys(reached)));
+export function reachOfRecords(records: readonly ModuleRecord[], tests: Iterable<string>): ReachedRun[] {
+  const runs = records.flatMap(({ modules = [], coverage }) => modules.map((module): ReachedRun => ({ module: JSON.stringify(module), reached: {
+    ...Object.fromEntries((Object.entries(coverage?.perTest ?? {}) as [string, SwitchCounts][]).map(([test, counts]) => [test, Object.keys(counts).filter(id => counts[id])])),
+    '': Object.keys(coverage?.static ?? {}).filter(id => coverage!.static![id]) } })));
+  const seen = new Set(runs.flatMap(({ reached }) => Object.keys(reached)));
   // A test that ran and reached no switch at all is listed with none.
   return [...runs, { module: null, reached: Object.fromEntries([...tests].filter(test => !seen.has(test)).map(test => [test, []])) }];
 }
 
-export function coveredTests(id: string | number, records: any[], tests: Map<string, any>) {
+export function coveredTests(id: string | number, records: readonly CoverageRecord[], tests: ReadonlyMap<string, unknown>) {
   return indexCoverage(records, tests)(id);
 }
 
-export function agreesWithCoverage(rows: any[] | null | undefined, plan: any): boolean {
+export function agreesWithCoverage(rows: ReadonlyArray<readonly [test: string, ...unknown[]]> | null | undefined, plan: CoveragePlan): boolean {
   if (!rows || plan.staticActivation || rows.length !== plan.hits) return false;
-  const rowCounts = new Map<any, number>();
+  const rowCounts = new Map<string, number>();
   for (const [id] of rows) rowCounts.set(id, (rowCounts.get(id) ?? 0) + 1);
   return rowCounts.size === plan.covered.size &&
     [...rowCounts].every(([id, hits]) => plan.perTestHits.get(id) === hits);
 }
 
-export function assessTrial(trial: any, expectedTests: Map<string, any>, hitLimit: number) {
+export function assessTrial(trial: TrialRun, expectedTests: ReadonlyMap<string, TestIdentity>, hitLimit: number): TrialVerdict {
   const { errors, reason } = trial.snapshot;
-  const moduleKey = (test: any) => JSON.stringify([test.project, test.file]);
-  const failed: any[] = trial.snapshot.tests.filter((test: any) => test.status === 'failed');
-  const actualPassed = new Set(trial.snapshot.tests.filter((test: any) => test.status === 'passed').map((test: any) => test.id));
-  const registered = new Set(trial.snapshot.tests.map((test: any) => test.id));
+  const moduleKey = (test: Pick<TestIdentity, 'project' | 'file'>) => JSON.stringify([test.project, test.file]);
+  const failed = trial.snapshot.tests.filter(test => test.status === 'failed');
+  const actualPassed = new Set(trial.snapshot.tests.filter(test => test.status === 'passed').map(test => test.id));
+  const registered = new Set(trial.snapshot.tests.map(test => test.id));
   const collectedModules = new Set(trial.snapshot.tests.map(moduleKey));
-  const hitCount = trial.records.reduce((sum: number, row: any) => sum + row.hits, 0);
-  if (hitCount > hitLimit || (hitCount > 0 && trial.snapshot.timeout) || failed.some((test: any) => test.timeout)) {
+  const hitCount = trial.records.reduce((sum, row) => sum + row.hits, 0);
+  if (hitCount > hitLimit || (hitCount > 0 && trial.snapshot.timeout) || failed.some(test => test.timeout)) {
     return { status: 'timeout', statusReason: hitCount > hitLimit ? 'Mutation hit limit reached' : 'Vitest test timeout' };
   }
   if (errors.length) {
     if (hitCount > 0) {
       const killerTests = failed.length
-        ? failed.map(({ id, name, file, project }: any) => ({ id, name, file, project }))
-        : [...expectedTests.values()].map(({ id, name, file, project }: any) => ({ id, name, file, project }));
+        ? failed.map(({ id, name, file, project }) => ({ id, name, file, project }))
+        : [...expectedTests.values()].map(({ id, name, file, project }) => ({ id, name, file, project }));
       return { status: 'killed', killedBy: 'unhandled-error', tests: killerTests, statusReason: errors.join('\n') };
     }
     return { status: 'error', statusReason: errors.join('\n') };
   }
-  if (hitCount > 0 && ['failed', 'interrupted'].includes(reason) && failed.length &&
-      failed.every((test: any) => expectedTests.has(test.id)) && [...expectedTests].every(([id, test]) =>
+  if (hitCount > 0 && ['failed', 'interrupted'].includes(reason!) && failed.length &&
+      failed.every(test => expectedTests.has(test.id)) && [...expectedTests].every(([id, test]) =>
         registered.has(id) || !collectedModules.has(moduleKey(test)))) {
-    return { status: 'killed', tests: failed.map(({ id, name, file, project }: any) => ({ id, name, file, project })) };
+    return { status: 'killed', tests: failed.map(({ id, name, file, project }) => ({ id, name, file, project })) };
   }
   if (hitCount > 0 && reason === 'passed' && !failed.length && [...expectedTests.keys()].every(id => actualPassed.has(id))) {
     return { status: 'survived' };
@@ -170,7 +346,7 @@ export function assessTrial(trial: any, expectedTests: Map<string, any>, hitLimi
 
 // Splits each pending mutation over the test files that reach it. A test file runs its share inside one worker.
 // Returns null when the baseline did not report exactly one record per test file.
-export function planInThread(records: any[], tests: Map<string, any>, pending: any[], workspace: string, timing: { tests: Record<string, number>; collection: Record<string, number> } = { tests: {}, collection: {} }): Record<string, any[]> | null {
+export function planInThread(records: readonly ModuleRecord[], tests: ReadonlyMap<string, TestIdentity>, pending: readonly PendingTrial[], workspace: string, timing: { tests: Record<string, number>; collection: Record<string, number> } = { tests: {}, collection: {} }): WorkerPlans | null {
   const modules = new Map<string, { coverage: ReturnType<typeof indexCoverage>; own: string[] }>();
   for (const record of records) {
     if (record.modules?.length !== 1) return null;
@@ -180,7 +356,7 @@ export function planInThread(records: any[], tests: Map<string, any>, pending: a
     const own = new Map([...tests].filter(([, test]) => test.project === project && resolve(workspace, test.file) === file));
     modules.set(key, { coverage: indexCoverage([record], own), own: [...own.keys()] });
   }
-  const plans: Record<string, any[]> = {};
+  const plans: WorkerPlans = {};
   for (const { mutant, plan } of pending) {
     for (const [key, { coverage, own }] of modules) {
       // An extra trial has its own id and runs a switch that another entry may also use.
@@ -188,7 +364,7 @@ export function planInThread(records: any[], tests: Map<string, any>, pending: a
       if (!local.hits) continue;
       // One run of this entry: loading the test file, then the tests it selects.
       const cost = (timing.collection[key] ?? 0) + (local.staticActivation ? own : [...local.covered])
-        .reduce((sum: number, test: string) => sum + (timing.tests[test] ?? 0), 0);
+        .reduce((sum, test) => sum + (timing.tests[test] ?? 0), 0);
       // A mutation that is active while the file loads runs every test of the file.
       (plans[key] ??= []).push({ id: mutant.id, hits: local.hits, hitLimit: plan.hits * 100, static: local.staticActivation, cost,
         tests: local.staticActivation ? own : [...local.covered],
@@ -198,22 +374,22 @@ export function planInThread(records: any[], tests: Map<string, any>, pending: a
   return plans;
 }
 
-function classify(plan: any, event: any): string {
+function classify(plan: WorkerPlan, event: WorkerEvent | undefined): string {
   if (!event) return 'open';
   if (event.stuck) return 'timeout';
   if (event.stuckControl) return 'open';
   if (event.unhandled || event.errors?.length || event.foreign || event.missing) return 'open';
-  if (event.hits > plan.hitLimit || (event.hits > 0 && event.timeout)) return 'timeout';
-  if (event.hits > 0 && event.failed.length) return 'killed';
-  if (event.hits > 0 && event.passed === event.expected) return 'survived';
+  if (event.hits! > plan.hitLimit || (event.hits! > 0 && event.timeout)) return 'timeout';
+  if (event.hits! > 0 && event.failed!.length) return 'killed';
+  if (event.hits! > 0 && event.passed === event.expected) return 'survived';
   return 'open';
 }
 
 // A mutation is settled when one test file killed it, or when every test file that reaches it answered.
 // The others are left for an isolated run.
-export function settleInThread(plans: Record<string, any[]>, events: any[], tests: Map<string, any>): Map<string, any> {
-  const answers = new Map(events.filter((event: any) => event.id !== undefined).map((event: any) => [JSON.stringify([event.module, event.id]), event]));
-  const parts = new Map<string, any[]>();
+export function settleInThread(plans: WorkerPlans, events: readonly WorkerEvent[], tests: ReadonlyMap<string, TestIdentity>): Map<string, TrialVerdict> {
+  const answers = new Map(events.filter(event => event.id !== undefined).map(event => [JSON.stringify([event.module, event.id]), event]));
+  const parts = new Map<string, Array<{ verdict: string; event: WorkerEvent | undefined }>>();
   for (const [module, list] of Object.entries(plans)) {
     for (const plan of list) {
       const event = answers.get(JSON.stringify([module, plan.id]));
@@ -221,12 +397,12 @@ export function settleInThread(plans: Record<string, any[]>, events: any[], test
       parts.get(plan.id)!.push({ verdict: classify(plan, event), event });
     }
   }
-  const settled = new Map<string, any>();
+  const settled = new Map<string, TrialVerdict>();
   for (const [id, list] of parts) {
-    const killers = list.filter(part => part.verdict === 'killed').flatMap(part => part.event.failed);
+    const killers = list.filter(part => part.verdict === 'killed').flatMap(part => part.event!.failed!);
     if (killers.length) {
-      settled.set(id, { status: 'killed', tests: killers.map(test => tests.get(test)).filter(Boolean)
-        .map(({ id: test, name, file, project }: any) => ({ id: test, name, file, project })) });
+      settled.set(id, { status: 'killed', tests: (killers.map(test => tests.get(test)).filter(Boolean) as TestIdentity[])
+        .map(({ id: test, name, file, project }) => ({ id: test, name, file, project })) });
     } else if (list.some(part => part.verdict === 'timeout')) {
       settled.set(id, { status: 'timeout', statusReason: list.some(part => part.event?.stuck) ? 'The worker stopped answering'
         : list.some(part => part.event?.timeout) ? 'Vitest test timeout' : 'Mutation hit limit reached' });
@@ -250,11 +426,11 @@ export function laneLimits({ concurrency = 1, isolatedTrials = false, sharedReso
   };
 }
 
-export function sharePlans(plans: Record<string, any[]>, count: number): Record<string, any[]>[] {
-  const shares: Record<string, any[]>[] = [];
+export function sharePlans(plans: WorkerPlans, count: number): WorkerPlans[] {
+  const shares: WorkerPlans[] = [];
   for (const [module, list] of Object.entries(plans)) {
     const lanes = Math.max(1, Math.min(count, list.length));
-    const weight = (plan: any) => (plan.cost ?? 0) + 1;
+    const weight = (plan: WorkerPlan) => (plan.cost ?? 0) + 1;
     const total = list.reduce((sum, plan) => sum + weight(plan), 0);
     let spent = 0;
     for (const plan of list) {
@@ -269,16 +445,16 @@ export function sharePlans(plans: Record<string, any[]>, count: number): Record<
 
 // The first step runs each mutation only in the test file where it is cheapest. Most mutations are killed there,
 // and the other test files then run only what is left.
-export function cheapestFirst(plans: Record<string, any[]>): { first: Record<string, any[]>; rest: Record<string, any[]> } {
-  const cheapest = new Map<string, { module: string; plan: any }>();
+export function cheapestFirst(plans: WorkerPlans): { first: WorkerPlans; rest: WorkerPlans } {
+  const cheapest = new Map<string, { module: string; plan: WorkerPlan }>();
   for (const [module, list] of Object.entries(plans)) {
     for (const plan of list) {
       const best = cheapest.get(plan.id);
       if (!best || (plan.cost ?? 0) < (best.plan.cost ?? 0)) cheapest.set(plan.id, { module, plan });
     }
   }
-  const first: Record<string, any[]> = {};
-  const rest: Record<string, any[]> = {};
+  const first: WorkerPlans = {};
+  const rest: WorkerPlans = {};
   for (const [module, list] of Object.entries(plans)) {
     for (const plan of list) ((cheapest.get(plan.id)!.module === module ? first : rest)[module] ??= []).push(plan);
   }
@@ -286,31 +462,31 @@ export function cheapestFirst(plans: Record<string, any[]>): { first: Record<str
 }
 
 // The plan without the entries of the given mutations.
-export function withoutMutations(plans: Record<string, any[]>, ids: Set<string>): Record<string, any[]> {
-  return Object.fromEntries(Object.entries(plans).map(([module, list]) => [module, list.filter((plan: any) => !ids.has(plan.id))])
+export function withoutMutations(plans: WorkerPlans, ids: Set<string>): WorkerPlans {
+  return Object.fromEntries(Object.entries(plans).map(([module, list]) => [module, list.filter(plan => !ids.has(plan.id))])
     .filter(([, list]) => list.length));
 }
 
 // What the runs so far left for another one: entries without an answer. A test file whose control run differed
 // starts again in a new worker without the mutation it stopped at, up to `restarts` times; after that its
 // unanswered entries wait for fresh runs. A worker that hung has its mutation settled.
-export function unanswered(plans: Record<string, any[]>, events: any[], restarts = 0): Record<string, any[]> {
-  const stops = new Map<string, Set<any>>();
+export function unanswered(plans: WorkerPlans, events: readonly WorkerEvent[], restarts = 0): WorkerPlans {
+  const stops = new Map<string, Set<string | null>>();
   for (const event of events) {
     if (event.stop === undefined) continue;
     if (!stops.has(event.module)) stops.set(event.module, new Set());
     stops.get(event.module)!.add(event.stop);
   }
-  const done = new Set(events.filter((event: any) => event.id !== undefined).map((event: any) => JSON.stringify([event.module, event.id])));
+  const done = new Set(events.filter(event => event.id !== undefined).map(event => JSON.stringify([event.module, event.id])));
   return Object.fromEntries(Object.entries(plans).filter(([module]) => (stops.get(module)?.size ?? 0) <= restarts)
-    .map(([module, list]) => [module, list.filter((plan: any) => !done.has(JSON.stringify([module, plan.id])) && !stops.get(module)?.has(plan.id))])
+    .map(([module, list]) => [module, list.filter(plan => !done.has(JSON.stringify([module, plan.id])) && !stops.get(module)?.has(plan.id))])
     .filter(([, list]) => list.length));
 }
 
 // Why a worker left a mutation for a fresh run, for the report. The first reason found among its test files is given.
-export function openReasons(plans: Record<string, any[]>, events: any[]): Map<string, string> {
-  const answers = new Map(events.filter((event: any) => event.id !== undefined).map((event: any) => [JSON.stringify([event.module, event.id]), event]));
-  const stops = new Map<string, Set<any>>();
+export function openReasons(plans: WorkerPlans, events: readonly WorkerEvent[]): Map<string, string> {
+  const answers = new Map(events.filter(event => event.id !== undefined).map(event => [JSON.stringify([event.module, event.id]), event]));
+  const stops = new Map<string, Set<string | null>>();
   for (const event of events) {
     if (event.stop !== undefined) stops.set(event.module, (stops.get(event.module) ?? new Set()).add(event.stop));
   }
@@ -334,9 +510,9 @@ export function openReasons(plans: Record<string, any[]>, events: any[]): Map<st
 
 // Specific sub-reason why a module's worker stopped (e.g., `control-failed`, `control-timeout`, `runner-error`),
 // keyed by mutation id for entries whose openReason is `worker-stopped`.
-export function workerStopDetails(plans: Record<string, any[]>, events: any[]): Map<string, string> {
-  const answers = new Map(events.filter((event: any) => event.id !== undefined).map((event: any) => [JSON.stringify([event.module, event.id]), event]));
-  const stops = new Map<string, Set<any>>();
+export function workerStopDetails(plans: WorkerPlans, events: readonly WorkerEvent[]): Map<string, string> {
+  const answers = new Map(events.filter(event => event.id !== undefined).map(event => [JSON.stringify([event.module, event.id]), event]));
+  const stops = new Map<string, Set<string | null>>();
   const detailById = new Map<string, string>();
   const lastStopDetail = new Map<string, string>();
   for (const event of events) {
@@ -380,9 +556,9 @@ function moduleFileOf(moduleKey: unknown, workspace: string): string {
 // Summarizes worker stop events by sub-reason, test location, and hit-count signature, ordered by
 // descending frequency (capped at `maxEntries`, default 10), so users can pinpoint which test leaked
 // state or changed hit counts during control checks.
-export function summarizeWorkerStops(events: any[], tests: Map<string, any> = new Map(), workspace = '', maxEntries = 10) {
-  const buckets = new Map<string, any>();
-  const touch = (key: string, init: Record<string, any>, mutantId: string | null, hits: { expected: number; actual: number } | null) => {
+export function summarizeWorkerStops(events: readonly WorkerEvent[], tests: ReadonlyMap<string, Partial<TestIdentity>> = new Map(), workspace = '', maxEntries = 10) {
+  const buckets = new Map<string, WorkerStopBucket>();
+  const touch = (key: string, init: WorkerStopSource, mutantId: string | null, hits: { expected: number; actual: number } | null) => {
     let bucket = buckets.get(key);
     if (!bucket) {
       bucket = { ...init, count: 0, mutants: [] };
@@ -407,7 +583,7 @@ export function summarizeWorkerStops(events: any[], tests: Map<string, any> = ne
       ? event.stop
       : (typeof event.activeMutant === 'string' && event.activeMutant.length ? event.activeMutant : null);
     const hits = detail === 'control-hits-changed' && Number.isFinite(event.expectedHits) && Number.isFinite(event.actualHits)
-      ? { expected: event.expectedHits, actual: event.actualHits }
+      ? { expected: event.expectedHits!, actual: event.actualHits! }
       : null;
     const hitsKey = hits ? `${hits.expected}->${hits.actual}` : '';
     if (Array.isArray(event.failedTests) && event.failedTests.length > 0) {
@@ -426,7 +602,7 @@ export function summarizeWorkerStops(events: any[], tests: Map<string, any> = ne
     } else if (Array.isArray(event.tests) && event.tests.length > 1) {
       const firstInfo = tests?.get?.(event.tests[0]);
       const file = firstInfo?.file ?? moduleFile;
-      const uniqueIds = [...new Set<string>(event.tests)];
+      const uniqueIds = [...new Set(event.tests)];
       const subsetKey = [...uniqueIds].sort().join('\0');
       const sampleTests = uniqueIds.slice(0, 3).map(testId => tests?.get?.(testId)?.name ?? testId);
       touch(
@@ -474,11 +650,56 @@ export interface AfterFailedTrialHookSettings {
   env?: Record<string, string | undefined>;
 }
 
-function hookCommand(command: unknown, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000, signal, env = {} }: AfterFailedTrialHookSettings = {}): any {
+interface HookSpawnOptions {
+  cwd: string;
+  stdio: Array<'ignore' | 'pipe'>;
+  env: NodeJS.ProcessEnv;
+  shell?: boolean;
+}
+
+// How a hook is started, or why it is not.
+type HookTask = { skip: AfterFailedTrialHookResult } | {
+  skip?: undefined;
+  file: string;
+  args: string[];
+  options: HookSpawnOptions;
+  effectiveTimeout?: number;
+  deadline: number;
+};
+
+interface HookProcessResult {
+  status: number | null;
+  error?: Error;
+  stderr?: string | null;
+  output?: Readonly<Record<number, string | null | undefined>> | null;
+}
+
+// What hook-process.mjs writes to file descriptor 3.
+interface HookSupervisorOutcome {
+  status?: number | null;
+  signal?: string | null;
+  error?: string;
+  timedOut?: boolean;
+  interrupted?: string;
+  killRefused?: string;
+}
+
+export interface AfterFailedTrialHookResult {
+  ran: boolean;
+  skipped?: string;
+  status?: number | null;
+  error?: string;
+  stderr?: string;
+  interrupted?: string;
+  timedOut?: boolean;
+  killRefused?: string;
+}
+
+function hookCommand(command: unknown, { cwd, reason = 'failed', mutantId = '', workspace = '', originalRoot = '', timeoutMs = 60_000, signal, env = {} }: AfterFailedTrialHookSettings = {}): HookTask {
   if (typeof command !== 'string' || !command.trim()) return { skip: { ran: false } };
   if (signal?.aborted) return { skip: { ran: false, skipped: 'aborted' } };
   const effectiveTimeout = hookTimeoutMs(timeoutMs);
-  const options = {
+  const options: HookSpawnOptions = {
     cwd: cwd || originalRoot || workspace || process.cwd(),
     stdio: ['ignore', 'ignore', 'pipe'],
     env: {
@@ -500,9 +721,9 @@ function hookCommand(command: unknown, { cwd, reason = 'failed', mutantId = '', 
   };
 }
 
-function hookOutcome({ options, effectiveTimeout }: { options: any; effectiveTimeout?: number }, res: any): any {
+function hookOutcome({ options, effectiveTimeout }: { options: HookSpawnOptions; effectiveTimeout?: number }, res: HookProcessResult): AfterFailedTrialHookResult {
   if (options.shell) return { ran: true, status: res.status, error: res.error?.message, stderr: res.stderr ?? '' };
-  let outcome: Record<string, any> = {};
+  let outcome: HookSupervisorOutcome = {};
   try {
     outcome = JSON.parse(res.output?.[3] || '{}');
   } catch {
@@ -514,7 +735,7 @@ function hookOutcome({ options, effectiveTimeout }: { options: any; effectiveTim
     ?? (Number.isInteger(outcome.status) || outcome.status === null ? undefined : 'The hook supervisor reported no outcome');
   return {
     ran: true,
-    status: Number.isInteger(outcome.status) ? outcome.status : null,
+    status: Number.isInteger(outcome.status) ? outcome.status! : null,
     error,
     stderr: res.stderr ?? '',
     // How the hook ended, for a report of a hook that outlived its stop (see hook-process.mjs).
@@ -526,18 +747,18 @@ function hookOutcome({ options, effectiveTimeout }: { options: any; effectiveTim
 
 // Keep the synchronous adapter for direct callers. CLI paths await the supervisor so that a signal sent
 // only to the CLI can interrupt a reset while it is running.
-export function runAfterFailedTrialHook(command: unknown, settings?: AfterFailedTrialHookSettings) {
+export function runAfterFailedTrialHook(command: unknown, settings?: AfterFailedTrialHookSettings): AfterFailedTrialHookResult {
   const task = hookCommand(command, settings);
   if (task.skip) return task.skip;
   const result = spawnSync(task.file, task.args, { ...task.options, encoding: 'utf8', timeout: task.deadline });
   return hookOutcome(task, result);
 }
 
-export async function runAfterFailedTrialHookAsync(command: unknown, settings?: AfterFailedTrialHookSettings) {
+export async function runAfterFailedTrialHookAsync(command: unknown, settings?: AfterFailedTrialHookSettings): Promise<AfterFailedTrialHookResult> {
   const task = hookCommand(command, settings);
   if (task.skip) return task.skip;
   const signal = settings?.signal;
-  const result = await new Promise(resolve => {
+  const result = await new Promise<HookProcessResult>(resolve => {
     const child = spawn(task.file, task.args, task.options);
     let error: Error | undefined;
     let stderr = Buffer.alloc(0);
@@ -555,13 +776,13 @@ export async function runAfterFailedTrialHookAsync(command: unknown, settings?: 
       error = new Error('The hook supervisor did not finish in time');
       stop();
     }, task.deadline);
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr!.on('data', (chunk: Buffer) => {
       if (stderr.length < 65_536) stderr = Buffer.concat([stderr, chunk.subarray(0, 65_536 - stderr.length)]);
     });
-    (child.stdio[3] as NodeJS.ReadableStream | null)?.setEncoding('utf8').on('data', (data: string) => { outcome += data; });
+    (child.stdio[3] as NodeJS.ReadableStream | null | undefined)?.setEncoding('utf8').on('data', (data: string) => { outcome += data; });
     child.once('error', (failure: Error) => { error = failure; });
     // On Windows only the shell is supervised. Its background jobs may still own the output pipe.
-    if (task.options.shell) child.once('exit', () => child.stderr.destroy());
+    if (task.options.shell) child.once('exit', () => child.stderr!.destroy());
     child.once('close', (status: number | null) => {
       clearTimeout(deadline);
       clearTimeout(escalation);
@@ -576,20 +797,42 @@ export async function runAfterFailedTrialHookAsync(command: unknown, settings?: 
 
 const afterFailedTrialTrackerSymbol = Symbol.for('targeted-mutation-ts/after-failed-trial-tracker');
 
-export function ensureAfterFailedTrialTracker(options: any) {
+interface AfterFailedTrialTracker {
+  runs: number;
+  failures: number;
+  warned: boolean;
+}
+
+// Any options object can carry the tracker under its symbol.
+interface TrackedOptions {
+  [afterFailedTrialTrackerSymbol]?: AfterFailedTrialTracker;
+  onHookWarning?: unknown;
+}
+
+export interface HookTrialTotals {
+  afterFailedTrialRuns?: number;
+  afterFailedTrialFailures?: number;
+  [key: string]: unknown;
+}
+
+interface ReportWithTrials {
+  trials?: HookTrialTotals;
+}
+
+export function ensureAfterFailedTrialTracker(options: object | null | undefined): AfterFailedTrialTracker | null {
   if (!options || typeof options !== 'object') return null;
-  if (!options[afterFailedTrialTrackerSymbol]) {
+  if (!(options as TrackedOptions)[afterFailedTrialTrackerSymbol]) {
     Object.defineProperty(options, afterFailedTrialTrackerSymbol, {
       value: { runs: 0, failures: 0, warned: false },
       enumerable: false,
       configurable: true,
     });
   }
-  return options[afterFailedTrialTrackerSymbol];
+  return (options as TrackedOptions)[afterFailedTrialTrackerSymbol]!;
 }
 
-export function shareAfterFailedTrialTracker(source: any, target: any) {
-  const tracker = source?.[afterFailedTrialTrackerSymbol];
+export function shareAfterFailedTrialTracker<T>(source: object | null | undefined, target: T): T {
+  const tracker = (source as TrackedOptions | null | undefined)?.[afterFailedTrialTrackerSymbol];
   if (tracker && target && typeof target === 'object') {
     Object.defineProperty(target, afterFailedTrialTrackerSymbol, {
       value: tracker,
@@ -600,16 +843,16 @@ export function shareAfterFailedTrialTracker(source: any, target: any) {
   return target;
 }
 
-export function warnAfterFailedTrialFailureOnce(options: any, detail: string): void {
+export function warnAfterFailedTrialFailureOnce(options: object | null | undefined, detail: string): void {
   const tracker = ensureAfterFailedTrialTracker(options);
   if (!tracker || tracker.warned) return;
   tracker.warned = true;
   const message = `Warning: --after-failed-trial hook failed (${detail}); subsequent trials may run against dirty external state.`;
-  if (typeof options.onHookWarning === 'function') options.onHookWarning(message);
+  if (typeof (options as TrackedOptions).onHookWarning === 'function') ((options as TrackedOptions).onHookWarning as (message: string) => void)(message);
   else process.stderr.write(`${message}\n`);
 }
 
-export function recordAfterFailedTrialResult(options: any, hookRes: any): void {
+export function recordAfterFailedTrialResult(options: object | null | undefined, hookRes: AfterFailedTrialHookResult | null | undefined): void {
   if (!hookRes?.ran) return;
   const tracker = ensureAfterFailedTrialTracker(options);
   if (!tracker) return;
@@ -622,17 +865,17 @@ export function recordAfterFailedTrialResult(options: any, hookRes: any): void {
   warnAfterFailedTrialFailureOnce(options, detail);
 }
 
-export function applyAfterFailedTrialTotals(report: any, options: any) {
-  const tracker = options?.[afterFailedTrialTrackerSymbol];
+export function applyAfterFailedTrialTotals<T>(report: T, options: object | null | undefined): T {
+  const tracker = (options as TrackedOptions | null | undefined)?.[afterFailedTrialTrackerSymbol];
   if (!report || !tracker || (tracker.runs === 0 && tracker.failures === 0)) return report;
   const runs = tracker.runs;
   const failures = tracker.failures;
   tracker.runs = 0;
   tracker.failures = 0;
-  const prev = report.trials && typeof report.trials === 'object' ? report.trials : {};
+  const prev: HookTrialTotals = (report as ReportWithTrials).trials && typeof (report as ReportWithTrials).trials === 'object' ? (report as ReportWithTrials).trials! : {};
   const nextRuns = (prev.afterFailedTrialRuns ?? 0) + runs;
   const nextFailures = (prev.afterFailedTrialFailures ?? 0) + failures;
-  report.trials = {
+  (report as ReportWithTrials).trials = {
     ...prev,
     ...(nextRuns > 0 ? { afterFailedTrialRuns: nextRuns } : {}),
     ...(nextFailures > 0 ? { afterFailedTrialFailures: nextFailures } : {}),
@@ -640,10 +883,10 @@ export function applyAfterFailedTrialTotals(report: any, options: any) {
   return report;
 }
 
-export function mergeHookTrials(primary: any, secondary: any) {
+export function mergeHookTrials(primary: unknown, secondary: unknown): HookTrialTotals | undefined {
   if (!primary && !secondary) return undefined;
-  const a = primary && typeof primary === 'object' ? primary : {};
-  const b = secondary && typeof secondary === 'object' ? secondary : {};
+  const a: HookTrialTotals = primary && typeof primary === 'object' ? primary as HookTrialTotals : {};
+  const b: HookTrialTotals = secondary && typeof secondary === 'object' ? secondary as HookTrialTotals : {};
   const runs = (a.afterFailedTrialRuns ?? 0) + (b.afterFailedTrialRuns ?? 0);
   const failures = (a.afterFailedTrialFailures ?? 0) + (b.afterFailedTrialFailures ?? 0);
   const merged = {

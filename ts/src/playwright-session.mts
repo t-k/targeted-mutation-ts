@@ -124,11 +124,11 @@ interface PlaywrightAgreementEntry {
   agreeing: Set<string>;
   differing: Set<string>;
   unsure: Set<string>;
-  outside: number;
-  outsideUnsure: number;
-  differ: number;
-  agree: number;
-  unknown: number;
+  outside: boolean;
+  outsideUnsure: boolean;
+  differ?: unknown;
+  agree?: unknown;
+  unknown?: unknown;
   realCopy?: boolean;
   nonArray?: boolean;
   nonPlain?: boolean;

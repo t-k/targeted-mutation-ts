@@ -1,12 +1,211 @@
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
+import type { ByteSpan, SourceLocation } from './types.mjs';
 
-export function isLikelyEquivalentDiagnostic(diagnostic: any): boolean {
-  return diagnostic?.equivalenceHint === 'likely-equivalent' &&
-    !diagnostic?.weakened &&
-    (!Array.isArray(diagnostic?.mutations) || diagnostic.mutations.length <= 1);
+// The report as the renderers read it. It may come from a JSON file or an earlier version, so every field is
+// optional, and text fields are printed through `printable` whatever they hold.
+interface ReportedTestCase {
+  file?: unknown;
+  name?: unknown;
+  operands?: unknown;
 }
 
-export function countGateGaps(diagnostics: any, { ignoreLikelyEquivalent = false }: { ignoreLikelyEquivalent?: boolean } = {}): number {
+export type ReportedTest = string | ReportedTestCase;
+
+export interface ReportedMutation {
+  rule?: string;
+  edit?: ByteSpan;
+  original?: string;
+  replacement?: string;
+  [key: string]: unknown;
+}
+
+export interface ReportedMutant {
+  id?: string;
+  site?: string;
+  sharedWith?: string;
+  rule?: string;
+  mutatorName?: string;
+  operator?: string;
+  operatorSwap?: unknown;
+  original?: string;
+  replacement?: string;
+  edit?: ByteSpan;
+  location?: Partial<SourceLocation>;
+  status?: string;
+  statusReason?: string;
+  evidence?: string;
+  coveredBy?: { rule?: unknown; findingId?: unknown; site?: unknown };
+  priorKilled?: unknown;
+  warmServer?: boolean;
+  tests?: unknown;
+  killedBy?: unknown;
+  reachedTests?: unknown;
+  since?: string;
+  together?: boolean;
+  addedOnly?: boolean;
+  snippet?: string;
+  [baselineSuppressedSymbol]?: unknown;
+  [key: string]: unknown;
+}
+
+interface ReachedCode {
+  test?: string;
+  expression?: string;
+  location: { file?: string; line?: number };
+}
+
+export interface ReportedGap {
+  kind?: string;
+  site?: string;
+  rule?: string;
+  findingId?: string;
+  operator?: string;
+  location?: Partial<SourceLocation>;
+  expression?: string;
+  comparison?: { expression?: string; left?: string; right?: string; [key: string]: unknown };
+  mutations?: ReportedMutation[];
+  witness?: {
+    input?: unknown;
+    arguments?: unknown[];
+    operands?: unknown[];
+    original?: unknown;
+    mutant?: unknown;
+    call?: unknown;
+    expression?: string;
+    [key: string]: unknown;
+  };
+  example?: { operands?: unknown[]; original?: unknown; mutant?: unknown };
+  tests?: ReportedTest[];
+  outsideTests?: boolean;
+  concurrentTests?: boolean;
+  reachedBy?: number | ReportedTest[];
+  reachedTests?: ReportedTest[];
+  observedInputs?: unknown[];
+  feasibleThresholds?: unknown;
+  feasibleMargins?: unknown;
+  missing?: string;
+  uncertain?: boolean;
+  advice?: string;
+  note?: string;
+  equivalenceHint?: string;
+  equivalenceReason?: string;
+  ignoreSelector?: string;
+  suggestedTest?: string;
+  suggestedTestFile?: string;
+  exampleCall?: string;
+  requirement?: string;
+  verification?: { status?: string; baselineWithWitness?: string; rewriteWithWitness?: string };
+  effects?: { nowRuns?: ReachedCode[]; noLongerRuns?: ReachedCode[] };
+  strengthens?: { kind?: string; file?: string; test?: string; expression?: string; call?: string; original?: unknown; edited?: unknown };
+  seed?: { file?: string; test?: string };
+  uiDiffs?: Array<{ locator?: unknown; originalText?: unknown; editedText?: unknown }>;
+  priorKilled?: { tests?: ReportedTest[] };
+  priorSurvived?: { source?: string };
+  weakened?: { since?: unknown };
+  since?: string;
+  together?: boolean;
+  addedOnly?: boolean;
+  subhunk?: boolean;
+  snippet?: string;
+  [key: string]: unknown;
+}
+
+interface ReportedBaseline {
+  status?: string;
+  reason?: unknown;
+  tests?: number | unknown[];
+  timeoutSeconds?: number;
+  output?: string;
+  files?: unknown;
+  failedTests?: Array<{ file?: unknown; name?: unknown; failures?: unknown[] }>;
+  fileErrors?: Array<{ file?: unknown; message?: unknown }>;
+  errors?: unknown[];
+  hints?: unknown[];
+}
+
+interface ReportedWorkerStop {
+  detail?: string;
+  file?: string;
+  test?: string;
+  tests?: string[];
+  testCount?: number;
+  count?: number;
+  mutants?: string[];
+  expectedHits?: number;
+  actualHits?: number;
+}
+
+interface ReportedTrials {
+  isolated?: number;
+  fallbackReasons?: Record<string, number>;
+  workerStopReasons?: Record<string, number>;
+  workerStops?: ReportedWorkerStop[];
+  verified?: { sampled: number; mismatches?: unknown[] };
+}
+
+interface FunctionSummaryRow {
+  file: string;
+  line: number;
+  function: string;
+  survived: number;
+  gaps: number;
+  unreached: number;
+  edits: number;
+}
+
+export interface RenderableReport {
+  runner?: string;
+  mutators?: string;
+  profile?: unknown;
+  evaluation?: string;
+  extraction?: Array<{ file?: string; path?: string; reason?: string; diagnostics?: unknown[] }>;
+  mutants?: ReportedMutant[];
+  diagnostics?: ReportedGap[];
+  baseline?: ReportedBaseline;
+  trials?: ReportedTrials;
+  capabilities?: { operandRecording?: unknown };
+  checkpoint?: { applied?: number; resumed?: unknown; reused?: number };
+  functionSummary?: unknown;
+  instrumented?: { hint?: unknown };
+  interrupted?: boolean;
+  interruptedSignal?: unknown;
+  unevaluatedCount?: number;
+  unloadedFiles?: unknown;
+  noSitesReason?: unknown;
+  scannedFiles?: number;
+  sessionFailure?: { reason?: unknown; activeMutants?: Array<{ id?: string; file?: string; line?: number }>; [key: string]: unknown };
+  shard?: { index: number; total: number };
+  sourceApplication?: unknown;
+  dynamicEditsPossible?: boolean;
+  suppressed?: { baseline?: number; [key: string]: unknown };
+  weakened?: { checked: number; totalSurvivors: number; unchecked: number; limit?: number };
+  witnessSearch?: { candidates: number; matched?: number };
+  [key: string]: unknown;
+}
+
+// Something a session wrote to its log; only the failure fields are read here.
+interface SessionLogEvent {
+  error?: unknown;
+  activeMutants?: unknown;
+  teardownOverran?: unknown;
+}
+
+interface SessionProcessResult {
+  status?: number | null;
+  signal?: string | null;
+  error?: { message?: string };
+  stderr?: unknown;
+}
+
+type AnnotatableGaps = Parameters<typeof annotateFindingIds>[0];
+
+export function isLikelyEquivalentDiagnostic(diagnostic: Pick<ReportedGap, 'equivalenceHint' | 'weakened' | 'mutations'> | null | undefined): boolean {
+  return diagnostic?.equivalenceHint === 'likely-equivalent' &&
+    !diagnostic?.weakened &&
+    (!Array.isArray(diagnostic?.mutations) || diagnostic!.mutations.length <= 1);
+}
+
+export function countGateGaps(diagnostics: unknown, { ignoreLikelyEquivalent = false }: { ignoreLikelyEquivalent?: boolean } = {}): number {
   const list = Array.isArray(diagnostics) ? diagnostics : [];
   if (!ignoreLikelyEquivalent) return list.length;
   return list.filter(d => !isLikelyEquivalentDiagnostic(d)).length;
@@ -317,7 +516,7 @@ function headCutSlice(text: string, wrapperStart: number, cutHead: number, end: 
   return text.slice(0, end);
 }
 
-const at = (location: any): string => {
+const at = (location: Partial<SourceLocation> | null | undefined): string => {
   if (!location) return '(unknown location)';
   const file = printable(location.file);
   if (location.line !== undefined && location.column !== undefined) return `${file}:${location.line}:${location.column}`;
@@ -325,7 +524,7 @@ const at = (location: any): string => {
   return file;
 };
 
-function describeEdit(mutant: any): string {
+function describeEdit(mutant: ReportedMutant): string {
   const name = mutant.mutatorName ?? mutant.rule ?? 'edit';
   if (mutant.since !== undefined) {
     const rev = printable(mutant.since.slice(0, 12));
@@ -350,7 +549,7 @@ function formatCollectedFiles(files: unknown, limit = 10): string | null {
   return `  Collected test files (${files.length}): ${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}`;
 }
 
-function describeBaseline(baseline: any = {}): string[] {
+function describeBaseline(baseline: ReportedBaseline = {}): string[] {
   const collectedLine = formatCollectedFiles(baseline.files);
   if (baseline.status === 'timeout') {
     const limit = baseline.timeoutSeconds !== undefined ? ` after ${baseline.timeoutSeconds}s` : '';
@@ -384,7 +583,7 @@ function describeBaseline(baseline: any = {}): string[] {
     lines.push(`  ERROR ${msg}`);
   }
   const hasOpaqueWebServerError = Boolean(baseline.errors?.length) &&
-    baseline.errors.every((error: unknown) => /config\.webServer/i.test(firstLine(error)));
+    baseline.errors!.every(error => /config\.webServer/i.test(firstLine(error)));
   if (!baseline.failedTests?.length && !baseline.fileErrors?.length &&
       (!baseline.errors?.length || hasOpaqueWebServerError) && baseline.output?.trim()) {
     const outputLines = printable(baseline.output).trim().split('\n')
@@ -400,9 +599,9 @@ function describeBaseline(baseline: any = {}): string[] {
   return lines;
 }
 
-function formatAssertionDetails(gap: any): string[] {
+function formatAssertionDetails(gap: ReportedGap): string[] {
   const lines: string[] = [];
-  const shown = (gap.tests ?? []).slice(0, 3).map((test: any) => `${printable(test.file)} > ${printable(test.name)}`);
+  const shown = ((gap.tests ?? []) as ReportedTestCase[]).slice(0, 3).map(test => `${printable(test.file)} > ${printable(test.name)}`);
   const more = (gap.tests?.length ?? 0) - shown.length;
   const where = [...shown, ...(more > 0 ? [`${more} more`] : []), ...(gap.outsideTests ? ['code outside the tests'] : []), ...(gap.concurrentTests ? ['concurrent tests'] : [])].join('; ');
   const operands = gap.example?.operands ? ` (operands ${gap.example.operands.map(printable).join(', ')})` : '';
@@ -415,7 +614,7 @@ function formatAssertionDetails(gap: any): string[] {
   return lines;
 }
 
-function describeGap(gap: any, { grouped = false }: { grouped?: boolean } = {}): string[] {
+function describeGap(gap: ReportedGap, { grouped = false }: { grouped?: boolean } = {}): string[] {
   const ruleLabel = gap.rule ?? (gap.comparison ? gap.mutations?.[0]?.rule : undefined);
   const idTag = gap.findingId ? `  [${printable(gap.findingId)}]` : '';
   const header = grouped
@@ -428,20 +627,20 @@ function describeGap(gap: any, { grouped = false }: { grouped?: boolean } = {}):
   if (gap.comparison && gap.expression === undefined) {
     lines.push(`${indent}\`${printable(gap.comparison.expression)}\``);
     const cmpLabel = gap.exampleCall ? 'comparison: ' : '';
-    if (inputs && !witness.arguments && inputs.length === 2) {
+    if (inputs && !witness!.arguments && inputs.length === 2) {
       const rightVal = printable(inputs[1]);
       const rightLabel = printable(gap.comparison.right) === rightVal
         ? ''
         : `, ${printable(gap.comparison.right)} = ${rightVal}`;
       lines.push(`${indent}this comparison never saw ${printable(gap.comparison.left)} = ${printable(inputs[0])}${rightLabel} ` +
-        `(${cmpLabel}original ${printable(witness.original)}, edited ${printable(witness.mutant)})`);
+        `(${cmpLabel}original ${printable(witness!.original)}, edited ${printable(witness!.mutant)})`);
     } else if (inputs) {
-      lines.push(`${indent}${witness.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
-        `${cmpLabel}original ${printable(witness.original)}, edited ${printable(witness.mutant)}`);
+      lines.push(`${indent}${witness!.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
+        `${cmpLabel}original ${printable(witness!.original)}, edited ${printable(witness!.mutant)}`);
     }
   } else if (inputs) {
-    lines.push(`${indent}${witness.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
-      `original ${printable(witness.original)}, edited ${printable(witness.mutant)}`);
+    lines.push(`${indent}${witness!.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
+      `original ${printable(witness!.original)}, edited ${printable(witness!.mutant)}`);
   }
   if (gap.expression !== undefined) {
     const edit = gap.mutations?.[0]?.replacement;
@@ -489,7 +688,7 @@ function describeGap(gap: any, { grouped = false }: { grouped?: boolean } = {}):
         `${indent}add a test that fails without the change`);
     }
   }
-  for (const [label, list] of [['also evaluates', gap.effects?.nowRuns], ['no longer evaluates', gap.effects?.noLongerRuns]]) {
+  for (const [label, list] of [['also evaluates', gap.effects?.nowRuns], ['no longer evaluates', gap.effects?.noLongerRuns]] as Array<[string, ReachedCode[] | undefined]>) {
     for (const entry of list ?? []) {
       lines.push(`${indent}with the edit, ${entry.test === undefined ? 'loading the file' : `\`${printable(entry.test)}\``} ${label} ` +
         `\`${firstLine(entry.expression)}\` (${printable(entry.location.file)}:${entry.location.line})`);
@@ -508,12 +707,12 @@ function describeGap(gap: any, { grouped = false }: { grouped?: boolean } = {}):
     lines.push(`${indent}UI diff (${printable(ui.locator)}): "${printable(ui.originalText)}" -> "${printable(ui.editedText)}"`);
   }
   if (gap.kind === 'INPUT GAP' && gap.reachedTests?.length) {
-    const names = gap.reachedTests.slice(0, 3).map((t: any) => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
+    const names = gap.reachedTests.slice(0, 3).map(t => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
     const extra = gap.reachedTests.length > 3 ? ` (+${gap.reachedTests.length - 3} more)` : '';
     lines.push(`${indent}reached by: ${names.join(', ')}${extra}`);
   }
   if (gap.priorKilled) {
-    const priorTests = (gap.priorKilled.tests ?? []).slice(0, 2).map((t: any) => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
+    const priorTests = (gap.priorKilled.tests ?? []).slice(0, 2).map(t => (typeof t === 'string' ? printable(t) : `${printable(t.file)} > ${printable(t.name)}`));
     const suffix = priorTests.length ? ` (${priorTests.join(', ')})` : '';
     lines.push(`${indent}prior report: killed${suffix} (disagreed with current runner)`);
   }
@@ -543,12 +742,12 @@ function describeGap(gap: any, { grouped = false }: { grouped?: boolean } = {}):
   return lines;
 }
 
-function dedupeRenderedGaps(gaps: any[]): any[] {
+function dedupeRenderedGaps(gaps: ReportedGap[]): ReportedGap[] {
   const seen = new Set<string>();
-  const out: any[] = [];
+  const out: ReportedGap[] = [];
   for (const gap of gaps) {
     if (gap.kind === 'INPUT GAP' && gap.site && Array.isArray(gap.witness?.operands)) {
-      const key = JSON.stringify([gap.site, gap.witness.operands, gap.witness.original, gap.witness.mutant]);
+      const key = JSON.stringify([gap.site, gap.witness!.operands, gap.witness!.original, gap.witness!.mutant]);
       if (seen.has(key)) continue;
       seen.add(key);
     }
@@ -557,20 +756,20 @@ function dedupeRenderedGaps(gaps: any[]): any[] {
   return out;
 }
 
-function editSpanOf(gap: any): [number, number] | null {
+function editSpanOf(gap: ReportedGap | null | undefined): [number, number] | null {
   const edit = gap?.mutations?.[0]?.edit;
   if (Array.isArray(edit) && Number.isInteger(edit[0]) && Number.isInteger(edit[1]) && edit[1] >= edit[0]) {
-    return edit as [number, number];
+    return edit;
   }
-  if (Number.isInteger(gap?.location?.start) && Number.isInteger(gap?.location?.end) && gap.location.end >= gap.location.start) {
-    return [gap.location.start, gap.location.end];
+  if (Number.isInteger(gap?.location?.start) && Number.isInteger(gap?.location?.end) && gap!.location!.end! >= gap!.location!.start!) {
+    return [gap!.location!.start!, gap!.location!.end!];
   }
   return null;
 }
 
-function groupGapsByLocation(gaps: any[]): Array<{ loc: string; gaps: any[] }> {
+function groupGapsByLocation(gaps: ReportedGap[]): Array<{ loc: string; gaps: ReportedGap[] }> {
   const order: string[] = [];
-  const byLoc = new Map<string, any[]>();
+  const byLoc = new Map<string, ReportedGap[]>();
   // Group overlapping sub-hunk UNTESTED CHANGE diagnostics under their enclosing whole-hunk location
   // while keeping every individual diagnostic intact in JSON output.
   const wholeHunkRanges: Array<{ file: string; start: number; end: number; loc: string }> = [];
@@ -585,7 +784,7 @@ function groupGapsByLocation(gaps: any[]): Array<{ loc: string; gaps: any[] }> {
     if (gap.kind === 'UNTESTED CHANGE' && gap.subhunk && gap.location?.file) {
       const span = editSpanOf(gap);
       if (span) {
-        const parent = wholeHunkRanges.find(h => h.file === gap.location.file && h.start <= span[0] && h.end >= span[1]);
+        const parent = wholeHunkRanges.find(h => h.file === gap.location!.file && h.start <= span[0] && h.end >= span[1]);
         if (parent) loc = parent.loc;
       }
     }
@@ -611,7 +810,7 @@ interface FileSummaryRow {
   other: number;
 }
 
-function buildFileSummaryRows(mutants: any[], gaps: any[]): FileSummaryRow[] {
+function buildFileSummaryRows(mutants: ReportedMutant[], gaps: ReportedGap[]): FileSummaryRow[] {
   const rows = new Map<string, FileSummaryRow>();
   const getRow = (file: unknown): FileSummaryRow => {
     const key = printable(file || '(unknown)');
@@ -642,8 +841,8 @@ function buildFileSummaryRows(mutants: any[], gaps: any[]): FileSummaryRow[] {
   return [...rows.values()];
 }
 
-function formatTally(mutants: any[]): string {
-  const counts = new Map<string, number>();
+function formatTally(mutants: ReportedMutant[]): string {
+  const counts = new Map<string | undefined, number>();
   for (const mutant of mutants) {
     const key = mutant.status === 'killed' && mutant.evidence === 'prior-report'
       ? 'skipped (prior report)'
@@ -657,9 +856,9 @@ function formatTally(mutants: any[]): string {
 
 const plural = (count: number, singular: string, pluralForm = singular + 's'): string => `${count} ${count === 1 ? singular : pluralForm}`;
 
-export function summarizeReport(report: any): { edits: number; gaps: number; otherSurvivors: number } {
-  const mutants: any[] = report?.mutants ?? [];
-  const gaps: any[] = report?.diagnostics ?? [];
+export function summarizeReport(report: RenderableReport | null | undefined): { edits: number; gaps: number; otherSurvivors: number } {
+  const mutants = report?.mutants ?? [];
+  const gaps = report?.diagnostics ?? [];
   const gapSites = new Set(gaps.map(gap => gap.site).filter(Boolean));
   const otherSurvivors = report?.mutators === 'full'
     ? mutants.filter(mutant =>
@@ -672,7 +871,7 @@ export function summarizeReport(report: any): { edits: number; gaps: number; oth
   return { edits: mutants.length, gaps: gaps.length, otherSurvivors };
 }
 
-export function formatSessionFailure({ runnerLabel = 'Session', events = [], run = {} }: { runnerLabel?: string; events?: any[]; run?: Record<string, any> } = {}) {
+export function formatSessionFailure({ runnerLabel = 'Session', events = [], run = {} }: { runnerLabel?: string; events?: readonly SessionLogEvent[]; run?: SessionProcessResult } = {}) {
   const lastErrorEvent = events.findLast(event => event.error);
   const explicitError = lastErrorEvent?.error;
   const fallbackReason = `${runnerLabel} session stopped (exit ${run.status ?? run.signal ?? 'unknown'})`;
@@ -683,8 +882,8 @@ export function formatSessionFailure({ runnerLabel = 'Session', events = [], run
   const stderr = rawStderr.length > maxStderrChars
     ? `...(truncated)...\n${rawStderr.slice(-maxStderrChars)}`
     : rawStderr;
-  const activeMutants = Array.isArray(lastErrorEvent?.activeMutants) && lastErrorEvent.activeMutants.length
-    ? lastErrorEvent.activeMutants
+  const activeMutants = Array.isArray(lastErrorEvent?.activeMutants) && lastErrorEvent!.activeMutants.length
+    ? lastErrorEvent!.activeMutants
     : undefined;
   const teardownOverran = Boolean(lastErrorEvent?.teardownOverran);
   return {
@@ -728,35 +927,35 @@ export function formatBaselineElapsed(ms: number): string {
   return `, ${(ms / 1000).toFixed(1)}s`;
 }
 
-export function formatProgressSummary(report: any): string {
+export function formatProgressSummary(report: RenderableReport): string {
   const { edits, gaps, otherSurvivors } = summarizeReport(report);
   const gapPart = otherSurvivors > 0
     ? `${plural(gaps, 'targeted gap')}, ${plural(otherSurvivors, 'other survivor')}`
     : plural(gaps, 'gap');
-  const tally = edits > 0 ? ` (${formatTally(report.mutants)})` : '';
+  const tally = edits > 0 ? ` (${formatTally(report.mutants!)})` : '';
   return `Completed (${report.evaluation}, ${plural(edits, 'edit')}${tally}, ${gapPart}).`;
 }
 
 function formatReachedHint(reachedTests: unknown): string {
   if (!Array.isArray(reachedTests) || !reachedTests.length) return '';
-  const shown = reachedTests.slice(0, 2).map((test: any) => `${printable(test.file)} > ${printable(test.name)}`);
+  const shown = (reachedTests as ReportedTestCase[]).slice(0, 2).map(test => `${printable(test.file)} > ${printable(test.name)}`);
   const more = reachedTests.length - shown.length;
   return `  (reached by: ${shown.join('; ')}${more > 0 ? `, +${more} more` : ''})`;
 }
 
-export function renderText(report: any, { verbose = false, onlyGaps = false }: { verbose?: boolean; onlyGaps?: boolean } = {}): string {
+export function renderText(report: RenderableReport, { verbose = false, onlyGaps = false }: { verbose?: boolean; onlyGaps?: boolean } = {}): string {
   const lines: string[] = [];
   for (const file of report.extraction ?? []) {
     if (file.path !== 'diagnostic') continue;
     lines.push(`SKIPPED ${printable(file.file)}: ${file.reason ?? 'not analyzed'}`);
-    for (const diagnostic of file.diagnostics ?? []) lines.push(`  ${firstLine(diagnostic.message)}`);
+    for (const diagnostic of (file.diagnostics ?? []) as Array<{ message?: unknown }>) lines.push(`  ${firstLine(diagnostic.message)}`);
   }
   if (report.evaluation === 'baseline_error') {
     lines.push(...describeBaseline(report.baseline));
     return lines.join('\n');
   }
-  const mutants: any[] = report.mutants ?? [];
-  const gaps: any[] = annotateFindingIds(report.diagnostics ?? []);
+  const mutants = report.mutants ?? [];
+  const gaps = annotateFindingIds((report.diagnostics ?? []) as AnnotatableGaps) as ReportedGap[];
   const diagnosedSites = new Set(gaps.map(gap => gap.site).filter(Boolean));
   const isListed = report.evaluation === 'listed';
   const unloadedSet = new Set<string>(!verbose && !isListed && Array.isArray(report.unloadedFiles) ? report.unloadedFiles : []);
@@ -775,7 +974,7 @@ export function renderText(report: any, { verbose = false, onlyGaps = false }: {
         Boolean(mutant.coveredBy);
       if (!verbose && !isListed && mutant.status === 'survived' && hasRicherGap) continue;
       const shownStatus = isBaselineSuppressed ? 'suppressed' : mutant.status;
-      const reason = mutant.statusReason && ['timeout', 'error', 'unstable', 'ignored', 'load_error', 'unsupported', 'unevaluated'].includes(mutant.status)
+      const reason = mutant.statusReason && ['timeout', 'error', 'unstable', 'ignored', 'load_error', 'unsupported', 'unevaluated'].includes(mutant.status!)
         ? `  (${firstLine(mutant.statusReason)})`
         : '';
       const coveredNote = verbose && mutant.coveredBy
@@ -824,7 +1023,7 @@ export function renderText(report: any, { verbose = false, onlyGaps = false }: {
       lines.push(`  ${r.file.padEnd(maxFileLen)}  ${r.edits} edits (${parts.join(', ')})`);
     }
   }
-  const functionRows = !isListed && Array.isArray(report.functionSummary) ? report.functionSummary : [];
+  const functionRows = !isListed && Array.isArray(report.functionSummary) ? report.functionSummary as FunctionSummaryRow[] : [];
   if (functionRows.length) {
     if (lines.length) lines.push('');
     lines.push('Functions (survivors, gaps, unreached):');
@@ -846,8 +1045,8 @@ export function renderText(report: any, { verbose = false, onlyGaps = false }: {
     }
     if (report.noSitesReason === 'no-source-files') {
       lines.push('No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
-    } else if (Number.isInteger(report.scannedFiles) && report.scannedFiles > 0) {
-      lines.push(`No edit sites in the selected scope (scanned ${plural(report.scannedFiles, 'file')}).`);
+    } else if (Number.isInteger(report.scannedFiles) && report.scannedFiles! > 0) {
+      lines.push(`No edit sites in the selected scope (scanned ${plural(report.scannedFiles!, 'file')}).`);
     } else {
       lines.push('No edit sites in the selected scope.');
     }
@@ -860,7 +1059,7 @@ export function renderText(report: any, { verbose = false, onlyGaps = false }: {
     ? `, baseline skipped (${printable(report.baseline.reason ?? 'cached')})`
     : size === undefined ? '' : `, ${plural(size, 'baseline test')}`;
   const ckptApplied = report.checkpoint?.applied ?? (report.checkpoint?.resumed ? report.checkpoint.reused : 0);
-  const ckptNote = ckptApplied > 0 ? `, reused ${ckptApplied} from checkpoint` : '';
+  const ckptNote = ckptApplied! > 0 ? `, reused ${ckptApplied} from checkpoint` : '';
   const { otherSurvivors } = summarizeReport(report);
   const likelyEqCount = renderedGaps.filter(isLikelyEquivalentDiagnostic).length;
   const eqNote = likelyEqCount > 0 ? ` (${likelyEqCount} likely-equivalent)` : '';
@@ -876,21 +1075,21 @@ export function renderText(report: any, { verbose = false, onlyGaps = false }: {
   if (warmServerSurvivors > 0) {
     lines.push(`${plural(warmServerSurvivors, 'survivor was', 'survivors were')} decided on a warm webServer; a server-side cache can hide an edit there. Confirm with --verify-trials ${warmServerSurvivors} or --isolated-trials.`);
   }
-  const hasFallbackBreakdown = report.trials?.isolated > 0 && report.trials?.fallbackReasons && Object.keys(report.trials.fallbackReasons).length > 0;
+  const hasFallbackBreakdown = report.trials?.isolated! > 0 && report.trials?.fallbackReasons && Object.keys(report.trials.fallbackReasons).length > 0;
   if (hasFallbackBreakdown) {
-    const workerStopSub = report.trials.workerStopReasons && Object.keys(report.trials.workerStopReasons).length > 0
-      ? (Object.entries(report.trials.workerStopReasons) as Array<[string, number]>)
+    const workerStopSub = report.trials!.workerStopReasons && Object.keys(report.trials!.workerStopReasons).length > 0
+      ? Object.entries(report.trials!.workerStopReasons)
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .map(([detail, count]) => `${count} ${printable(detail)}`)
         .join(', ')
       : '';
-    const breakdown = (Object.entries(report.trials.fallbackReasons) as Array<[string, number]>)
+    const breakdown = Object.entries(report.trials!.fallbackReasons!)
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([reason, count]) => reason === 'worker-stopped' && workerStopSub
         ? `${count} ${printable(reason)} (${workerStopSub})`
         : `${count} ${printable(reason)}`)
       .join(', ');
-    lines.push(`Isolated fallback (${report.trials.isolated}): ${breakdown}.`);
+    lines.push(`Isolated fallback (${report.trials!.isolated}): ${breakdown}.`);
   }
   const stops = report.trials?.workerStops ?? [];
   if (stops.length > 0) {
@@ -908,13 +1107,13 @@ export function renderText(report: any, { verbose = false, onlyGaps = false }: {
       const where = stop.test
         ? `${printable(stop.file)} > ${printable(stop.test)}`
         : stop.tests?.length
-          ? `${printable(stop.file)} (${stop.tests.map(printable).join('; ')}${(stop.testCount ?? stop.tests.length) > stop.tests.length ? `, +${stop.testCount - stop.tests.length} more` : ''})`
+          ? `${printable(stop.file)} (${stop.tests.map(printable).join('; ')}${(stop.testCount ?? stop.tests.length) > stop.tests.length ? `, +${stop.testCount! - stop.tests.length} more` : ''})`
           : printable(stop.file);
       const hitsNote = stop.expectedHits !== undefined && stop.actualHits !== undefined
         ? ` [hits: ${stop.expectedHits} -> ${stop.actualHits}]`
         : '';
       const mutantNote = stop.mutants?.length
-        ? ` (after: ${stop.mutants.slice(0, 3).map((mid: string) => {
+        ? ` (after: ${stop.mutants.slice(0, 3).map(mid => {
           const loc = mutantLocById.get(mid);
           return loc ? `${printable(mid)} (${loc})` : printable(mid);
         }).join(', ')}${stop.mutants.length > 3 ? `, +${stop.mutants.length - 3} more` : ''})`
@@ -952,13 +1151,13 @@ export function renderText(report: any, { verbose = false, onlyGaps = false }: {
     lines.push(`Note: --runner ${printable(report.runner ?? 'node')} ran without operand recording (threshold/margin synthesis and reachability classification unavailable).`);
   }
   if (report.interrupted) {
-    const uneval = report.unevaluatedCount ?? mutants.filter((m: any) => m.status === 'unevaluated').length;
+    const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
     const evaluated = Math.max(0, mutants.length - uneval);
     lines.push(`Interrupted: evaluated ${evaluated}/${mutants.length} mutant(s) (${uneval} unevaluated).`);
   }
   if (report.sessionFailure?.reason) {
     const activeNote = report.sessionFailure.activeMutants?.length
-      ? ` (while evaluating: ${report.sessionFailure.activeMutants.slice(0, 3).map((m: any) =>
+      ? ` (while evaluating: ${report.sessionFailure.activeMutants.slice(0, 3).map(m =>
         m.file && m.line ? `${printable(m.file)}:${m.line} [${printable(m.id)}]` : printable(m.id)).join(', ')}` +
         `${report.sessionFailure.activeMutants.length > 3 ? `, +${report.sessionFailure.activeMutants.length - 3} more` : ''})`
       : '';
@@ -978,14 +1177,14 @@ export function renderText(report: any, { verbose = false, onlyGaps = false }: {
   return lines.join('\n');
 }
 
-export function renderMarkdown(report: any, { summaryOnly = false }: { summaryOnly?: boolean } = {}): string {
+export function renderMarkdown(report: RenderableReport, { summaryOnly = false }: { summaryOnly?: boolean } = {}): string {
   const lines = ['# targeted-mutation'];
-  const skipped = (report.extraction ?? []).filter((file: any) => file.path === 'diagnostic');
+  const skipped = (report.extraction ?? []).filter(file => file.path === 'diagnostic');
   if (skipped.length > 0) {
     lines.push('', '## Skipped files');
     for (const file of skipped) {
       lines.push(`- \`${printable(file.file)}\`: ${printable(file.reason ?? 'not analyzed')}`);
-      for (const diagnostic of file.diagnostics ?? []) {
+      for (const diagnostic of (file.diagnostics ?? []) as Array<{ message?: unknown }>) {
         lines.push(`  - ${firstLine(diagnostic.message)}`);
       }
     }
@@ -999,28 +1198,28 @@ export function renderMarkdown(report: any, { summaryOnly = false }: { summaryOn
       lines.push('', 'No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
       return lines.join('\n');
     }
-    if (Number.isInteger(report.scannedFiles) && report.scannedFiles > 0) {
-      lines.push('', `No edit sites in the selected scope (scanned ${plural(report.scannedFiles, 'file')}).`);
+    if (Number.isInteger(report.scannedFiles) && report.scannedFiles! > 0) {
+      lines.push('', `No edit sites in the selected scope (scanned ${plural(report.scannedFiles!, 'file')}).`);
       return lines.join('\n');
     }
   }
   const mutants = report.mutants ?? [];
-  const renderedGaps = dedupeRenderedGaps(annotateFindingIds(report.diagnostics ?? []));
+  const renderedGaps = dedupeRenderedGaps(annotateFindingIds((report.diagnostics ?? []) as AnnotatableGaps) as ReportedGap[]);
   const tests = report.baseline?.tests;
   const size = Array.isArray(tests) ? tests.length : tests;
   const mdBaselineLabel = report.baseline?.status === 'skipped'
     ? `, baseline skipped (${printable(report.baseline.reason ?? 'cached')})`
     : size !== undefined ? `, ${plural(size, 'baseline test')}` : '';
   const mdCkptApplied = report.checkpoint?.applied ?? (report.checkpoint?.resumed ? report.checkpoint.reused : 0);
-  const mdCkptNote = mdCkptApplied > 0 ? `, reused ${mdCkptApplied} from checkpoint` : '';
+  const mdCkptNote = mdCkptApplied! > 0 ? `, reused ${mdCkptApplied} from checkpoint` : '';
   const mdLikelyEqCount = renderedGaps.filter(isLikelyEquivalentDiagnostic).length;
   const mdEqNote = mdLikelyEqCount > 0 ? ` (${mdLikelyEqCount} likely-equivalent)` : '';
   const tally = formatTally(mutants);
-  const suppressedNote = report.suppressed?.baseline > 0 ? `, ${report.suppressed.baseline} suppressed by baseline` : '';
+  const suppressedNote = report.suppressed?.baseline! > 0 ? `, ${report.suppressed!.baseline} suppressed by baseline` : '';
   const evalNote = report.evaluation === 'incomplete' ? ', evaluation incomplete' : '';
   lines.push('', `${printable(report.runner ?? 'runner')}${mdBaselineLabel}: ${plural(mutants.length, 'edit')} (${tally}), ${plural(renderedGaps.length, 'test gap')}${mdEqNote}${mdCkptNote}${suppressedNote}${evalNote}.`);
   if (report.interrupted) {
-    const uneval = report.unevaluatedCount ?? mutants.filter((m: any) => m.status === 'unevaluated').length;
+    const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
     lines.push('', `> **Warning:** Run interrupted by \`${printable(report.interruptedSignal ?? 'signal')}\` (${uneval} unevaluated).`);
   }
   if (report.sessionFailure?.reason) {
@@ -1058,7 +1257,7 @@ export function renderMarkdown(report: any, { summaryOnly = false }: { summaryOn
       }
     }
   }
-  const functionRows = report.evaluation !== 'listed' && Array.isArray(report.functionSummary) ? report.functionSummary : [];
+  const functionRows = report.evaluation !== 'listed' && Array.isArray(report.functionSummary) ? report.functionSummary as FunctionSummaryRow[] : [];
   if (functionRows.length > 0) {
     const cell = (value: unknown): string => printable(value).replaceAll('|', '\\|').replaceAll('`', "'");
     lines.push('', '| Function | Survived | Gaps | Unreached | Edits |', '|---|---:|---:|---:|---:|');

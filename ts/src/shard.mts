@@ -6,7 +6,56 @@ import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 import { candidateKey } from './candidate-key.mjs';
+import type { AnalysisOptions } from './analysis.mjs';
+import type { CreateTypeContextOptions } from './type-equivalence.mjs';
+import type { CandidateLike, DiagnosticRecord, ExtractionRecord, PriorKilledEntry, SourceLocation } from './types.mjs';
 export { candidateKey };
+
+interface ListedCandidate extends CandidateLike {
+  location: SourceLocation;
+  priorKilled?: boolean;
+  [tmtIgnoreLineSymbol]?: string;
+}
+
+// A rendered switch without its private fields; the listing names its rule itself.
+type ListedSwitch = CandidateLike & { location: SourceLocation };
+
+// The options of `analyze` that a listing reads. The command line passes all of them.
+interface ListOptions {
+  mutators?: string;
+  shard?: unknown;
+  sharding?: unknown;
+  runner?: string;
+  config?: string;
+  test?: string[];
+  dialect?: string;
+  tsconfig?: string;
+  exclude?: string[];
+  'exclude-rule'?: string[];
+  'copy-exclude'?: string[];
+  'copy-include'?: string[];
+  'type-check'?: unknown;
+  onTypeCheckWarning?: CreateTypeContextOptions['onWarning'];
+  skipKilledMap?: Map<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+interface CandidateListing {
+  schemaVersion: number;
+  runner: string;
+  mutators: string;
+  extraction: ExtractionRecord[];
+  mutants: ListedCandidate[];
+  diagnostics: DiagnosticRecord[];
+  evaluation: string;
+  noSitesReason?: string;
+  scannedFiles?: number;
+  selection: Record<string, unknown>;
+  dynamicEditsPossible?: boolean;
+  shard?: ShardMeta;
+  [derivedShardKeysSymbol]?: Set<string>;
+  [key: string]: unknown;
+}
 
 export interface ShardSpec {
   index: number;
@@ -70,7 +119,7 @@ const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 
 // `api\\get.ts` and `api/get.ts` are one file: Windows and POSIX machines of one matrix must order it alike.
 const orderedPath = (file: unknown): string => String(file ?? '').replaceAll('\\', '/');
 
-export function candidateOrder(a: any, b: any): number {
+export function candidateOrder(a: CandidateLike, b: CandidateLike): number {
   return compareText(orderedPath(a.location?.file), orderedPath(b.location?.file)) ||
     (a.location?.start ?? 0) - (b.location?.start ?? 0) ||
     (b.location?.end ?? 0) - (a.location?.end ?? 0) ||
@@ -79,18 +128,18 @@ export function candidateOrder(a: any, b: any): number {
 }
 
 // Preview all scoped mutation candidates without executing any test runner.
-export function listCandidates(project: string, files: string[] | undefined, options: Record<string, any> = {}): any {
+export function listCandidates(project: string, files: string[] | undefined, options: ListOptions = {}): CandidateListing {
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
   const shard = parseShard(options.shard);
   const strategy = parseShardingStrategy(options.sharding);
 
   const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map((r: unknown) => String(r).trim()).filter(Boolean));
-  const { subjects, extraction } = collectComparisons(root, files, { ...options, mutators: undefined });
+  const { subjects, extraction } = collectComparisons(root, files, { ...options, mutators: undefined } as AnalysisOptions);
   const boundaryKeys = new Set<string>();
-  const candidates: any[] = [];
-  const excludedComparisonParents: any[] = [];
-  const directivesByFile = new Map<any, any>();
+  const candidates: ListedCandidate[] = [];
+  const excludedComparisonParents: CandidateLike[] = [];
+  const directivesByFile = new Map<string, Map<number, unknown>>();
   const derivedPossible = !excludedRuleSet.has('comparison-threshold/v1') || !excludedRuleSet.has('comparison-margin/v1');
   let hasComparisonSites = false;
   for (const subject of subjects) {
@@ -124,12 +173,12 @@ export function listCandidates(project: string, files: string[] | undefined, opt
     }
   }
 
-  const targets = selectScope(root, files, options).map((subject: any) => ({
+  const targets = selectScope(root, files, options).map(subject => ({
     ...subject,
     input: readFileSync(inside(root, subject.file)),
   }));
   const typeContext = options['type-check']
-    ? createTypeContext(root, targets.map((t: any) => t.file), {
+    ? createTypeContext(root, targets.map(t => t.file), {
       tsconfig: options.tsconfig,
       onWarning: options.onTypeCheckWarning,
       silent: options['type-check'] === 'auto',
@@ -142,14 +191,14 @@ export function listCandidates(project: string, files: string[] | undefined, opt
     targeted: true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
-  for (const mutant of prepared as any[]) {
+  for (const mutant of prepared) {
     if (mutant.parametric) continue;
     if (mutant.operatorSwap && boundaryKeys.has(`${mutant.location.file}:${mutant.operatorSwap.join(':')}`)) continue;
     const { source: _source, operatorSwap: _swap, targeted: _targeted, ...rest } = mutant;
     candidates.push({
       ...(profile === 'full'
-        ? { ...rest, rule: rest.rule ?? rest.mutatorName }
-        : { id: rest.id, site: rest.id, rule: rest.mutatorName, ...rest, mutatorName: undefined }),
+        ? { ...rest, rule: (rest.rule as string | undefined) ?? rest.mutatorName }
+        : { id: rest.id, site: rest.id, rule: rest.mutatorName, ...rest as ListedSwitch, mutatorName: undefined }),
       status: mutant.status ?? 'listed',
     });
   }
@@ -159,7 +208,7 @@ export function listCandidates(project: string, files: string[] | undefined, opt
   const annotatedSelected = options.skipKilledMap
     ? selected.map(candidate => {
       if (candidate.status === 'ignored') return candidate;
-      const prior = matchPriorKilled(options.skipKilledMap, candidate);
+      const prior = matchPriorKilled(options.skipKilledMap as Map<string, PriorKilledEntry>, candidate);
       return prior ? { ...candidate, priorKilled: true } : candidate;
     })
     : selected;
@@ -168,8 +217,8 @@ export function listCandidates(project: string, files: string[] | undefined, opt
   const { selected: selectedDerivedParents } = selectShard(excludedComparisonParents, shard, strategy);
   const dynamicEditsPossible = derivedPossible && hasComparisonSites;
   const isNoSites = !(selected.length || selectedDerivedParents.length);
-  const nonDiagnosticCount = extraction.filter((entry: any) => entry.path !== 'diagnostic').length;
-  const out = {
+  const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
+  const out: CandidateListing = {
     schemaVersion: 1,
     runner: options.runner ?? 'vitest',
     mutators: profile,
@@ -201,8 +250,8 @@ export function listCandidates(project: string, files: string[] | undefined, opt
 
 const derivedShardKeysSymbol = Symbol.for('targeted-mutation-ts/derived-shard-keys');
 
-export function computeShardSelection(project: string, files: string[] | undefined, options: Record<string, any> = {}): { keys: Set<string>; meta: ShardMeta | undefined; derivedKeys?: Set<string> } | null {
-  const shard = typeof options.shard === 'string' ? parseShard(options.shard) : options.shard;
+export function computeShardSelection(project: string, files: string[] | undefined, options: ListOptions = {}): { keys: Set<string>; meta: ShardMeta | undefined; derivedKeys?: Set<string> } | null {
+  const shard = typeof options.shard === 'string' ? parseShard(options.shard) : options.shard as ShardSpec | undefined;
   if (!shard) return null;
   const listed = listCandidates(project, files, { ...options, shard: `${shard.index}/${shard.total}` });
   const derivedKeys = listed[derivedShardKeysSymbol];

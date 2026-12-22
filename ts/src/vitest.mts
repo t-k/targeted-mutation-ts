@@ -5,6 +5,134 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expandWorkerEnv } from './worker-env.mjs';
+import type { Dirent } from 'node:fs';
+import type { TestCaseResult } from './types.mjs';
+
+interface ModuleEntry {
+  entry: Dirent;
+  name: string;
+  baseDir: string;
+}
+
+// A test file named together with the Vitest project that runs it.
+interface TestSpecSelection {
+  project?: string;
+  file: string;
+  [key: string]: unknown;
+}
+
+interface VitestSpecification {
+  project: { name?: string };
+  moduleId: string;
+}
+
+interface FsModuleCacheConfig {
+  fsModuleCache?: boolean;
+  fsModuleCachePath?: string;
+}
+
+interface InlineTestConfig extends FsModuleCacheConfig {
+  experimental?: FsModuleCacheConfig & { viteModuleRunner?: boolean };
+  projects?: unknown;
+}
+
+interface VitestServerCacheOptions extends FsModuleCacheConfig {
+  cache: false;
+  experimental?: FsModuleCacheConfig;
+}
+
+// The fields of a resolved Vitest project config that decide whether a session can run it.
+interface SessionProjectConfig {
+  globalSetup?: string | unknown[];
+  browser?: { enabled?: boolean };
+  typecheck?: { enabled?: boolean };
+  runner?: unknown;
+  experimental?: { viteModuleRunner?: boolean };
+}
+
+interface MemoryCachePathOwner {
+  getMemoryCachePath: () => null;
+}
+
+interface FsCacheOwner {
+  _fsCache?: MemoryCachePathOwner;
+  cache?: { _modules?: MemoryCachePathOwner };
+}
+
+interface ViteServerModules {
+  moduleGraph?: { invalidateAll?(): void };
+  environments?: Record<string, { moduleGraph?: { invalidateAll?(): void } } | undefined>;
+}
+
+interface InvalidatableVitest {
+  invalidateFile?(file: string): void;
+  vite?: ViteServerModules;
+  projects?: readonly unknown[];
+}
+
+export interface VitestRunSettings {
+  trace?: string;
+  config?: string;
+  testFiles?: string[];
+  testProjects?: string[];
+  testSpecs?: readonly unknown[];
+  product?: boolean;
+  active?: string;
+  probePreload?: string;
+  synchronousTrace?: boolean;
+  timeout?: number;
+  workers?: number;
+  signal?: AbortSignal;
+  [key: string]: unknown;
+}
+
+export interface VitestTestResult extends TestCaseResult {
+  file: string;
+  name: string;
+  failures: string[];
+}
+
+export interface VitestRunOutcome {
+  status: string;
+  statusReason?: string;
+  tests?: VitestTestResult[];
+  files?: string[];
+  errors?: unknown[];
+  moduleErrors?: unknown[];
+  fileErrors?: unknown[];
+  output?: string;
+  [key: string]: unknown;
+}
+
+interface SupervisedCommand {
+  args: string[];
+  options: { cwd: string; env: NodeJS.ProcessEnv; encoding: 'utf8'; timeout: number; maxBuffer: number };
+}
+
+export interface SupervisedResult {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  error?: Error & { code?: string };
+}
+
+interface RelatedTestsOptions {
+  config?: string;
+  copyExclude?: string[];
+  copyInclude?: string[];
+  timeout?: number;
+  onProgress?: CopyOptions['onProgress'];
+  onLargeCopy?: CopyOptions['onLargeCopy'];
+  copy?: Partial<ProjectCopy> | null;
+}
+
+// The rows of Vitest's own JSON report.
+interface JsonTestFile {
+  name: string;
+  status: string;
+  assertionResults: Array<{ fullName: string; status: string; failureMessages: string[] }>;
+}
 
 const reporter = fileURLToPath(new URL('./vitest-reporter.mjs', import.meta.url));
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
@@ -181,7 +309,7 @@ export function copyPathIsExcluded(source: string, path: string, exclusions: str
   });
 }
 
-function collectModuleEntries(modulesDir: string, mergedDirectories: Set<string>): { entry: any; name: string; baseDir: string }[] {
+function collectModuleEntries(modulesDir: string, mergedDirectories: Set<string>): ModuleEntry[] {
   return readdirSync(modulesDir, { withFileTypes: true }).flatMap(entry => {
     const fullEntry = resolve(modulesDir, entry.name);
     const expandDir = (entry.name.startsWith('@') || mergedDirectories.has(entry.name)) &&
@@ -196,7 +324,7 @@ function collectModuleEntries(modulesDir: string, mergedDirectories: Set<string>
 function linkInstalledModules(source: string, root: string, projectModules: string | null, installed: string, tools: { name: string; target: string; type: string }[], ancestorModulesList: string[] = []): void {
   const mergedDirectories = new Set(tools.map(({ name }) => dirname(name)));
   const seenNames = new Set(tools.map(({ name }) => name));
-  const rawEntries: { entry: any; name: string; baseDir: string }[] = [];
+  const rawEntries: ModuleEntry[] = [];
   for (const dir of [projectModules, ...ancestorModulesList].filter((d): d is string => Boolean(d))) {
     for (const item of collectModuleEntries(dir, mergedDirectories)) {
       if (seenNames.has(item.name)) continue;
@@ -379,7 +507,7 @@ function unregisterActiveCopy(dir: string): void {
 // Every copy alive at the same time holds a distinct worker index, the lowest one free, so that suites which
 // bind fixed ports or shared resources can tell concurrently running copies apart (TMT_WORKER_INDEX).
 const copySlots = new Map<string, number>();
-let workerEnvTemplates: any[] = [];
+let workerEnvTemplates: Array<[string, string]> = [];
 
 function acquireCopySlot(temp: string): number {
   const used = new Set(copySlots.values());
@@ -390,7 +518,7 @@ function acquireCopySlot(temp: string): number {
 }
 
 // The parsed `--worker-env` templates (see worker-env.mjs) applied to every copy made from now on.
-export function setWorkerEnv(templates: any[] = []): void {
+export function setWorkerEnv(templates: Array<[string, string]> = []): void {
   workerEnvTemplates = templates;
 }
 
@@ -580,8 +708,11 @@ export interface CopyOptions {
   largeCopyFiles?: number;
 }
 
+export type ProjectCopy = ReturnType<typeof createCopy>;
+
 export interface WithCopyOptions extends CopyOptions {
-  reuseCopy?: any;
+  // A `ProjectCopy` made earlier. It is used once; a copy that is already claimed is ignored.
+  reuseCopy?: unknown;
   onBeforeCleanup?: (root: string, temp: string) => void;
 }
 
@@ -725,18 +856,18 @@ export function withCopy<T>(project: string, action: (root: string, temp: string
   largeCopyBytes = DEFAULT_LARGE_COPY_BYTES,
   largeCopyFiles = DEFAULT_LARGE_COPY_FILES,
 }: WithCopyOptions = {}): T {
-  const copy = reuseCopy?.claim?.()
-    ? reuseCopy
+  const copy = (reuseCopy as Partial<ProjectCopy> | null | undefined)?.claim?.()
+    ? reuseCopy as ProjectCopy
     : createCopy(project, { exclude, include, onProgress, onLargeCopy, largeCopyBytes, largeCopyFiles });
   if (typeof onBeforeCleanup === 'function') {
     setActiveCopyCleanupHook(copy.temp, () => onBeforeCleanup(copy.root, copy.temp));
   }
   let pending = false;
   try {
-    const result: any = action(copy.root, copy.temp);
+    const result = action(copy.root, copy.temp);
     // An action that is still running keeps its copy until it settles.
-    pending = typeof result?.then === 'function';
-    return pending ? result.finally(copy.dispose) : result;
+    pending = typeof (result as Partial<PromiseLike<unknown>> | null | undefined)?.then === 'function';
+    return pending ? (result as Promise<unknown>).finally(copy.dispose) as T : result;
   } finally {
     if (!pending) copy.dispose();
   }
@@ -784,7 +915,7 @@ export function vitestCacheCliArgs(versionOrMajor: string | number | undefined, 
   return ['--no-cache'];
 }
 
-export function vitestServerCacheOptions(versionOrMajor: string | number | undefined, fsModuleCacheDir?: string): Record<string, any> {
+export function vitestServerCacheOptions(versionOrMajor: string | number | undefined, fsModuleCacheDir?: string): VitestServerCacheOptions {
   const { major, minor, patch } = parseVitestVersion(versionOrMajor);
   if (major >= 5) {
     return {
@@ -805,7 +936,7 @@ export function vitestServerCacheOptions(versionOrMajor: string | number | undef
   return { cache: false };
 }
 
-function sanitizeInlineTestConfig(major: number, minor: number, patch: number, testConfig: any, fsModuleCacheDir?: string): void {
+function sanitizeInlineTestConfig(major: number, minor: number, patch: number, testConfig: InlineTestConfig | null | undefined, fsModuleCacheDir?: string): void {
   if (!testConfig || typeof testConfig !== 'object') return;
   if (major >= 5) {
     testConfig.fsModuleCache = false;
@@ -824,11 +955,11 @@ export function vitestDisableFsCachePlugin(versionOrMajor: string | number | und
   return {
     name: 'tmt:disable-fs-module-cache',
     enforce: 'post',
-    config(userConfig: any) {
+    config(userConfig: { test?: InlineTestConfig } | null | undefined) {
       if (!userConfig || typeof userConfig !== 'object') return;
       sanitizeInlineTestConfig(major, minor, patch, userConfig.test, fsModuleCacheDir);
       if (Array.isArray(userConfig.test?.projects)) {
-        for (const entry of userConfig.test.projects) {
+        for (const entry of userConfig.test!.projects) {
           if (entry && typeof entry === 'object') {
             sanitizeInlineTestConfig(major, minor, patch, entry.test, fsModuleCacheDir);
           }
@@ -838,29 +969,29 @@ export function vitestDisableFsCachePlugin(versionOrMajor: string | number | und
   };
 }
 
-export function disableProjectFsModuleCache(versionOrMajor: string | number | undefined, projectConfig: any, vitestInstance: any): void {
+export function disableProjectFsModuleCache(versionOrMajor: string | number | undefined, projectConfig: unknown, vitestInstance: unknown): void {
   const { major, minor, patch } = parseVitestVersion(versionOrMajor);
   if (projectConfig) {
-    if (major >= 5) projectConfig.fsModuleCache = false;
-    else if (hasExperimentalFsModuleCache(major, minor, patch) && projectConfig.experimental) {
-      projectConfig.experimental.fsModuleCache = false;
+    if (major >= 5) (projectConfig as InlineTestConfig).fsModuleCache = false;
+    else if (hasExperimentalFsModuleCache(major, minor, patch) && (projectConfig as InlineTestConfig).experimental) {
+      (projectConfig as InlineTestConfig).experimental!.fsModuleCache = false;
     }
   }
-  if (vitestInstance?._fsCache) vitestInstance._fsCache.getMemoryCachePath = () => null;
-  if (vitestInstance?.cache?._modules) vitestInstance.cache._modules.getMemoryCachePath = () => null;
+  if ((vitestInstance as FsCacheOwner | null)?._fsCache) (vitestInstance as FsCacheOwner)._fsCache!.getMemoryCachePath = () => null;
+  if ((vitestInstance as FsCacheOwner | null)?.cache?._modules) (vitestInstance as FsCacheOwner).cache!._modules!.getMemoryCachePath = () => null;
 }
 
-export function invalidateVitestSessionModules(instance: any, files: string[] = []): void {
+export function invalidateVitestSessionModules(instance: InvalidatableVitest | null | undefined, files: string[] = []): void {
   for (const file of files) {
     if (file) instance?.invalidateFile?.(file.replaceAll('\\', '/'));
   }
   instance?.vite?.moduleGraph?.invalidateAll?.();
-  for (const environment of Object.values(instance?.vite?.environments ?? {}) as any[]) {
+  for (const environment of Object.values(instance?.vite?.environments ?? {})) {
     environment?.moduleGraph?.invalidateAll?.();
   }
-  for (const project of instance?.projects ?? []) {
+  for (const project of (instance?.projects ?? []) as ReadonlyArray<{ vite?: ViteServerModules }>) {
     project.vite?.moduleGraph?.invalidateAll?.();
-    for (const environment of Object.values(project.vite?.environments ?? {}) as any[]) {
+    for (const environment of Object.values(project.vite?.environments ?? {})) {
       environment?.moduleGraph?.invalidateAll?.();
     }
   }
@@ -875,19 +1006,19 @@ export function resolveVitestRunnerEntry(vitestManifestPath: string): string {
   return pathToFileURL(canonicalPath(resolved)).href;
 }
 
-export function classifyVitestSessionSupport(version: unknown, projectConfigs: any[] = [], { allowGlobalSetup = true, rootGlobalSetup }: { allowGlobalSetup?: boolean; rootGlobalSetup?: any } = {}) {
+export function classifyVitestSessionSupport(version: unknown, projectConfigs: readonly unknown[] = [], { allowGlobalSetup = true, rootGlobalSetup }: { allowGlobalSetup?: boolean; rootGlobalSetup?: string | readonly unknown[] } = {}) {
   if (typeof version !== 'string' || !/^[45]\./.test(version)) {
     return { supported: false, supportsIds: false, reason: `The Vitest session requires Vitest 4 or 5, found ${version}` };
   }
   const supportsIds = !version.startsWith('4.0.');
-  if (!allowGlobalSetup && (rootGlobalSetup?.length || projectConfigs.some((config: any) => config?.globalSetup?.length))) {
+  if (!allowGlobalSetup && (rootGlobalSetup?.length || (projectConfigs as readonly SessionProjectConfig[]).some(config => config?.globalSetup?.length))) {
     return {
       supported: false,
       supportsIds,
       reason: 'Warm Vitest session does not support globalSetup',
     };
   }
-  for (const config of projectConfigs) {
+  for (const config of projectConfigs as readonly SessionProjectConfig[]) {
     if (config?.browser?.enabled || config?.typecheck?.enabled || config?.runner ||
         config?.experimental?.viteModuleRunner === false) {
       return {
@@ -901,21 +1032,21 @@ export function classifyVitestSessionSupport(version: unknown, projectConfigs: a
 }
 
 // Filtering project names and filenames separately can run their entire Cartesian product.
-export function selectVitestSpecs(workspace: string, specs: any[], selected?: any[]): any[] {
+export function selectVitestSpecs<T>(workspace: string, specs: T[], selected?: readonly unknown[]): T[] {
   if (!selected?.length) return specs;
   const key = (project: string | undefined, file: string) => JSON.stringify([project ?? '', inside(workspace, file)]);
-  const missing = new Set(selected.map(({ project, file }) => key(project, file)));
-  const chosen = specs.filter(spec => missing.delete(key(spec.project.name, spec.moduleId)));
+  const missing = new Set((selected as readonly TestSpecSelection[]).map(({ project, file }) => key(project, file)));
+  const chosen = specs.filter(spec => missing.delete(key((spec as VitestSpecification).project.name, (spec as VitestSpecification).moduleId)));
   if (missing.size) throw new Error(`Vitest test selection mismatch (missing: ${[...missing].join(', ')})`);
   return chosen;
 }
 
 // How one Vitest run is started, shared by the blocking and the concurrent form.
-function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1 }: Record<string, any> = {}) {
+function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1 }: VitestRunSettings = {}) {
   const manifestPath = runnerPackage(root, 'vitest');
   const vitest = resolve(dirname(manifestPath), 'vitest.mjs');
   const vitestVersion = vitestVersionString(manifestPath);
-  const testsToRun = [...new Set<string>(testFiles.map((file: string) => inside(root, file)))];
+  const testsToRun = [...new Set<string>(testFiles.map(file => inside(root, file)))];
   const cliTestsToRun = testsToRun.map(file => relative(root, file).replaceAll('\\', '/'));
   const projectArgs = [...new Set<string>(testProjects.filter(Boolean))].flatMap(name => ['--project', name]);
   const configuration = config === undefined ? [] : ['--config', inside(root, config)];
@@ -947,13 +1078,13 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
       ...(probePreload ? { NODE_OPTIONS: [copyEnvironment(temp).NODE_OPTIONS ?? process.env.NODE_OPTIONS, '--require=' + JSON.stringify(probePreload)]
         .filter(Boolean).join(' ') } : {}),
     },
-    encoding: 'utf8',
+    encoding: 'utf8' as const,
     timeout: timeout + 5000,
     maxBuffer: 4 * 1024 * 1024,
   } };
 }
 
-function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60_000 }: { report: string; testsToRun: string[]; product: boolean; timeout?: number }, result: any) {
+function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60_000 }: { report: string; testsToRun: string[]; product: boolean; timeout?: number }, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
     return { status: 'timeout', statusReason: `Vitest timed out after ${Math.round(timeout / 1000)}s`, output: result.stderr ?? '' };
   }
@@ -973,11 +1104,11 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60
           files: data.modules ?? [], errors: data.errors, fileErrors: data.fileErrors ?? [] };
       }
     }
-    const failed = data.tests.filter((test: any) => test.status === 'failed');
-    const passedCount = data.tests.filter((test: any) => test.status === 'passed').length;
-    const skippedCount = data.tests.filter((test: any) => ['skipped', 'skip', 'todo', 'pending'].includes(test.status)).length;
+    const failed = (data.tests as TestCaseResult[]).filter(test => test.status === 'failed');
+    const passedCount = (data.tests as TestCaseResult[]).filter(test => test.status === 'passed').length;
+    const skippedCount = (data.tests as TestCaseResult[]).filter(test => ['skipped', 'skip', 'todo', 'pending'].includes(test.status)).length;
     const complete = data.reason === 'passed' || data.reason === 'failed';
-    const isTimeout = Boolean(data.timeout || failed.some((test: any) => test.timeout));
+    const isTimeout = Boolean(data.timeout || failed.some(test => test.timeout));
     const status = isTimeout ? 'timeout'
       : !complete || data.errors.length ? 'error'
         : result.status === 1 && failed.length ? 'failed'
@@ -1001,21 +1132,21 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60
       output: result.stderr + result.stdout,
     };
   }
-  const tests = data.testResults.flatMap((file: any) => file.assertionResults.map((assertion: any) => ({
+  const tests = (data.testResults as JsonTestFile[]).flatMap(file => file.assertionResults.map(assertion => ({
     file: relative(root, file.name),
     name: assertion.fullName,
     status: assertion.status,
     failures: assertion.failureMessages,
   })));
-  const failed = tests.filter((test: any) => test.status === 'failed');
+  const failed = tests.filter(test => test.status === 'failed');
   const status = result.status === 0 && data.success && data.numPassedTests > 0 ? 'passed'
     : result.status === 1 && !data.success && failed.length > 0 &&
-      data.testResults.every((file: any) => file.status !== 'failed' || file.assertionResults.some((test: any) => test.status === 'failed'))
+      (data.testResults as JsonTestFile[]).every(file => file.status !== 'failed' || file.assertionResults.some(test => test.status === 'failed'))
       ? 'failed' : 'error';
   return { status, tests, output: result.stderr + result.stdout };
 }
 
-export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: Record<string, any> = {}) {
+export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: RelatedTestsOptions = {}) {
   const root = canonicalPath(project);
   const relTargets = [...new Set(targetFiles.map(file => relative(root, inside(root, file))))];
   if (!relTargets.length) return { tests: [], specs: [] };
@@ -1035,9 +1166,9 @@ export async function resolveRelatedVitestSpecs(project: string, targetFiles: st
       output: outputPath,
     }), 'utf8');
     const maxBuffer = 4 * 1024 * 1024;
-    let run: any;
+    let run: SupervisedResult;
     try {
-      run = await new Promise(settle => {
+      run = await new Promise<SupervisedResult>(settle => {
         const child = spawn(process.execPath, [
           supervisor, pidPath, String(timeout),
           relatedWorker, manifestPath,
@@ -1081,8 +1212,8 @@ export async function resolveRelatedVitestSpecs(project: string, targetFiles: st
       const detail = (run.stderr || run.stdout || run.error?.message || '').trim();
       throw new Error(detail || 'Failed to resolve related Vitest tests');
     }
-    const { specs = [] } = JSON.parse(readFileSync(outputPath, 'utf8'));
-    const tests = [...new Set<string>(specs.map((spec: any) => spec.file))].sort();
+    const { specs = [] } = JSON.parse(readFileSync(outputPath, 'utf8')) as { specs?: TestSpecSelection[] };
+    const tests = [...new Set<string>(specs.map(spec => spec.file))].sort();
     if (!tests.length) {
       const shown = targetFiles.slice(0, 5).join(', ') + (targetFiles.length > 5 ? `, ... (${targetFiles.length} files)` : '');
       throw new Error(`No Vitest test files are related to ${shown}. Specify test files explicitly with --test <FILE>.`);
@@ -1091,32 +1222,32 @@ export async function resolveRelatedVitestSpecs(project: string, targetFiles: st
   };
   if (copy?.beginUse?.()) {
     try {
-      const before = snapshotWorkspaceTree(copy.root);
-      const result = await resolveInWorkspace(copy.root, copy.temp);
-      if (workspaceTreeChanged(before, copy.root)) {
+      const before = snapshotWorkspaceTree(copy.root!);
+      const result = await resolveInWorkspace(copy.root!, copy.temp!);
+      if (workspaceTreeChanged(before, copy.root!)) {
         // Vitest config or plugins modified the workspace during discovery; discard so analysis gets a clean copy.
-        copy.dispose();
+        copy.dispose!();
       }
       return result;
     } finally {
-      copy.endUse();
+      copy.endUse!();
     }
   }
   return withCopy(root, resolveInWorkspace, { exclude: copyExclude, include: copyInclude, onProgress, onLargeCopy });
 }
 
-export async function resolveRelatedVitestTests(project: string, targetFiles: string[] = [], options: Record<string, any> = {}) {
+export async function resolveRelatedVitestTests(project: string, targetFiles: string[] = [], options: RelatedTestsOptions = {}) {
   const { tests } = await resolveRelatedVitestSpecs(project, targetFiles, options);
   return tests;
 }
 
-export function runVitest(root: string, temp: string, settings?: Record<string, any>) {
+export function runVitest(root: string, temp: string, settings?: VitestRunSettings) {
   const command = vitestCommand(root, temp, settings);
-  return vitestOutcome(root, command, spawnSync(process.execPath, command.args, command.options as any));
+  return vitestOutcome(root, command, spawnSync(process.execPath, command.args, command.options));
 }
 
 // The same run without blocking, so several project copies can run their suites side by side.
-export async function runVitestAsync(root: string, temp: string, settings?: Record<string, any>) {
+export async function runVitestAsync(root: string, temp: string, settings?: VitestRunSettings) {
   if (settings?.signal?.aborted) {
     return { status: 'error', tests: [], output: 'aborted' };
   }
@@ -1127,7 +1258,7 @@ export async function runVitestAsync(root: string, temp: string, settings?: Reco
 
 // Both source-rewrite runners start runner-process.mjs. Let it shut down the runner's process
 // group and flush the output before the caller disposes the copy.
-export function runSupervisedCommand(command: any, abortSignal: AbortSignal | undefined, label: string): Promise<any> {
+export function runSupervisedCommand(command: SupervisedCommand, abortSignal: AbortSignal | undefined, label: string): Promise<SupervisedResult> {
   return new Promise(settle => {
     const child = spawn(process.execPath, command.args, { ...command.options, stdio: ['ignore', 'pipe', 'pipe'] });
     const output = { stdout: '', stderr: '' };

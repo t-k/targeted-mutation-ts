@@ -1,6 +1,92 @@
-import { declarationModifier, isImportSource } from './typescript-source.mjs';
+import type ts from 'typescript';
+import type { ReportSyntax, TypeScriptBindings } from './typescript-bindings.mjs';
+import type { TypeScriptApi } from './typescript-compiler.mjs';
+import { declarationModifier, isImportSource, type ModifiedDeclaration } from './typescript-source.mjs';
 
-export function createTypeScriptGrammar(ts: any, bindings: any) {
+// These members exist at run time but are missing from the compiler's public declarations.
+interface CompilerInternals {
+  TokenFlags: { ContainsInvalidEscape: number };
+  stringToToken(text: string): ts.SyntaxKind | undefined;
+  isForInOrOfStatement(node: ts.Node): node is ts.ForInOrOfStatement;
+  // The public guard omits the fields that only some function-like kinds declare.
+  isFunctionLike(node: ts.Node | undefined): node is FunctionLike;
+}
+
+// The checks probe these fields before they narrow a node to a specific kind.
+interface SyntaxNode extends ts.Node {
+  readonly modifiers?: ts.NodeArray<ts.ModifierLike>;
+  readonly typeParameters?: ts.NodeArray<ts.Node>;
+  readonly typeArguments?: ts.NodeArray<ts.Node>;
+  readonly templateFlags?: number;
+  readonly name?: ts.Node;
+  readonly body?: ts.Node;
+  readonly initializer?: ts.Node;
+  readonly questionToken?: ts.Node;
+  readonly asteriskToken?: ts.Node;
+}
+
+type FunctionLike = ts.SignatureDeclaration & Pick<SyntaxNode, 'modifiers' | 'body' | 'asteriskToken'>;
+
+// The positions in which a parent uses an identifier as a value.
+interface OperandParent extends ts.Node {
+  readonly expression?: ts.Node;
+  readonly left?: ts.Node;
+  readonly right?: ts.Node;
+  readonly operand?: ts.Node;
+  readonly initializer?: ts.Node;
+  readonly condition?: ts.Node;
+  readonly whenTrue?: ts.Node;
+  readonly whenFalse?: ts.Node;
+  readonly arguments?: readonly ts.Node[];
+}
+
+interface LabelScope {
+  name: string;
+  iteration: boolean;
+}
+
+interface ContextFrame {
+  node: SyntaxNode;
+  parent: ts.Node | undefined;
+  loop: boolean;
+  switch_: boolean;
+  super_: 'none' | 'property' | 'constructor';
+  labels: LabelScope[];
+  outerLabels: LabelScope[];
+  ambient: boolean | undefined;
+  strict: boolean | undefined;
+  async: boolean | undefined;
+  functionContext: boolean;
+  runtimeParameters: boolean;
+  forHead: '' | 'iteration' | 'classic';
+  declarationScope: boolean;
+}
+
+interface PrivateNameFrame {
+  node: ts.Node;
+  parent: ts.Node | undefined;
+  visible: Set<string>;
+}
+
+interface ExpressionFrame {
+  node: SyntaxNode;
+  parent: ts.Node | undefined;
+  canAwait: boolean | undefined;
+  field: boolean;
+  formal: boolean;
+  canYield: boolean;
+  ambient: boolean | undefined;
+  assignmentPattern: boolean;
+  forInitializer: boolean;
+  strict: boolean | undefined;
+  newTarget: boolean;
+  jsxAttribute: ts.Node | undefined;
+}
+
+type VisitType = (node: SyntaxNode, parent: ts.Node | undefined) => void;
+type VisitBinary = (node: ts.BinaryExpression, attribute: ts.Node | undefined) => void;
+
+export function createTypeScriptGrammar(ts: TypeScriptApi, bindings: TypeScriptBindings) {
   const {
     NodeFlags, ScriptTarget, SyntaxKind, TokenFlags, canHaveModifiers, createScanner, forEachChild, getModifiers,
     isAccessor, isArrayBindingPattern, isArrayLiteralExpression, isArrowFunction, isAsExpression,
@@ -24,18 +110,18 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
     isThrowStatement, isTupleTypeNode, isTypeAliasDeclaration, isTypeAssertionExpression, isTypeLiteralNode,
     isTypeNode, isTypeOperatorNode, isTypeParameterDeclaration, isVariableDeclaration, isVariableDeclarationList,
     isVariableStatement, isWithStatement, isYieldExpression, stringToToken,
-  } = ts;
+  } = ts as CompilerInternals & TypeScriptApi;
   const strictReservedBindings = new Set(['implements', 'interface', 'let', 'package', 'private', 'protected', 'public', 'static', 'yield']);
   const strictRestrictedBindings = new Set(['eval', 'arguments']);
   const accessModifiers = new Set([SyntaxKind.PublicKeyword, SyntaxKind.ProtectedKeyword, SyntaxKind.PrivateKeyword]);
   const exclusiveModifiers = new Set([SyntaxKind.PublicKeyword, SyntaxKind.StaticKeyword, SyntaxKind.ReadonlyKeyword, SyntaxKind.OverrideKeyword]);
-  const isInstanceConstructor = (node: any): boolean => isConstructorDeclaration(node) &&
-    !node.modifiers?.some((modifier: any) => modifier.kind === SyntaxKind.StaticKeyword);
+  const isInstanceConstructor = (node: ts.Node): boolean => isConstructorDeclaration(node) &&
+    !node.modifiers?.some(modifier => modifier.kind === SyntaxKind.StaticKeyword);
 
-  function checkStatement(node: any, parent: any, module: boolean, ambient: boolean, strict: boolean, async: boolean, frame: any, emit: (node: any, message: string, previous?: any) => void): void {
+  function checkStatement(node: SyntaxNode, parent: ts.Node | undefined, module: boolean, ambient: boolean | undefined, strict: boolean | undefined, async: boolean | undefined, frame: ContextFrame, emit: ReportSyntax): void {
     const { functionContext, runtimeParameters, forHead, declarationScope } = frame;
-    const report = (message: string, at: any = node): void => emit(at, message);
-    let binding: any;
+    const report = (message: string, at: ts.Node = node): void => emit(at, message);
+    let binding: ts.Node | undefined;
     if (
       isVariableDeclaration(node) || isBindingElement(node) || isClassLike(node) ||
       isEnumDeclaration(node) || isTypeAliasDeclaration(node) || isInterfaceDeclaration(node) ||
@@ -53,7 +139,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
       }
     }
 
-    if (isVariableDeclaration(node) && isVariableDeclarationList(parent) &&
+    if (isVariableDeclaration(node) && isVariableDeclarationList(parent!) &&
         !ambient && !declarationScope && !node.initializer && forHead !== 'iteration') {
       const destructured = isObjectBindingPattern(node.name) || isArrayBindingPattern(node.name);
       if (forHead === 'classic') {
@@ -81,28 +167,28 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
     }
   }
 
-  function checkContexts(file: any, module: boolean, strictRoot: boolean, emit: (node: any, message: string, previous?: any) => void, hasVarBindings: boolean): void {
-    const pending: any[] = [{
+  function checkContexts(file: ts.SourceFile, module: boolean, strictRoot: boolean, emit: ReportSyntax, hasVarBindings: boolean): void {
+    const pending: ContextFrame[] = [{
       node: file, parent: undefined, loop: false, switch_: false, super_: 'none', labels: [],
       outerLabels: [], ambient: false, strict: strictRoot,
       async: false, functionContext: false, runtimeParameters: false, forHead: '', declarationScope: file.isDeclarationFile,
     }];
-    const statementDiagnostics: [any, string][] = [];
-    const recordStatement = (node: any, message: string): void => { statementDiagnostics.push([node, message]); };
-    function duplicates(names: any[]): void {
-      const seen = new Map<string, any>();
+    const statementDiagnostics: [ts.Node, string][] = [];
+    const recordStatement = (node: ts.Node, message: string): void => { statementDiagnostics.push([node, message]); };
+    function duplicates(names: ts.Identifier[]): void {
+      const seen = new Map<string, ts.Identifier>();
       for (const name of names) {
         const first = seen.get(name.text);
         if (first) emit(name, `Identifier '${name.text}' has already been declared`, first);
         else seen.set(name.text, name);
       }
     }
-    function nestedAliases(statements: any[]): any[] {
-      const aliases: any[] = [];
-      const pending: any[] = [...statements];
+    function nestedAliases(statements: ts.Statement[]): ts.TypeAliasDeclaration[] {
+      const aliases: ts.TypeAliasDeclaration[] = [];
+      const pending: ts.Statement[] = [...statements];
       while (pending.length) {
-        const node = pending.pop();
-        const add = (child: any): void => {
+        const node = pending.pop()!;
+        const add = (child: ts.Statement | undefined): void => {
           if (child && isTypeAliasDeclaration(child)) aliases.push(child);
           else if (child && !isBlock(child)) pending.push(child);
         };
@@ -111,33 +197,33 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
       }
       return aliases;
     }
-    const isIteration = (node: any): boolean => isIterationStatement(node, false);
-    const modifiersOf = (node: any): any[] | undefined => canHaveModifiers(node) ? getModifiers(node) : undefined;
-    const lexicalListNames = (list: any): any[] => list?.declarations.flatMap((decl: any) => bindings.namesIn(decl.name)) ?? [];
+    const isIteration = (node: ts.Node): node is ts.IterationStatement & { readonly initializer?: ts.ForInitializer } => isIterationStatement(node, false);
+    const modifiersOf = (node: ts.Node): readonly ts.Modifier[] | undefined => canHaveModifiers(node) ? getModifiers(node) : undefined;
+    const lexicalListNames = (list: ts.VariableDeclarationList): ts.Identifier[] => list?.declarations.flatMap(decl => bindings.namesIn(decl.name)) ?? [];
     while (pending.length) {
-      const frame = pending.pop();
+      const frame = pending.pop()!;
       const { node, parent, loop, switch_, super_, labels, outerLabels, ambient: parentAmbient,
         strict: parentStrict, async: parentAsync, functionContext, runtimeParameters, forHead, declarationScope } = frame;
-      const report = (message: string, at: any = node): void => emit(at, message);
+      const report = (message: string, at: ts.Node = node): void => emit(at, message);
       const strict = strictScope(node, file, parentStrict);
-      const ambient = parentAmbient || modifiersOf(node)?.some((modifier: any) => modifier.kind === SyntaxKind.DeclareKeyword);
+      const ambient = parentAmbient || modifiersOf(node)?.some(modifier => modifier.kind === SyntaxKind.DeclareKeyword);
       const functionLike = isFunctionLike(node);
-      const async = functionLike ? node.modifiers?.some((modifier: any) => modifier.kind === SyntaxKind.AsyncKeyword) : parentAsync;
+      const async = functionLike ? node.modifiers?.some(modifier => modifier.kind === SyntaxKind.AsyncKeyword) : parentAsync;
       if (node.kind !== SyntaxKind.SuperKeyword) checkStatement(node, parent, module, ambient, strict, async, frame, recordStatement);
       if (functionLike) {
         const ordinary = isFunctionDeclaration(node) || isFunctionExpression(node);
         if (strict || !ordinary || node.parameters.some(nonSimpleParameter)) {
-          duplicates(node.parameters.flatMap((param: any) => bindings.namesIn(param.name)));
+          duplicates(node.parameters.flatMap(param => bindings.namesIn(param.name)));
         }
       }
       if (isBlock(node) || isModuleBlock(node) || isCaseBlock(node)) {
-        const statements = isCaseBlock(node) ? node.clauses.flatMap((clause: any) => [...clause.statements]) : [...node.statements];
-        const params = parent && isFunctionLike(parent) ? parent.parameters.flatMap((param: any) => bindings.namesIn(param.name))
+        const statements = isCaseBlock(node) ? node.clauses.flatMap(clause => [...clause.statements]) : [...node.statements];
+        const params = parent && isFunctionLike(parent) ? parent.parameters.flatMap(param => bindings.namesIn(param.name))
           : parent && isCatchClause(parent) && parent.variableDeclaration ? bindings.namesIn(parent.variableDeclaration.name)
           : [];
         const catchPattern = parent && isCatchClause(parent) && parent.variableDeclaration && !isIdentifier(parent.variableDeclaration.name);
-        const deep = hasVarBindings ? statements.filter((statement: any) => !isVariableStatement(statement)).flatMap(bindings.nestedVarsIn) : [];
-        const parameters = catchPattern ? params : [...new Map(params.map((name: any) => [name.text, name])).values()];
+        const deep = hasVarBindings ? statements.filter(statement => !isVariableStatement(statement)).flatMap(bindings.nestedVarsIn) : [];
+        const parameters = catchPattern ? params : [...new Map(params.map(name => [name.text, name])).values()];
         bindings.checkScope([...statements, ...nestedAliases(statements)], emit, {
           parameters, catchPattern, nestedVars: deep, ambient,
         });
@@ -146,7 +232,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
           (node.initializer.flags & NodeFlags.BlockScoped) !== 0) {
         const names = lexicalListNames(node.initializer);
         duplicates(names);
-        const lexical = new Map<string, any>(names.map((name: any) => [name.text, name]));
+        const lexical = new Map<string, ts.Identifier>(names.map(name => [name.text, name]));
         const nested = hasVarBindings ? bindings.nestedVarsIn(node.statement) : [];
         for (const name of nested) {
           const earlier = lexical.get(name.text);
@@ -156,15 +242,15 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
       if (isLabeledStatement(node)) {
         const name = node.label.text;
         if (strict && strictReservedBindings.has(name)) report(`'${name}' is reserved in strict mode and cannot be used as a label`, node.label);
-        if (labels.some((label: any) => label.name === name)) report(`Duplicate label '${name}'`);
+        if (labels.some(label => label.name === name)) report(`Duplicate label '${name}'`);
       }
       if (isBreakStatement(node) || isContinueStatement(node)) {
         if (node.label) {
           const name = node.label.text;
           if (strict && strictReservedBindings.has(name)) report(`'${name}' is reserved in strict mode and cannot be used as a label`, node.label);
-          const target = labels.find((label: any) => label.name === name);
+          const target = labels.find(label => label.name === name);
           if (!target) {
-            if (outerLabels.some((label: any) => label.name === name)) {
+            if (outerLabels.some(label => label.name === name)) {
               report(`Cannot ${isBreakStatement(node) ? 'break' : 'continue'} to label '${name}' across function boundaries`);
             } else report(`Use of undefined label '${name}'`);
           }
@@ -173,7 +259,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
           report(isBreakStatement(node) ? 'Illegal break statement' : 'Illegal continue statement');
         }
       }
-      if (isImportDeclaration(node) && modifiersOf(node)?.some((modifier: any) => modifier.kind === SyntaxKind.ExportKeyword)) {
+      if (isImportDeclaration(node) && modifiersOf(node)?.some(modifier => modifier.kind === SyntaxKind.ExportKeyword)) {
         report('An import declaration cannot have modifiers');
       }
       if (node.kind === SyntaxKind.SuperKeyword && parent) {
@@ -191,7 +277,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
       const childDeclarationScope = declarationScope && (isSourceFile(node) || isModuleDeclaration(node) ||
         isModuleBlock(node) || isVariableStatement(node) || isVariableDeclarationList(node));
       const childOuterLabels = boundary && labels.length ? [...labels, ...outerLabels] : outerLabels;
-      forEachChild(node, (child: any) => {
+      forEachChild(node, child => {
         if (child.kind <= SyntaxKind.LastToken && child.kind !== SyntaxKind.SuperKeyword) return;
         const childLoop = boundary ? false : isIteration(node) && node.statement === child ? true : loop;
         const childSwitch = boundary ? false : isSwitchStatement(node) && node.caseBlock === child ? true : switch_;
@@ -203,7 +289,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         const usesMethodContext = child !== node.name && child.kind !== SyntaxKind.Decorator;
         if (isConstructorDeclaration(node) && usesMethodContext) {
           const derived = isInstanceConstructor(node) && parent && isClassLike(parent) &&
-            parent.heritageClauses?.some((c: any) => c.token === SyntaxKind.ExtendsKeyword);
+            parent.heritageClauses?.some(c => c.token === SyntaxKind.ExtendsKeyword);
           childSuper = derived ? 'constructor' : 'property';
         } else if ((isMethodDeclaration(node) || isAccessor(node)) && usesMethodContext) childSuper = 'property';
         else if (isFunctionDeclaration(node) || isFunctionExpression(node)) childSuper = 'none';
@@ -234,25 +320,25 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
     SyntaxKind.ImportType, SyntaxKind.ImportClause, SyntaxKind.ImportAttribute, SyntaxKind.ImportAttributes, SyntaxKind.ImportDeclaration,
   ]) typeCheckKind[kind] = 1;
 
-  function createTypeSyntaxVisitor(file: any, module: boolean, emit: (node: any, message: string, previous?: any) => void) {
+  function createTypeSyntaxVisitor(file: ts.SourceFile, module: boolean, emit: ReportSyntax) {
     const scanner = createScanner(ScriptTarget.Latest, true, file.languageVariant, file.text);
     function tokenAt(at: number): string {
       scanner.setTextPos(at);
       return scanner.scan() === SyntaxKind.EndOfFileToken ? 'end of file' : scanner.getTokenText();
     }
-    const modifiers = (node: any): any[] => node.modifiers?.filter((modifier: any) => modifier.kind !== SyntaxKind.Decorator) ?? [];
-    const propertyModifier = (modifier: any): boolean => [
+    const modifiers = (node: SyntaxNode): ts.ModifierLike[] => node.modifiers?.filter(modifier => modifier.kind !== SyntaxKind.Decorator) ?? [];
+    const propertyModifier = (modifier: ts.Node): boolean => [
       SyntaxKind.PublicKeyword, SyntaxKind.ProtectedKeyword, SyntaxKind.PrivateKeyword,
       SyntaxKind.ReadonlyKeyword, SyntaxKind.OverrideKeyword,
     ].includes(modifier.kind);
-    return function visitType(node: any, parent: any): void {
+    return function visitType(node: SyntaxNode, parent: ts.Node | undefined): void {
       if (!typeCheckKind[node.kind] && node.typeParameters?.length !== 0 && node.typeArguments?.length !== 0 &&
-          !node.templateFlags && !(node.modifiers?.length > 1) && parent?.kind !== SyntaxKind.ObjectLiteralExpression) return;
-      const add = (message: string, at: any = node): void => emit(at, message);
+          !node.templateFlags && !(node.modifiers?.length! > 1) && parent?.kind !== SyntaxKind.ObjectLiteralExpression) return;
+      const add = (message: string, at: ts.Node = node): void => emit(at, message);
       if (node.typeParameters?.length === 0) add('A type parameter list cannot be empty');
       if (node.typeArguments?.length === 0) add('A type argument list cannot be empty');
       if (isIndexSignatureDeclaration(node)) {
-        if (module && node.parameters.some((param: any) => isIdentifier(param.name) && param.name.text === 'await')) {
+        if (module && node.parameters.some(param => isIdentifier(param.name) && param.name.text === 'await')) {
           add("'await' is reserved in an async/module context and cannot be used as a binding identifier");
         }
         const key = node.parameters[0];
@@ -307,23 +393,23 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
           optional ||= currentOptional;
         }
       }
-      if (isParameter(node) && !isIndexSignatureDeclaration(parent)) {
+      if (isParameter(node) && !isIndexSignatureDeclaration(parent!)) {
         const flags = modifiers(node);
-        const constructor = isInstanceConstructor(parent);
+        const constructor = isInstanceConstructor(parent!);
         const isProperty = constructor && flags.length && flags.every(propertyModifier);
         if (isProperty && !isIdentifier(node.name)) {
           add('A parameter property may not be declared using a binding pattern');
         }
         if (flags.length && node.dotDotDotToken) add("Unexpected token '...' in binding pattern");
-        if (node.dotDotDotToken && parent.parameters.at(-1) !== node) add('Rest parameter must be the last parameter');
+        if (node.dotDotDotToken && (parent as FunctionLike).parameters.at(-1) !== node) add('Rest parameter must be the last parameter');
         if (node.dotDotDotToken && node.initializer) add("Expected ')' to close parameter list, but found '='");
-        if (node.dotDotDotToken && parent.parameters.hasTrailingComma) add('Rest parameter may not have a trailing comma');
+        if (node.dotDotDotToken && (parent as FunctionLike).parameters.hasTrailingComma) add('Rest parameter may not have a trailing comma');
         if (node.dotDotDotToken && node.questionToken) add("Expected ')' to close parameter list, but found '?'");
         const invalid = flags.find(flag => !constructor || !propertyModifier(flag));
         if (invalid) {
           const token = tokenAt(invalid.end);
-          if (isArrowFunction(parent)) add(`Expected ',' or ')' in parenthesized expression, but found '${token}'`);
-          else if (isFunctionTypeNode(parent)) add(`Expected ')' to close a parenthesized type, but found '${token}'`);
+          if (isArrowFunction(parent!)) add(`Expected ',' or ')' in parenthesized expression, but found '${token}'`);
+          else if (isFunctionTypeNode(parent!)) add(`Expected ')' to close a parenthesized type, but found '${token}'`);
           else add(`Expected ')' to close parameter list, but found '${token}'`);
         }
       }
@@ -336,7 +422,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
             "Expected a semicolon or an implicit semicolon after a statement, but found 'declare'");
         }
       }
-      if (node.templateFlags & TokenFlags.ContainsInvalidEscape && parent && (isTemplateLiteralTypeNode(parent) || isLiteralTypeNode(parent) || isTemplateLiteralTypeSpan(parent))) {
+      if (node.templateFlags! & TokenFlags.ContainsInvalidEscape && parent && (isTemplateLiteralTypeNode(parent) || isLiteralTypeNode(parent) || isTemplateLiteralTypeSpan(parent))) {
         add('Bad escape sequence in untagged template literal');
       }
       if (isClassLike(node)) {
@@ -344,7 +430,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         if (flags.some(m => m.kind === SyntaxKind.DefaultKeyword) && !flags.some(m => m.kind === SyntaxKind.ExportKeyword)) {
           add("Expected 'class' keyword, but found 'default'");
         }
-        const constructors = node.members.filter((member: any) => isConstructorDeclaration(member) && member.body && !modifiers(member).some(m => m.kind === SyntaxKind.StaticKeyword));
+        const constructors = node.members.filter(member => isConstructorDeclaration(member) && member.body && !modifiers(member).some(m => m.kind === SyntaxKind.StaticKeyword));
         for (const duplicate of constructors.slice(1)) {
           add('A class can only have one constructor', duplicate.getFirstToken(file));
         }
@@ -414,7 +500,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         else if (!node.type) add('A declaration with a definite assignment assertion must also have a type annotation');
       }
       if (isAccessor(node)) {
-        const params = node.parameters.filter((param: any) => param.name.getText(file) !== 'this');
+        const params = node.parameters.filter(param => param.name.getText(file) !== 'this');
         const static_ = nodeModifiers.some(modifier => modifier.kind === SyntaxKind.StaticKeyword);
         if (nodeModifiers.some(modifier => modifier.kind === SyntaxKind.AsyncKeyword)) {
           add(`Expected '(' for method definition, but found '${node.name.getText(file)}'`, node.name);
@@ -433,7 +519,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         if (isSetAccessorDeclaration(node) && (params.length !== 1 || params[0].dotDotDotToken)) {
           add('Setter must have exactly one parameter');
         }
-        if ((isInterfaceDeclaration(parent) || isTypeLiteralNode(parent)) && node.body) {
+        if ((isInterfaceDeclaration(parent!) || isTypeLiteralNode(parent!)) && node.body) {
           add("Expected ';', ',', or newline between type members, but found '{'");
         }
       }
@@ -448,7 +534,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         const unusual = nodeModifiers.find(flag => [SyntaxKind.ConstKeyword, SyntaxKind.ExportKeyword].includes(flag.kind));
         if (unusual) add(`Expected ';' after class field, but found '${tokenAt(unusual.end)}'`);
       }
-      if (isPropertySignature(node) && node.initializer) add("Expected ';', ',', or newline between type members, but found '='");
+      if (isPropertySignature(node) && (node as SyntaxNode).initializer) add("Expected ';', ',', or newline between type members, but found '='");
       if (parent && isObjectLiteralExpression(parent)) {
         const firstModifier = modifiers(node).find(modifier =>
           modifier.kind !== SyntaxKind.AsyncKeyword || !isMethodDeclaration(node));
@@ -482,7 +568,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
       if (isNewExpression(node) && node.expression.kind === SyntaxKind.SuperKeyword) {
         add("'super' cannot be used as the target of 'new'");
       }
-      if (isBindingElement(node) && node.dotDotDotToken && node.propertyName && isObjectBindingPattern(parent)) {
+      if (isBindingElement(node) && node.dotDotDotToken && node.propertyName && isObjectBindingPattern(parent!)) {
         add("Expected ',' or '}' in object, but found ':'");
       }
       if (isBindingElement(node) && node.dotDotDotToken && node.initializer) add('A rest element cannot have an initializer');
@@ -496,7 +582,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
             add("A string literal cannot be used as an exported binding without 'from'", local);
           } else if (isIdentifier(local)) {
             const token = stringToToken(local.text);
-            if (token >= SyntaxKind.FirstReservedWord && token <= SyntaxKind.LastFutureReservedWord) {
+            if (token! >= SyntaxKind.FirstReservedWord && token! <= SyntaxKind.LastFutureReservedWord) {
               add("A reserved word cannot be used as an exported binding without 'from'", local);
             }
           }
@@ -509,7 +595,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         const next = parent.properties[parent.properties.indexOf(node) + 1];
         if (next) add(`Expected '>' to close JSX opening element, but found '${next.name?.getText(file) ?? tokenAt(next.getStart(file))}'`);
       }
-      if (isJsxExpression(node) && isJsxAttribute(parent) && !node.expression) add('JSX attribute value cannot be an empty expression');
+      if (isJsxExpression(node) && isJsxAttribute(parent!) && !node.expression) add('JSX attribute value cannot be an empty expression');
       if (isMetaProperty(node) && node.keywordToken === SyntaxKind.NewKeyword && node.name.text !== 'target') {
         add("The only valid meta property for 'new' is 'new.target'");
       }
@@ -535,43 +621,43 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         add('A type-only import can specify a default import or named bindings, but not both');
       }
       if (node.kind === SyntaxKind.ImportAttributes && parent && (isImportDeclaration(parent) || isExportDeclaration(parent))) {
-        if (parent[declarationModifier] === 'source' && node.token === SyntaxKind.AssertKeyword) {
+        if ((parent as ts.Node & ModifiedDeclaration)[declarationModifier] === 'source' && (node as ts.ImportAttributes).token === SyntaxKind.AssertKeyword) {
           add("Source imports use 'with' instead of 'assert' for import attributes");
         }
         const seen = new Set();
-        for (const { name } of node.elements) {
+        for (const { name } of (node as ts.ImportAttributes).elements) {
           if (seen.has(name.text)) add(`Duplicate import attribute key '${name.text}'`, name);
           else seen.add(name.text);
         }
       }
       if (isImportAttribute(node) && !isStringLiteral(node.value)) add('Import attribute value must be a string literal');
-      if (isImportDeclaration(node) && !isSourceFile(parent) && !isModuleBlock(parent)) {
+      if (isImportDeclaration(node) && !isSourceFile(parent!) && !isModuleBlock(parent!)) {
         add("'import' declaration may only appear at the top level");
       }
     };
   }
 
 
-  function checkPrivateNames(file: any, emit: (node: any, message: string, previous?: any) => void): void {
-    const pending: any[] = [{ node: file, parent: undefined, visible: new Set<string>() }];
+  function checkPrivateNames(file: ts.SourceFile, emit: ReportSyntax): void {
+    const pending: PrivateNameFrame[] = [{ node: file, parent: undefined, visible: new Set<string>() }];
     while (pending.length) {
-      const { node, parent, visible } = pending.pop();
+      const { node, parent, visible } = pending.pop()!;
       if (isPrivateIdentifier(node) && parent && !visible.has(node.text)) {
         const access = isPropertyAccessExpression(parent);
         const membership = isBinaryExpression(parent) && parent.operatorToken.kind === SyntaxKind.InKeyword;
         if (access || membership) emit(node, `Private field '${node.text}' must be declared in an enclosing class`);
       }
-      const members = isClassLike(node) ? new Set<any>(node.members) : undefined;
+      const members = isClassLike(node) ? new Set<SyntaxNode>(node.members) : undefined;
       let inside = visible;
       if (members) {
-        const privateMembers = new Map<string, { accessor: number; isStatic: boolean; token: any }>();
+        const privateMembers = new Map<string, { accessor: number; isStatic: boolean; token: ts.Node }>();
         for (const member of members) {
           if (!member.name || !isPrivateIdentifier(member.name)) continue;
           // An overload signature has no body and shares its name with the implementation.
           if (isMethodDeclaration(member) && !member.body) continue;
           const token = member.name;
           const accessor = isGetAccessorDeclaration(member) ? 1 : isSetAccessorDeclaration(member) ? 2 : 0;
-          const isStatic = member.modifiers?.some((modifier: any) => modifier.kind === SyntaxKind.StaticKeyword) ?? false;
+          const isStatic = member.modifiers?.some(modifier => modifier.kind === SyntaxKind.StaticKeyword) ?? false;
           const previous = privateMembers.get(token.text);
           if (token.text === '#constructor') emit(token, "Classes can't have a private field named '#constructor'");
           if (previous) {
@@ -583,46 +669,46 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         }
         if (privateMembers.size) inside = new Set([...visible, ...privateMembers.keys()]);
       }
-      forEachChild(node, (child: any) => {
+      forEachChild(node, child => {
         pending.push({ node: child, parent: node, visible: members?.has(child) ? inside : visible });
       });
     }
   }
 
-  function checkExpressionSyntax(file: any, module: boolean, strictRoot: boolean, emit: (node: any, message: string, previous?: any) => void, visitType: (node: any, parent: any) => void, visitBinary?: (node: any, attribute: any) => void): { hasVarBindings: boolean; hasPrivateNames: boolean } {
-    const pending: any[] = [{ node: file, parent: undefined, canAwait: module, field: false, formal: false,
+  function checkExpressionSyntax(file: ts.SourceFile, module: boolean, strictRoot: boolean, emit: ReportSyntax, visitType: VisitType, visitBinary?: VisitBinary): { hasVarBindings: boolean; hasPrivateNames: boolean } {
+    const pending: ExpressionFrame[] = [{ node: file, parent: undefined, canAwait: module, field: false, formal: false,
       canYield: false, ambient: false, assignmentPattern: false, forInitializer: false, strict: strictRoot,
       newTarget: false, jsxAttribute: undefined }];
     let hasVarBindings = false;
     let hasPrivateNames = false;
-    const hasModifier = (node: any, kind: number): boolean => node.modifiers?.some((modifier: any) => modifier.kind === kind);
+    const hasModifier = (node: SyntaxNode, kind: ts.SyntaxKind): boolean | undefined => node.modifiers?.some(modifier => modifier.kind === kind);
     const tokenAt = (at: number): string => {
       scanner.setTextPos(at);
       return scanner.scan() === SyntaxKind.EndOfFileToken ? 'end of file' : scanner.getTokenText();
     };
     const scanner = createScanner(ScriptTarget.Latest, true, file.languageVariant, file.text);
-    const isPlainAssignment = (node: any): boolean => isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken;
-    const isAssignmentTarget = (node: any): boolean => isIdentifier(node) || isPropertyAccessExpression(node) || isElementAccessExpression(node);
-    const peelTarget = (node: any): any => {
+    const isPlainAssignment = (node: ts.Node): node is ts.BinaryExpression => isBinaryExpression(node) && node.operatorToken.kind === SyntaxKind.EqualsToken;
+    const isAssignmentTarget = (node: ts.Node): boolean => isIdentifier(node) || isPropertyAccessExpression(node) || isElementAccessExpression(node);
+    const peelTarget = (node: ts.Node): ts.Node => {
       while (isParenthesizedExpression(node) || isNonNullExpression(node) || isAsExpression(node) ||
           isSatisfiesExpression(node) || isTypeAssertionExpression(node)) {
         node = node.expression;
       }
       return node;
     };
-    const isUpdateKind = (kind: number): boolean => kind === SyntaxKind.PlusPlusToken || kind === SyntaxKind.MinusMinusToken;
-    const isTypeLevel = (parent: any): boolean => parent && (isTypeNode(parent) || isTypeParameterDeclaration(parent));
-    const logical = new Set([SyntaxKind.BarBarToken, SyntaxKind.AmpersandAmpersandToken]);
+    const isUpdateKind = (kind: ts.SyntaxKind): boolean => kind === SyntaxKind.PlusPlusToken || kind === SyntaxKind.MinusMinusToken;
+    const isTypeLevel = (parent: ts.Node): boolean => parent && (isTypeNode(parent) || isTypeParameterDeclaration(parent));
+    const logical = new Set<ts.SyntaxKind | undefined>([SyntaxKind.BarBarToken, SyntaxKind.AmpersandAmpersandToken]);
     const awaitMessage = "'await' is reserved in an async/module context and cannot be used as an identifier";
-    const valueUse = (node: any, parent: any): boolean => !isTypeLevel(parent) && !isQualifiedName(parent) && (
+    const valueUse = (node: ts.Node, parent: OperandParent): boolean => !isTypeLevel(parent) && !isQualifiedName(parent) && (
       parent.expression === node || parent.left === node || parent.right === node || parent.operand === node ||
       parent.initializer === node || parent.condition === node || parent.whenTrue === node || parent.whenFalse === node ||
       parent.arguments?.includes(node) || isArrayLiteralExpression(parent) ||
       isArrowFunction(parent) && parent.body === node ||
       isShorthandPropertyAssignment(parent) && parent.name === node
     );
-    function checkTarget(root: any, patterns: boolean, strict: boolean): void {
-      const targets: { node: any; patterns: boolean }[] = [{ node: root, patterns }];
+    function checkTarget(root: ts.Node, patterns: boolean, strict: boolean | undefined): void {
+      const targets: { node: ts.Node; patterns: boolean }[] = [{ node: root, patterns }];
       while (targets.length) {
         const { node, patterns } = targets.pop()!;
         const target = peelTarget(node);
@@ -659,7 +745,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
             }
             targets.push({ node: child.expression, patterns: array });
           } else if (array || isPropertyAssignment(child) || isShorthandPropertyAssignment(child)) {
-            const value = array ? child : isShorthandPropertyAssignment(child) ? child.name : child.initializer;
+            const value = array ? child : isShorthandPropertyAssignment(child) ? child.name : (child as ts.PropertyAssignment).initializer;
             targets.push({ node: isPlainAssignment(value) ? value.left : value, patterns: true });
           } else {
             emit(child, 'Invalid element in assignment pattern');
@@ -669,7 +755,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
     }
     while (pending.length) {
       const { node, parent, canAwait, field, formal, canYield, ambient: inheritedAmbient,
-        assignmentPattern, forInitializer, strict: inheritedStrict, newTarget, jsxAttribute } = pending.pop();
+        assignmentPattern, forInitializer, strict: inheritedStrict, newTarget, jsxAttribute } = pending.pop()!;
       if (node.kind === SyntaxKind.VariableDeclarationList && (node.flags & NodeFlags.BlockScoped) === 0) hasVarBindings = true;
       visitType(node, parent);
       if (node.kind <= SyntaxKind.LastToken) {
@@ -678,7 +764,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         } else if (module || !isNumericLiteral(node) && !isStringLiteral(node)) continue;
       }
       const strict = strictScope(node, file, inheritedStrict);
-      const report = (message: string, at: any = node): void => emit(at, message);
+      const report = (message: string, at: ts.Node = node): void => emit(at, message);
       const ambient = inheritedAmbient || hasModifier(node, SyntaxKind.DeclareKeyword);
       if (isAwaitExpression(node)) {
         if (formal) report('Await expression is not allowed in formal parameters');
@@ -704,7 +790,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         }
       }
       if (field && isClassLike(node)) {
-        const bases = node.heritageClauses?.find((clause: any) => clause.token === SyntaxKind.ExtendsKeyword);
+        const bases = node.heritageClauses?.find(clause => clause.token === SyntaxKind.ExtendsKeyword);
         if (bases) {
           for (const base of bases.types) {
             let root = base.expression;
@@ -720,14 +806,14 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         if (!isSourceFile(parent) && !isModuleBlock(parent)) report("'export' declaration may only appear at the top level");
         else if (!module && isSourceFile(parent)) report("Cannot use 'export' declaration outside a module");
       }
-      if (!module && isImportDeclaration(node) && isSourceFile(parent)) report("Cannot use 'import' declaration outside a module");
+      if (!module && isImportDeclaration(node) && isSourceFile(parent!)) report("Cannot use 'import' declaration outside a module");
       if (isMetaProperty(node) && node.keywordToken === SyntaxKind.NewKeyword && node.name.text === 'target' && !newTarget) {
         report("'new.target' is only valid inside functions, class field initializers, or static blocks");
       }
       if (isMetaProperty(node) && node.keywordToken === SyntaxKind.ImportKeyword) {
         if (!module && node.name.text === 'meta') report("'import.meta' is only valid in module code");
         if (node.name.text === 'source' && node.name.getText(file) !== 'source') report('Keywords cannot contain escape characters.');
-        if (node.name.text === 'source' && (!isCallExpression(parent) || parent.expression !== node || parent.questionDotToken || parent.typeArguments)) {
+        if (node.name.text === 'source' && (!isCallExpression(parent!) || parent.expression !== node || parent.questionDotToken || parent.typeArguments)) {
           report("'import.source' requires a direct call without type arguments");
         }
         if (!['meta','source','defer'].includes(node.name.text)) {
@@ -752,7 +838,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
       if (isBinaryExpression(node)) {
         visitBinary?.(node, jsxAttribute);
         const op = node.operatorToken.kind;
-        const read = (expression: any): number | undefined => isBinaryExpression(expression) ? expression.operatorToken.kind : undefined;
+        const read = (expression: ts.Node): ts.SyntaxKind | undefined => isBinaryExpression(expression) ? expression.operatorToken.kind : undefined;
         const nullish = SyntaxKind.QuestionQuestionToken;
         if (op === SyntaxKind.LessThanLessThanToken && isAsExpression(node.left)) {
           let type = node.left.type;
@@ -777,7 +863,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         }
       }
       if (strict && isDeleteExpression(node)) {
-        let value = node.expression;
+        let value: ts.Node = node.expression;
         while (isParenthesizedExpression(value)) value = value.expression;
         if (isIdentifier(value)) report('Deleting a variable in strict mode is not allowed');
       }
@@ -806,16 +892,16 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
           node.body.operatorToken.kind === SyntaxKind.InKeyword) {
         report("Expected ',' or ')' in parenthesized expression, but found 'in'");
       }
-      if (isTaggedTemplateExpression(node) && (node.questionDotToken || isOptionalChain(node.tag))) {
+      if (isTaggedTemplateExpression(node) && ((node as ts.TaggedTemplateExpression & { questionDotToken?: ts.Node }).questionDotToken || isOptionalChain(node.tag))) {
         report('Tagged template expressions are not permitted in an optional chain');
       }
       if (isObjectLiteralExpression(node) && !assignmentPattern) {
-        const prototypes = node.properties.filter((p: any) => isPropertyAssignment(p) &&
+        const prototypes = node.properties.filter(p => isPropertyAssignment(p) &&
           (isStringLiteral(p.name) || isIdentifier(p.name)) && p.name.text === '__proto__');
         if (prototypes.length > 1) report("Duplicate '__proto__' property in object literal");
       }
       if (isObjectBindingPattern(node) || isArrayBindingPattern(node)) {
-        const rest = node.elements.findIndex((element: any) => isBindingElement(element) && element.dotDotDotToken);
+        const rest = node.elements.findIndex(element => isBindingElement(element) && element.dotDotDotToken);
         if (rest >= 0 && rest !== node.elements.length - 1 && isObjectBindingPattern(node)) {
           report('Rest element must be the last property');
         }
@@ -826,8 +912,8 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
           report('Rest element must be the last element', node.elements[rest]);
         }
       }
-      if (parent && isObjectLiteralExpression(parent) && node.name && isPrivateIdentifier(node.name)) {
-        report(`Expected ',' or '}' in object, but found '${node.name.text}'`, node.name);
+      if (parent && isObjectLiteralExpression(parent) && (node as SyntaxNode).name && isPrivateIdentifier((node as SyntaxNode).name!)) {
+        report(`Expected ',' or '}' in object, but found '${((node as SyntaxNode).name as ts.PrivateIdentifier).text}'`, (node as SyntaxNode).name);
       }
       if (isShorthandPropertyAssignment(node) && node.objectAssignmentInitializer && !assignmentPattern) {
         report('Shorthand property cannot have a default value in object expression');
@@ -864,7 +950,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         }
       }
       const childAttribute = isJsxExpression(node) ? parent : undefined;
-      forEachChild(node, (child: any) => {
+      forEachChild(node, (child: SyntaxNode) => {
         if (child.kind <= SyntaxKind.LastToken && !typeCheckKind[child.kind] && !child.templateFlags) {
           if (child.kind === SyntaxKind.PrivateIdentifier) hasPrivateNames = true;
           if (isIdentifier(child)) {
@@ -879,7 +965,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
         const nextField = inField || (field && (!usesFunctionContext || arrow));
         const nextAwait = inField ? false : usesFunctionContext ? hasModifier(node, SyntaxKind.AsyncKeyword) : canAwait;
         const nextYield = inField ? false : usesFunctionContext ? !!node.asteriskToken : canYield;
-        const nextFormal = fn && !decorator ? node.parameters.includes(child) : formal;
+        const nextFormal = fn && !decorator ? node.parameters.includes(child as ts.ParameterDeclaration) : formal;
         const parentPattern = assignmentPattern && (isArrayLiteralExpression(node) || isObjectLiteralExpression(node) ||
           isParenthesizedExpression(node) || isPropertyAssignment(node) && node.initializer === child ||
           isSpreadAssignment(node) || isSpreadElement(node));
@@ -894,7 +980,7 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
     return { hasVarBindings, hasPrivateNames };
   }
 
-  function hasStrictDirective(statements: any[], file: any): boolean {
+  function hasStrictDirective(statements: readonly ts.Statement[], file: ts.SourceFile): boolean {
     for (const statement of statements) {
       if (!isExpressionStatement(statement) || !isStringLiteral(statement.expression)) return false;
       const text = statement.expression.getText(file);
@@ -903,27 +989,27 @@ export function createTypeScriptGrammar(ts: any, bindings: any) {
     return false;
   }
 
-  function strictScope(node: any, file: any, inherited: boolean): boolean {
+  function strictScope(node: ts.Node, file: ts.SourceFile, inherited: boolean | undefined): boolean | undefined {
     return inherited || isClassLike(node) ||
       (isFunctionLike(node) && node.body && isBlock(node.body) && hasStrictDirective(node.body.statements, file));
   }
 
-  function nonSimpleParameter(parameter: any): boolean {
+  function nonSimpleParameter(parameter: ts.ParameterDeclaration): ts.Node | boolean {
     return parameter.dotDotDotToken || parameter.initializer || !isIdentifier(parameter.name);
   }
 
-  return function checkGrammar(file: any, mode: string, emit: (node: any, message: string, previous?: any) => void, visitBinary?: (node: any, attribute: any) => void): void {
+  return function checkGrammar(file: ts.SourceFile, mode: string | undefined, emit: ReportSyntax, visitBinary?: VisitBinary): void {
     const module = mode !== 'script';
     const strict = module || hasStrictDirective(file.statements, file);
     // Preserve the standalone type pass's emission order for diagnostics sharing a byte offset.
-    const typeDiagnostics: [any, string][] = [];
-    const visitType = createTypeSyntaxVisitor(file, module, (node: any, message: string) => { typeDiagnostics.push([node, message]); });
+    const typeDiagnostics: [ts.Node, string][] = [];
+    const visitType = createTypeSyntaxVisitor(file, module, (node, message) => { typeDiagnostics.push([node, message]); });
     // The expression walk visits declaration lists as well as expressions.
     const { hasVarBindings, hasPrivateNames } = checkExpressionSyntax(file, module, strict, emit, visitType, visitBinary);
     for (const [node, message] of typeDiagnostics) emit(node, message);
     checkContexts(file, module, strict, emit, hasVarBindings);
     if (hasPrivateNames) checkPrivateNames(file, emit);
-    const nestedVars = hasVarBindings ? file.statements.filter((statement: any) => !isVariableStatement(statement)).flatMap(bindings.nestedVarsIn) : [];
+    const nestedVars = hasVarBindings ? file.statements.filter(statement => !isVariableStatement(statement)).flatMap(bindings.nestedVarsIn) : [];
     bindings.checkScope(file.statements, emit, { nestedVars });
     bindings.checkNamespaceExports(file, emit);
     if (module) bindings.checkExports(file, emit, nestedVars);
