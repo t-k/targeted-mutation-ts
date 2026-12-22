@@ -82,6 +82,8 @@ export interface VitestRunSettings {
   synchronousTrace?: boolean;
   timeout?: number;
   workers?: number;
+  // End the run at its first failing test. A baseline needs every test and leaves this out.
+  bail?: boolean;
   signal?: AbortSignal;
   [key: string]: unknown;
 }
@@ -100,6 +102,8 @@ export interface VitestRunOutcome {
   errors?: unknown[];
   moduleErrors?: unknown[];
   fileErrors?: unknown[];
+  // The run was to end at its first failing test and one failed, so other tests may not have run.
+  bailed?: boolean;
   output?: string;
   [key: string]: unknown;
 }
@@ -1042,7 +1046,7 @@ export function selectVitestSpecs<T>(workspace: string, specs: T[], selected?: r
 }
 
 // How one Vitest run is started, shared by the blocking and the concurrent form.
-function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1 }: VitestRunSettings = {}) {
+function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1, bail = false }: VitestRunSettings = {}) {
   const manifestPath = runnerPackage(root, 'vitest');
   const vitest = resolve(dirname(manifestPath), 'vitest.mjs');
   const vitestVersion = vitestVersionString(manifestPath);
@@ -1062,13 +1066,13 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
   let runner;
   if (product && testSpecs?.length) {
     const input = resolve(temp, 'vitest-specs.json');
-    writeFileSync(input, JSON.stringify({ workspace: root, config, testSpecs, workers }));
+    writeFileSync(input, JSON.stringify({ workspace: root, config, testSpecs, workers, bail }));
     runner = [specWorker, input];
   } else {
-    runner = [vitest, 'run', ...workerArgs, ...cacheArgs, ...configuration, ...projectArgs,
+    runner = [vitest, 'run', ...workerArgs, ...(bail ? ['--bail=1'] : []), ...cacheArgs, ...configuration, ...projectArgs,
       ...(product ? ['--reporter', reporter] : ['--reporter=json', '--outputFile', report]), ...cliTestsToRun];
   }
-  return { report, testsToRun, product, timeout, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
+  return { report, testsToRun, product, timeout, bail, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
     cwd: root,
     env: {
       ...process.env, ...copyEnvironment(temp), CI: 'true', VITE_CACHE_DIR: cache,
@@ -1084,7 +1088,7 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
   } };
 }
 
-function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60_000 }: { report: string; testsToRun: string[]; product: boolean; timeout?: number }, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
+function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60_000, bail = false }: { report: string; testsToRun: string[]; product: boolean; timeout?: number; bail?: boolean }, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
     return { status: 'timeout', statusReason: `Vitest timed out after ${Math.round(timeout / 1000)}s`, output: result.stderr ?? '' };
   }
@@ -1107,7 +1111,9 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60
     const failed = (data.tests as TestCaseResult[]).filter(test => test.status === 'failed');
     const passedCount = (data.tests as TestCaseResult[]).filter(test => test.status === 'passed').length;
     const skippedCount = (data.tests as TestCaseResult[]).filter(test => ['skipped', 'skip', 'todo', 'pending'].includes(test.status)).length;
-    const complete = data.reason === 'passed' || data.reason === 'failed';
+    // Vitest calls a run that bailed `interrupted`, like one that was cancelled for another reason.
+    const bailed = bail && failed.length > 0;
+    const complete = data.reason === 'passed' || data.reason === 'failed' || (bailed && data.reason === 'interrupted');
     const isTimeout = Boolean(data.timeout || failed.some(test => test.timeout));
     const status = isTimeout ? 'timeout'
       : !complete || data.errors.length ? 'error'
@@ -1124,7 +1130,9 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60
     return {
       status,
       ...(isTimeout ? { statusReason: 'Vitest test timeout' } : {}),
-      tests: data.tests,
+      // A test the bail kept from starting stays `pending`; it has no result.
+      tests: bailed ? (data.tests as VitestTestResult[]).filter(test => test.status !== 'pending') : data.tests,
+      ...(bailed ? { bailed } : {}),
       files: data.modules ?? [],
       errors,
       moduleErrors: data.moduleErrors ?? [],

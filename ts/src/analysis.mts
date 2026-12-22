@@ -72,6 +72,8 @@ interface RunResult {
   runnerPid?: number;
   serverPid?: number;
   reachedTests?: unknown[];
+  // The run was to end at its first failing test and one failed, so other tests may not have run.
+  bailed?: boolean;
   [key: string]: unknown;
 }
 
@@ -326,6 +328,8 @@ interface AttemptSettings {
   synchronousTrace?: boolean;
   collect?: string;
   isBaseline?: boolean;
+  // End a Vitest trial at its first failing test. Only for callers that ask whether some test fails, not which.
+  bail?: boolean;
   signal?: AbortSignal;
   // `--runner node`: the test files to run instead of the selected ones, in this order, up to the first that fails.
   reachingTestFiles?: string[];
@@ -340,6 +344,7 @@ interface RunnerSettings {
   probePreload?: string;
   synchronousTrace?: boolean;
   isBaseline?: boolean;
+  bail?: boolean;
   witnessFile?: string;
   signal?: AbortSignal;
   [key: string]: unknown;
@@ -624,10 +629,15 @@ export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): s
   if (!['passed', 'failed'].includes(run.status)) return run.status;
   const runTests = run.tests ?? [];
   const baselineTests = new Map<string, TestCaseInfo>((baseline.tests ?? []).map((test) => [identity(test), test]));
-  if (runTests.length !== baselineTests.size || runTests.some((test) => {
+  // A run that ended at its first failure lists fewer tests, or lists tests it did not start as skipped. The tests
+  // that ran must still be those of the baseline. A run that passed must have run them all.
+  const bailed = run.status === 'failed' && run.bailed === true && runTests.some((test) => test.status === 'failed');
+  const inventoryDiffers = bailed ? new Set(runTests.map(identity)).size !== runTests.length : runTests.length !== baselineTests.size;
+  const expectedAfterPass = bailed ? ['failed', 'passed', 'skipped'] : ['failed', 'passed'];
+  if (inventoryDiffers || runTests.some((test) => {
     const original = baselineTests.get(identity(test));
     return !original || original.name !== test.name || original.browser !== test.browser ||
-      (original.status === 'passed' ? !['failed', 'passed'].includes(test.status ?? '') : original.status !== test.status);
+      (original.status === 'passed' ? !expectedAfterPass.includes(test.status ?? '') : original.status !== test.status);
   })) return 'unstable';
   return run.status === 'passed' ? 'survived' : 'killed';
 }
@@ -639,7 +649,7 @@ const afterResult = <T, R>(value: T | Promise<T>, next: (v: T) => R | Promise<R>
 const abortedAttempt = (): RunResult => ({ status: 'error', tests: [], output: 'aborted' });
 
 export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: TrialRunner, copyExclude: string[] | undefined, probeChecks: Map<AnalysisSubject, (workspace: string, file: string) => boolean>, settings: AttemptSettings = {}, copyInclude: string[] = [], afterRun: AfterRunHook | null = null): RunResult | Promise<RunResult> {
-  const { tracing = false, activate, trial, witness, coverageSites, synchronousTrace, collect, isBaseline = false, signal } = settings;
+  const { tracing = false, activate, trial, witness, coverageSites, synchronousTrace, collect, isBaseline = false, bail = false, signal } = settings;
   if (signal?.aborted) return abortedAttempt();
   const attempt = withCopy(root, (workspace: string, temp: string) => {
     const trace = tracing ? resolve(temp, 'trace.jsonl') : undefined;
@@ -670,7 +680,7 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
       writeFileSync(path, readFileSync(inside(workspace, witness.content!)), { flag: 'wx' });
       witnessFile = relative(workspace, path);
     }
-    const run = runner(workspace, temp, { trace, active: activate, product: true, probePreload, synchronousTrace, isBaseline, witnessFile, signal });
+    const run = runner(workspace, temp, { trace, active: activate, product: true, probePreload, synchronousTrace, isBaseline, bail, witnessFile, signal });
     return afterResult(run, (result: RunResult) => {
       // Parallel attempts must carry the environment of their own copy through disposal.
       const completed = typeof (run as { then?: unknown })?.then === 'function' ? { ...result, copyEnv: hookEnvironment(temp) } : result;

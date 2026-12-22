@@ -5,10 +5,13 @@
 ### Changed
 
 - Instrumented `--runner node` trials start only the test files that reached the edit, fastest first, and stop after the first file that fails. Trials still run every selected test file when a child process or `Worker` could not be recorded.
+- `--undo-changes` ends each Vitest trial at its first failing test instead of running the rest of the suite. A killed change lists the tests that failed until then.
+- `--undo-changes` reports its baseline and each completed change with `--progress`.
 
 ### Fixed
 
 - `--runner node`: an edit that fails the suite through an `uncaughtException` (for example an assertion in an HTTP callback), an `unhandledRejection` or a failed hook is `killed` instead of an `error` that left the evaluation `incomplete`. The same failure in the baseline, and a test file that does not load, remain errors.
+- `--undo-changes` no longer reports changes of TypeScript types alone as `UNTESTED CHANGE`. Enums, parameter properties, initialized class fields and value imports and exports are still put back.
 
 ## 0.14.2
 

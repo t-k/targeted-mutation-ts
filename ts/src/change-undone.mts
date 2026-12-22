@@ -6,13 +6,14 @@ import { sep } from 'node:path';
 import type ts from 'typescript';
 import type { AnalysisReport, ByteSpan, DiagnosticRecord, MutantRecord, ScopeSubject, TestCaseResult, TrialRunResult } from './types.mjs';
 import { hookAfterFailedRuns, hookAfterFailedRunsAsync, sourceTrials, sourceTrialsAsync, verdict } from './analysis.mjs';
+import { formatInitialEta } from './cli-output.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { applyAfterFailedTrialTotals, mergeHookTrials } from './standard-plan.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { selectScope, type SelectScopeOptions } from './scope.mjs';
 import { byteOffsets } from './source-text.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
-import { declarationModifier, parseSourceFile } from './typescript-source.mjs';
+import { declarationModifier, parseSourceFile, unmaskedText, type ParsedSourceFile } from './typescript-source.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 
 type TsModule = typeof ts;
@@ -95,6 +96,7 @@ interface UndoRunResult {
   stdout?: string;
   durationMs?: number;
   timedOut?: boolean;
+  bailed?: boolean;
   interrupted?: boolean;
   attempt?: number | string;
   runnerPid?: number;
@@ -108,6 +110,7 @@ interface UndoOptions extends SelectScopeOptions {
   runner?: string;
   concurrency?: number;
   signal?: AbortSignal;
+  onProgress?: (message: string) => void;
   existingBaseline?: UndoRunResult;
   [key: string]: unknown;
 }
@@ -184,12 +187,14 @@ const apply = (current: Buffer, { edit, replacement }: { edit: [number, number];
 // The code of a source text: its syntax tree with every token as the parser read it, without comments and
 // spacing. A line end that ends a statement changes the tree, a space in a regular expression or a template
 // changes a token, and text between tags counts as JSX reads it, without the indentation of its lines.
-function code(tsLib: TsModule, file: string, text: string): string {
+// `readAs` gives the node to read in place of another, or null to leave it out.
+function code(tsLib: TsModule, file: string, text: string, readAs: (node: ts.Node) => ts.Node | null = node => node): string {
   const tree = parseSourceFile(tsLib, file, text, false) as ts.SourceFile;
   const parts: Array<string | number> = [];
   (function walk(node: ts.Node) {
     if (node.kind >= tsLib.SyntaxKind.FirstJSDocNode && node.kind <= tsLib.SyntaxKind.LastJSDocNode) return;
-    const children = node.getChildren(tree);
+    const written = node.getChildren(tree);
+    const children = written.flatMap(child => readAs(child) ?? []);
     if (node.kind === tsLib.SyntaxKind.JsxText) {
       const lines: string[] = (node as ts.JsxText).text.split(/\r\n|[\n\r]/);
       // Only spaces and tabs are indentation to every JSX transform; a no-break space is text.
@@ -202,7 +207,8 @@ function code(tsLib: TsModule, file: string, text: string): string {
     parts.push(node.kind);
     const declMod = (node as NodeWithDeclarationModifier)[declarationModifier];
     if (declMod) parts.push(JSON.stringify(declMod));
-    if (!children.length) parts.push(JSON.stringify(text.slice(node.getStart(tree), node.end)));
+    // A list with everything left out reads like an empty one.
+    if (!children.length) parts.push(JSON.stringify(written.length ? '' : text.slice(node.getStart(tree), node.end)));
     else {
       parts.push('(');
       for (const child of children) walk(child);
@@ -210,6 +216,39 @@ function code(tsLib: TsModule, file: string, text: string): string {
     }
   })(tree);
   return parts.join(' ');
+}
+
+const typeScriptFile = /\.[cm]?tsx?$/i;
+const declarationFile = /\.d\.(?:[^./\\]+\.)?[cm]?ts$/i;
+
+// The code a TypeScript source runs as: the same signature as `code`, of the JavaScript left without its types.
+// Null when the text does not parse as it stands, and its own code then decides.
+function runtimeCode(tsLib: TsModule, file: string, text: string): string | null {
+  const tree = parseSourceFile(tsLib, file, text, false) as ParsedSourceFile;
+  if (tree.parseDiagnostics.length || unmaskedText(tree) !== tree.text) return null;
+  if (declarationFile.test(file)) return '';
+  const emit = (options: ts.CompilerOptions = {}) => tsLib.transpileModule(text, { fileName: file, compilerOptions: {
+    // Newest syntax and the module forms as written, so that types are all that goes. An import is kept unless it
+    // says `type`: whether an unused one stays depends on the project.
+    target: tsLib.ScriptTarget.ESNext, module: tsLib.ModuleKind.Preserve, moduleDetection: tsLib.ModuleDetectionKind.Force,
+    verbatimModuleSyntax: true, jsx: tsLib.JsxEmit.Preserve, ...options,
+  } }).outputText;
+  // `name: Type;` in a class only declares the type of a property. A private name, an accessor, a computed key and
+  // a decorator each do something without an initializer.
+  const typeOnlyField = (node: ts.Node) => tsLib.isPropertyDeclaration(node) && !node.initializer && !tsLib.isPrivateIdentifier(node.name) &&
+    !tsLib.isComputedPropertyName(node.name) && !node.modifiers?.some(modifier => modifier.kind !== tsLib.SyntaxKind.StaticKeyword);
+  // `(await f()) as T` leaves its parentheses behind. The tree already holds what they group, except where they end
+  // an optional chain, keep a string from being a directive, or keep a function from taking the name it is assigned to.
+  const ungrouped = (node: ts.Node): ts.Node => {
+    let inner = node;
+    while (tsLib.isParenthesizedExpression(inner)) inner = inner.expression;
+    return tsLib.isOptionalChain(inner) || tsLib.isStringLiteral(inner) || tsLib.isIdentifier(inner) ? node : inner;
+  };
+  const read = (output: string) => code(tsLib, 'output.jsx', output, node => (typeOnlyField(node) ? null : ungrouped(node)));
+  const plain = read(emit());
+  // Legacy decorators can write the types beside them into the program. This emit alone would not do: it drops
+  // decorators where only the standard ones are allowed.
+  return text.includes('@') ? plain + '\n' + read(emit({ experimentalDecorators: true, emitDecoratorMetadata: true })) : plain;
 }
 
 const parses = (tsLib: TsModule, file: string, text: string): boolean =>
@@ -459,7 +498,7 @@ function subhunkEdits(
   return results;
 }
 
-// The trials for one file: every change in scope that changes code, put back alone, plus AST sub-hunks for
+// The trials for one file: every change in scope that changes what runs, put back alone, plus AST sub-hunks for
 // added `&&`/`||` terms and added object properties, and all hunks together where one does not parse alone.
 export function planUndo(file: string, old: Buffer, current: Buffer, patch: string, selected: (line: number) => boolean = () => true, tsLib: TsModule = loadTypeScript()): PlannedUndoTrial[] {
   const text = current.toString();
@@ -473,6 +512,14 @@ export function planUndo(file: string, old: Buffer, current: Buffer, patch: stri
   const oldBytes = oldSound ? byteOffsets(oldText) : null;
   const trials: PlannedUndoTrial[] = [];
   const seenCodes = new Set<string>();
+  let runtimeNow: string | null | undefined;
+  // No test can tell apart two sources that differ in their types alone.
+  const typesOnly = (undone: string): boolean => {
+    if (!typeScriptFile.test(file)) return false;
+    if (runtimeNow === undefined) runtimeNow = runtimeCode(tsLib, file, text);
+    return runtimeNow !== null && runtimeCode(tsLib, file, undone) === runtimeNow;
+  };
+  const codeChanges: UndoEdit[] = [];
   for (const change of undoEdits(patch, old, current)) {
     let inScope = false;
     for (let line = change.lines[0]; line <= change.lines[1] && !inScope; line++) inScope = selected(line);
@@ -480,16 +527,20 @@ export function planUndo(file: string, old: Buffer, current: Buffer, patch: stri
     const undone = apply(current, change).toString();
     const wholeCode = code(tsLib, file, undone);
     if (wholeCode === now) continue;
+    codeChanges.push(change);
+    if (typesOnly(undone)) continue;
     seenCodes.add(wholeCode);
     trials.push({ ...change, parses: !sound || parses(tsLib, file, undone) });
     if (sound && curBytes) {
       trials.push(...subhunkEdits(tsLib, file, current, text, tree, curBytes, oldSound ? oldTree : null, oldText, oldBytes, change, now, wholeCode, selected, seenCodes));
     }
   }
-  const wholeHunks = trials.filter(trial => !trial.subhunk);
-  if (wholeHunks.length > 1 && wholeHunks.some(trial => !trial.parses)) {
-    const all = [...wholeHunks].sort((a, b) => b.edit[0] - a.edit[0]).reduce(apply, current);
-    trials.push({ edit: [0, current.length], replacement: all, line: wholeHunks[0].line, together: true, parses: !sound || parses(tsLib, file, all.toString()) });
+  // A change that does not parse alone may need any of the others, also one of types.
+  if (codeChanges.length > 1 && trials.some(trial => !trial.parses)) {
+    const all = [...codeChanges].sort((a, b) => b.edit[0] - a.edit[0]).reduce(apply, current);
+    // The pieces of one change of types.
+    if (typesOnly(all.toString())) return trials.filter(trial => trial.parses);
+    trials.push({ edit: [0, current.length], replacement: all, line: codeChanges[0].line, together: true, parses: !sound || parses(tsLib, file, all.toString()) });
   }
   return trials;
 }
@@ -612,6 +663,22 @@ function buildTogetherTrials(needsTogether: Set<string>, fileHunks: Map<string, 
   return extra;
 }
 
+const reusableBaseline = ({ existingBaseline }: UndoOptions): UndoRunResult | undefined =>
+  (existingBaseline?.plain === true && existingBaseline.status === 'passed' && Array.isArray(existingBaseline.tests) ? existingBaseline : undefined);
+
+// Announces a group of trials and returns what to call when one of them has its result.
+function trialProgress(label: string, trials: UndoTrial[], options: UndoOptions, baselineMs = NaN, concurrency = 1): () => void {
+  const total = trials.filter(trial => trial.parses).length;
+  if (!total) return () => {};
+  options.onProgress?.(`${label}: running ${total} trial(s)${formatInitialEta(baselineMs, total, concurrency)}...`);
+  const started = Date.now();
+  let completed = 0;
+  return () => options.onProgress?.(`${label}: ${++completed}/${total} completed (${((Date.now() - started) / 1000).toFixed(1)}s elapsed)`);
+}
+const baselineProgress = 'Running baseline tests for undone changes...';
+const undoLabel = 'Undone changes';
+const togetherLabel = 'Undone changes (whole files)';
+
 export function analyzeUndoneChanges(project: string, files: string[], options: UndoOptions, run: UndoRunner = { sourceTrials: sourceTrials as NonNullable<UndoRunner['sourceTrials']> }): UndoReport {
   const { root, revision, subjects, trials, fileHunks } = prepareUndoPlan(project, files, options);
   const report: UndoReport = { schemaVersion: 1, runner: options.runner ?? 'vitest', mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
@@ -619,8 +686,11 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
   // A revert that fails may leave external state behind, like any failed trial.
   const factory = run.sourceTrials ?? (sourceTrials as NonNullable<UndoRunner['sourceTrials']>);
   const attempt = hookAfterFailedRuns(factory(root, subjects, options) as Parameters<typeof hookAfterFailedRuns>[0], root, options);
-  const baseline: UndoRunResult = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
-    ? options.existingBaseline : (attempt() as UndoRunResult);
+  const reused = reusableBaseline(options);
+  if (!reused) options.onProgress?.(baselineProgress);
+  const baselineStarted = Date.now();
+  const baseline: UndoRunResult = reused ?? (attempt() as UndoRunResult);
+  const baselineMs = reused ? undefined : Date.now() - baselineStarted;
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: {
       status: baseline.status,
@@ -642,13 +712,17 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
     if (incomplete) report.evaluation = 'incomplete';
     if (diagnostic) report.diagnostics.push(diagnostic);
   };
-  for (const trial of trials) {
-    if (testFiles.has(normalizeTestPath(trial.site.location.file))) continue;
-    recordOutcome(trial, trial.parses ? (attempt({ trial }) as UndoRunResult) : null);
-  }
-  for (const trial of buildTogetherTrials(needsTogether, fileHunks)) {
-    recordOutcome(trial, trial.parses ? (attempt({ trial }) as UndoRunResult) : null);
-  }
+  const runTrials = (label: string, group: UndoTrial[]) => {
+    const completed = trialProgress(label, group, options, baselineMs);
+    for (const trial of group) {
+      // The first failing test answers whether the tests tell the change apart.
+      const result = trial.parses ? (attempt({ trial, bail: true }) as UndoRunResult) : null;
+      if (result) completed();
+      recordOutcome(trial, result);
+    }
+  };
+  runTrials(undoLabel, trials.filter(trial => !testFiles.has(normalizeTestPath(trial.site.location.file))));
+  runTrials(togetherLabel, buildTogetherTrials(needsTogether, fileHunks));
   return applyAfterFailedTrialTotals(report, options);
 }
 
@@ -660,8 +734,11 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
   if (!trials.length) return report;
   const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials ?? (sourceTrialsAsync as NonNullable<UndoRunner['sourceTrialsAsync']>);
   const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, options) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options);
-  const baseline: UndoRunResult = options.existingBaseline?.plain === true && options.existingBaseline.status === 'passed' && Array.isArray(options.existingBaseline.tests)
-    ? options.existingBaseline : (await attempt()) as UndoRunResult;
+  const reused = reusableBaseline(options);
+  if (!reused) options.onProgress?.(baselineProgress);
+  const baselineStarted = Date.now();
+  const baseline: UndoRunResult = reused ?? (await attempt() as UndoRunResult);
+  const baselineMs = reused ? undefined : Date.now() - baselineStarted;
   // A baseline or trial the signal stopped is an interruption: its changes are left unevaluated.
   const interrupted = (result: UndoRunResult | null) => options.signal?.aborted && !['passed', 'failed'].includes(result?.status ?? '');
   const statusReason = () => `Interrupted by signal (${options.signal?.reason || 'SIGTERM'})`;
@@ -685,10 +762,17 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
   const testFiles = new Set((baseline.tests ?? []).map(entry => normalizeTestPath(entry.file)));
   const active = trials.filter(trial => !testFiles.has(normalizeTestPath(trial.site.location.file)));
   const concurrency = options.runner === 'playwright' ? 1 : (options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1)));
-  const results = new Array<UndoRunResult | null>(active.length);
-  await inParallel(active.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }: { trial: UndoTrial; index: number }) => {
-    results[index] = trial.parses ? await attempt({ trial }) : null;
-  });
+  const runTrials = (label: string, group: UndoTrial[]): Promise<Array<UndoRunResult | null>> => {
+    const completed = trialProgress(label, group, options, baselineMs, concurrency);
+    return inParallel(group, concurrency, async (trial: UndoTrial) => {
+      if (!trial.parses) return null;
+      // The first failing test answers whether the tests tell the change apart.
+      const result = await attempt({ trial, bail: true }) as UndoRunResult;
+      if (!interrupted(result)) completed();
+      return result;
+    });
+  };
+  const results = await runTrials(undoLabel, active);
   const needsTogether = new Set<string>();
   for (let i = 0; i < active.length; i++) {
     if (active[i].parses && interrupted(results[i])) {
@@ -703,10 +787,7 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
     if (diagnostic) report.diagnostics.push(diagnostic);
   }
   const togetherTrials = buildTogetherTrials(needsTogether, fileHunks);
-  const togetherResults = new Array<UndoRunResult | null>(togetherTrials.length);
-  await inParallel(togetherTrials.map((trial, index) => ({ trial, index })), concurrency, async ({ trial, index }: { trial: UndoTrial; index: number }) => {
-    togetherResults[index] = trial.parses ? await attempt({ trial }) : null;
-  });
+  const togetherResults = await runTrials(togetherLabel, togetherTrials);
   for (let i = 0; i < togetherTrials.length; i++) {
     if (togetherTrials[i].parses && interrupted(togetherResults[i])) {
       report.mutants.push(unevaluated(togetherTrials[i]));

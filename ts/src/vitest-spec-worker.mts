@@ -8,7 +8,7 @@ import {
 } from './vitest.mjs';
 
 // A fresh process runs the project's configured pool and setup. Only the exact --related pairs start tests.
-const { workspace, config, testSpecs, workers } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const { workspace, config, testSpecs, workers, bail } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const manifest = runnerPackage(workspace, 'vitest');
 const version = vitestVersionString(manifest);
 const cache = process.env.VITEST_FS_MODULE_CACHE_PATH;
@@ -17,13 +17,15 @@ const reporter = new TmtReporter();
 const vitest = await createVitest('test', {
   root: workspace, config: config === undefined ? undefined : inside(workspace, config),
   watch: false, api: false, ui: false, maxWorkers: workers, maxConcurrency: 1,
+  ...(bail ? { bail: 1 } : {}),
   ...(workers === 1 ? { fileParallelism: false } : {}),
   ...vitestServerCacheOptions(version, cache),
   // `runTestSpecifications` skips the setup that creates the coverage directory, so a project's coverage would fail here.
   coverage: { enabled: false },
   reporters: [{ onTestRunEnd(modules: Iterable<unknown>, errors: Iterable<unknown>, reason: string) {
     reporter.onTestRunEnd(modules, errors, reason);
-    if (reason === 'failed') process.exitCode = 1;
+    // A run that bails ends as `interrupted`.
+    if (reason === 'failed' || (bail && reason === 'interrupted')) process.exitCode = 1;
   } }],
 }, { plugins: [vitestDisableFsCachePlugin(version, cache)] });
 try {
