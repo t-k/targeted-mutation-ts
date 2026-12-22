@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { baselineRunSymbol, completeAnalysis, cutBySignal, prepareAnalysisFromTrace, sourceTrialsAsync, verdict } from './analysis.mjs';
+import { resolve } from 'node:path';
+import { analyzeNodeAsync, baselineRunSymbol, completeAnalysis, cutBySignal, prepareAnalysisFromTrace, sourceTrialsAsync, verdict, type AnalysisOptions } from './analysis.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
@@ -8,7 +9,7 @@ import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { extract } from './extract.mjs';
 import { inParallel } from './in-parallel.mjs';
-import { alignNodeTrial, runNodeTestAsync } from './node-test.mjs';
+import { alignNodeTrial, runNodeTestAsync, type NodeTestOutcome } from './node-test.mjs';
 import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { selectScope } from './scope.mjs';
 import { candidateKey } from './shard.mjs';
@@ -201,10 +202,167 @@ function buildNamedAgreement(entry: NodeAgreementEntry | null | undefined, passe
   };
 }
 
+// Seconds one trial may take. Without `--timeout` it follows the baseline, so that an endless edit of a fast suite
+// does not wait for the general limit of 60 s; it never exceeds that limit.
+export function adaptiveTrialTimeoutSeconds(explicit: number | undefined, baselineMs: number): number {
+  return explicit ?? Math.max(5, Math.min(60, Math.ceil(baselineMs * 10 / 1000)));
+}
+
+interface InstrumentedFailure {
+  status: string;
+  reason: string;
+  failedTests?: string[];
+}
+
+// Assertion messages put the values on later lines. Control characters must not reach the terminal.
+const oneLine = (text: unknown): string => {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim().replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+  return flat.length > 200 ? `${flat.slice(0, 200)}...` : flat;
+};
+
+function listSome(entries: string[], limit = 3): string {
+  const more = entries.length - limit;
+  return entries.slice(0, limit).join('; ') + (more > 0 ? `; +${more} more` : '');
+}
+
+// Why an instrumented baseline cannot be used, in terms of the tests and files the user can act on.
+export function describeInstrumentedFailure(baseline: NodeTestOutcome): InstrumentedFailure {
+  if (baseline.status === 'passed') {
+    const recorded = new Set((baseline.observations ?? []).filter(record => !record.isChildProcess).map(record => record.file));
+    const silent = baseline.files.filter(file => !recorded.has(file));
+    return { status: 'incomplete', reason: `no observations were recorded for ${listSome(silent.map(oneLine)) || 'any test file'}` };
+  }
+  const failed = baseline.tests.filter(test => test.status === 'failed');
+  const nameOf = (test: { file: string; name: string }) => `${oneLine(test.file)} > ${oneLine(test.name)}`;
+  const details = [
+    ...failed.map(test => `${nameOf(test)} (${oneLine(test.failures[0])})`),
+    ...baseline.fileErrors.map(({ file, message }) => `${oneLine(file)}: ${oneLine(message)}`),
+  ];
+  return {
+    status: baseline.status,
+    reason: listSome(details) || oneLine(baseline.statusReason ?? 'unknown error'),
+    ...(failed.length ? { failedTests: failed.map(nameOf) } : {}),
+  };
+}
+
+// Puts a statement where it runs first when the module is evaluated, without moving any line. A BOM and a shebang
+// have to stay in front, and a statement ends the directive prologue, so `"use strict"` is repeated before it.
+export function withLoadProbe(input: Buffer, statement: string): Buffer {
+  const source = input.toString('utf8');
+  const prefix = /^\ufeff?(?:#![^\n]*(?:\n|$))?/.exec(source)![0];
+  const body = source.slice(prefix.length);
+  if (!body) return input;
+  const strict = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*(['"])use strict\1/.test(body) ? '"use strict";' : '';
+  return Buffer.from(prefix + strict + statement + body, 'utf8');
+}
+
+interface LoadCheck {
+  // Whether the suite passed with the markers in place; nothing is known about the targets otherwise.
+  passed: boolean;
+  suiteMs: number;
+  unloaded: Set<string>;
+}
+
+// Which targets no selected test loads. A plain run cannot tell an edit that no test executes from one that the
+// tests miss, for example where they import a built copy in `lib/`. The first run marks every target that is
+// evaluated, in whatever process. A target without a mark counts as unloaded only if the suite also passes while it
+// throws, since the code may run where it cannot write the mark (a `vm` context, a restricted child).
+async function checkLoadedTargets(root: string, targets: Array<{ file: string; input: Buffer }>, options: NodeInstrumentedOptions, timeout: number): Promise<LoadCheck> {
+  const runWith = (edited: Array<{ file: string; input: Buffer }>, statementFor: (marker: string) => string) =>
+    withCopy(root, async (workspace: string, temp: string) => {
+      const markers = resolve(temp, 'load-check');
+      mkdirSync(markers);
+      for (const [index, { file, input }] of edited.entries()) {
+        writeFileSync(inside(workspace, file), withLoadProbe(input, statementFor(resolve(markers, String(index)))));
+      }
+      const startedAt = Date.now();
+      const run = await runNodeTestAsync(workspace, temp, {
+        testFiles: options.test,
+        timeout,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      const suiteMs = Date.now() - startedAt;
+      return { passed: run.status === 'passed', suiteMs, unmarked: edited.filter((_, index) => !existsSync(resolve(markers, String(index)))) };
+    }, { exclude: options['copy-exclude'], include: options['copy-include'] });
+
+  const marked = await runWith(targets, marker => `try{globalThis.process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(marker)},"")}catch{}`);
+  const result: LoadCheck = { passed: marked.passed, suiteMs: marked.suiteMs, unloaded: new Set() };
+  if (!marked.passed || !marked.unmarked.length || options.signal?.aborted) return result;
+  const throwing = await runWith(marked.unmarked, () => 'throw new Error("targeted-mutation load check");');
+  if (throwing.passed) result.unloaded = new Set(marked.unmarked.map(target => target.file));
+  return result;
+}
+
+type NodeCheckpointStore = NonNullable<AnalysisOptions['checkpointStore']>;
+
+// The plain source-rewrite path runs no trial for an edit whose outcome the checkpoint knows. Edits of unloaded
+// targets are answered here in the same way, and are not written to the checkpoint: a later run checks again.
+function settleUnloaded(unloaded: Set<string>, store: NodeCheckpointStore | undefined): NodeCheckpointStore {
+  const isUnloaded = (key: string) => [...unloaded].some(file => key.startsWith(`${file}:`));
+  return {
+    get: key => (isUnloaded(key) ? { status: 'unreached', evidence: 'coverage' } : store?.get(key)),
+    has: key => isUnloaded(key) || store?.has?.(key) === true,
+    record: (key, outcome, diagnostic) => (isUnloaded(key) ? false : store?.record(key, outcome, diagnostic)),
+  };
+}
+
+// Plain source rewrites, for a project whose instrumented baseline cannot be used. The report says why.
+async function analyzeWithoutInstrumentation(project: string, files: string[], options: NodeInstrumentedOptions, targets: Array<{ file: string; input: Buffer }>, failure: InstrumentedFailure): Promise<Record<string, unknown>> {
+  const plainOptions = { ...options, runner: 'node' } as AnalysisOptions;
+  if (options.signal?.aborted) return analyzePlain(project, files, plainOptions);
+
+  const baselineTimeout = options['baseline-timeout'] ?? options.timeout ?? 60;
+  options.onProgress?.('Checking which targets the tests load...');
+  const loadCheck = await checkLoadedTargets(canonicalPath(project), targets, options, baselineTimeout * 1000);
+  const { unloaded } = loadCheck;
+  const warn = () => {
+    process.stderr.write(`Warning: the instrumented baseline could not be used (${failure.status}): ${failure.reason}. Continuing with plain source rewrites, without reachability or operand recording.\n`);
+    if (unloaded.size) {
+      process.stderr.write(`Warning: no selected test loaded ${listSome([...unloaded].map(oneLine))}; edits there are reported as unreached. The tests may load a built copy (such as lib/ or dist/) instead of the source.\n`);
+    }
+  };
+  if (loadCheck.passed) warn();
+
+  const report = await analyzePlain(project, files, {
+    ...plainOptions,
+    'baseline-timeout': baselineTimeout,
+    // `--after-failed-trial` shares this limit in the plain path, and a reset command does not get faster with the suite.
+    ...(loadCheck.passed && !options['after-failed-trial'] ? { timeout: adaptiveTrialTimeoutSeconds(options.timeout, loadCheck.suiteMs) } : {}),
+    ...(unloaded.size ? { checkpointStore: settleUnloaded(unloaded, plainOptions.checkpointStore) } : {}),
+  });
+  if (report.evaluation === 'baseline_error') return report;
+  if (!loadCheck.passed && !options.signal?.aborted) warn();
+  report.instrumented = { ...failure };
+  if (unloaded.size) setUnreached(report, unloaded);
+  return report;
+}
+
+async function analyzePlain(project: string, files: string[], options: AnalysisOptions) {
+  const report = await analyzeNodeAsync(project, files, options);
+  report.operatorExecution = 'source-rewrite';
+  return report;
+}
+
+// Edits that had to run although their target is unloaded (`--audit-ignores`, `--sample-prior-killed`) show nothing
+// about the tests either.
+function setUnreached(report: Awaited<ReturnType<typeof analyzeNodeAsync>>, unloaded: Set<string>): void {
+  for (const mutant of report.mutants) {
+    if (!unloaded.has(mutant.location.file)) continue;
+    if (mutant.auditStatus !== undefined) mutant.auditStatus = 'unreached';
+    if (mutant.status !== 'unreached' && mutant.status !== 'survived') continue;
+    mutant.status = 'unreached';
+    mutant.evidence = 'coverage';
+    delete mutant[checkpointRestoredSymbol];
+  }
+  report.diagnostics = report.diagnostics.filter(gap => !unloaded.has(gap.location?.file ?? ''));
+  report.unloadedFiles = [...unloaded];
+}
+
 // Runs baseline once under `node:test` with pure-JS instrumentation + `--import` preload to record
 // per-test reachability and operand observations, synthesizes threshold/margin trials, skips unreached
-// mutants, and runs reached trials in parallel. Returns `null` if instrumentation or observation capture
-// is incomplete so the caller safely falls back to the uninstrumented source-rewrite path.
+// mutants, and runs reached trials in parallel. If instrumentation or observation capture is incomplete, the
+// analysis continues with plain source rewrites. Returns `null` where there is nothing to instrument (`--audit`,
+// no targets), and the caller then runs the plain path itself.
 export async function analyzeNodeInstrumentedAsync(project: string, files: string[], options: NodeInstrumentedOptions): Promise<Record<string, unknown> | null> {
   if (options.audit) return null;
   const root = canonicalPath(project);
@@ -220,7 +378,15 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     const ext = extract(input, { file, mode: options.mode, dialect: options.dialect });
     extraction.push({ file, path: ext.path, reason: ext.reason, diagnostics: ext.diagnostics, ...(ext.fallback === undefined ? {} : { fallback: ext.fallback }) });
   }
-  if (extraction.some(entry => entry.path === 'diagnostic')) return null;
+  const unparsed = extraction.filter(entry => entry.path === 'diagnostic');
+  if (unparsed.length === targets.length) return null;
+  if (unparsed.length) {
+    const unparsedFiles = new Set(unparsed.map(entry => entry.file));
+    return analyzeWithoutInstrumentation(project, files, options, targets.filter(({ file }) => !unparsedFiles.has(file)), {
+      status: 'skipped',
+      reason: listSome(unparsed.map(({ file, reason }) => `${oneLine(file)}: ${oneLine(reason ?? 'not analyzed')}`)),
+    });
+  }
 
   const typeContext = options['type-check']
     ? createTypeContext(root, targets.map((t) => t.file), {
@@ -247,21 +413,25 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const baselineTimeoutMs = ((options['baseline-timeout'] ?? options.timeout) ?? 60) * 1000;
   const baselineStartedAt = Date.now();
   options.onProgress?.('Running instrumented baseline tests...');
+  let suiteMs = 0;
   const baseline = await withCopy(root, async (workspace: string, temp: string) => {
     for (const { file, output } of sources) {
       writeFileSync(inside(workspace, file), output);
     }
-    return runNodeTestAsync(workspace, temp, {
+    const suiteStartedAt = Date.now();
+    const run = await runNodeTestAsync(workspace, temp, {
       testFiles: options.test,
       timeout: baselineTimeoutMs,
       recordObservations: true,
       ...(options.signal ? { signal: options.signal } : {}),
     });
+    suiteMs = Date.now() - suiteStartedAt;
+    return run;
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
   const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
 
   if (baseline.status !== 'passed' || !hasCompleteNodeObservations(baseline.files, baseline.observations)) {
-    return null;
+    return analyzeWithoutInstrumentation(project, files, options, targets, describeInstrumentedFailure(baseline));
   }
   const observations = baseline.observations as NodeObservationRecord[];
   const hasUntrackedChild = observations.some((rec) => rec?.untrackedChildSpawned === true);
@@ -308,7 +478,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const attempt = sourceTrialsAsync(root, allSubjects.map((s) => ({
     ...s,
     digest: s.digest ?? createHashDigest(s.input),
-  })), { ...options, runner: 'node' }) as (args: { trial: unknown; reachingTestFiles?: string[] }) => Promise<TrialRunResult & { copyEnv?: NodeJS.ProcessEnv; tests?: NodeTestCase[] }>;
+  })), { ...options, runner: 'node', timeout: adaptiveTrialTimeoutSeconds(options.timeout, suiteMs) }) as (args: { trial: unknown; reachingTestFiles?: string[] }) => Promise<TrialRunResult & { copyEnv?: NodeJS.ProcessEnv; tests?: NodeTestCase[] }>;
   const reachingFilesOf = indexReachingTestFiles(observations, baseline);
   const runTrial = async (trial: unknown, switchId: string | undefined) => {
     const reachingTestFiles = switchId === undefined ? undefined : reachingFilesOf(switchId);

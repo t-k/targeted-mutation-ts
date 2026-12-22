@@ -22,10 +22,11 @@ function isSameFileName(name: unknown, relFile: unknown): boolean {
 function extractStderrDetail(stderrText: unknown): string {
   if (!stderrText) return '';
   const lines = String(stderrText).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const errorLine = lines.find(line =>
-    /^(?:[A-Z]\w*Error|Error|ERR_[A-Z0-9_]+)(?:\s*\[[^\]]+\])?:/.test(line) ||
-    /\bERR_MODULE_NOT_FOUND\b/.test(line),
-  );
+  // Node prints the source line that threw (`throw new ERR_MODULE_NOT_FOUND(`) before the error itself.
+  const headings = lines.filter(line => /^(?:[A-Z]\w*Error|Error|ERR_[A-Z0-9_]+)(?:\s*\[[^\]]+\])?:/.test(line));
+  const errorLine = headings.find(line => /\bCannot find (?:module|package)\b/.test(line)) ??
+    headings[0] ??
+    lines.find(line => /\bERR_MODULE_NOT_FOUND\b/.test(line));
   const appFrame = lines.find(line =>
     /^at\s+/.test(line) &&
     !/\bnode:(?:internal|test|diagnostics_channel)\b/.test(line) &&

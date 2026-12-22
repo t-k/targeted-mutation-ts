@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
 import workerThreads from 'node:worker_threads';
 import { createObservationFlusher } from './node-observation-flush.mjs';
 import type { RuntimeNamespace } from './playwright-bridge.mjs';
@@ -69,15 +70,29 @@ if (obsDir && rawWorkspace) {
       }
     }
   };
+  type ChildProcessFunction = (this: unknown, ...args: unknown[]) => unknown;
+  const withSpawnCheck = (orig: ChildProcessFunction): ChildProcessFunction => function wrappedChildProcess(this: unknown, ...args: unknown[]) {
+    childSpawned = true;
+    try { checkSpawnArgs(args); } catch {}
+    return orig.apply(this, args);
+  };
+  // `exec` and `execFile` carry their own promise version (`{ stdout, stderr }`, `promise.child`) under
+  // `util.promisify.custom`. It calls the original function, so it needs the check as well.
+  const carryProperties = (from: ChildProcessFunction, to: ChildProcessFunction) => {
+    for (const key of Reflect.ownKeys(from)) {
+      if (key === 'prototype') continue;
+      const descriptor = Object.getOwnPropertyDescriptor(from, key)!;
+      if (key === promisify.custom && typeof descriptor.value === 'function') descriptor.value = withSpawnCheck(descriptor.value as ChildProcessFunction);
+      Object.defineProperty(to, key, descriptor);
+    }
+  };
   const cpRecord = cp as unknown as Record<string, unknown>;
   for (const fnName of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
     const orig = cpRecord[fnName];
     if (typeof orig !== 'function') continue;
-    cpRecord[fnName] = function wrappedChildProcess(this: unknown, ...args: unknown[]) {
-      childSpawned = true;
-      try { checkSpawnArgs(args); } catch {}
-      return orig.apply(this, args);
-    };
+    const wrapped = withSpawnCheck(orig as ChildProcessFunction);
+    try { carryProperties(orig as ChildProcessFunction, wrapped); } catch {}
+    cpRecord[fnName] = wrapped;
   }
   // A Worker reads TMT_NODE_OBS_DIR from the environment it is given and loads this preload through its
   // execArgv. One given an environment or execArgv without them, or started from inline code (`eval: true`),
