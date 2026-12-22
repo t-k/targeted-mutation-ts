@@ -23,6 +23,9 @@ workflows:
         - 'actions/cache@v5.1.0'
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-node@v7.1.0'
+    '.github/workflows/verify-tla.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-node@v7.1.0'
 dependencies:
     'actions/cache@caa296126883cff596d87d8935842f9db880ef25':
         ref: 'v5.1.0'

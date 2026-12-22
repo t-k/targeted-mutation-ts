@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -16,6 +16,47 @@ const PICT_SEEDS = readFileSync(new URL('../verification/pict/ci-build-and-manif
 test('ci-build-and-manifest PICT table retains every required seed row', () => {
   const rows = new Set(PICT_ROWS.map(row => row.join('\t')));
   for (const seed of PICT_SEEDS) assert.ok(rows.has(seed), seed);
+});
+
+test('build-ts removes stale .mjs outputs when their source .mts is deleted and preserves outputs on compile failure', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'tmt-build-ts-prune-'));
+  try {
+    mkdirSync(join(fixture, 'scripts'), { recursive: true });
+    mkdirSync(join(fixture, 'ts/bin'), { recursive: true });
+    mkdirSync(join(fixture, 'ts/src'), { recursive: true });
+    symlinkSync(resolve(ROOT, 'node_modules'), join(fixture, 'node_modules'));
+    cpSync(resolve(ROOT, 'scripts/build-ts.mts'), join(fixture, 'scripts/build-ts.mts'));
+    writeFileSync(join(fixture, 'package.json'), JSON.stringify({ type: 'module' }));
+    writeFileSync(join(fixture, 'ts/bin/tmt.mts'), 'export const cli: number = 1;\n');
+    writeFileSync(join(fixture, 'ts/src/keep.mts'), 'export const keep: number = 1;\n');
+    writeFileSync(join(fixture, 'ts/src/removed.mts'), 'export const gone: number = 2;\n');
+
+    const first = spawnSync(process.execPath, [join(fixture, 'scripts/build-ts.mts')], { cwd: fixture, encoding: 'utf8' });
+    assert.equal(first.status, 0, first.stderr);
+    assert.equal(existsSync(join(fixture, 'bin/tmt.mjs')), true);
+    assert.equal(existsSync(join(fixture, 'src/keep.mjs')), true);
+    assert.equal(existsSync(join(fixture, 'src/removed.mjs')), true);
+
+    // Non-.mjs files in output directories must not be touched.
+    writeFileSync(join(fixture, 'src/notes.txt'), 'keep me\n');
+
+    // Delete ts/src/removed.mts and rebuild: src/removed.mjs should disappear.
+    rmSync(join(fixture, 'ts/src/removed.mts'));
+    const second = spawnSync(process.execPath, [join(fixture, 'scripts/build-ts.mts')], { cwd: fixture, encoding: 'utf8' });
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(existsSync(join(fixture, 'src/keep.mjs')), true);
+    assert.equal(existsSync(join(fixture, 'src/removed.mjs')), false);
+    assert.equal(existsSync(join(fixture, 'src/notes.txt')), true);
+
+    // If compilation fails, stale .mjs outputs are preserved rather than deleted mid-error.
+    writeFileSync(join(fixture, 'src/orphan.mjs'), 'export const orphan = 1;\n');
+    writeFileSync(join(fixture, 'ts/src/keep.mts'), 'export const broken = (;\n');
+    const failed = spawnSync(process.execPath, [join(fixture, 'scripts/build-ts.mts')], { cwd: fixture, encoding: 'utf8' });
+    assert.notEqual(failed.status, 0);
+    assert.equal(existsSync(join(fixture, 'src/orphan.mjs')), true);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });
 
 test('build-all runs task scripts concurrently and propagates the first non-zero exit code cleanly', () => {

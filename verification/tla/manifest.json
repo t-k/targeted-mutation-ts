@@ -1,0 +1,511 @@
+{
+  "models": [
+    {
+      "cfg": "ArrayAssignmentTarget.cfg",
+      "module": "ArrayAssignmentTarget.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ArrowHeadRollback.cfg",
+      "module": "ArrowHeadRollback.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "BindingNamespaces.cfg",
+      "module": "BindingNamespaces.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "BroadExtraction.cfg",
+      "module": "BroadExtraction.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "CallbackScopes.cfg",
+      "module": "CallbackScopes.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "CampaignCheckpoint.cfg",
+      "module": "CampaignCheckpoint.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "CampaignCheckpointBefore.cfg",
+      "module": "CampaignCheckpoint.tla",
+      "expect": "violation",
+      "deadlock": true
+    },
+    {
+      "cfg": "CheckpointConfirmation.cfg",
+      "module": "CheckpointConfirmation.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ClassOverloadGroup.cfg",
+      "module": "ClassOverloadGroup.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ClassicForScope.cfg",
+      "module": "ClassicForScope.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ComparisonEvidence.cfg",
+      "module": "ComparisonEvidence.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "CopyCleanupLifecycle.cfg",
+      "module": "CopyCleanupLifecycle.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "CopyReuseLifecycle.cfg",
+      "module": "CopyReuseLifecycle.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "DefaultExport.cfg",
+      "module": "DefaultExport.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "DeferredLocalExports.cfg",
+      "module": "DeferredLocalExports.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "DispatchPublication.cfg",
+      "module": "DispatchPublication.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "DuplicateLexical.cfg",
+      "module": "DuplicateLexical.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "FallbackDispatch.cfg",
+      "module": "FallbackDispatch.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "FallbackProcess.cfg",
+      "module": "FallbackProcess.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "FocusedTraceOrdering.cfg",
+      "module": "FocusedTraceOrdering.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "FocusedTracePublication.cfg",
+      "module": "FocusedTracePublication.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ForInitializerContext.cfg",
+      "module": "ForInitializerContext.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "FrameworkDeclarationGroups.cfg",
+      "module": "FrameworkDeclarationGroups.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "FunctionOverloads.cfg",
+      "module": "FunctionOverloads.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "GeneratorContext.cfg",
+      "module": "GeneratorContext.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "HookStopRetry.cfg",
+      "module": "HookStopRetry.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "HookSupervisor.cfg",
+      "module": "HookSupervisor.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "InWorkerTrials.cfg",
+      "module": "InWorkerTrials.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "LocalExportNames.cfg",
+      "module": "LocalExportNames.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "LocalTypeScopes.cfg",
+      "module": "LocalTypeScopes.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "LoopContexts.cfg",
+      "module": "LoopContexts.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "LoopLabelScope.cfg",
+      "module": "LoopLabelScope.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "LowModulePublication.cfg",
+      "module": "LowModulePublication.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "MetaPropertyScope.cfg",
+      "module": "MetaPropertyScope.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "MixedBlockHoists.cfg",
+      "module": "MixedBlockHoists.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "MixedLocalBindings.cfg",
+      "module": "MixedLocalBindings.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ModuleDeclarationList.cfg",
+      "module": "ModuleDeclarationList.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ModuleExports.cfg",
+      "module": "ModuleExports.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "NativeProfileBuild.cfg",
+      "module": "NativeProfileBuild.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "NativePublication.cfg",
+      "module": "NativePublication.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ObjectPrototypeSetters.cfg",
+      "module": "ObjectPrototypeSetters.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ParallelAbort.cfg",
+      "module": "ParallelAbort.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ParallelAbortBeforeGuard.cfg",
+      "module": "ParallelAbort.tla",
+      "expect": "violation",
+      "deadlock": true
+    },
+    {
+      "cfg": "ParallelAbortBeforeSequential.cfg",
+      "module": "ParallelAbort.tla",
+      "expect": "violation",
+      "deadlock": true
+    },
+    {
+      "cfg": "PlaywrightHookOwnership.cfg",
+      "module": "PlaywrightHookOwnership.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "PlaywrightTargetedSession.cfg",
+      "module": "PlaywrightTargetedSession.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "PlaywrightTrials.cfg",
+      "module": "PlaywrightTrials.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "PlaywrightVerification.cfg",
+      "module": "PlaywrightVerification.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "PreparedCompiler.cfg",
+      "module": "PreparedCompiler.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "PrivateNameLog.cfg",
+      "module": "PrivateNameLog.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "RegexBackreferences.cfg",
+      "module": "RegexBackreferences.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "RegexCaptureScopes.cfg",
+      "module": "RegexCaptureScopes.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ReleasePublish.cfg",
+      "module": "ReleasePublish.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ResetLifetime.cfg",
+      "module": "ResetLifetime.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "RewriteCancellation.cfg",
+      "module": "RewriteCancellation.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "RewriteCancellationBefore.cfg",
+      "module": "RewriteCancellation.tla",
+      "expect": "violation",
+      "deadlock": true
+    },
+    {
+      "cfg": "RunnerPidFile.cfg",
+      "module": "RunnerPidFile.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "RunnerPidFileBefore.cfg",
+      "module": "RunnerPidFile.tla",
+      "expect": "violation",
+      "deadlock": true
+    },
+    {
+      "cfg": "ScopePatchRetry.cfg",
+      "module": "ScopePatchRetry.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "SessionDeadlineExtension.cfg",
+      "module": "SessionDeadlineExtension.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "SessionDeadlineExtensionBefore.cfg",
+      "module": "SessionDeadlineExtension.tla",
+      "expect": "violation",
+      "deadlock": true
+    },
+    {
+      "cfg": "SessionExtras.cfg",
+      "module": "SessionExtras.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "SessionExtrasLifecycle.cfg",
+      "module": "SessionExtrasLifecycle.tla",
+      "expect": "pass",
+      "deadlock": false,
+      "reason": "Finite terminal lifecycle model without a stuttering Done step."
+    },
+    {
+      "cfg": "SessionLanes.cfg",
+      "module": "SessionLanes.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "SignatureBindingFingerprints.cfg",
+      "module": "SignatureBindingFingerprints.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "StockSession.cfg",
+      "module": "StockSession.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "SuperContexts.cfg",
+      "module": "SuperContexts.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "SyntaxProjection.cfg",
+      "module": "SyntaxProjection.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "TrialAudit.cfg",
+      "module": "TrialAudit.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "TupleOptionality.cfg",
+      "module": "TupleOptionality.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "TypeDeclarationNamespaces.cfg",
+      "module": "TypeDeclarationNamespaces.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "TypeNamespaceBindings.cfg",
+      "module": "TypeNamespaceBindings.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "UndoChangesFallback.cfg",
+      "module": "UndoChangesFallback.tla",
+      "expect": "pass",
+      "deadlock": false,
+      "reason": "Finite 4-step workflow terminating cleanly at step = 4."
+    },
+    {
+      "cfg": "VarModes.cfg",
+      "module": "VarModes.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "VitestFreshTimeoutRecovery.cfg",
+      "module": "VitestFreshTimeoutRecovery.tla",
+      "expect": "pass",
+      "deadlock": false,
+      "reason": "Finite session lifecycle terminating cleanly at phase in {done, crashed}."
+    },
+    {
+      "cfg": "VitestLiveCheckpoint.cfg",
+      "module": "VitestLiveCheckpoint.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "WeakenedPairs.cfg",
+      "module": "WeakenedPairs.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "WitnessDiscovery.cfg",
+      "module": "WitnessDiscovery.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "WitnessFollowUpAbort.cfg",
+      "module": "WitnessFollowUpAbort.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "WitnessParallel.cfg",
+      "module": "WitnessParallel.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "WitnessTrials.cfg",
+      "module": "WitnessTrials.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "WitnessTrialsSingle.cfg",
+      "module": "WitnessTrials.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "WorkerObservationFlush.cfg",
+      "module": "WorkerObservationFlush.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "WorkerSlots.cfg",
+      "module": "WorkerSlots.tla",
+      "expect": "pass",
+      "deadlock": true
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,28 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const extraArgs = process.argv.slice(2);
 const noEmit = extraArgs.includes('--noEmit');
 const forceTsc = extraArgs.includes('--tsc');
+
+const outputGroups = [
+  { srcDir: resolve(root, 'ts/bin'), outDir: resolve(root, 'bin') },
+  { srcDir: resolve(root, 'ts/src'), outDir: resolve(root, 'src') },
+];
+
+function pruneStaleOutputs(): void {
+  for (const { srcDir, outDir } of outputGroups) {
+    if (!existsSync(srcDir) || !existsSync(outDir)) continue;
+    const expected = new Set(
+      readdirSync(srcDir)
+        .filter(entry => entry.endsWith('.mts'))
+        .map(entry => entry.slice(0, -4) + '.mjs'),
+    );
+    for (const existing of readdirSync(outDir)) {
+      if (!existing.endsWith('.mjs')) continue;
+      if (!expected.has(existing)) {
+        rmSync(join(outDir, existing), { force: true });
+      }
+    }
+  }
+}
 
 if (noEmit || forceTsc) {
   const require = createRequire(import.meta.url);
@@ -30,17 +52,16 @@ if (noEmit || forceTsc) {
       break;
     }
   }
-  if (!process.exitCode && !noEmit && process.platform !== 'win32') {
-    const binEntry = resolve(root, 'bin/tmt.mjs');
-    if (existsSync(binEntry)) chmodSync(binEntry, 0o755);
+  if (!process.exitCode && !noEmit) {
+    pruneStaleOutputs();
+    if (process.platform !== 'win32') {
+      const binEntry = resolve(root, 'bin/tmt.mjs');
+      if (existsSync(binEntry)) chmodSync(binEntry, 0o755);
+    }
   }
 } else {
-  const groups = [
-    { srcDir: resolve(root, 'ts/bin'), outDir: resolve(root, 'bin') },
-    { srcDir: resolve(root, 'ts/src'), outDir: resolve(root, 'src') },
-  ];
   let failed = false;
-  for (const { srcDir, outDir } of groups) {
+  for (const { srcDir, outDir } of outputGroups) {
     mkdirSync(outDir, { recursive: true });
     for (const entry of readdirSync(srcDir).sort()) {
       if (!entry.endsWith('.mts')) continue;
@@ -60,8 +81,11 @@ if (noEmit || forceTsc) {
   }
   if (failed) {
     process.exitCode = 1;
-  } else if (process.platform !== 'win32') {
-    const binEntry = resolve(root, 'bin/tmt.mjs');
-    if (existsSync(binEntry)) chmodSync(binEntry, 0o755);
+  } else {
+    pruneStaleOutputs();
+    if (process.platform !== 'win32') {
+      const binEntry = resolve(root, 'bin/tmt.mjs');
+      if (existsSync(binEntry)) chmodSync(binEntry, 0o755);
+    }
   }
 }

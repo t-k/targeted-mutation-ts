@@ -107,9 +107,19 @@ jobs:
     with:
       always: true
 
+  # Handwritten C (SIMD fast paths, positions, add-on) must pass SMT, CBMC, and sanitizer/fuzz checks.
+  verify-c:
+    name: Verify handwritten C
+    uses: ./.github/workflows/verify-c.yml
+
+  # TLA+ concurrency and lifecycle models (and negative counterexample configs) must verify before publishing.
+  verify-tla:
+    name: Verify TLA+ models
+    uses: ./.github/workflows/verify-tla.yml
+
   publish:
     name: Publish to npm
-    needs: [ci, tag-on-main, package, verify-fstar]
+    needs: [ci, tag-on-main, package, verify-fstar, verify-c, verify-tla]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: npm
