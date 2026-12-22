@@ -206,14 +206,25 @@ describe('weakened-test detection (--since REV)', () => {
       assert.equal(res.weakened.checked, MAX_WEAKENED_TRIALS);
       assert.equal(res.weakened.totalSurvivors, totalFns);
       assert.equal(res.weakened.unchecked, totalFns - MAX_WEAKENED_TRIALS);
+      assert.equal(res.weakened.limit, MAX_WEAKENED_TRIALS);
       assert.match(renderText(res), new RegExp(`${totalFns - MAX_WEAKENED_TRIALS} unchecked`));
       assert.match(renderMarkdown(res), new RegExp(`${totalFns - MAX_WEAKENED_TRIALS} unchecked`));
+      // Interrupted report must suppress the cap-reached warning in text/Markdown.
+      const interruptedView = { ...res, interrupted: true };
+      assert.equal(renderText(interruptedView).includes('unchecked (limit'), false);
+      assert.equal(renderMarkdown(interruptedView).includes('unchecked (limit'), false);
 
       // Aborted signal must not emit a misleading completed truncation summary.
       const abortController = new AbortController();
       abortController.abort();
       const abortedRes: any = await detectWeakenedTests(dir, syntheticReport, { since: baseRev, signal: abortController.signal });
       assert.equal(abortedRes.weakened, undefined);
+
+      // Old baseline failure on >32 survivors must not claim any checked/unchecked completion.
+      writeFileSync(resolve(dir, 'src/many.ts'), 'export const brokenOnlyInOldTests = 1;\n');
+      const brokenOldBaseline: any = await detectWeakenedTests(dir, syntheticReport, { since: baseRev });
+      assert.equal(brokenOldBaseline.weakened, undefined);
+      writeFileSync(resolve(dir, 'src/many.ts'), touchedLines.join('\n') + '\n');
 
       // CLI end-to-end check: stderr and JSON both report unchecked survivors.
       const cli = spawnSync(process.execPath, [cliBin, 'analyze', dir, 'src/many.ts', '--since', baseRev, '--format', 'json'], {
@@ -225,9 +236,10 @@ describe('weakened-test detection (--since REV)', () => {
       const parsed = JSON.parse(cli.stdout);
       assert.ok(parsed.weakened, 'expected weakened summary in CLI JSON');
       assert.equal(parsed.weakened.checked, MAX_WEAKENED_TRIALS);
+      assert.equal(parsed.weakened.limit, MAX_WEAKENED_TRIALS);
       assert.ok(parsed.weakened.totalSurvivors > MAX_WEAKENED_TRIALS);
       assert.equal(parsed.weakened.unchecked, parsed.weakened.totalSurvivors - MAX_WEAKENED_TRIALS);
-      assert.match(cli.stderr, /Warning: Weakened-test check \(--since\) checked 32 of \d+ surviving mutant\(s\); \d+ unchecked/);
+      assert.match(cli.stderr, /Warning: Weakened-test check \(--since\) checked 32 of \d+ surviving mutant\(s\); \d+ unchecked \(limit 32\)/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

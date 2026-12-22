@@ -722,9 +722,10 @@ try {
     if (runValues.since && !runValues.list && !runValues.witnesses && !interruptedSignal && result.evaluation === 'evaluated') {
       const { detectWeakenedTests } = await import('../src/weakened-tests.mjs');
       result = await detectWeakenedTests(project, result as AnalysisReport, runValues);
-      if (result.weakened && result.weakened.unchecked > 0) {
+      if (!interruptedSignal && result.weakened && result.weakened.unchecked > 0) {
+        const limit = result.weakened.limit ?? result.weakened.checked;
         process.stderr.write(
-          `Warning: Weakened-test check (--since) checked ${result.weakened.checked} of ${result.weakened.totalSurvivors} surviving mutant(s); ${result.weakened.unchecked} unchecked (limit ${result.weakened.checked}).\n`,
+          `Warning: Weakened-test check (--since) checked ${result.weakened.checked} of ${result.weakened.totalSurvivors} surviving mutant(s); ${result.weakened.unchecked} unchecked (limit ${limit}).\n`,
         );
       }
     }

@@ -121,6 +121,7 @@ export interface WeakenedSummary {
   checked: number;
   totalSurvivors: number;
   unchecked: number;
+  limit: number;
   changedTests: string[];
 }
 

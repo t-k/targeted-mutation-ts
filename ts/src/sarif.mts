@@ -245,6 +245,7 @@ export function renderSarif(report: any, { version = '0.0.0', uriPrefix = '' }: 
           evaluation: report.evaluation,
           ...(report.suppressed ? { suppressed: report.suppressed } : {}),
           ...(report.shard ? { shard: report.shard } : {}),
+          ...(report.weakened ? { weakened: report.weakened } : {}),
         },
       },
     }],

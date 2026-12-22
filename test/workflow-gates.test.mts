@@ -3,51 +3,97 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { validateTlaManifest } from '../scripts/verify-tla.mts';
+import { evaluateTlcOutcome, validateTlaManifest } from '../scripts/verify-tla.mts';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
-test('release.yml publish.needs includes every reusable verify-*.yml workflow', () => {
+function parseReleaseJobs(releaseYml: string): Map<string, string> {
+  const jobsIdx = releaseYml.indexOf('\njobs:\n');
+  assert.ok(jobsIdx >= 0, 'release.yml must declare a jobs: section');
+  const jobsSection = releaseYml.slice(jobsIdx + '\njobs:\n'.length);
+  const lines = jobsSection.split(/\r?\n/);
+  const jobs = new Map<string, string>();
+  let currentJob: string | null = null;
+  let currentLines: string[] = [];
+
+  for (const line of lines) {
+    const header = line.match(/^  ([a-z0-9_-]+):\s*(?:#.*)?$/);
+    if (header) {
+      if (currentJob) jobs.set(currentJob, currentLines.join('\n'));
+      currentJob = header[1];
+      currentLines = [];
+    } else if (/^\S/.test(line)) {
+      if (currentJob) jobs.set(currentJob, currentLines.join('\n'));
+      currentJob = null;
+      currentLines = [];
+    } else if (currentJob) {
+      currentLines.push(line);
+    }
+  }
+  if (currentJob) jobs.set(currentJob, currentLines.join('\n'));
+  return jobs;
+}
+
+function parseJobNeeds(jobBody: string): Set<string> {
+  const flowMatch = jobBody.match(/^\s+needs:\s*\[([^\]]+)\]/m);
+  if (flowMatch) {
+    return new Set(flowMatch[1].split(',').map(s => s.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean));
+  }
+  const blockMatch = jobBody.match(/^\s+needs:\s*(?:#.*)?\n((?:\s+-\s+[^\n]+\n?)+)/m);
+  if (blockMatch) {
+    const items = blockMatch[1]
+      .split(/\r?\n/)
+      .map(line => line.match(/^\s+-\s+([^\s#]+)/)?.[1]?.replace(/^['"]|['"]$/g, ''))
+      .filter((x): x is string => Boolean(x));
+    return new Set(items);
+  }
+  return new Set();
+}
+
+test('release.yml publish.needs includes every verify-*.yml/.yaml workflow (no silent skip on missing workflow_call)', () => {
   const workflowDir = resolve(ROOT, '.github/workflows');
   const releaseYml = readFileSync(join(workflowDir, 'release.yml'), 'utf8');
+  const jobs = parseReleaseJobs(releaseYml);
 
-  // Extract publish.needs list from release.yml.
-  const publishBlock = releaseYml.slice(releaseYml.indexOf('\n  publish:'));
-  const needsMatch = publishBlock.match(/^\s+needs:\s*\[([^\]]+)\]/m);
-  assert.ok(needsMatch, 'release.yml publish job must declare a needs array');
-  const publishNeeds = new Set(needsMatch[1].split(',').map(s => s.trim()).filter(Boolean));
+  const publishBody = jobs.get('publish');
+  assert.ok(publishBody, 'release.yml must define a publish job');
+  const publishNeeds = parseJobNeeds(publishBody);
+  assert.ok(publishNeeds.size > 0, 'publish job must declare needs');
 
-  // Map every job in release.yml that calls a local workflow (`uses: ./.github/workflows/...`).
-  const calledByJob = new Map<string, string>();
-  const jobMatches = releaseYml.matchAll(/^  ([a-z0-9_-]+):\n((?:    .*\n)*)/gm);
-  for (const match of jobMatches) {
-    const [, jobId, body] = match;
-    const usesMatch = body.match(/^\s+uses:\s*\.\/\.github\/workflows\/([^\s]+)/m);
-    if (usesMatch) calledByJob.set(usesMatch[1], jobId);
+  const calledByJobs = new Map<string, string[]>();
+  for (const [jobId, body] of jobs) {
+    const usesMatch = body.match(/^\s+uses:\s*['"]?\.\/\.github\/workflows\/([^\s'"#]+)['"]?/m);
+    if (usesMatch) {
+      const list = calledByJobs.get(usesMatch[1]) ?? [];
+      list.push(jobId);
+      calledByJobs.set(usesMatch[1], list);
+    }
   }
 
-  // Every verify-*.yml workflow with workflow_call must be called by release.yml and required by publish.needs.
   const verifyWorkflows = readdirSync(workflowDir)
-    .filter(f => f.startsWith('verify-') && f.endsWith('.yml'))
+    .filter(f => f.startsWith('verify-') && (f.endsWith('.yml') || f.endsWith('.yaml')))
     .sort();
-  assert.ok(verifyWorkflows.length >= 3, `expected at least 3 verify-*.yml workflows, found ${verifyWorkflows.join(', ')}`);
+  assert.ok(verifyWorkflows.length >= 3, `expected at least 3 verify-* workflows, found ${verifyWorkflows.join(', ')}`);
 
   for (const wf of verifyWorkflows) {
     const content = readFileSync(join(workflowDir, wf), 'utf8');
-    if (!/^\s+workflow_call:/m.test(content)) continue;
-    const jobId = calledByJob.get(wf);
-    assert.ok(jobId, `release.yml must call ${wf}`);
-    assert.ok(publishNeeds.has(jobId), `release.yml publish.needs must include ${jobId} (for ${wf})`);
+    assert.match(content, /^\s+workflow_call:/m, `${wf} must support workflow_call so release.yml can gate on it`);
+    const callers = calledByJobs.get(wf) ?? [];
+    assert.ok(callers.length > 0, `release.yml must call ${wf}`);
+    assert.ok(
+      callers.some(jobId => publishNeeds.has(jobId)),
+      `release.yml publish.needs must include a job calling ${wf} (found callers: ${callers.join(', ')})`,
+    );
   }
 });
 
-test('verification/tla/manifest.json registers every .cfg file and rejects unregistered configs', () => {
+test('verification/tla/manifest.json registers every .cfg accurately and rejects drift, CHECK_DEADLOCK mismatches, and wrong violations', () => {
   const result = validateTlaManifest();
   assert.equal(result.ok, true, result.errors.join('\n'));
   assert.ok(result.models.length >= 84, `expected at least 84 registered TLA+ models, got ${result.models.length}`);
-  assert.ok(result.models.some(m => m.expect === 'violation'), 'manifest must include negative violation configs');
+  assert.ok(result.models.filter(m => m.expect === 'violation').length >= 6, 'manifest must include negative violation configs');
 
-  // Negative check: adding an unregistered .cfg must fail validation.
+  // Negative check 1: unregistered .cfg fails validation.
   const scratch = mkdtempSync(join(tmpdir(), 'tmt-tla-manifest-'));
   try {
     cpSync(resolve(ROOT, 'verification/tla'), scratch, { recursive: true });
@@ -55,7 +101,31 @@ test('verification/tla/manifest.json registers every .cfg file and rejects unreg
     const bad = validateTlaManifest(scratch, join(scratch, 'manifest.json'));
     assert.equal(bad.ok, false);
     assert.ok(bad.errors.some(e => e.includes('UnregisteredModel.cfg')), bad.errors.join('\n'));
+    rmSync(join(scratch, 'UnregisteredModel.cfg'));
+
+    // Negative check 2: manifest deadlock: true when .cfg sets CHECK_DEADLOCK FALSE must fail.
+    const manifest = JSON.parse(readFileSync(join(scratch, 'manifest.json'), 'utf8'));
+    const entry = manifest.models.find((m: any) => m.cfg === 'ArrayAssignmentTarget.cfg');
+    assert.ok(entry);
+    entry.deadlock = true;
+    delete entry.reason;
+    writeFileSync(join(scratch, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    const mismatch = validateTlaManifest(scratch, join(scratch, 'manifest.json'));
+    assert.equal(mismatch.ok, false);
+    assert.ok(mismatch.errors.some(e => e.includes('CHECK_DEADLOCK FALSE')), mismatch.errors.join('\n'));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+
+  // Negative check 3: evaluateTlcOutcome rejects wrong invariant or unexpected deadlock on a violation model.
+  const negEntry = {
+    cfg: 'ParallelAbortBeforeGuard.cfg',
+    module: 'ParallelAbort.tla',
+    expect: 'violation' as const,
+    deadlock: true,
+    violates: 'NoTrialAfterAbort',
+  };
+  assert.equal(evaluateTlcOutcome(negEntry, 12, 'Error: Invariant NoTrialAfterAbort is violated.').ok, true);
+  assert.equal(evaluateTlcOutcome(negEntry, 12, 'Error: Invariant TypeOK is violated.').ok, false);
+  assert.equal(evaluateTlcOutcome(negEntry, 11, 'Error: Deadlock reached.').ok, false);
 });

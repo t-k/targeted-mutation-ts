@@ -151,7 +151,6 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
 
   const allSurvivors: WeakenedMutant[] = (report.mutants ?? []).filter(isReplayableSurvivor);
   const survivors: WeakenedMutant[] = allSurvivors.slice(0, MAX_WEAKENED_TRIALS);
-  const uncheckedCount = allSurvivors.length - survivors.length;
   if (!survivors.length) return report;
 
   const safeWorkspaceTarget = (workspace: string, relFile: string): string => {
@@ -232,9 +231,12 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
     }, { exclude: options['copy-exclude'], include: options['copy-include'] });
   };
 
+  const checkedKeys = new Set<string>();
   const weakenedByKey = new Map<string, WeakenedInfo>();
   const weakenedBySite = new Map<string, WeakenedInfo>();
   const recordIfKilled = async (mutant: WeakenedMutant, run: WeakenedRunResult, oldBaseline: WeakenedRunResult) => {
+    if (options.signal?.aborted || run.status === 'error' || run.status === 'timeout') return;
+    const key = mutantKey(mutant);
     if (verdict(run, oldBaseline) === 'killed') {
       // The same selection with the current tests is the control: when it kills the mutant too, the kill comes from
       // which tests ran, not from a test that was weakened. Without a passing control nothing is claimed.
@@ -245,13 +247,18 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
       const control = activeTestFiles?.length && !currentTestFiles?.length
         ? { status: 'passed' }
         : await runWithOldTests(mutant, currentTestFiles, { old: false });
-      if (options.signal?.aborted || control.status !== 'passed') return;
+      if (options.signal?.aborted) return;
+      if (control.status === 'error' || control.status === 'timeout') return;
+      checkedKeys.add(key);
+      if (control.status !== 'passed') return;
       const killedByOldTests: string[] = (run.tests ?? [])
         .filter(t => t.status === 'failed')
         .map(t => `${t.file} > ${t.name}`);
       const info: WeakenedInfo = { since: revision, killedByOldTests };
-      weakenedByKey.set(mutantKey(mutant), info);
+      weakenedByKey.set(key, info);
       if (mutant.site) weakenedBySite.set(mutant.site, info);
+    } else {
+      checkedKeys.add(key);
     }
   };
 
@@ -422,6 +429,8 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
                 // oldBaseline or an earlier trial can never cause a false-positive weakened report.
                 const confirmed = await runWithOldTests(mutant);
                 if (!options.signal?.aborted) await recordIfKilled(mutant, confirmed, oldBaseline);
+              } else if (!options.signal?.aborted) {
+                checkedKeys.add(mutantKey(mutant));
               }
               continue;
             } catch {
@@ -467,6 +476,8 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
     });
   }
 
+  const checkedCount = checkedKeys.size;
+  const uncheckedCount = Math.max(0, allSurvivors.length - checkedCount);
   if (!weakenedByKey.size && (uncheckedCount === 0 || options.signal?.aborted)) return report;
 
   const mutants = (report.mutants ?? []).map((mutant: WeakenedMutant) => {
@@ -491,9 +502,10 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
     weakened: {
       since: revision,
       count: weakenedByKey.size,
-      checked: survivors.length,
+      checked: checkedCount,
       totalSurvivors: allSurvivors.length,
       unchecked: uncheckedCount,
+      limit: MAX_WEAKENED_TRIALS,
       changedTests: oldTests.map(entry => entry.file),
     },
   };

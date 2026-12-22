@@ -54,6 +54,29 @@ test('build-ts removes stale .mjs outputs when their source .mts is deleted and 
     const failed = spawnSync(process.execPath, [join(fixture, 'scripts/build-ts.mts')], { cwd: fixture, encoding: 'utf8' });
     assert.notEqual(failed.status, 0);
     assert.equal(existsSync(join(fixture, 'src/orphan.mjs')), true);
+
+    // --noEmit must not delete existing .mjs outputs.
+    writeFileSync(join(fixture, 'ts/src/keep.mts'), 'export const keep: number = 1;\n');
+    writeFileSync(join(fixture, 'tsconfig.json'), JSON.stringify({
+      compilerOptions: { target: 'esnext', module: 'nodenext', moduleResolution: 'nodenext', outDir: '.', rootDir: 'ts', skipLibCheck: true, types: [] },
+      include: ['ts/**/*.mts'],
+      exclude: [],
+    }));
+    const noEmit = spawnSync(process.execPath, [join(fixture, 'scripts/build-ts.mts'), '--noEmit', '-p', join(fixture, 'tsconfig.json')], {
+      cwd: fixture,
+      encoding: 'utf8',
+    });
+    assert.equal(noEmit.status, 0, noEmit.stdout + noEmit.stderr);
+    assert.equal(existsSync(join(fixture, 'src/orphan.mjs')), true);
+
+    // Symlinked .mjs files in outDir are not deleted by pruneStaleOutputs.
+    const externalFile = join(fixture, 'external.mjs');
+    writeFileSync(externalFile, 'export const ext = 1;\n');
+    symlinkSync(externalFile, join(fixture, 'src/linked.mjs'));
+    const rebuild = spawnSync(process.execPath, [join(fixture, 'scripts/build-ts.mts')], { cwd: fixture, encoding: 'utf8' });
+    assert.equal(rebuild.status, 0, rebuild.stderr);
+    assert.equal(existsSync(join(fixture, 'src/orphan.mjs')), false);
+    assert.equal(existsSync(join(fixture, 'src/linked.mjs')), true);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

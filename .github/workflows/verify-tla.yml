@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - .github/workflows/verify-tla.yml
+      - package.json
       - scripts/verify-tla.mts
       - verification/tla/**
   push:
     branches: [main]
     paths:
       - .github/workflows/verify-tla.yml
+      - package.json
       - scripts/verify-tla.mts
       - verification/tla/**
   workflow_call:

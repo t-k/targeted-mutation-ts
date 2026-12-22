@@ -4,31 +4,36 @@
       "cfg": "ArrayAssignmentTarget.cfg",
       "module": "ArrayAssignmentTarget.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ArrowHeadRollback.cfg",
       "module": "ArrowHeadRollback.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "BindingNamespaces.cfg",
       "module": "BindingNamespaces.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "BroadExtraction.cfg",
       "module": "BroadExtraction.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "CallbackScopes.cfg",
       "module": "CallbackScopes.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "CampaignCheckpoint.cfg",
@@ -40,7 +45,8 @@
       "cfg": "CampaignCheckpointBefore.cfg",
       "module": "CampaignCheckpoint.tla",
       "expect": "violation",
-      "deadlock": true
+      "deadlock": true,
+      "violates": "NoStaleReuse"
     },
     {
       "cfg": "CheckpointConfirmation.cfg",
@@ -52,13 +58,15 @@
       "cfg": "ClassOverloadGroup.cfg",
       "module": "ClassOverloadGroup.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ClassicForScope.cfg",
       "module": "ClassicForScope.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ComparisonEvidence.cfg",
@@ -82,103 +90,120 @@
       "cfg": "DefaultExport.cfg",
       "module": "DefaultExport.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "DeferredLocalExports.cfg",
       "module": "DeferredLocalExports.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "DispatchPublication.cfg",
       "module": "DispatchPublication.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "DuplicateLexical.cfg",
       "module": "DuplicateLexical.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "FallbackDispatch.cfg",
       "module": "FallbackDispatch.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "FallbackProcess.cfg",
       "module": "FallbackProcess.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "FocusedTraceOrdering.cfg",
       "module": "FocusedTraceOrdering.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "FocusedTracePublication.cfg",
       "module": "FocusedTracePublication.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ForInitializerContext.cfg",
       "module": "ForInitializerContext.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "FrameworkDeclarationGroups.cfg",
       "module": "FrameworkDeclarationGroups.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "FunctionOverloads.cfg",
       "module": "FunctionOverloads.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "GeneratorContext.cfg",
       "module": "GeneratorContext.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "HookStopRetry.cfg",
       "module": "HookStopRetry.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "HookSupervisor.cfg",
       "module": "HookSupervisor.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "InWorkerTrials.cfg",
       "module": "InWorkerTrials.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "LocalExportNames.cfg",
       "module": "LocalExportNames.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "LocalTypeScopes.cfg",
       "module": "LocalTypeScopes.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "LoopContexts.cfg",
@@ -190,61 +215,71 @@
       "cfg": "LoopLabelScope.cfg",
       "module": "LoopLabelScope.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "LowModulePublication.cfg",
       "module": "LowModulePublication.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "MetaPropertyScope.cfg",
       "module": "MetaPropertyScope.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "MixedBlockHoists.cfg",
       "module": "MixedBlockHoists.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "MixedLocalBindings.cfg",
       "module": "MixedLocalBindings.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ModuleDeclarationList.cfg",
       "module": "ModuleDeclarationList.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ModuleExports.cfg",
       "module": "ModuleExports.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "NativeProfileBuild.cfg",
       "module": "NativeProfileBuild.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "NativePublication.cfg",
       "module": "NativePublication.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ObjectPrototypeSetters.cfg",
       "module": "ObjectPrototypeSetters.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ParallelAbort.cfg",
@@ -256,13 +291,15 @@
       "cfg": "ParallelAbortBeforeGuard.cfg",
       "module": "ParallelAbort.tla",
       "expect": "violation",
-      "deadlock": true
+      "deadlock": true,
+      "violates": "NoTrialAfterAbort"
     },
     {
       "cfg": "ParallelAbortBeforeSequential.cfg",
       "module": "ParallelAbort.tla",
       "expect": "violation",
-      "deadlock": true
+      "deadlock": true,
+      "violates": "WithinLimit"
     },
     {
       "cfg": "PlaywrightHookOwnership.cfg",
@@ -274,13 +311,15 @@
       "cfg": "PlaywrightTargetedSession.cfg",
       "module": "PlaywrightTargetedSession.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "PlaywrightTrials.cfg",
       "module": "PlaywrightTrials.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "PlaywrightVerification.cfg",
@@ -292,31 +331,36 @@
       "cfg": "PreparedCompiler.cfg",
       "module": "PreparedCompiler.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "PrivateNameLog.cfg",
       "module": "PrivateNameLog.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "RegexBackreferences.cfg",
       "module": "RegexBackreferences.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "RegexCaptureScopes.cfg",
       "module": "RegexCaptureScopes.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ReleasePublish.cfg",
       "module": "ReleasePublish.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "ResetLifetime.cfg",
@@ -334,7 +378,8 @@
       "cfg": "RewriteCancellationBefore.cfg",
       "module": "RewriteCancellation.tla",
       "expect": "violation",
-      "deadlock": true
+      "deadlock": true,
+      "violates": "NoRestart"
     },
     {
       "cfg": "RunnerPidFile.cfg",
@@ -346,13 +391,15 @@
       "cfg": "RunnerPidFileBefore.cfg",
       "module": "RunnerPidFile.tla",
       "expect": "violation",
-      "deadlock": true
+      "deadlock": true,
+      "violates": "NoWrongKill"
     },
     {
       "cfg": "ScopePatchRetry.cfg",
       "module": "ScopePatchRetry.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "SessionDeadlineExtension.cfg",
@@ -364,13 +411,15 @@
       "cfg": "SessionDeadlineExtensionBefore.cfg",
       "module": "SessionDeadlineExtension.tla",
       "expect": "violation",
-      "deadlock": true
+      "deadlock": true,
+      "violates": "NoPrematureExpiry"
     },
     {
       "cfg": "SessionExtras.cfg",
       "module": "SessionExtras.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "SessionExtrasLifecycle.cfg",
@@ -389,13 +438,15 @@
       "cfg": "SignatureBindingFingerprints.cfg",
       "module": "SignatureBindingFingerprints.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "StockSession.cfg",
       "module": "StockSession.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "SuperContexts.cfg",
@@ -407,31 +458,36 @@
       "cfg": "SyntaxProjection.cfg",
       "module": "SyntaxProjection.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "TrialAudit.cfg",
       "module": "TrialAudit.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "TupleOptionality.cfg",
       "module": "TupleOptionality.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "TypeDeclarationNamespaces.cfg",
       "module": "TypeDeclarationNamespaces.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "TypeNamespaceBindings.cfg",
       "module": "TypeNamespaceBindings.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "UndoChangesFallback.cfg",
@@ -444,7 +500,8 @@
       "cfg": "VarModes.cfg",
       "module": "VarModes.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "VitestFreshTimeoutRecovery.cfg",
@@ -469,31 +526,36 @@
       "cfg": "WitnessDiscovery.cfg",
       "module": "WitnessDiscovery.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "WitnessFollowUpAbort.cfg",
       "module": "WitnessFollowUpAbort.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "WitnessParallel.cfg",
       "module": "WitnessParallel.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "WitnessTrials.cfg",
       "module": "WitnessTrials.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "WitnessTrialsSingle.cfg",
       "module": "WitnessTrials.tla",
       "expect": "pass",
-      "deadlock": true
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
       "cfg": "WorkerObservationFlush.cfg",
