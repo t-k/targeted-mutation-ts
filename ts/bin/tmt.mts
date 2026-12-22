@@ -286,9 +286,11 @@ try {
     const {
       detectGitignoreBaselineHints,
       detectSubdirProjectBaselineHints,
+      detectTestSelectionBaselineHints,
       gitignoredCopyExclusions,
       loadProjectConfig,
       mergeProjectConfig,
+      missingVitestHint,
       resolveAnalyzePositionals,
       validateAndExpandInputs,
     } = await import('../src/project-config.mjs');
@@ -532,6 +534,7 @@ try {
     }
     if (validated.exclude?.length) runValues.exclude = validated.exclude;
     if (validated.tests) runValues.test = validated.tests;
+    else if (validated.testExclude) delete runValues.test;
     let gitignoredExclusions: string[] = [];
     if (runValues['copy-exclude-gitignore']) {
       gitignoredExclusions = gitignoredCopyExclusions(validated.root);
@@ -649,6 +652,13 @@ try {
           });
           let selectedTests = resolved.tests;
           let selectedSpecs: RelatedSpec[] = resolved.specs;
+          if (validated.testExclude) {
+            const { filterExcludedFiles } = await import('../src/scope.mjs');
+            const kept = new Set(filterExcludedFiles(validated.root, selectedTests, validated.testExclude));
+            if (!kept.size) throw new Error(`--test exclusions leave none of the ${selectedTests.length} test files selected by --related.`);
+            selectedTests = selectedTests.filter((file: string) => kept.has(file));
+            selectedSpecs = selectedSpecs.filter((spec: RelatedSpec) => kept.has(spec.file));
+          }
           if (runValues.test?.length) {
             const allowedTests = new Set(runValues.test.map((file: string) => relative(validated.root, inside(validated.root, file))));
             selectedTests = resolved.tests.filter((file: string) => allowedTests.has(file));
@@ -694,6 +704,9 @@ try {
           sharding,
         });
       }
+    } catch (error: unknown) {
+      const hint = error instanceof Error && /^Install Vitest /.test(error.message) ? missingVitestHint(validated.root) : undefined;
+      throw hint ? new Error(`${(error as Error).message}\n${hint}`, { cause: error }) : error;
     } finally {
       relatedCopy?.dispose();
     }
@@ -747,6 +760,7 @@ try {
           ? detectGitignoreBaselineHints(result.baseline, gitignoredExclusions, runValues['copy-include'] ?? [])
           : []),
         ...detectSubdirProjectBaselineHints(result.baseline, project, rawFiles),
+        ...detectTestSelectionBaselineHints(result.baseline, merged.files, runValues),
       ];
       if (hints.length) {
         result = { ...result, baseline: { status: result.baseline?.status ?? 'error', tests: result.baseline?.tests ?? 0, ...result.baseline, hints: [...(result.baseline?.hints ?? []), ...hints] } };

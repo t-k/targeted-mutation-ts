@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { filterExcludedFiles, listSource, normalizeExcludePattern } from './scope.mjs';
+import { filterExcludedFiles, listSource, normalizeExcludePattern, withoutTestFiles } from './scope.mjs';
 import { canonicalPath, inside, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 import { workerEnvFromConfig } from './worker-env.mjs';
 
@@ -19,6 +19,15 @@ interface BaselineLike {
 
 type ProjectConfigRecord = Record<string, unknown>;
 type CliValuesRecord = Record<string, unknown>;
+
+const isNegated = (entry: unknown): entry is string => typeof entry === 'string' && entry.startsWith('!') && entry.length > 1;
+
+function splitNegated(entries: string[]): { positive: string[]; negated: string[] } {
+  return {
+    positive: entries.filter(entry => !isNegated(entry)),
+    negated: entries.filter(isNegated).map(entry => entry.slice(1)),
+  };
+}
 
 export function hasGlobPattern(pattern: unknown): boolean {
   return GLOB_CHARS.test(String(pattern ?? ''));
@@ -327,12 +336,43 @@ export function detectSubdirProjectBaselineHints(baseline: BaselineLike | null |
   ];
 }
 
+// A named source file with a baseline that fails in some test file: other tests of the project are the usual cause,
+// and the run needs only the tests of that source. A suite that never started is not helped by a smaller selection.
+export function detectTestSelectionBaselineHints(baseline: (BaselineLike & { status?: string }) | null | undefined, files: string[] = [], options: { runner?: string; related?: boolean; test?: string[]; [key: string]: unknown } = {}): string[] {
+  if (!baseline || !files.some(file => !isNegated(file)) || options.related || options.test?.length) return [];
+  if (baseline.status !== 'timeout' && !baseline.failedTests?.length && !baseline.fileErrors?.length) return [];
+  const related = options.runner === undefined || options.runner === 'vitest'
+    ? '--related (the Vitest test files that import the selected source) or '
+    : '';
+  return [`The whole test suite ran for the selected source. If the failure is unrelated to it, narrow the run with ${related}--test <file|glob>.`];
+}
+
+// Another command can follow or precede the runner in a script, and `--test` is a flag of its own (not `--test-reporter`).
+const NODE_TEST_SCRIPT = /(?<![^\s;&|/])node(?:\s+[^\s;&|]+)*\s+--test(?![^\s;&|])/;
+const BORP_SCRIPT = /(?<![^\s;&|/])borp(?![^\s;&|])/;
+
+// The runner to pass when Vitest is missing because the project's own scripts use `node:test`.
+export function missingVitestHint(root: string): string | undefined {
+  let scripts: unknown;
+  try {
+    scripts = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))?.scripts;
+  } catch {
+    return undefined;
+  }
+  if (!scripts || typeof scripts !== 'object') return undefined;
+  const found = Object.entries(scripts).find(([, script]) =>
+    typeof script === 'string' && (NODE_TEST_SCRIPT.test(script) || BORP_SCRIPT.test(script)));
+  if (!found) return undefined;
+  return `The "${sanitizeText(found[0])}" script in package.json runs node:test. To use that runner, pass --runner node (or set "runner": "node" in ${CONFIG_JSON}).`;
+}
+
 // Validate CLI/config source, test, config, and spec paths on the real project root
 // BEFORE copying the project to a temporary directory.
 export function validateAndExpandInputs(project: string, files: string[] = [], options: {
   config?: string;
   spec?: string;
   test?: string[];
+  related?: boolean;
   exclude?: string[];
   'copy-exclude'?: string[];
   'copy-include'?: string[];
@@ -344,6 +384,8 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
   emptyScope?: boolean;
   exclude: string[];
   tests?: string[];
+  // Exclusions given with `--related` alone: they narrow the test files Vitest names later.
+  testExclude?: string[];
 } {
   const projectStat = statSync(project, { throwIfNoEntry: false });
   if (!projectStat) {
@@ -426,15 +468,7 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
     return { exclusions: dirExclusions!, inclusions: dirInclusions! };
   };
 
-  const positiveFiles: string[] = [];
-  const negatedExcludes: string[] = [];
-  for (const entry of files) {
-    if (typeof entry === 'string' && entry.startsWith('!') && entry.length > 1) {
-      negatedExcludes.push(entry.slice(1));
-    } else {
-      positiveFiles.push(entry);
-    }
-  }
+  const { positive: positiveFiles, negated: negatedExcludes } = splitNegated(files);
   const combinedExcludes = [...new Set([...(options.exclude ?? []), ...negatedExcludes])];
   for (const pattern of combinedExcludes) {
     normalizeExcludePattern(root, pattern);
@@ -448,15 +482,49 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
     return matched.filter(file => !nestedWorktreeOf(root, dirname(resolve(root, file)), inclusions));
   };
 
-  const expandedFiles: string[] = [];
   // `src/app/[id]/page.tsx` is a file name before it is a pattern: an entry that exists is taken as written.
   const isPattern = (entry: string): boolean => hasGlobPattern(entry) && !existsSync(resolve(root, entry));
+
+  const { positive: positiveTests, negated: testExclude } = splitNegated(options.test ?? []);
+  for (const pattern of testExclude) normalizeExcludePattern(root, pattern);
+  if (testExclude.length && !positiveTests.length && !options.related) {
+    throw new Error(`--test exclusions need a --test <file|glob> to select from, or --related: ${testExclude.map(pattern => `!${pattern}`).join(', ')}`);
+  }
+  let expandedTests: string[] | undefined;
+  if (positiveTests.length) {
+    expandedTests = [];
+    for (const entry of positiveTests) {
+      if (isPattern(entry)) {
+        const matched = outsideNestedWorktrees(expandProjectGlob(root, entry));
+        if (!matched.length) throw new Error(`Test file pattern matched no files: ${entry}`);
+        for (const m of matched) inside(root, m);
+        expandedTests.push(...matched);
+      } else {
+        const st = statSync(resolve(root, entry), { throwIfNoEntry: false });
+        if (!st) {
+          throw new Error(`Test file not found: ${entry}${hintDash(entry)}`);
+        }
+        inside(root, entry);
+        if (testExclude.length && st.isDirectory()) {
+          throw new Error(`--test exclusions cannot narrow the directory ${entry}: pass a glob of its test files instead`);
+        }
+        expandedTests.push(entry);
+      }
+    }
+    expandedTests = [...new Set(expandedTests)].filter(entry =>
+      filterExcludedFiles(root, [lexicalRelativeInsideRoot(root, entry) ?? entry], testExclude).length > 0);
+    if (!expandedTests.length) throw new Error('All selected test files were excluded by --test exclusions');
+  }
+
+  const expandedFiles: string[] = [];
   for (const entry of positiveFiles) {
     if (isPattern(entry)) {
       const matched = outsideNestedWorktrees(expandProjectGlob(root, entry));
       if (!matched.length) throw new Error(`Source file pattern matched no files: ${entry}`);
       for (const m of matched) inside(root, m);
-      expandedFiles.push(...matched);
+      const sources = withoutTestFiles(root, matched, expandedTests);
+      if (!sources.length) throw new Error(`Source file pattern matched only test files: ${entry} (name a file exactly to analyze it)`);
+      expandedFiles.push(...sources);
     } else {
       const candidate = resolve(root, entry);
       const st = statSync(candidate, { throwIfNoEntry: false });
@@ -467,7 +535,7 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
       if (st.isDirectory()) {
         const { exclusions, inclusions } = getDirFilters();
         const matched = listSource(root, exclusions, targetDirOrFile, inclusions).sort();
-        expandedFiles.push(...matched);
+        expandedFiles.push(...withoutTestFiles(root, matched, expandedTests));
       } else {
         const normalizedEntry = isAbsolute(entry) ? (lexicalRelativeInsideRoot(root, entry) ?? relative(root, targetDirOrFile)) : entry;
         expandedFiles.push(normalizedEntry);
@@ -480,33 +548,13 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
     throw new Error('All selected source files were excluded by exclude patterns');
   }
 
-  let expandedTests: string[] | undefined;
-  if (options.test?.length) {
-    expandedTests = [];
-    for (const entry of options.test) {
-      if (isPattern(entry)) {
-        const matched = outsideNestedWorktrees(expandProjectGlob(root, entry));
-        if (!matched.length) throw new Error(`Test file pattern matched no files: ${entry}`);
-        for (const m of matched) inside(root, m);
-        expandedTests.push(...matched);
-      } else {
-        const candidate = resolve(root, entry);
-        if (!existsSync(candidate)) {
-          throw new Error(`Test file not found: ${entry}${hintDash(entry)}`);
-        }
-        inside(root, entry);
-        expandedTests.push(entry);
-      }
-    }
-    expandedTests = [...new Set(expandedTests)];
-  }
-
   return {
     root,
     files: filteredFiles,
     ...(positiveFiles.length > 0 && expandedFiles.length === 0 ? { emptyScope: true } : {}),
     exclude: combinedExcludes,
     tests: expandedTests,
+    ...(testExclude.length && !expandedTests ? { testExclude } : {}),
   };
 }
 
@@ -672,7 +720,7 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
     if (runnerOverridden && RUNNER_SCOPED_TOP_LEVEL_KEYS.has(key) && activeSection?.[key] === undefined) {
       const cliAlreadySet = (key === 'config' && cliValues.config !== undefined) ||
         (key === 'projects' && Array.isArray(cliValues.project) && cliValues.project.length > 0) ||
-        (key === 'tests' && Array.isArray(cliValues.test) && cliValues.test.length > 0) ||
+        (key === 'tests' && Array.isArray(cliValues.test) && cliValues.test.some(entry => !isNegated(entry))) ||
         (key === 'related' && cliValues.related !== undefined) ||
         (key === 'concurrency' && cliValues.concurrency !== undefined);
       if (!cliAlreadySet && onWarning) {
@@ -703,6 +751,8 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
     configSourcedKeys.add(flag);
   };
   const hasItems = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
+  // `--test '!pattern'` alone narrows the configured selection instead of replacing it.
+  const selectsTests = (value: unknown): boolean => Array.isArray(value) && value.some(entry => !isNegated(entry));
   if (values.runner === undefined && typeof effectiveConfig.runner === 'string') assignFromConfig('runner', effectiveConfig.runner);
   if (values.mutators === undefined && typeof effectiveConfig.mutators === 'string') assignFromConfig('mutators', effectiveConfig.mutators);
   if (values.timeout === undefined && effectiveConfig.timeout !== undefined) assignFromConfig('timeout', String(effectiveConfig.timeout));
@@ -714,7 +764,7 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
   if (values.spec === undefined && typeof effectiveConfig.spec === 'string') assignFromConfig('spec', effectiveConfig.spec);
   if (values.baseline === undefined && typeof effectiveConfig.baseline === 'string') assignFromConfig('baseline', effectiveConfig.baseline);
   if (!hasItems(values.project) && Array.isArray(effectiveConfig.projects)) assignFromConfig('project', effectiveConfig.projects.map(String));
-  if (values.related === undefined && !hasItems(values.test) && effectiveConfig.related === true) {
+  if (values.related === undefined && !selectsTests(values.test) && effectiveConfig.related === true) {
     // `related` only works with Vitest; under another runner it is dropped here, so the configured tests still apply
     // instead of giving way to a selection that never happens.
     const runner = values.runner ?? 'vitest';
@@ -724,7 +774,11 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
       assignFromConfig('related', true);
     }
   }
-  if (!hasItems(values.test) && !values.related && Array.isArray(effectiveConfig.tests)) assignFromConfig('test', effectiveConfig.tests.map(String));
+  if (!selectsTests(values.test) && !values.related && Array.isArray(effectiveConfig.tests)) {
+    const configured = effectiveConfig.tests.map(String);
+    if (hasItems(values.test)) values.test = [...configured, ...values.test as string[]];
+    else assignFromConfig('test', configured);
+  }
   if (!hasItems(values['copy-exclude']) && Array.isArray(effectiveConfig.copyExclude)) assignFromConfig('copy-exclude', effectiveConfig.copyExclude.map(String));
   if (!hasItems(values['copy-include']) && Array.isArray(effectiveConfig.copyInclude)) assignFromConfig('copy-include', effectiveConfig.copyInclude.map(String));
   if (values['copy-exclude-gitignore'] === undefined && values['no-copy-exclude-gitignore'] !== true && typeof effectiveConfig.copyExcludeGitignore === 'boolean') {

@@ -693,6 +693,14 @@ interface BaselineRecordedEvent {
   deterministicCoverageByKey?: unknown;
 }
 
+// Whether the suite itself fails, so that running it once more would only repeat the failure. A session that did not
+// get as far as a test (unsupported version, configuration error, nothing collected) names no failed test, and a test
+// that needs something Node refuses inside a worker thread, where the session runs, can still pass in a source rewrite.
+function hasFailingTests(session: SessionReport): boolean {
+  const failed = (session.baseline as { failedTests?: Array<{ failures?: unknown[] }> } | undefined)?.failedTests ?? [];
+  return failed.length > 0 && !failed.some(test => (test.failures ?? []).some(failure => /is not supported in workers/i.test(String(failure))));
+}
+
 async function runPlaywrightTargetedSession(
   project: string,
   files: string[],
@@ -1017,7 +1025,18 @@ export async function analyzeOperators(
     report => report.evaluation === 'baseline_error' || (report.extraction ?? []).some((file) => file.path === 'diagnostic'));
   if (stopped && ended) return carryBaseline(finalize({ ...ended, mutators: profile }), ended);
   if (error) throw error;
-  if (!session || session.evaluation === 'baseline_error') return rewriting();
+  if (!session) return rewriting();
+  if (session.evaluation === 'baseline_error') {
+    const plainBaselinePassed = [prepared?.baseline?.status, prepared?.report?.baseline?.status].includes('passed');
+    if (plainBaselinePassed || !hasFailingTests(session)) return rewriting();
+    return carryBaseline(finalize({
+      ...session,
+      mutators: profile,
+      operatorExecution: 'session',
+      ...(prepared?.report?.extraction ? { extraction: prepared.report.extraction } : {}),
+      baseline: { ...session.baseline!, status: 'failed' },
+    }), session);
+  }
   const sessionSampled = session[sampledPriorKeysSymbol] as Iterable<string> | undefined;
   const vitestSampledPriorKeys = new Set<string>([
     ...(sessionSampled ?? []),

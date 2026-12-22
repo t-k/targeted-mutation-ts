@@ -2,10 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { canonicalPath, copyPathIsExcluded, inside, isLinkedWorktree, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
-const sourceName = /(?<!\.d|\.test|\.spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const sourceName = /(?<!\.d|\.test|\.spec|\.test-d|\.spec-d)\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const testFileName = /\.(?:test|spec)(?:-d)?\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const runnerConfig = /^(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
 const EXCLUDE_GLOB_CHARS = /[*?[\]{]/;
 
@@ -64,6 +65,28 @@ export function isPackageOutputDirectory(root: string, dir: string, name: string
   return outputDirectoryNames.has(name) && (dir === root || existsSync(resolve(dir, 'package.json')));
 }
 
+const testDirectoryNames = new Set(['test', 'tests', 'e2e']);
+
+// Like output directories, `test`, `tests` and `e2e` hold a package's tests beside its package.json or directly under
+// the project root, and can be ordinary source elsewhere (`src/commands/test`). `__tests__` has one meaning anywhere.
+function isTestDirectory(root: string, dir: string, name: string): boolean {
+  return name === '__tests__' || (testDirectoryNames.has(name) && (dir === root || existsSync(resolve(dir, 'package.json'))));
+}
+
+// Drops the files a directory, a glob or project discovery found that are tests: by name, by directory, or because
+// `--test` selects them. A file written out on the command line does not pass through here.
+export function withoutTestFiles(root: string, files: string[], tests: string[] = []): string[] {
+  const selected = new Set(tests.map(file => resolve(root, file)));
+  return files.filter(file => {
+    const path = resolve(root, file);
+    if (selected.has(path) || testFileName.test(path)) return false;
+    for (let dir = dirname(path); dir !== root && dir !== dirname(dir); dir = dirname(dir)) {
+      if (isTestDirectory(root, dirname(dir), basename(dir))) return false;
+    }
+    return true;
+  });
+}
+
 export function listSource(root: string, exclusions: string[] = [], dir: string = root, inclusions: string[] = []): string[] {
   const result: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -72,6 +95,7 @@ export function listSource(root: string, exclusions: string[] = [], dir: string 
     if (copyPathIsExcluded(root, path, exclusions, inclusions)) continue;
     // A nested git worktree is not in the copy, so its files are not candidates either.
     if (entry.isDirectory() && isLinkedWorktree(path) && nestedWorktreeOf(root, path, inclusions)) continue;
+    if (entry.isDirectory() && isTestDirectory(root, dir, entry.name)) continue;
     if (entry.isDirectory()) result.push(...listSource(root, exclusions, path, inclusions));
     if (entry.isFile() && sourceName.test(entry.name) && !runnerConfig.test(entry.name)) result.push(relative(root, path));
   }
@@ -213,6 +237,7 @@ export interface SelectScopeOptions {
   'copy-exclude'?: string[];
   'copy-include'?: string[];
   exclude?: string[];
+  test?: string[];
   emptyScope?: boolean;
   keepDeletionOnly?: boolean;
   onChangedScope?: (scope: ScopeEntry[]) => void;
@@ -225,7 +250,7 @@ export interface ScopeEntry {
   changed?: Array<[number, number]>;
 }
 
-export function selectScope(rawRoot: string, files: string[] = [], { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], emptyScope = false, keepDeletionOnly = false, onChangedScope }: SelectScopeOptions = {}): ScopeEntry[] {
+export function selectScope(rawRoot: string, files: string[] = [], { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], test = [], emptyScope = false, keepDeletionOnly = false, onChangedScope }: SelectScopeOptions = {}): ScopeEntry[] {
   const root = canonicalPath(rawRoot);
   const exclusions = resolveCopyExclusions(root, copyExclude);
   const inclusions = resolveCopyInclusions(root, copyInclude);
@@ -277,7 +302,7 @@ export function selectScope(rawRoot: string, files: string[] = [], { lines = [],
   if (emptyScope === true && !lines.length) return [];
   const selection = emptyScope === true
     ? []
-    : files.length ? files : lines.length ? [...ranges.keys()] : listSource(root, exclusions, root, inclusions);
+    : files.length ? files : lines.length ? [...ranges.keys()] : withoutTestFiles(root, listSource(root, exclusions, root, inclusions), test);
   const filteredSelection = filterExcludedFiles(root, [...new Set(selection.map(sourceFile))].sort(), exclude);
   const filteredSet = new Set(filteredSelection);
   if (lines.length) {

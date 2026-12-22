@@ -20,7 +20,7 @@ import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy, worker
 
 interface SessionEvent {
   baseline?: { status: string; tests?: number; elapsedMs?: number; output?: string; [key: string]: unknown };
-  plan?: { pendingTrials?: number };
+  plan?: { pendingTrials?: number; reachedMs?: number };
   observed?: Record<string, unknown>;
   id?: string;
   status?: string;
@@ -427,7 +427,7 @@ export async function analyzeConventional(project: string, files: string[], opti
             const pendingCount = typeof planEvent?.plan?.pendingTrials === 'number'
               ? planEvent.plan.pendingTrials
               : totalRunnable;
-            const eta = formatInitialEta(baselineMs, pendingCount, etaConcurrency);
+            const eta = formatInitialEta(baselineMs, pendingCount, etaConcurrency, planEvent?.plan?.reachedMs);
             options.onProgress(`Baseline passed (${base.tests} tests${formatBaselineElapsed(baselineMs)}). Running ${pendingCount} mutant(s)${eta}...`);
           } else if (!final && !sessionComplete && now - lastReportAt >= progressIntervalMs) {
             lastReportAt = now;

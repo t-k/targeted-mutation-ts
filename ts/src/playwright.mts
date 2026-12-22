@@ -64,7 +64,7 @@ interface PlaywrightJsonReport {
 
 interface PlaywrightSessionEvent {
   baseline?: { status: string; tests?: unknown[]; elapsedMs?: number; output?: string; errors?: unknown[]; [key: string]: unknown };
-  plan?: { baselineSettled?: number; pendingTrials?: number };
+  plan?: { baselineSettled?: number; pendingTrials?: number; reachedMs?: number };
   observed?: Record<string, unknown>;
   id?: string;
   status?: string;
@@ -982,7 +982,10 @@ export async function analyzePlaywrightSession(project: string, files: string[],
             trialsStartedAt = now;
             lastReportAt = now;
             lastDone = doneEvents;
-            const activeEta = formatInitialEta(baselineElapsedMs, activeTotal, 1);
+            // Derived edits are not in the session's plan; each is taken to cost as much as a planned one.
+            const { reachedMs, pendingTrials } = planEvent.plan;
+            const activeReachedMs = reachedMs !== undefined && pendingTrials ? reachedMs * activeTotal / pendingTrials : undefined;
+            const activeEta = formatInitialEta(baselineElapsedMs, activeTotal, 1, activeReachedMs);
             options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)${activeEta}...`);
             if (activeTotal > 0 && (final || activeDone === activeTotal)) {
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));

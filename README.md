@@ -113,7 +113,7 @@ npx targeted-mutation analyze --runner playwright --progress --checkpoint .tmt-p
 npx targeted-mutation analyze --runner node --test 'test/*.test.mjs' . src/app.mjs  # run directly against Node's built-in node:test runner
 npx targeted-mutation analyze --exclude-rule nullish-equality/v1 --copy-exclude-gitignore --test 'src/lib/**/*.test.ts'
 npx targeted-mutation analyze --emit-todos test/tmt-todos.test.ts  # generate a Vitest it.todo() scaffold from reported gaps
-npx targeted-mutation explain <id-or-prefix> --from report.json    # inspect a single mutant or finding with ready-to-paste tmt:ignore
+npx targeted-mutation explain <id-or-prefix> --from report.json    # inspect a single mutant or finding (the tmt- prefix is optional) with ready-to-paste tmt:ignore
 ```
 
 For apps with both Vitest unit tests and Playwright E2E tests, run Vitest first and feed its JSON report to Playwright so E2E only tests surviving/unreached edits:

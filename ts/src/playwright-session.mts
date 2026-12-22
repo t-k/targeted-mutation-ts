@@ -24,7 +24,7 @@ import {
 } from './playwright-plan.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
 import { createDeadlineGrant } from './session-deadline.mjs';
-import { runAfterFailedTrialHookAsync } from './standard-plan.mjs';
+import { reachedTestsMs, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { sameObservations } from './trace-buffer.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { runnerPackage } from './vitest.mjs';
@@ -927,7 +927,12 @@ async function runSession() {
     }
     pending.push({ mutant, plan });
   }
-  record({ plan: { baselineSettled: completedCount, pendingTrials: pending.length } });
+  // For the parent's estimate. An edit the server ran while it started needs a server restart and counts as a whole
+  // baseline; an isolated trial starts Playwright again, which the test durations leave out.
+  const warm = pending.filter(({ plan }) => !plan.serverStatic);
+  const reachedMs = isolatedTrials ? undefined : (pending.length - warm.length) * baselineElapsed +
+    reachedTestsMs(warm.map(({ plan }) => ({ covered: plan.orderedTestIds, everyTest: plan.staticActivation })), timingByTest);
+  record({ plan: { baselineSettled: completedCount, pendingTrials: pending.length, ...(reachedMs === undefined ? {} : { reachedMs }) } });
 
   let serverRestarts = 0;
   const MAX_SERVER_RESTARTS = 4;

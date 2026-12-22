@@ -207,9 +207,9 @@ export function resolveExplainTarget(report: RenderableReport | null | undefined
     throw new Error(`Ambiguous ID "${printable(trimmed)}" matched ${exactMutantSite.length} mutants: ${preview}.`);
   }
 
-  // 4. Unique prefix match across findingIds and mutant ids.
+  // 4. Unique prefix match across findingIds and mutant ids. A finding also answers to its hash without `tmt-`.
   const prefixMatches = [
-    ...findingEntries.filter(entry => entry.ids.some(id => id.startsWith(trimmed))),
+    ...findingEntries.filter(entry => entry.ids.some(id => id.startsWith(trimmed) || id.startsWith(`tmt-${trimmed}`))),
     ...mutantEntries.filter(entry => entry.ids.some(id => id.startsWith(trimmed))),
   ];
   if (prefixMatches.length === 1) return prefixMatches[0];

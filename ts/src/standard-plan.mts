@@ -187,6 +187,17 @@ interface WorkerStopBucket extends WorkerStopSource {
 
 const hookSupervisor = fileURLToPath(new URL('./hook-process.mjs', import.meta.url));
 
+// The baseline time of the tests that each planned edit runs again, summed over the edits.
+export function reachedTestsMs(plans: Iterable<{ covered: Iterable<string>; everyTest?: boolean }>, durations: ReadonlyMap<string, number>): number {
+  const suite = [...durations.values()].reduce((sum, ms) => sum + ms, 0);
+  let total = 0;
+  for (const { covered, everyTest } of plans) {
+    if (everyTest) total += suite;
+    else for (const id of covered) total += durations.get(id) ?? 0;
+  }
+  return total;
+}
+
 export function indexCoverage(records: readonly CoverageRecord[], tests: ReadonlyMap<string, unknown>) {
   const plans = new Map<string, CoverageTally | CoveragePlan>();
   function entry(id: string) {

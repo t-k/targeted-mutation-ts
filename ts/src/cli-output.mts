@@ -221,6 +221,7 @@ Commands:
                                 FILE may be a file, directory, quoted glob (e.g. 'src/**/*.ts'), or negated
                                 pattern (e.g. '!src/**/sample.ts'). If the first argument is a file, glob,
                                 or non-project subdirectory inside ".", PROJECT defaults to ".".
+                                Directories and globs skip test files; name a file exactly to analyze it anyway.
                                 Several FILE arguments are analyzed together in one run (one copy, one baseline).
   extract FILE                  Print the comparison candidates found in one source file as JSON.
   explain ID [--from FILE]      Inspect one mutant or finding from a JSON report (or stdin) with ignore selector.
@@ -295,6 +296,7 @@ Runner (analyze):
                                 Test runner (default: vitest).
   --config FILE                 Vitest or Playwright config file inside the project (e.g. playwright.config.ts).
   --test FILE                   Run only this test file or glob. Repeatable. With --related, narrows related tests.
+                                '!PATTERN' leaves test files out of the selection (e.g. --test '!test/slow/**').
   --related                     Select only Vitest test files related to the target source files (Vitest only).
   --timeout SECONDS             Time limit for one run of the suite (default: 60).
   --baseline-timeout SECONDS    Time limit for the baseline suite run (defaults to --timeout).
@@ -914,13 +916,18 @@ export function formatDurationEstimate(ms: number): string {
   return minutes === 0 ? `~${hours}h` : `~${hours}h ${minutes}m`;
 }
 
-export function formatInitialEta(baselineMs: number, runnableCount: number, concurrency = 1): string {
+// `reachedMs` is the time the tests that reach the edits took in the baseline, summed over the edits. Warm trials run
+// only those tests, so they cost that time plus loading the suite about once more. Without it (one full suite run per
+// edit) and as the upper bound, every edit counts as a whole baseline.
+export function formatInitialEta(baselineMs: number, runnableCount: number, concurrency = 1, reachedMs?: number): string {
   if (!Number.isFinite(baselineMs) || baselineMs < 0) return '';
   if (!Number.isFinite(runnableCount) || runnableCount <= 0) return '';
   const requestedWorkers = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 1;
   const effectiveWorkers = Math.min(requestedWorkers, Math.max(1, Math.ceil(runnableCount)));
   const waves = Math.ceil(runnableCount / effectiveWorkers);
-  const est = formatDurationEstimate(baselineMs * waves);
+  const wholeSuiteMs = baselineMs * waves;
+  const hasReached = reachedMs !== undefined && reachedMs >= 0;
+  const est = formatDurationEstimate(hasReached ? Math.min(wholeSuiteMs, baselineMs + reachedMs / effectiveWorkers) : wholeSuiteMs);
   if (!est) return '';
   return effectiveWorkers > 1 ? ` (est. ${est} with ${effectiveWorkers} workers)` : ` (est. ${est})`;
 }

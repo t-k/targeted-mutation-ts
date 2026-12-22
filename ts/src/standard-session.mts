@@ -3,7 +3,7 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
 import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import type { AgreementEntry, CoveragePlan, ReachedRun, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
@@ -620,7 +620,11 @@ try {
       }
       pending.push({ mutant, plan });
     }
-    record({ plan: { baselineSettled: settledBeforeDecide, pendingTrials: pending.length } });
+    // For the parent's estimate. An isolated trial starts Vitest again, which these durations leave out.
+    const reachedMs = isolatedTrials || !baselineTiming ? undefined : reachedTestsMs(
+      pending.map(({ plan }) => ({ covered: plan.covered, everyTest: plan.staticActivation })),
+      new Map(Object.entries(baselineTiming.tests)));
+    record({ plan: { baselineSettled: settledBeforeDecide, pendingTrials: pending.length, ...(reachedMs === undefined ? {} : { reachedMs }) } });
     let hadRunnerError = false;
     let hadTeardownOverrun = false;
     let lastRunnerError: string | null = null;
