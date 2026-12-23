@@ -37,12 +37,9 @@ export interface ConfiguredWebServer {
   [key: string]: unknown;
 }
 
-// A command can carry credentials in front of it (`API_KEY=... npm start`); the warning names them only.
-const shown = (value: unknown): string => value === undefined ? 'not set' : JSON.stringify(String(value)
-  .replace(/\b([A-Za-z_][A-Za-z0-9_]*)=(?:"[^"]*"|'[^']*'|\S+)/g, '$1=...').slice(0, 200));
-
 // How the `webServer` entries differ between a run with `CI` set and one without, or null when they start the same
 // servers. Options that tmt sets itself or that do not select a server (`reuseExistingServer`, `timeout`) are left out.
+// Raw command, url and cwd values are omitted so credentials in CLI flags or URLs cannot reach stderr or CI logs.
 export function describeCiWebServerDifference(withCi: ConfiguredWebServer[], withoutCi: ConfiguredWebServer[]): string | null {
   if (withCi.length !== withoutCi.length) {
     return `it has ${withCi.length} webServer entries with CI and ${withoutCi.length} without`;
@@ -53,7 +50,12 @@ export function describeCiWebServerDifference(withCi: ConfiguredWebServer[], wit
     const label = withCi.length > 1 ? `webServer[${index}]` : 'webServer';
     for (const field of ['command', 'url', 'port', 'cwd'] as const) {
       if (server[field] === other[field]) continue;
-      differences.push(`${label}.${field} is ${shown(server[field])} with CI and ${shown(other[field])} without`);
+      if (field === 'port' && (typeof server[field] === 'number' || server[field] === undefined) &&
+          (typeof other[field] === 'number' || other[field] === undefined)) {
+        differences.push(`${label}.port is ${server[field] ?? 'not set'} with CI and ${other[field] ?? 'not set'} without`);
+      } else {
+        differences.push(`${label}.${field} differs with and without CI`);
+      }
     }
     const env = server.env ?? {};
     const otherEnv = other.env ?? {};

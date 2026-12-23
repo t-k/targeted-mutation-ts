@@ -1861,9 +1861,14 @@ export function collectMutations(
     if (!leaving || node.elseStatement) return;
     const test = strip(node.expression);
     let asked = withoutTypeAssertion(test);
-    while (ts.isPrefixUnaryExpression(asked) && asked.operator === K.ExclamationToken) asked = withoutTypeAssertion(asked.operand);
+    let negations = 0;
+    while (ts.isPrefixUnaryExpression(asked) && asked.operator === K.ExclamationToken) {
+      negations++;
+      asked = withoutTypeAssertion(asked.operand);
+    }
     if (written(asked) || (ts.isBinaryExpression(asked) && relationalOrLogical.has(operatorOf(asked)!))) return;
-    if (alwaysMatches(asked) || contains(asked, asksEnvironment) || isExhaustivenessCheck(node, leaving)) return;
+    // Holding the guard at `false` is equivalent only when an always-matching regex is negated an odd number of times.
+    if ((negations % 2 === 1 && alwaysMatches(asked)) || contains(asked, asksEnvironment) || isExhaustivenessCheck(node, leaving)) return;
     const exit = ts.isThrowStatement(leaving) ? 'throw' : ts.isContinueStatement(leaving) ? 'continue' : 'return';
     // The condition is still evaluated, with what it assigns or calls: only its outcome is gone.
     add(targetedRules.guardOutcome, test, `(${source(test)}, false)`, undefined, {

@@ -1115,7 +1115,7 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
         const key = JSON.stringify(site.key);
         // After a statement the note is one of its own; after `return` it is the returned value.
         if (place.kind === 'nothing') out += place.bare ? ` ${returned}(${key})` : `; ${returned}(${key});`;
-        else out += `${returned}(${key}, (${render(first, last)})${place.kind === 'throw' ? ', void 0, 1' : site.parameters ? `, () => [${site.parameters.join(', ')}]` : ''})`;
+        else out += ` ${returned}(${key}, (${render(first, last)})${place.kind === 'throw' ? ', void 0, 1' : site.parameters ? `, () => [${site.parameters.join(', ')}]` : ''})`;
         from = last;
         continue;
       }

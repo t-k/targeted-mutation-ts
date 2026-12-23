@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { comparisonRecordsToTrace, type ComparisonSubject, type TestIdentity, type WorkerRecord } from './playwright-bridge.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, sampleSettled } from './standard-plan.mjs';
 
@@ -84,7 +85,7 @@ export const HIT_LIMIT_RE = /Mutation hit limit reached/;
 
 // The notice Playwright reports as an error when `maxFailures` ends a run.
 export function isMaxFailuresNotice(message: unknown): boolean {
-  return /^Testing stopped early after \d+ maximum allowed failures\.$/.test(String(message).trim());
+  return /^Testing stopped early after \d+ maximum allowed failures\.$/.test(stripVTControlCharacters(String(message)).trim());
 }
 
 // Normalize Playwright per-test worker records into the shape consumed by `standard-plan.mjs` and `playwright-bridge.mjs`.

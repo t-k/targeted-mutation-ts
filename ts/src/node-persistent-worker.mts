@@ -1,6 +1,6 @@
 import childProcess from 'node:child_process';
 import dgram from 'node:dgram';
-import { readFileSync } from 'node:fs';
+import fs, { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire, registerHooks, syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { resolve, sep } from 'node:path';
@@ -130,7 +130,39 @@ const exitListeners = (): number => process.listenerCount('exit') + process.list
 const builtIns: object[] = [globalThis, ...[
   Object, Function, Array, String, Number, Boolean, Symbol, BigInt, Date, Promise, Error, TypeError, RangeError, Map, Set, WeakMap, WeakSet,
   ArrayBuffer, Uint8Array, URL, URLSearchParams, Buffer, EventTarget, AbortSignal,
-].flatMap(type => [type, type.prototype as object]), RegExp.prototype, Math, JSON, Reflect, Intl, console, performance];
+].flatMap(type => [type, type.prototype as object]), RegExp.prototype, Math, JSON, Reflect, Intl, console, performance, fs];
+
+const MAX_SNAPSHOT_FILES = 10_000;
+function snapshotWorkspaceFiles(root: string): Map<string, string> | null {
+  const entries = new Map<string, string>();
+  const stack: Array<{ dir: string; prefix: string }> = [{ dir: root, prefix: '' }];
+  while (stack.length) {
+    const { dir, prefix } = stack.pop()!;
+    let list;
+    try { list = readdirSync(dir, { withFileTypes: true }); } catch { return null; }
+    for (const entry of list) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = resolve(dir, entry.name);
+      if (entry.isDirectory()) {
+        entries.set(rel + '/', 'dir');
+        stack.push({ dir: full, prefix: rel });
+      } else {
+        const stat = lstatSync(full, { throwIfNoEntry: false });
+        if (!stat) return null;
+        entries.set(rel, `${stat.size}:${stat.mtimeMs}`);
+      }
+      if (entries.size > MAX_SNAPSHOT_FILES) return null;
+    }
+  }
+  return entries;
+}
+
+function workspaceFilesChanged(before: Map<string, string> | null, after: Map<string, string> | null): boolean {
+  if (!before || !after || before.size !== after.size) return true;
+  for (const [key, value] of before) if (after.get(key) !== value) return true;
+  return false;
+}
 
 type GlobalState = Map<PropertyKey, unknown>[];
 function globalState(): GlobalState {
@@ -183,6 +215,7 @@ async function runFile(file: string, { active, shift, hitLimit }: WorkerRequest)
   const idle = openResources();
   const listeners = exitListeners();
   const globals = globalState();
+  const filesBefore = snapshotWorkspaceFiles(workspace);
   const [env, directory, argv] = [{ ...process.env }, process.cwd(), process.argv];
   process.argv = [process.execPath, path];
   Object.assign(namespace, { activeMutant: active, shift: shift ?? 0, currentTestId: undefined, mutantCoverage: { static: {}, perTest: {} }, loadedFiles: [], loadedComparisons: [] });
@@ -210,6 +243,7 @@ async function runFile(file: string, { active, shift, hitLimit }: WorkerRequest)
   mock.reset();
   if (process.exitCode !== undefined && !failed) problems.add('exit-code');
   if (active !== undefined && (namespace.hitCount ?? 0) > hitLimit!) problems.add('hit-limit');
+  if (workspaceFilesChanged(filesBefore, snapshotWorkspaceFiles(workspace))) problems.add('writes-files');
   restoreProcess(env, directory, argv);
 
   const coverage = namespace.mutantCoverage as { static: HitCounts; perTest: Record<string, HitCounts> } | undefined;

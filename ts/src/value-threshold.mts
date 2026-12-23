@@ -107,6 +107,9 @@ export function thresholdInterval(operator: string, threshold: OrderedValue, obs
 const lowest = (kind: RecordedValue[0]): OrderedValue => kind === 'string' ? '' : kind === 'Date' ? -MAX_DATE : -Infinity;
 const highest = (kind: RecordedValue[0]): OrderedValue => kind === 'string' ? LAST_TEXT : kind === 'Date' ? MAX_DATE : Infinity;
 
+const equalOrdered = (a: OrderedValue | undefined, b: OrderedValue): boolean =>
+  a !== undefined && !isNaNValue(a) && !isNaNValue(b) && !(a < b) && !(a > b);
+
 // What the recorded inputs leave open around a constant threshold, or null when they pin it: the threshold itself
 // was compared, and so was an input on its other side. A fraction has no next value, so more cannot be asked for.
 export function valueThresholdGap(operator: string, threshold: OrderedValue, observed: readonly OrderedValue[], kind: RecordedValue[0]): ValueThresholdGap | null {
@@ -115,9 +118,10 @@ export function valueThresholdGap(operator: string, threshold: OrderedValue, obs
   const splitsBelow = operator === '>=' || operator === '<';
   // The side the threshold itself belongs to, and the nearest recorded input there.
   const nearest = splitsBelow ? thresholds.high : thresholds.low;
-  if (nearest !== threshold && !isRoundingNoise(nearest, threshold)) {
+  if (!equalOrdered(nearest, threshold) && !isRoundingNoise(nearest, threshold)) {
     const alternate = nearest ?? (splitsBelow ? highest(kind) : lowest(kind));
-    if (alternate === threshold) return null;
+    if (equalOrdered(alternate, threshold)) return null;
+    if (compareValues(operator, threshold, threshold) === compareValues(operator, threshold, alternate)) return null;
     return {
       thresholds, alternate, witness: threshold,
       inputs: splitsBelow
@@ -128,7 +132,7 @@ export function valueThresholdGap(operator: string, threshold: OrderedValue, obs
   // The threshold was compared. If nothing on its other side was, the comparison gave one result all along.
   if ((splitsBelow ? thresholds.low : thresholds.high) !== undefined) return null;
   const alternate = splitsBelow ? lowest(kind) : highest(kind);
-  if (alternate === threshold) return null;
+  if (equalOrdered(alternate, threshold)) return null;
   return {
     thresholds, alternate,
     inputs: splitsBelow ? { lowClosed: false, high: threshold, highClosed: false } : { low: threshold, lowClosed: false, highClosed: false },

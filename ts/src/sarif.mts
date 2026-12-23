@@ -168,11 +168,10 @@ function messageFor(diagnostic: ReportedGap): string {
   if (diagnostic.missing) parts.push(`Add ${diagnostic.missing}.`);
   else if (diagnostic.advice) parts.push(diagnostic.advice);
   if (diagnostic.returnValue?.status === 'changed') {
-    parts.push(`${diagnostic.returnValue.function ?? 'The callback'} gives ${diagnostic.returnValue.edited} instead of ${diagnostic.returnValue.original}.`);
+    parts.push(`${diagnostic.returnValue.function ?? 'The callback'} returns a different value.`);
   }
   if (diagnostic.note) parts.push(`Note: ${diagnostic.note}.`);
   if (diagnostic.suggestedTest) parts.push(`Suggested test: ${diagnostic.suggestedTest}`);
-  else if (diagnostic.exampleCall) parts.push(`Example call: ${diagnostic.exampleCall}`);
   if (diagnostic.weakened) {
     parts.push(`Weakened test: tests as they were at ${String(diagnostic.weakened.since).slice(0, 12)} caught this.`);
   }
@@ -201,7 +200,6 @@ export function renderSarif(report: RenderableReport, { version = '0.0.0', uriPr
         ...(diagnostic.example ? { example: diagnostic.example } : {}),
         ...(diagnostic.missing ? { missing: diagnostic.missing } : {}),
         ...(diagnostic.advice ? { advice: diagnostic.advice } : {}),
-        ...(diagnostic.exampleCall ? { exampleCall: diagnostic.exampleCall } : {}),
         ...(diagnostic.tests?.length ? { tests: diagnostic.tests } : {}),
         ...(diagnostic.mutations?.length ? { mutations: diagnostic.mutations } : {}),
         ...(diagnostic.feasibleThresholds ? { feasibleThresholds: diagnostic.feasibleThresholds } : {}),
@@ -213,7 +211,7 @@ export function renderSarif(report: RenderableReport, { version = '0.0.0', uriPr
         ...(diagnostic.equivalenceHint ? { equivalenceHint: diagnostic.equivalenceHint } : {}),
         ...(diagnostic.note ? { note: diagnostic.note } : {}),
         ...(diagnostic.suggestedTest ? { suggestedTest: diagnostic.suggestedTest } : {}),
-        ...(diagnostic.returnValue ? { returnValue: diagnostic.returnValue } : {}),
+        ...(diagnostic.returnValue ? { returnValue: { status: diagnostic.returnValue.status, ...(diagnostic.returnValue.function ? { function: diagnostic.returnValue.function } : {}) } } : {}),
         ...(diagnostic.confidence ? { confidence: diagnostic.confidence, confidenceReason: diagnostic.confidenceReason } : {}),
         ...(diagnostic.weakened ? { weakened: diagnostic.weakened } : {}),
       },

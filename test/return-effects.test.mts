@@ -245,3 +245,12 @@ test('the pair that differs is found behind equal ones, and an unnamed function 
   assert.equal(compareReturns([], () => null), null);
   assert.deepEqual(returnFinding({ status: 'same' }, { name: 'f', async: false }), { status: 'same', function: 'f' });
 });
+
+test('return and throw without following space stay valid syntax, and overriding finally blocks are skipped', () => {
+  const { output } = renderBuiltinSwitches('export function f(x) { return(x || 1); }', 'a.js', () => true, { targeted: true, returns: true });
+  assert.doesNotMatch(output, /\breturn__tmt/);
+  const ctx: any = vm.createContext({ process });
+  vm.runInContext(output.replace('export ', ''), ctx);
+  assert.equal(vm.runInContext('f(0)', ctx), 1);
+  assert.equal(siteAt('export function g(x) { try { return x || 1; } finally { return 9; } }', 'x || 1'), null);
+});

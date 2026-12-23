@@ -139,17 +139,19 @@ test('webServer differences between a run with CI and one without are described 
   assert.equal(describeCiWebServerDifference([], []), null);
   assert.equal(describeCiWebServerDifference([server], []), 'it has 1 webServer entries with CI and 0 without');
   const changed = describeCiWebServerDifference(
-    [{ ...server, command: 'TOKEN=hunter2 NAME="two words" vite preview', port: 4173, env: { KEY: 'hunter3' } }], [server])!;
-  assert.match(changed, /webServer\.command is "TOKEN=\.\.\. NAME=\.\.\. vite preview" with CI and "vite dev" without/);
-  assert.match(changed, /webServer\.port is "4173" with CI and not set without/);
+    [{ ...server, command: 'TOKEN=hunter2 NAME="two words" vite preview --token s3cret', url: 'https://user:pw@example.test/', port: 4173, env: { KEY: 'hunter3' } }], [server])!;
+  assert.match(changed, /webServer\.command differs with and without CI/);
+  assert.match(changed, /webServer\.url differs with and without CI/);
+  assert.match(changed, /webServer\.port is 4173 with CI and not set without/);
   assert.match(changed, /webServer\.env differs in KEY/);
-  assert.doesNotMatch(changed, /hunter|two words/);
+  assert.doesNotMatch(changed, /hunter|two words|s3cret|user:pw/);
   assert.match(describeCiWebServerDifference([server, { command: 'a' }], [server, { command: 'b' }])!, /webServer\[1\]\.command/);
   assert.equal(describeCiWebServerDifference(
     [{ command: "KEY='hunter two' a", url: 'http://localhost:1', cwd: 'dist', env: { B: '1', A: '1' } }], [{ command: 'a', url: 'http://localhost:2' }]),
-  'webServer.command is "KEY=... a" with CI and "a" without; webServer.url is "http://localhost:1" with CI and "http://localhost:2" without; ' +
-    'webServer.cwd is "dist" with CI and not set without; webServer.env differs in A, B');
+  'webServer.command differs with and without CI; webServer.url differs with and without CI; ' +
+    'webServer.cwd differs with and without CI; webServer.env differs in A, B');
   assert.ok(describeCiWebServerDifference([{ command: 'x'.repeat(5_000) }], [{ command: 'a' }])!.length < 400, 'a long command is cut');
+  assert.equal(isMaxFailuresNotice('\u001b[31mTesting stopped early after 1 maximum allowed failures.\u001b[39m'), true);
 });
 
 const configFor = (server: string) => ({
@@ -175,7 +177,7 @@ test('a webServer that depends on CI is announced once before the run', async ()
     ciWarnings("{ command: 'vite dev', url: 'http://localhost:4173', reuseExistingServer: !process.env.CI, timeout: process.env.CI ? 2 : 1 }"),
   ]);
   assert.equal(changing.length, 1);
-  assert.match(changing[0], /^Warning: playwright\.config\.ts starts a different webServer when CI is set, and tmt always sets CI=true: webServer\.command is "vite preview" with CI and "vite dev" without\./);
+  assert.match(changing[0], /^Warning: playwright\.config\.ts starts a different webServer when CI is set, and tmt always sets CI=true: webServer\.command differs with and without CI\./);
   assert.match(changing[0], /--config/);
   assert.deepEqual(fixed, []);
 });

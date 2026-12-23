@@ -184,3 +184,10 @@ test('the ends of what a date, a text and a fraction can be shown as', () => {
   assert.equal(isComputedValue('x * y', [1, 2]), false);
   assert.equal(isComputedValue('x * y', [1, 2.5]), true);
 });
+
+test('mixed BigInt and number values at the same threshold produce no empty gap', () => {
+  assert.equal(valueThresholdGap('>', 0, [0n, 5n], 'number'), null);
+  assert.equal(valueThresholdGap('>=', 10n, [10, 5], 'bigint'), null);
+  assert.equal(valueThresholdGap('<', 0, [0n, -1n], 'number'), null);
+  assert.equal(valueThresholdGap('<=', 10n, [10, 20], 'bigint'), null);
+});

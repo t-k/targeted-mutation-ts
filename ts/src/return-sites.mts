@@ -62,7 +62,16 @@ export function returnSiteLookup(file: string, text: string, compiler: TypeScrip
       if (ts.isTryStatement(node)) {
         visit(node.tryBlock, caught || Boolean(node.catchClause));
         if (node.catchClause) visit(node.catchClause, caught);
-        if (node.finallyBlock) visit(node.finallyBlock, caught);
+        if (node.finallyBlock) {
+          // A `return` or `throw` inside `finally` overrides any earlier abrupt completion from `try`/`catch`.
+          const overrides = (inner: ts.Node): boolean => {
+            if (ts.isFunctionLike(inner) || ts.isClassLike(inner)) return false;
+            if (ts.isReturnStatement(inner) || ts.isThrowStatement(inner)) return true;
+            return ts.forEachChild(inner, overrides) ?? false;
+          };
+          if (overrides(node.finallyBlock)) complete = false;
+          else visit(node.finallyBlock, caught);
+        }
         return;
       }
       ts.forEachChild(node, (child) => visit(child, caught));
