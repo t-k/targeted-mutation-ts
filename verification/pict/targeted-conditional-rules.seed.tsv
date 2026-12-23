@@ -6,7 +6,7 @@ ClampBound	MaxOuter	BelowLo
 ClampBound	MaxOuter	AboveHi
 LiteralSetPrune	StrSet	MatchFirst
 LiteralSetPrune	StrSet	NoMatch
-LiteralSetPrune	NumSet	MatchSecond
+LiteralSetPrune	NumSet	MatchLast
 MergePrecedence	Merge	Disjoint
 MergePrecedence	Merge	SameVal
 MergePrecedence	Merge	DiffVal

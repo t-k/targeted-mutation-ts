@@ -2,21 +2,28 @@
 
 ## Unreleased
 
+### Added
+
+- `guard-outcome/v1`: finds early `return`, `throw` and `continue` guards that no test takes, or that no assertion looks at, by holding the condition at `false`.
+- `catch-path/v1`: finds `catch` blocks and `.catch()` handlers whose fallback no test reaches or checks, by throwing the error again (or swallowing it where the original only throws it again).
+- `own-key/v1`: finds `key in object` that no test asks for an inherited name (`Object.hasOwn`), and truthiness checks of `map.get(k)` that no test gives a falsy entry (`map.has(k)`).
+- JSON reports have `timings` in milliseconds: `totalMs` on every runner, and `baselineMs` and `trialsMs` with `--runner node`.
+- `--help` lists every targeted rule.
+
 ### Changed
 
-- **`--fail-on-gaps` can now exit with `2` where it exited with `0`.** A comparison edit that survives while its tests pass fractions, `NaN`, `BigInt`, strings, `Date` or a mix of these with integers is reported as `SURVIVED` on Vitest, Playwright and `node:test`. Before, it had no diagnostic, so neither the gate nor the Markdown and SARIF reports showed it. The same applies to targeted edits that survive a Vitest `--audit` or source-rewrite fallback. Add the missing test, or record the present state with `--write-baseline`.
+- **`--fail-on-gaps` can now exit with `2` where it exited with `0`.** A comparison edit that survives while its tests pass fractions, `NaN`, `BigInt`, strings, `Date` or a mix of these with integers is reported as `SURVIVED` on Vitest, Playwright and `node:test`. Before, it had no diagnostic, so neither the gate nor the Markdown and SARIF reports showed it. The same applies to targeted edits that survive a Vitest `--audit` or source-rewrite fallback. Add the missing test, or record the present state with `--write-baseline`. With the new rules, suites that passed `--fail-on-gaps` can also report new gaps (`--exclude-rule` leaves a rule out).
 - On Vitest and Playwright, integer operands that tell an edit apart are reported as an `ASSERTION GAP` even if other evaluations of the comparison had operands that are not integers, or ran outside a test. `node:test` already did this.
 - A comparison boundary that the left operand can never reach (such as `x % 10 >= 18`) is `ignored` with a `statusReason` and `sourceVerdict: "survived"` instead of a `survived` edit without a diagnostic. It still counts for `--require-exercised`.
 - `--runner node` runs up to half as many trials at once as there are CPUs when `--concurrency` is not given (before: at most four; machines with up to nine CPUs are unaffected), and no longer waits for the last comparison trial before it starts the other edits.
 - The initial estimate of `--runner node` counts only the test files that reach each edit.
-
-### Added
-
-- JSON reports have `timings` in milliseconds: `totalMs` on every runner, and `baselineMs` and `trialsMs` with `--runner node`.
+- `sequence-end/v1` skips searches whose result only says whether there is a match (`indexOf(x) === -1`, `< 0`, `>= 0` and the like), where both ends give the same answer.
+- `literal-set-prune/v1` offers one edit per `[...].includes(x)` instead of one per literal: the last unique one.
 
 ### Fixed
 
 - `--runner node`: a source file whose code the tests run in a `vm` context is no longer taken for one that no test loads. Its edits were `unreached` without a trial, with `--audit` only where the tests also accept an exception.
+- `replace-multiplicity/v1` no longer reports a gap for a regular expression that comes from another file. The edit is `ignored` with the reason, whether or not the expression has the `g` flag.
 
 ## 0.15.1
 

@@ -147,7 +147,7 @@ The default profile uses the same session. Its comparison boundaries, `>=` with 
 
 ### Targeted edits (default)
 
-`--mutators targeted` is the default profile. It combines comparison boundaries (`<`, `<=`, `>`, `>=`) and constant-RHS integer thresholds with eleven value-aware rules. Each rule replaces one expression by another that gives the same value for some operands and a different one for others, and still evaluates what the original evaluates.
+`--mutators targeted` is the default profile. It combines comparison boundaries (`<`, `<=`, `>`, `>=`) and constant-RHS integer thresholds with 23 value-aware rules, which `--help` lists too. Each rule replaces one expression by another that gives the same value for some operands and a different one for others, and still evaluates what the original evaluates.
 
 | Rule | Code | Edit | Differs when |
 |------|------|------|--------------|
@@ -161,19 +161,23 @@ The default profile uses the same session. Its comparison boundaries, `>=` with 
 | `extreme-swap/v1` | `Math.max(a, b)`, `Math.min(a, b)` | the other of the two | the arguments differ |
 | `rounding-swap/v1` | `Math.floor(x)`, `ceil`, `round`, `trunc` | `floor` to `ceil`, `round` and `trunc`; the others to `floor` and one more | `x` is not whole (for `floor` and `trunc`: negative and not whole) |
 | `sequence-end/v1` | `list[0]`, `list.at(0)`, `list.at(-1)`, `list[list.length - 1]` | the other end | the first element is not the last |
-| | `find` and `findLast`, `findIndex` and `findLastIndex`, `indexOf` and `lastIndexOf` | the other of the two | more than one element matches |
+| | `find` and `findLast`, `findIndex` and `findLastIndex`, `indexOf` and `lastIndexOf` (not where the result is only compared to see whether there is a match, as in `=== -1`, `< 0` or `>= 0`) | the other of the two | more than one element matches |
 | `sort-order/v1` | `list.sort((a, b) => a - b)`, `list.toSorted((a, b) => a - b)` | `list.sort()`, `list.toSorted()` | numbers are in another order as text (9 and 10) |
 | `await-dropped/v1` | `await save(x);` as a statement | `void save(x);` | the tests look at what the call has done before what follows it goes on |
 | `copy-dropped/v1` | `[...list]`, `{ ...record }` as the whole literal | `(list)`, `(record)` | the tests change the copy and look at the original, compare the two objects, or rely on converting a non-array iterable / non-plain object |
 | `spread-property-drop/v1` | `{ ...base, k1: v1, k2: v2 }` (single leading spread, static non-`__proto__` keys) | drop one explicit property at a time | `base[k]` is missing or differs from `v` under `Object.is` (impure same-value initializers are reported as uncertain) |
 | `prefix-to-substring/v1` | `s.startsWith(p)`, `s.endsWith(p)` | `s.includes(p)` | `s` contains `p` somewhere other than the start or end |
-| `replace-multiplicity/v1` | `s.replace(a, b)`, `s.replaceAll(a, b)` (non-RegExp-literal first arg) | the other of the two | `s` contains the searched text more than once |
+| `replace-multiplicity/v1` | `s.replace(a, b)`, `s.replaceAll(a, b)` where `a` is text | the other of the two | `s` contains the searched text more than once |
 | `clamp-bound/v1` | `Math.min(Math.max(x, lo), hi)`, `Math.max(Math.min(x, hi), lo)` | drop the outer (or literal inner) clamp bound | `x` above the dropped upper bound or below the dropped lower bound |
-| `literal-set-prune/v1` | `[v1, v2, ...].includes(x)` (2–16 primitive literals, unique under SameValueZero) | remove one literal element | `x` matches the removed element |
+| `literal-set-prune/v1` | `[v1, v2, ...].includes(x)` (2–16 primitive literals) | remove the last literal that is unique under SameValueZero; one edit stands for the whole list | `x` matches the removed element |
 | `merge-precedence/v1` | `{ ...a, ...b }` | `{ ...b, ...a }` | `a` and `b` share an own key (string or Symbol) with different values |
 | `quantifier-swap/v1` | `arr.every(fn)`, `arr.some(fn)` | the other of the two | `arr` is empty or has elements where `fn` gives both true and false |
 | `regex-anchor-slack/v1` | `/^...$/.test(s)` | drop leading `^` or trailing `$` | `s` matches without the removed anchor |
 | `cleanup-dropped/v1` | expression-statement call directly inside `try { ... } finally { ... }` | `;` | the tests assert on the cleanup side effect after `try` finishes or throws |
+| `guard-outcome/v1` | `if (cond) return`, `throw` or `continue` without an `else`, where `cond` is not a comparison or a logical expression | `if ((cond, false))`: the early exit never runs | `cond` is truthy |
+| `catch-path/v1` | `try { ... } catch (e) { ... }` in a function, `promise.catch(handler)` | throw the error again before the block or handler runs; swallow it where the original only throws it again | the protected code throws, or the promise rejects |
+| `own-key/v1` | `key in object` | `Object.hasOwn(object, key)` | `object` inherits `key` (such as `constructor`) |
+| | `map.get(k)` where only its truth is used | `map.has(k)` | the entry is there and its value is falsy |
 
 With Vitest 4 and 5 each such expression becomes a probe in the test session. While the baseline runs, the probe notes for every edit of the expression and for every test whether the edit would have given the same value after evaluating the same operands. The edits then run like any other switch, against the tests that reach them. A survivor is reported with what the recording says about it:
 
@@ -197,6 +201,10 @@ For an edit that survived, the session also compares what each of its tests reac
 - `await-dropped/v1` changes timing rather than a direct return value, so a survivor is an `ASSERTION GAP` with `advice` on observing the awaited effect. `copy-dropped/v1` safely inspects the spread operand at runtime (without triggering Proxy traps) to distinguish array copies, non-array iterable-to-array conversions (`[...set]`), plain object copies, and non-plain/nullish object spreads (`{ ...instance }`), tailoring its `advice` accordingly.
 - A sort is edited only where its comparison is written as `(a, b) => a - b`. The probe sorts a copy of its own to compare, where the array is a built-in one with its own `sort` and every element is a number or text.
 - `+` beside a string or template literal is left alone. `Math.max` and `Math.min` are edited with exactly two arguments. An element that is assigned, updated, deleted, called, or reached through `?.` is left alone, and `list[list.length - 1]` is taken for a last element only where `list` is a name or a chain of property names. When every baseline observation of `expr[0]` succeeds on a non-sequence object lacking `.at` (such as `Record<number, T>` or `arguments`), the `sequence-end/v1` edit is listed as `ignored` and not run.
+- `guard-outcome/v1` leaves out checks of where the code runs (`process`, `window`, `import.meta`, `isBrowser`, `__DEV__`), and exhaustiveness checks (a `never` type or an `assertNever` call in the branch and, with type information, a `throw` about a value of type `never`). In the `full` profile, a finding for the `ConditionalExpression` edit of the same condition to `false` is left out (`coveredBy` on the edit in JSON).
+- `catch-path/v1` leaves out a `catch` or handler that does nothing and a `try` that runs while its module loads. The recording keeps the name of the first error (`SyntaxError`), never its message.
+- `own-key/v1` leaves out keys written in the code and, with type information, keys whose type lists its values, indexes, receivers that are not a `Map`, and maps whose values are never falsy.
+- `replace-multiplicity/v1` and `own-key/v1` are listed as `ignored`, with the reason, when no evaluation had what the rule is about: every searched value was a regular expression (with the `g` flag `replace` and `replaceAll` do the same, without it `replaceAll` always throws), every object had no prototype or was asked for an index, or no receiver was a `Map`. Vitest and Playwright sessions do not run such an edit. `--runner node` runs it first, so one that fails the tests there is listed as `killed`. Without a recording (`--audit`), such an edit is reported like any other.
 - `??` and `||` give the same for `null`, `undefined` and every object. When no test gave the left side a number, a string or a boolean and the two never differed, the edit is listed as `ignored` and not run. `||` is not taken for `??` where only the truth of its value is used.
 - The strict and loose comparison edits are offered only beside a written `null` or `undefined`.
 - A logical expression whose right side contains `await` or `yield` gets no probe and no targeted edit.

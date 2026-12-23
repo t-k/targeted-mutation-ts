@@ -415,7 +415,8 @@ for (const [operation, which, left, right, placement] of valueRows) {
       Member: `return typeof ${/^see\('l', l\) [-+*\/%] /.test(expression) ? grouped : expression}.valueOf;`, Argument: `return wrap(${expression});` }[placement];
     const source = prelude + `function wrap(value) { return 'wrapped ' + typeof value + ' ' + String(value); }\nfunction f(l, r) { ${body} }\n`;
     const { output, mutants } = render(source);
-    const mutant = mutants[{ First: 0, Second: 1, Third: 2 }[which]];
+    // The early exit of the condition has an edit of its own, in targeted-guard-rules.test.mts.
+    const mutant = mutants.filter(candidate => candidate.mutatorName !== 'guard-outcome/v1')[{ First: 0, Second: 1, Third: 2 }[which]];
     assert.ok(mutant?.targeted, `${which} edit of ${expression}: ${mutants.map(candidate => candidate.replacement).join(' | ')}`);
     const inputs = [[operands[left], operands[right]]];
     const original = run(source, inputs);
@@ -708,7 +709,8 @@ test('non-logical throws are recorded as unsure, string indexOf does not coerce 
     assert.equal(k1, k0, `${opKind} ${outcome} ${operandKind} ${ctxKind}`);
     if (k0 === 'err') assert.equal(v1, v0);
     if (outcome === 'Throws' && opKind !== 'Logical') {
-      const counts = st.observed[rendered.mutants[0].id].tests.t0;
+      const edit = rendered.mutants.find(m => m.mutatorName !== 'guard-outcome/v1');
+      const counts = st.observed[edit.id].tests.t0;
       assert.equal(counts[2], 1, `non-logical throw must be unsure: ${opKind} ${outcome} ${operandKind}`);
     }
   }

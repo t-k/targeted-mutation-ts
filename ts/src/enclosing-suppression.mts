@@ -1,3 +1,4 @@
+import { targetedRules } from './targeted-rules.mjs';
 import type { DiagnosticRecord, SourceLocation } from './types.mjs';
 
 interface CoveredByLink {
@@ -16,6 +17,8 @@ interface SuppressibleMutant {
   id?: string;
   site?: string;
   coveredBy?: CoveredByLink;
+  status?: string;
+  statusReason?: string;
   [key: string]: unknown;
 }
 
@@ -78,14 +81,42 @@ function matchesDirectLeftObligation(outer: DiagnosticWithSpan, inner: Diagnosti
   return strictlyEncloses(outer, inner) && inner.location.start === outer.location.start;
 }
 
+// A survivor whose rule had nothing to say about any evaluation (see `inapplicableReason`) is not a gap. A session
+// leaves such an edit out before its trials; a runner without that step learns it here, and lists it the same way.
+function settleInapplicable<D extends DiagnosticRecord>(diagnostics: D[], mutants: SuppressibleMutant[] | null): D[] {
+  const reasons = new Map<unknown, string>();
+  for (const { site, inapplicable } of diagnostics) if (typeof inapplicable === 'string') reasons.set(site, inapplicable);
+  if (!reasons.size) return diagnostics;
+  for (const mutant of mutants ?? []) {
+    const reason = reasons.get(mutant.id) ?? reasons.get(mutant.site);
+    if (reason !== undefined) Object.assign(mutant, { status: 'ignored', statusReason: reason });
+  }
+  return diagnostics.filter(diagnostic => typeof diagnostic.inapplicable !== 'string');
+}
+
+// The `full` profile holds the condition of an early exit at `false` twice: as `ConditionalExpression` and, with the
+// condition still evaluated, as `guard-outcome/v1`. Both ask for the same input or the same assertion.
+function isSameGuard(gap: DiagnosticWithSpan, guard: DiagnosticWithSpan): boolean {
+  return gap.kind === guard.kind && gap.location.file === guard.location.file &&
+    gap.location.start === guard.location.start && gap.location.end === guard.location.end;
+}
+
+const isGuardGap = (diagnostic: DiagnosticRecord): boolean => diagnostic.rule === targetedRules.guardOutcome;
+const isConditionHeldFalse = (diagnostic: DiagnosticRecord): boolean =>
+  diagnostic.rule === 'ConditionalExpression' && diagnostic.mutations?.[0]?.replacement === 'false';
+
 // Suppress duplicate outer `ignored-operand/v1` (left-drop) INPUT GAP when its direct left operand
-// is already reported as an `equality-constant/v1` INPUT GAP with the same input obligation.
+// is already reported as an `equality-constant/v1` INPUT GAP with the same input obligation, and a condition held at
+// `false` that a `guard-outcome/v1` finding covers.
 // When `mutants` is passed, records a JSON-serializable `coveredBy` link on the suppressed mutant
 // so reports and `explain` remain traceable without exposing a bare `survived` line in default text output.
-export function suppressEnclosingDiagnostics<D extends DiagnosticRecord>(diagnostics: D[], mutants: SuppressibleMutant[] | null = null): D[] {
-  if (!Array.isArray(diagnostics) || diagnostics.length < 2) return diagnostics;
+export function suppressEnclosingDiagnostics<D extends DiagnosticRecord>(reported: D[], mutants: SuppressibleMutant[] | null = null): D[] {
+  if (!Array.isArray(reported)) return reported;
+  const diagnostics = settleInapplicable(reported, mutants);
+  if (diagnostics.length < 2) return diagnostics;
   const innerConstantGaps = diagnostics.filter((d): d is D & DiagnosticWithSpan => isConstantInnerGap(d) && hasSpan(d));
-  if (!innerConstantGaps.length) return diagnostics;
+  const guardGaps = diagnostics.filter((d): d is D & DiagnosticWithSpan => isGuardGap(d) && hasSpan(d));
+  if (!innerConstantGaps.length && !guardGaps.length) return diagnostics;
 
   const mutantsBySite = Array.isArray(mutants) ? new Map<string, SuppressibleMutant[]>() : null;
   if (mutantsBySite && mutants) {
@@ -100,8 +131,9 @@ export function suppressEnclosingDiagnostics<D extends DiagnosticRecord>(diagnos
   }
 
   return diagnostics.filter(outer => {
-    if (!isRedundantOuterGap(outer) || !hasSpan(outer)) return true;
-    const covering = innerConstantGaps.find(inner => matchesDirectLeftObligation(outer, inner));
+    if (!hasSpan(outer)) return true;
+    const covering = isRedundantOuterGap(outer) ? innerConstantGaps.find(inner => matchesDirectLeftObligation(outer, inner))
+      : isConditionHeldFalse(outer) ? guardGaps.find(guard => isSameGuard(outer, guard)) : undefined;
     if (!covering) return true;
     const outerSite = typeof outer.site === 'string' ? outer.site : undefined;
     if (mutantsBySite && outerSite) {

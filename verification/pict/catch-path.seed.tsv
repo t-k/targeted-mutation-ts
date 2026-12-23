@@ -1,0 +1,11 @@
+Form	Binding	Body	Finally	Host	Outcome
+TryStatement	None	Fallback	Absent	Sync	Succeeds
+TryStatement	None	Fallback	Absent	Sync	Fails
+TryStatement	Identifier	Fallback	Absent	Async	Fails
+TryStatement	Identifier	RethrowOnly	Absent	Sync	Fails
+TryStatement	Identifier	WrapThrow	Present	Sync	Fails
+TryStatement	Pattern	WithVar	Present	Generator	Fails
+CatchArrow	None	Fallback	Absent	Async	Succeeds
+CatchArrow	None	Fallback	Absent	Async	Fails
+CatchArrow	Identifier	RethrowOnly	Absent	Async	Fails
+CatchReference	Identifier	Fallback	Absent	Async	Fails

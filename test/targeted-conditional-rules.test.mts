@@ -61,10 +61,10 @@ for (const [rule, form, inputCase] of rows) {
         ? prelude + "function f(x) { return ['a', 'b', 'c'].includes(see('x', x)); }\n"
         : prelude + "function f(x) { return [1, 2, 3].includes(see('x', x)); }\n";
       const val = form === 'StrSet'
-        ? { MatchFirst: 'a', MatchSecond: 'b', NoMatch: 'z' }[inputCase]
-        : { MatchFirst: 1, MatchSecond: 2, NoMatch: 9 }[inputCase];
+        ? { MatchFirst: 'a', MatchLast: 'c', NoMatch: 'z' }[inputCase]
+        : { MatchFirst: 1, MatchLast: 3, NoMatch: 9 }[inputCase];
       inputs = [[val]];
-      pickMutant = mutants => mutants.find(m => m.mutatorName === targetedRules.literalSetPrune && m.targeted?.form === 'prune:0');
+      pickMutant = mutants => mutants.find(m => m.mutatorName === targetedRules.literalSetPrune);
     } else if (rule === 'MergePrecedence') {
       source = prelude + "function f(a, b) { return { ...see('a', a), ...see('b', b) }; }\n";
       inputs = [{
@@ -256,9 +256,9 @@ function f() { return { ...getA(), ...getB() }; }
   assert.equal(render('const f = (x) => [undefined, 1].includes(x);').mutants.filter(m => m.mutatorName === targetedRules.literalSetPrune).length, 0);
   const litSrc = 'function f(x) { return [1, 2].includes(x); }';
   const rLit = render(litSrc);
-  const mLit = rLit.mutants.find(m => m.mutatorName === targetedRules.literalSetPrune && m.targeted?.form === 'prune:0');
+  const mLit = rLit.mutants.find(m => m.mutatorName === targetedRules.literalSetPrune);
   const ctxLit = vm.createContext({ __stryker__: { activeMutant: mLit.id } });
-  const litRes = vm.runInContext('Array.prototype.filter = function() { return []; }; Array.prototype.slice = function() { return []; };\n' + rLit.output + '\nf(2);', ctxLit);
+  const litRes = vm.runInContext('Array.prototype.filter = function() { return []; }; Array.prototype.slice = function() { return []; };\n' + rLit.output + '\nf(1);', ctxLit);
   assert.equal(litRes, true);
 
   // 5. Regex-anchor-slack uses literal regex (ignores overridden global RegExp) and preserves RegExp.lastMatch.
@@ -287,7 +287,7 @@ function f() { return { ...getA(), ...getB() }; }
   const rArith = render(arithSrc);
   assert.equal(vm.runInContext('globalThis.RegExp = undefined;\n' + rArith.output + '\nf(2, 3);', vm.createContext({ __stryker__: {} })), 5);
   const ctxProto0 = vm.createContext({ __stryker__: { activeMutant: mLit.id } });
-  const proto0Res = vm.runInContext('Object.defineProperty(Array.prototype, 0, { value: 99, writable: false, configurable: true });\n' + rLit.output + '\nf(2);', ctxProto0);
+  const proto0Res = vm.runInContext('Object.defineProperty(Array.prototype, 0, { value: 99, writable: false, configurable: true });\n' + rLit.output + '\nf(1);', ctxProto0);
   assert.equal(proto0Res, true);
 
   // 9. Multiline clamp with `--lines` selecting only the inner Math.max line still emits `extreme-swap/v1`.

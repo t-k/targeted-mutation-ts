@@ -1,0 +1,11 @@
+Form	Receiver	Entry
+In	Plain	Own
+In	Plain	Inherited
+In	Plain	Absent
+NotIn	Plain	Inherited
+In	NullProto	Own
+In	Array	Own
+MapIf	Map	Own
+MapIf	Map	OwnFalsy
+MapNot	Map	Absent
+MapIf	MapLike	Own

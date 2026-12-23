@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { tmtIgnoreLineSymbol } from './baseline.mjs';
 import { collectMutations, propPlaceholder, relPlaceholder, shiftPlaceholder } from './builtin-mutations.mjs';
-import type { TypeEquivalenceHelper } from './builtin-mutations.mjs';
+import type { CatchParts, TypeEquivalenceHelper } from './builtin-mutations.mjs';
 import { byteOffsets } from './source-text.mjs';
 import type { ByteSpan, SourceLocation } from './types.mjs';
 
@@ -60,6 +60,7 @@ interface MutationRecord {
   continuesChain?: boolean;
   targeted?: TargetedMeta;
   fullDiagnostic?: FullDiagnosticMeta;
+  catchParts?: CatchParts;
   ignored?: string;
   ignoredSourceLine?: number;
   [key: string]: unknown;
@@ -124,7 +125,7 @@ interface PreparedSource {
 // Runtime switches for the built-in mutation set. Expressions become `on(id) ? mutated : (cover(id), original)`;
 // blocks, case clauses and removable statements become `if (on(id)) mutated else { cover(id); original }`.
 // The helpers speak the test session's protocol: one active mutation and per-test hit counts.
-const helpers = (on: string, cover: string, shift: string, scope: string, cmp: string, loadedComparisons: string[] = [], fileId: string = '', opt: string = '', cond: string = '', rel: string = '', prop: string = '', mark: string = '') => `
+const helpers = (on: string, cover: string, shift: string, scope: string, cmp: string, loadedComparisons: string[] = [], fileId: string = '', opt: string = '', cond: string = '', rel: string = '', prop: string = '', mark: string = '', path: string = '', handler: string = '') => `
 function ${shift}() {
   var scope = ${scope};
   return (scope.__stryker__ && scope.__stryker__.shift) || 0;
@@ -300,6 +301,44 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
   if ('value' in d) return d.value;
   throw { __tmtPropAbort: 1 };
 }
+` : ''}${path ? `function ${path}(id, failed, error, startedIn) {
+  // Which tests start the protected code (failed is 0) and in which of them its error path runs (1).
+  var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
+  function kindOf(value) {
+    if (value === null || typeof value !== 'object') return value === null ? 'null' : typeof value;
+    var types = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:util').types : null;
+    if (!types || !types.isNativeError(value)) return 'object';
+    // The name alone: a message can hold what the program worked on. No getter and no Proxy trap runs for it.
+    for (var cur = value, depth = 0; cur && depth < 16 && !types.isProxy(cur); depth++) {
+      var named = scope.Object.getOwnPropertyDescriptor(cur, 'name');
+      if (named) return typeof named.value === 'string' ? named.value : 'Error';
+      cur = scope.Object.getPrototypeOf(cur);
+    }
+    return 'Error';
+  }
+  try {
+    var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
+    if (!state || state.phase !== 'baseline') return;
+    ${mark}
+    var test = startedIn === void 0 ? ns.currentTestId || '' : startedIn;
+    var seen = ns.observed || (ns.observed = {}), entry = seen[id] || (seen[id] = { tests: {} });
+    var counts = entry.tests[test] || (entry.tests[test] = [0, 0, 0]);
+    counts[failed]++;
+    if (failed && !entry.differ) entry.differ = [kindOf(error)];
+  } catch (ignorePathErr) {}
+}
+` : ''}${handler ? `function ${handler}(id, fn) {
+  var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
+  var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
+  if (typeof fn !== 'function' || !state || state.phase !== 'baseline') return fn;
+  // The handler runs later, maybe while another test is the current one.
+  var startedIn = ns.currentTestId || '';
+  ${path}(id, 0, void 0, startedIn);
+  return function (error) {
+    ${path}(id, 1, error, startedIn);
+    return scope.Reflect.apply(fn, this, arguments);
+  };
+}
 ` : ''}`;
 // The probe of the targeted rules. It takes the operands of one expression, the right one of a logical operator as a
 // function, and returns what the expression gives: with the active edit when one of the site's edits is on. While
@@ -355,6 +394,21 @@ function ${see}(i, l, r, r2, g) {
       return true;
     } catch (e) { return false; }
   }
+  function isRegExp(v) {
+    if (utilTypes) return utilTypes.isRegExp(v);
+    try { return v instanceof scope.RegExp; } catch (e) { return false; }
+  }
+  function isMap(v) {
+    if (utilTypes) return utilTypes.isMap(v);
+    try { return v instanceof scope.Map; } catch (e) { return false; }
+  }
+  // Whether the property a caller asks for with in could be an inherited one: not on an object without a
+  // prototype, and not for an index. Unknown (true) where a Proxy would answer.
+  function mayInherit(key, object) {
+    if (typeof key === 'number') return false;
+    if (object === null || (typeof object !== 'object' && typeof object !== 'function') || !isProxy || isProxy(object)) return true;
+    return scope.Object.getPrototypeOf(object) !== null;
+  }
   function isolatedRegexTest(pat, flags, text) {
     if (${table}.v === void 0) {
       try {
@@ -379,6 +433,7 @@ function ${see}(i, l, r, r2, g) {
       case 'findLastIndex': return a.findLastIndex(b); case 'indexOf': return a.indexOf(b); case 'lastIndexOf': return a.lastIndexOf(b);
       case 'startsWith': return a.startsWith(b); case 'endsWith': return a.endsWith(b); case 'includes': return a.includes(b);
       case 'replace': return a.replace(b, c); case 'replaceAll': return a.replaceAll(b, c);
+      case 'in': return a in b; case 'hasOwn': return scope.Object.hasOwn(b, a);
       case 'copyArray': return [...a]; case 'copyObject': return { ...a };
       case 'sort': return a.sort(b); case 'toSorted': return a.toSorted(b); default: return op === 'sort' ? a.sort() : a.toSorted();
     }
@@ -504,6 +559,20 @@ function ${see}(i, l, r, r2, g) {
       var other = copy(from).sort();
       for (n = 0; n < other.length; n++) if (!is(other[n], value[n])) return false;
       return true;
+    }
+    if (op === 'in') {
+      // A Proxy on the way up would run a trap, and an object as the key would be converted again.
+      if ((typeof l !== 'string' && typeof l !== 'number' && typeof l !== 'symbol') || !isProxy) return null;
+      for (var up = r, steps = 0; up !== null; up = scope.Object.getPrototypeOf(up)) if (++steps > 64 || isProxy(up)) return null;
+      return value === scope.Object.prototype.hasOwnProperty.call(r, l);
+    }
+    if (op === 'get') {
+      // Only for a plain map of this program: a subclass may answer has in its own way.
+      if (!isMap(l) || !scope.Map || scope.Object.getPrototypeOf(l) !== scope.Map.prototype || scope.Object.getOwnPropertyDescriptor(l, 'get') ||
+          scope.Object.getOwnPropertyDescriptor(l, 'has')) return null;
+      var hasFn = safeProtoMethod(scope.Map.prototype, 'has'), getFn = safeProtoMethod(scope.Map.prototype, 'get');
+      if (!isNativeFn(hasFn) || !isNativeFn(getFn)) return null;
+      return !!value === scope.Reflect.apply(hasFn, l, [arg1]);
     }
     if (op === 'startsWith' || op === 'endsWith') {
       var incFn = safeProtoMethod(scope.String.prototype, f);
@@ -820,6 +889,12 @@ function ${see}(i, l, r, r2, g) {
           if (isSeq) entry.sequence = true; else entry.nonSequence = true;
         }
       }
+      // Whether the rule is about what this evaluation had. A session drops an edit whose evaluations are all marked
+      // nonSequence before its trials; realCopy and nonPlain say the same where a trial has run already.
+      if (op === 'replace' || op === 'replaceAll' || op === 'get' || op === 'in') {
+        if (op === 'in' ? mayInherit(l, r) : op === 'get' ? threw || isMap(l) : !isRegExp(arg1)) entry.sequence = entry.realCopy = true;
+        else entry.nonSequence = entry.nonPlain = true;
+      }
       var slot = same === null ? 'unsure' : same ? 'agree' : 'differ';
       counts[same === null ? 2 : same ? 0 : 1]++;
       if (kind === 'p' && !threw && !entry[slot]) {
@@ -843,7 +918,7 @@ function ${see}(i, l, r, r2, g) {
   }
 }
 `;
-const outerFirst: Record<string, number> = { statement: 0, block: 0, case: 0, expression: 1, observed: 2 };
+const outerFirst: Record<string, number> = { statement: 0, block: 0, case: 0, catch: 0, expression: 1, observed: 2 };
 
 function unusedName(text: string, base: string): string {
   let name = base;
@@ -884,10 +959,14 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
   const cond = unusedName(text, '__tmtCond');
   const rel = unusedName(text, '__tmtRel');
   const prop = unusedName(text, '__tmtProp');
+  const path = unusedName(text, '__tmtPath');
+  const handler = unusedName(text, '__tmtHandler');
   let usedOpt = false;
   let usedCond = false;
   let usedRel = false;
   let usedProp = false;
+  let usedPath = false;
+  let usedHandler = false;
   const probed: ProbeRow[] = [];
   const loadedComparisons: string[] = [];
   const identified = (mutation: MutationRecord): IdentifiedMutant => ({ ...mutation,
@@ -1036,6 +1115,16 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
             inner = `${cond}(${JSON.stringify(trueCond?.id ?? '')}, ${JSON.stringify(falseCond?.id ?? '')}, ${truthMode}, (${inner}))`;
           }
         }
+        const guard = group.mutants.find((mutant) => mutant.targeted?.operator === 'guard');
+        if (guard) {
+          usedCond = true;
+          inner = `${cond}("", ${JSON.stringify(guard.id)}, 1, (${inner}))`;
+        }
+        const rejection = group.mutants.find((mutant) => mutant.targeted?.operator === 'promiseCatch');
+        if (rejection) {
+          usedPath = usedHandler = true;
+          inner = `${handler}(${JSON.stringify(rejection.id)}, (${inner}))`;
+        }
         // An arrow function bound to a variable keeps the variable's name through an inner binding.
         // A property initializer names the function without adding a binding the function body could see.
         const keepName = (body: string): string => group.named ? `({ ${group.named}: ${body} }).${group.named}` : body;
@@ -1060,7 +1149,7 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
                   : operator === 'literalIncludes' ? 'u'
                     : operator === 'mergeSpread' ? 'g'
                       : operator === 'regexTest' ? 'x'
-                        : ['startsWith', 'endsWith', 'replace', 'replaceAll', 'every', 'some', 'max', 'min'].includes(operator) ? 'r' : 's';
+                        : ['startsWith', 'endsWith', 'replace', 'replaceAll', 'every', 'some', 'max', 'min', 'get'].includes(operator) ? 'r' : 's';
         const allEdits = group.mutants.flatMap((mutant) => [
           [mutant.id, mutant.targeted!.form],
           ...(mutant.sharedIds ?? []).map((sharedId) => [sharedId, mutant.targeted!.form]),
@@ -1161,6 +1250,18 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
             `${render(bodyStart, bodyEnd)}${text.slice(bodyEnd, last)}`
           : `${text.slice(first, bodyStart)}; if (${on}(${ids[0]})) {} else { ${cover}(${ids[0]});` +
             `${render(bodyStart, bodyEnd)}\n} ${text.slice(bodyEnd, last)}`;
+      } else if (group.kind === 'catch') {
+        // The switch and the note of the error stand before the block, which keeps its braces and so its scope. The
+        // note at the start is what tells a test that ran the protected code without an error.
+        usedPath = true;
+        const { clauseStart, parameter, simple, errorName, block, action } = group.catchParts!;
+        const before = render(first, clauseStart);
+        // A pattern is taken apart after the switch: the edit needs the error itself.
+        const head = simple ? render(clauseStart, block[0]) : `catch (${errorName}) `;
+        const pattern = parameter && !simple ? `let ${render(parameter[0], parameter[1])} = ${errorName}; ` : '';
+        const body = render(block[0], block[1]);
+        out += ` { if (!${on}(${ids[0]})) ${cover}(${ids[0]}); ${path}(${ids[0]}, 0); ${before}${head}{ if (${on}(${ids[0]})) { ${action} } else { ` +
+          `${path}(${ids[0]}, 1, ${errorName}); ${pattern}${body}\n} }${render(block[1], last)}\n}`;
       } else if (group.kind === 'case') {
         // The case expression can hold switches of its own, so the head is rendered too.
         const bodyStart = group.bodyStart!;
@@ -1181,7 +1282,7 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
   const mark = options.trackWorkerSnapshots ? 'if (ns.tmtBeforeObservation) ns.tmtBeforeObservation();' : '';
   const output = mutants.length
     ? rendered + helpers(on, cover, shift, scope, cmp, loadedComparisons, options.trackLoadedFile ? file : '',
-      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark) + (probed.length ? probe(see, table, cover, scope, probed, mark) : '')
+      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark, usedPath ? path : '', usedHandler ? handler : '') + (probed.length ? probe(see, table, cover, scope, probed, mark) : '')
     : text;
   // Ignored mutations are reported in source order with the others and get no switch unless auditing tmt:ignore.
   const reported = [...rawMutants, ...found.filter((mutation) => mutation.ignored !== undefined && !shouldAuditIgnore(mutation)).map(identified)]
