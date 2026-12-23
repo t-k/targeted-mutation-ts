@@ -4,17 +4,22 @@
 
 ### Added
 
+- `tmt doctor [PROJECT] [FILE...]` looks at a project before its first run and prints the detected test runner and configuration, the number of source and test files, the size of a project copy, the approximate number of edits, likely problems (such as `isolate: false`, tests that load build output, or a large suite), and a command to start with. It runs none of the project's code. `--format json` prints the same as JSON.
 - `guard-outcome/v1`: finds early `return`, `throw` and `continue` guards that no test takes, or that no assertion looks at, by holding the condition at `false`.
 - `catch-path/v1`: finds `catch` blocks and `.catch()` handlers whose fallback no test reaches or checks, by throwing the error again (or swallowing it where the original only throws it again).
 - `own-key/v1`: finds `key in object` that no test asks for an inherited name (`Object.hasOwn`), and truthiness checks of `map.get(k)` that no test gives a falsy entry (`map.has(k)`).
 - JSON reports have `timings` in milliseconds: `totalMs` on every runner, and `baselineMs` and `trialsMs` with `--runner node`.
 - `--help` lists every targeted rule.
+- `--no-related` and `"related": false` in the project configuration run every test file from the start with `--since`.
+- `TMT_FAST_CHECK_SEED` gives fast-check properties without a seed of their own the same seed in every run of a Vitest session.
 
 ### Changed
 
 - **`--fail-on-gaps` can now exit with `2` where it exited with `0`.** A comparison edit that survives while its tests pass fractions, `NaN`, `BigInt`, strings, `Date` or a mix of these with integers is reported as `SURVIVED` on Vitest, Playwright and `node:test`. Before, it had no diagnostic, so neither the gate nor the Markdown and SARIF reports showed it. The same applies to targeted edits that survive a Vitest `--audit` or source-rewrite fallback. Add the missing test, or record the present state with `--write-baseline`. With the new rules, suites that passed `--fail-on-gaps` can also report new gaps (`--exclude-rule` leaves a rule out).
 - On Vitest and Playwright, integer operands that tell an edit apart are reported as an `ASSERTION GAP` even if other evaluations of the comparison had operands that are not integers, or ran outside a test. `node:test` already did this.
 - A comparison boundary that the left operand can never reach (such as `x % 10 >= 18`) is `ignored` with a `statusReason` and `sourceVerdict: "survived"` instead of a `survived` edit without a diagnostic. It still counts for `--require-exercised`.
+- `--since` on Vitest runs only the test files related to the changed sources first, as `--related` does. When they leave an edit unreached or undecided, all edits run again with every test file. JSON reports record the selection in `relatedTests`. An edit that the related tests reach but do not detect is reported as a gap without trying the other test files. The selection does not apply with `--test`, `--related`, `--audit`, `--witnesses`, `--checkpoint` or `--undo-changes`.
+- fast-check properties no longer shrink their counterexample in a trial inside a Vitest worker, where only the failure matters. The number of runs and the project's own `fc.configureGlobal` settings stay as they are. Set `TMT_FAST_CHECK_SHRINK=1` to keep shrinking.
 - `--runner node` runs up to half as many trials at once as there are CPUs when `--concurrency` is not given (before: at most four; machines with up to nine CPUs are unaffected), and no longer waits for the last comparison trial before it starts the other edits.
 - The initial estimate of `--runner node` counts only the test files that reach each edit.
 - `sequence-end/v1` skips searches whose result only says whether there is a match (`indexOf(x) === -1`, `< 0`, `>= 0` and the like), where both ends give the same answer.
@@ -22,6 +27,7 @@
 
 ### Fixed
 
+- A Vitest session with several lanes no longer runs more workers at once than `--concurrency`. Each lane used to start up to `--concurrency` workers of its own; now the lanes of a round share that number.
 - `--runner node`: a source file whose code the tests run in a `vm` context is no longer taken for one that no test loads. Its edits were `unreached` without a trial, with `--audit` only where the tests also accept an exception.
 - `replace-multiplicity/v1` no longer reports a gap for a regular expression that comes from another file. The edit is `ignored` with the reason, whether or not the expression has the `g` flag.
 

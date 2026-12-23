@@ -224,6 +224,9 @@ Commands:
                                 or non-project subdirectory inside ".", PROJECT defaults to ".".
                                 Directories and globs skip test files; name a file exactly to analyze it anyway.
                                 Several FILE arguments are analyzed together in one run (one copy, one baseline).
+  doctor [PROJECT] [FILE...]    Look at a project before its first run: test runner, size, number of edits, likely
+                                problems, and a command to start with. Runs none of the project's code.
+                                Takes --format text|json, --runner and the scope and copy options of analyze.
   extract FILE                  Print the comparison candidates found in one source file as JSON.
   explain ID [--from FILE]      Inspect one mutant or finding from a JSON report (or stdin) with ignore selector.
   prototype PROJECT FILE        Run the original threshold experiment on one file.
@@ -296,6 +299,9 @@ Runner (analyze):
   --test FILE                   Run only this test file or glob. Repeatable. With --related, narrows related tests.
                                 '!PATTERN' leaves test files out of the selection (e.g. --test '!test/slow/**').
   --related                     Select only Vitest test files related to the target source files (Vitest only).
+                                --since does this by itself, and runs every test file when the related ones do
+                                not reach an edit (not with --test, --checkpoint, --undo-changes or --audit).
+  --no-related                  With --since: run every test file from the start ("related": false in the config).
   --timeout SECONDS             Time limit for one run of the suite (default: 60). With --runner node, a trial
                                 without this option gets 10 times the baseline, within 5 to 60 seconds.
   --baseline-timeout SECONDS    Time limit for the baseline suite run (defaults to --timeout).

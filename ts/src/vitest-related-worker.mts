@@ -28,11 +28,14 @@ for (const project of vitest.projects ?? []) {
 }
 
 let specs;
+let total;
 try {
   if (typeof vitest.getRelevantTestSpecifications !== 'function') {
     throw new Error('Installed Vitest version does not support programmatic related test resolution; specify test files with --test <FILE>');
   }
   specs = await vitest.getRelevantTestSpecifications();
+  // How many there are altogether, to tell whether the related ones are a selection at all.
+  total = (await vitest.globTestSpecifications?.())?.length;
 } finally {
   await vitest.close();
 }
@@ -50,4 +53,4 @@ for (const spec of specs ?? []) {
   }
 }
 resolved.sort((a, b) => a.file.localeCompare(b.file) || a.project.localeCompare(b.project));
-writeFileSync(output, JSON.stringify({ specs: resolved }), 'utf8');
+writeFileSync(output, JSON.stringify({ specs: resolved, total }), 'utf8');

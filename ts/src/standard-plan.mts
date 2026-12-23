@@ -475,6 +475,30 @@ export function sharePlans<Entry extends PlanEntry>(plans: PlansOf<Entry>, count
   return [...shares].filter(Boolean);
 }
 
+// What one lane has to run: the time it takes on a single worker, and the most workers it can use at a time, one per
+// test file.
+export interface LaneLoad {
+  load: number;
+  files: number;
+}
+
+// How many workers each lane may start, so that together they start no more than `workers`. Each lane gets one, and
+// each further worker goes to the lane whose workers would otherwise have the most to run.
+export function staffLanes(lanes: readonly LaneLoad[], workers: number): number[] {
+  if (lanes.length > workers) throw new Error(`${lanes.length} lanes cannot share ${workers} worker${workers === 1 ? '' : 's'}`);
+  const staff = lanes.map(() => 1);
+  for (let free = workers - lanes.length; free > 0; free--) {
+    let busiest = -1;
+    for (const [lane, { load, files }] of lanes.entries()) {
+      if (staff[lane] >= files) continue;
+      if (busiest === -1 || load / staff[lane] > lanes[busiest].load / staff[busiest]) busiest = lane;
+    }
+    if (busiest === -1) break;
+    staff[busiest]++;
+  }
+  return staff;
+}
+
 // What is left to run in one test file, in milliseconds: its trials with their control runs, and the start of a worker
 // with its environment, which comes on top once per worker that takes a part of the file.
 export interface FileLoad {
@@ -491,18 +515,24 @@ const LANE_WORK_MS = 6_000;
 // through `workers` files at a time: where the files and their starts fill those workers, more lanes only add starts.
 export function laneCount(files: readonly FileLoad[], { maxLanes, workers }: { maxLanes: number; workers: number }): number {
   const longest = Math.max(0, ...files.map(({ work }) => work));
-  const elapsed = (lanes: number): number => {
+  const elapsed = (count: number): number => {
     let slowest = 0;
-    let busy = 0;
+    // As `sharePlans` cuts them: the first part of every file is in the first lane, the second in the second.
+    const lanes: LaneLoad[] = Array.from({ length: count }, () => ({ load: 0, files: 0 }));
     for (const { work, entries, startMs } of files) {
-      const parts = partsFor(work, entries, longest, lanes);
-      slowest = Math.max(slowest, startMs + work / parts);
-      busy += work + parts * startMs;
+      const parts = partsFor(work, entries, longest, count);
+      const part = startMs + work / parts;
+      slowest = Math.max(slowest, part);
+      for (const lane of lanes.slice(0, parts)) {
+        lane.load += part;
+        lane.files++;
+      }
     }
-    return Math.max(slowest, busy / workers);
+    const staff = staffLanes(lanes, workers);
+    return Math.max(slowest, ...lanes.map(({ load }, lane) => load / staff[lane]));
   };
   let best = 1;
-  for (let lanes = 2; lanes <= Math.min(maxLanes, Math.ceil(longest / LANE_WORK_MS)); lanes++) {
+  for (let lanes = 2; lanes <= Math.min(maxLanes, workers, Math.ceil(longest / LANE_WORK_MS)); lanes++) {
     if (elapsed(lanes) < elapsed(best)) best = lanes;
   }
   return best;

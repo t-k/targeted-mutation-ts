@@ -3,7 +3,7 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, staffLanes, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
 import { createHitLedger, withoutExplainedStops } from './trial-control.mjs';
 import type { KnownHits } from './trial-control.mjs';
 import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
@@ -55,6 +55,7 @@ interface VitestProjectConfig {
   setupFiles: string[];
   globalSetup?: string | string[];
   fileParallelism?: boolean;
+  maxWorkers?: number;
   isolate?: boolean;
   [key: string]: unknown;
 }
@@ -301,9 +302,14 @@ function clearVitestState(lane: SessionLane): void {
   vitestState.clearErrors?.();
 }
 
-// Runs a lane's share of the planned mutations inside its worker, one Vitest run per round. A worker that stops
+// Vitest reads the limit of each project when a run starts, so an open instance can be given another one per run.
+function limitWorkers(lane: SessionLane, workers: number): void {
+  for (const project of lane.context.projects) project.config.maxWorkers = workers;
+}
+
+// Runs a lane's share of the planned mutations inside its workers, one Vitest run per round. A worker that stops
 // answering is replaced, its mutation is a timeout, and the rest continue in the next round.
-async function runInThread(lane: SessionLane, plans: WorkerPlans, limit: number, known: Record<string, KnownHits>, deadline?: number, onEvent?: (event: WorkerEvent) => void, onTick?: () => void): Promise<WorkerEvent[]> {
+async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: number, limit: number, known: Record<string, KnownHits>, deadline?: number, onEvent?: (event: WorkerEvent) => void, onTick?: () => void): Promise<WorkerEvent[]> {
   const events: WorkerEvent[] = [];
   let remaining: WorkerPlans = plans;
   let briefing = known;
@@ -325,6 +331,7 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, limit: number,
     briefing = Object.fromEntries(Object.entries(briefing).map(([module, { expectation, tests }]) => [module, { expectation, tests }]));
     const chosen = (lane.specs ?? []).filter((spec) => remaining[JSON.stringify([spec.project.name, spec.moduleId])]);
     if (!chosen.length) break;
+    limitWorkers(lane, workers);
     const read = follow(lane.events);
     const started = new Map<string, StartedTrial>();
     const round: WorkerEvent[] = [];
@@ -788,23 +795,29 @@ try {
         const killed = new Set<string>();
         // The first lane starts alone with a deadline. Most plans end within it. What is left is timed by then, and
         // further lanes open where they finish it sooner (see laneCount).
+        const UNTIMED_RATE = 2;
         const inLanes = async (step: WorkerPlans) => {
           if (!lanes.length) lanes.push(await openLane(0));
-          const runShares = async (shares: WorkerPlans[], deadline?: number) => {
+          // `rate` is how long a trial takes, with its control run, for each millisecond its baseline took.
+          const runShares = async (shares: WorkerPlans[], rate: number, deadline?: number) => {
+            // Every lane is a Vitest instance with a pool of its own. Together they start --concurrency workers at most.
+            const staff = staffLanes(shares.map((share, index) => ({
+              load: Object.entries(share).reduce((sum, [module, list]) => sum + startMs(module) + list.reduce((part, plan) => part + (plan.cost + 1) * rate, 0), 0),
+              files: lanes[index].serial ? 1 : Object.keys(share).length })), concurrency);
             const { known, probes } = hitLedger.brief(shares);
             for (const { probe } of known.flatMap(files => Object.values(files))) {
               if (probe) probe.stops = probe.stops.filter(({ plan }) => !killed.has(plan.id));
             }
             // A clean run of the file comes on top of the trials the estimate counted.
             grantDeadline(probes * limit);
-            const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, limit, known[index], deadline, onWorkerEvent, onProgressTick ?? undefined)))).flat();
+            const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, staff[index], limit, known[index], deadline, onWorkerEvent, onProgressTick ?? undefined)))).flat();
             hitLedger.note(answered, plans);
             for (const [id, { status }] of settleInThread(plans, answered, tests)) if (status === 'killed') killed.add(id);
             return answered;
           };
           if (!Object.keys(step).length) return [];
           const timedFirst = timedRound(step, { sliceMs: 2_000, workers: concurrency, startMs });
-          const events = await runShares([timedFirst.plans], Date.now() + timedFirst.durationMs);
+          const events = await runShares([timedFirst.plans], UNTIMED_RATE, Date.now() + timedFirst.durationMs);
           for (const ev of events) tryStreamSettled(ev);
           // Each further round takes what is left: entries the deadline cut off, and test files that start again
           // in a new worker after a control run differed.
@@ -816,7 +829,7 @@ try {
             const planned = new Map(Object.entries(step).flatMap(([module, list]) => list.map(plan => [JSON.stringify([module, plan.id]), plan])));
             const paid = timed.reduce((sum, event) => sum + (planned.get(JSON.stringify([event.module, event.id]))?.cost ?? 0) + 1, 0);
             // Before anything was timed, an entry is taken as its baseline cost twice: a trial and a control run.
-            const rate = timed.length ? timed.reduce((sum, event) => sum + event.elapsed!, 0) / paid : 2;
+            const rate = timed.length ? timed.reduce((sum, event) => sum + event.elapsed!, 0) / paid : UNTIMED_RATE;
             const wanted = laneCount(Object.entries(left).map(([module, list]) => ({
               work: list.reduce((sum, plan) => sum + (plan.cost + 1) * rate, 0), entries: list.length, startMs: startMs(module) })),
             { maxLanes: limits.trialLanes, workers: concurrency });
@@ -824,7 +837,7 @@ try {
               (_, index) => openLane(lanes.length + index).catch(() => null)));
             lanes.push(...opened.filter((lane): lane is SessionLane => lane !== null));
             const shares = sharePlans(left, Math.min(wanted, lanes.length));
-            const answered = await runShares(shares);
+            const answered = await runShares(shares, rate);
             if (!answered.some(event => event.id !== undefined || event.stop !== undefined)) break;
             events.push(...answered);
             for (const ev of answered) tryStreamSettled(ev);

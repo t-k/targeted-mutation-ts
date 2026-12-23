@@ -351,6 +351,13 @@ export function detectTestSelectionBaselineHints(baseline: (BaselineLike & { sta
 const NODE_TEST_SCRIPT = /(?<![^\s;&|/])node(?:\s+[^\s;&|]+)*\s+--test(?![^\s;&|])/;
 const BORP_SCRIPT = /(?<![^\s;&|/])borp(?![^\s;&|])/;
 
+// The name of the first package.json script that runs `node:test`.
+export function nodeTestScript(scripts: unknown): string | undefined {
+  if (!scripts || typeof scripts !== 'object') return undefined;
+  return Object.entries(scripts).find(([, script]) =>
+    typeof script === 'string' && (NODE_TEST_SCRIPT.test(script) || BORP_SCRIPT.test(script)))?.[0];
+}
+
 // The runner to pass when Vitest is missing because the project's own scripts use `node:test`.
 export function missingVitestHint(root: string): string | undefined {
   let scripts: unknown;
@@ -359,11 +366,9 @@ export function missingVitestHint(root: string): string | undefined {
   } catch {
     return undefined;
   }
-  if (!scripts || typeof scripts !== 'object') return undefined;
-  const found = Object.entries(scripts).find(([, script]) =>
-    typeof script === 'string' && (NODE_TEST_SCRIPT.test(script) || BORP_SCRIPT.test(script)));
-  if (!found) return undefined;
-  return `The "${sanitizeText(found[0])}" script in package.json runs node:test. To use that runner, pass --runner node (or set "runner": "node" in ${CONFIG_JSON}).`;
+  const found = nodeTestScript(scripts);
+  if (found === undefined) return undefined;
+  return `The "${sanitizeText(found)}" script in package.json runs node:test. To use that runner, pass --runner node (or set "runner": "node" in ${CONFIG_JSON}).`;
 }
 
 // Validate CLI/config source, test, config, and spec paths on the real project root
@@ -724,7 +729,7 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
       const cliAlreadySet = (key === 'config' && cliValues.config !== undefined) ||
         (key === 'projects' && Array.isArray(cliValues.project) && cliValues.project.length > 0) ||
         (key === 'tests' && Array.isArray(cliValues.test) && cliValues.test.some(entry => !isNegated(entry))) ||
-        (key === 'related' && cliValues.related !== undefined) ||
+        (key === 'related' && (cliValues.related !== undefined || cliValues['no-related'] !== undefined)) ||
         (key === 'concurrency' && cliValues.concurrency !== undefined);
       if (!cliAlreadySet && onWarning) {
         onWarning(
@@ -767,7 +772,9 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
   if (values.spec === undefined && typeof effectiveConfig.spec === 'string') assignFromConfig('spec', effectiveConfig.spec);
   if (values.baseline === undefined && typeof effectiveConfig.baseline === 'string') assignFromConfig('baseline', effectiveConfig.baseline);
   if (!hasItems(values.project) && Array.isArray(effectiveConfig.projects)) assignFromConfig('project', effectiveConfig.projects.map(String));
-  if (values.related === undefined && !selectsTests(values.test) && effectiveConfig.related === true) {
+  // Says no to the selection `--since` makes by itself as well.
+  if (values.related === undefined && effectiveConfig.related === false) assignFromConfig('no-related', true);
+  if (values.related === undefined && values['no-related'] !== true && !selectsTests(values.test) && effectiveConfig.related === true) {
     // `related` only works with Vitest; under another runner it is dropped here, so the configured tests still apply
     // instead of giving way to a selection that never happens.
     const runner = values.runner ?? 'vitest';

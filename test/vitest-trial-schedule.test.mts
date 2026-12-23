@@ -105,6 +105,41 @@ it('triples nothing', async () => { note('triple'); await wait(1_500); triple(3)
     assert.equal(report.trials.isolated, 0);
   });
 
+  test('the workers of all Vitest instances together stay within --concurrency', async () => {
+    const functions = Array.from({ length: 8 }, (_, index) => `add${index}`);
+    const files: Record<string, string> = {
+      'src/subject.ts': functions.map((name, index) => `export const ${name} = (value: number) => value + ${index + 2};`).join('\n') + '\n',
+    };
+    // Every edit survives everywhere. The long file is worth a second instance, and the short ones run beside its parts.
+    for (const [file, ms] of Object.entries({ long: 500, short: 150, brief: 150 })) files[`test/${file}.test.ts`] = `
+import { appendFileSync } from 'node:fs';
+import { threadId } from 'node:worker_threads';
+import { expect, it } from 'vitest';
+import * as subject from '../src/subject.ts';
+const mark = (event: string) => appendFileSync(process.env.TMT_FIXTURE_LOG!, JSON.stringify({
+  phase: (globalThis as any)[Symbol.for('targeted-mutation-ts/trial')]?.phase ?? 'other', file: '${file}', test: event + ' ' + threadId }) + '\\n');
+it('takes a while', async () => {
+  mark('begin');
+  await new Promise(resolve => setTimeout(resolve, ${ms}));
+  for (const name of ${JSON.stringify(functions)}) (subject as any)[name](1);
+  mark('end');
+  expect(1).toBe(1);
+});
+`;
+    const { report, log } = await analyze(files, ['--concurrency', '3']);
+    assert.ok(report.trials.workers > 1, JSON.stringify(report.trials));
+    const running = new Set<string>();
+    let most = 0;
+    for (const { phase, file, test: event } of log) {
+      if (phase === 'other') continue;
+      const [kind, thread] = event.split(' ');
+      if (kind === 'begin') running.add(`${thread} ${file}`);
+      else running.delete(`${thread} ${file}`);
+      most = Math.max(most, running.size);
+    }
+    assert.ok(most > 1 && most <= 3, `${most} test files ran at the same time; ${JSON.stringify(report.trials)}`);
+  });
+
   test('test files that are slow to start stay in one Vitest instance and start no worker for nothing', async () => {
     const wide = 40;
     const functions = Array.from({ length: 20 }, (_, index) => `add${index}`);

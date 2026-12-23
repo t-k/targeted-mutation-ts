@@ -62,6 +62,7 @@ interface VitestRunner {
   snapshotClient: { finish(path: string): Promise<unknown> };
   injectValue(key: string): unknown;
   onCollectStart(file: RunnerFile): unknown;
+  onCollected?(files: RunnerFile[]): unknown;
   onAfterRunTask(test: RunnerTask): unknown;
   onAfterRunFiles(files?: RunnerFile[]): unknown;
 }
@@ -150,6 +151,38 @@ function watchUnhandled(): { count: number } {
   process.on('unhandledRejection', () => { counter.count++; });
   process.on('uncaughtException', () => { counter.count++; });
   return counter;
+}
+
+// The parts of fast-check that set the parameters every property of a worker starts from.
+interface FastCheck {
+  configureGlobal(parameters: Record<string, unknown>): void;
+  readConfigureGlobal(): Record<string, unknown> | undefined;
+}
+
+const isFastCheck = (value: unknown): value is FastCheck =>
+  typeof (value as FastCheck | null | undefined)?.configureGlobal === 'function' && typeof (value as FastCheck).readConfigureGlobal === 'function';
+
+// fast-check keeps its global parameters in the module, so they are set on each copy the test file has loaded, itself
+// or as the `fc` of @fast-check/vitest. A project that does not use it loads nothing for this.
+function loadedFastChecks(modules: Map<string, EvaluatedModule>): FastCheck[] {
+  const found = new Set<FastCheck>();
+  for (const [id, { exports }] of modules) {
+    if (!id.includes('fast-check') || !exports) continue;
+    const { default: byDefault, fc } = exports as { default?: unknown; fc?: unknown };
+    for (const candidate of [exports, byDefault, fc]) if (isFastCheck(candidate)) found.add(candidate);
+  }
+  return [...found];
+}
+
+const fastCheckSeed = process.env.TMT_FAST_CHECK_SEED ? { seed: Number(process.env.TMT_FAST_CHECK_SEED) } : {};
+const keepShrinking = ['1', 'true'].includes(process.env.TMT_FAST_CHECK_SHRINK ?? '');
+
+// A trial only needs to know that a property fails. Shrinking its counterexample runs the property many times more.
+// The number of runs stays as it is, and whatever the project sets itself wins.
+function configureFastCheck(modules: Map<string, EvaluatedModule>, { endOnFailure }: { endOnFailure: boolean }): void {
+  const wanted = { ...fastCheckSeed, ...(endOnFailure && !keepShrinking ? { endOnFailure } : {}) };
+  if (!Object.keys(wanted).length) return;
+  for (const fastCheck of loadedFastChecks(modules)) fastCheck.configureGlobal({ ...wanted, ...fastCheck.readConfigureGlobal() });
 }
 
 // Leaves only the chosen tests runnable. A suite with nothing left to run is skipped, so its hooks stay quiet.
@@ -342,6 +375,11 @@ export default class StandardMutationRunner extends VitestTestRunner {
     }
   }
 
+  onCollected(files: RunnerFile[]) {
+    configureFastCheck(this.workerState.evaluatedModules.idToModuleMap, { endOnFailure: false });
+    return super.onCollected?.(files);
+  }
+
   #engine(startTests: StartTests, path: string) {
     const unhandled = watchUnhandled();
     const quiet = Object.create(this) as VitestRunner;
@@ -353,7 +391,12 @@ export default class StandardMutationRunner extends VitestTestRunner {
       onTestAnnotate: async (_test: unknown, annotation: unknown) => annotation,
       onTestArtifactRecord: async (_test: unknown, artifact: unknown) => artifact,
       onCollectStart: (file: RunnerFile) => base.onCollectStart.call(quiet, file),
-      onCollected: (files: RunnerFile[]) => { if (selected) for (const file of files) choose(file, selected); },
+      onCollected: (files: RunnerFile[]) => {
+        // The control run after a trial has the same parameters. A test that passes only with a shrunk counterexample
+        // fails there, and its mutations go to fresh runs, which shrink as the project does.
+        configureFastCheck(this.workerState.evaluatedModules.idToModuleMap, { endOnFailure: true });
+        if (selected) for (const file of files) choose(file, selected);
+      },
       onBeforeCollect: () => {},
       onAfterRunFiles: () => base.onAfterRunFiles.call(quiet),
       onAfterRunTask: (test: RunnerTask) => {
