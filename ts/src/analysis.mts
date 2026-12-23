@@ -1158,10 +1158,18 @@ function unexplainedSurvivor(trial: FocusedTrial, result: Record<string, unknown
   };
 }
 
+function isIntegerLiteralText(text: string | undefined): boolean {
+  if (typeof text !== 'string') return false;
+  let trimmed = text.trim();
+  while (trimmed.startsWith('(') && trimmed.endsWith(')')) trimmed = trimmed.slice(1, -1).trim();
+  return /^[+-]?\s*(?:0|[1-9][0-9_]*)$/.test(trimmed);
+}
+
 // Why no input can tell a surviving boundary edit apart: the two sides are never equal. Only complete recordings
-// that agree with the constraint support this.
-function unreachableBoundaryReason({ site, rule, observation, reachability }: FocusedTrial, observationsIncomplete: boolean): string | null {
+// against a literal threshold that agree with the constraint support this; a variable RHS could take another value.
+function unreachableBoundaryReason({ site, rule, observation, reachability, comparison, isLiteralThreshold }: FocusedTrial, observationsIncomplete: boolean): string | null {
   if (observationsIncomplete || !observation.complete || rule !== site.rule || !reachability) return null;
+  if (!isLiteralThreshold && !isIntegerLiteralText(comparison?.right)) return null;
   const right = observation.rows[0]?.operands?.[1];
   if (right === undefined || observation.rows.some((row) => row.operands![1] !== right)) return null;
   if (isBoundaryReachable(reachability, right, observation.rows.map((row) => row.operands![0]))) return null;

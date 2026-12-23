@@ -42,6 +42,8 @@ export function relatedSelection({ tests, specs, total }: { tests: string[]; spe
   return { test: tests, testSpecs: specs, ...(projects.length === specs.length ? { testProjects: [...new Set(projects)] } : {}) };
 }
 
+import { isObservationInapplicableReason } from './targeted-gaps.mjs';
+
 export interface NarrowedReport {
   evaluation?: string;
   interrupted?: boolean;
@@ -59,9 +61,9 @@ export function wholeSuiteReason(report: NarrowedReport): string | null {
   if (report.evaluation === 'baseline_error') return report.baseline?.status === 'timeout' ? null : 'the related test files do not pass on their own';
   if (report.evaluation !== 'evaluated') return null;
   const mutants = report.mutants ?? [];
-  // An edit is also set aside when no test gives its expression the kind of value it applies to.
+  // An edit is also set aside when no related test gives its expression the kind of value it applies to.
   const open = mutants.filter(({ status, statusReason }) => status === 'unreached' || status === 'unevaluated' ||
-    (status === 'ignored' && /^No test /.test(statusReason ?? ''))).length;
+    (status === 'ignored' && isObservationInapplicableReason(statusReason))).length;
   if (open) return `the related test files do not reach ${plural(open, 'edit')}`;
   // Without a session a survivor may be an edit that no related test reached.
   if (report.operatorExecution === 'source-rewrite' && mutants.some(({ status }) => status === 'survived')) {

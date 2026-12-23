@@ -557,7 +557,15 @@ export async function analyzeConventional(project: string, files: string[], opti
       if (mutant.status === 'ignored' || mutant.evidence === 'prior-report') continue;
       const gap = mutant._cachedDiagnostic
         ? { ...mutant._cachedDiagnostic, ...(mutant.location ? { location: mutant.location } : {}) }
-        : withEffects(targetedGap(mutant, observed[mutant.id]) ?? fullBuiltinGap(mutant, observed[mutant.id]), mutant);
+        : withEffects(targetedGap(mutant, observed[mutant.id]) ?? fullBuiltinGap(mutant, observed[mutant.id]), mutant) ??
+          (mutant.status === 'survived' && mutant.targeted ? {
+            kind: 'SURVIVED',
+            site: mutant.id,
+            location: mutant.location,
+            rule: mutant.mutatorName ?? mutant.rule,
+            ...(mutant.original !== undefined ? { expression: mutant.original } : {}),
+            mutations: [{ rule: mutant.mutatorName ?? mutant.rule, edit: mutant.edit, replacement: mutant.replacement, evidence: mutant.evidence }],
+          } : null);
       if (gap) diagnostics.push(gap);
       if (ckpt && !cachedById.has(mutant.id) && (results.has(mutant.id) || (mutant.sharedWith && results.has(mutant.sharedWith)))) {
         ckpt.record(checkpointKeyForTrial(mutant), mutant, gap ?? undefined);

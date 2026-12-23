@@ -55,6 +55,7 @@ export interface DoctorOptions {
   test?: string[];
   config?: string;
   'copy-exclude'?: string[];
+  'copy-exclude-gitignore'?: boolean;
   'copy-include'?: string[];
   // How the project is named in the commands: the argument it was given as.
   projectArgument?: string;
@@ -174,8 +175,8 @@ interface ProjectFiles {
 }
 
 // What a trial copy would hold, by the rules the copy itself goes by, and the test files in it.
-function surveyFiles(root: string, options: DoctorOptions, runner: RunnerName): ProjectFiles {
-  const exclusions = resolveCopyExclusions(root, options['copy-exclude']);
+function surveyFiles(root: string, options: DoctorOptions, runner: RunnerName, gitignored: string[] = []): ProjectFiles {
+  const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...gitignored]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
   const byTop = new Map<string, { path: string; bytes: number; files: number }>();
   const tests: string[] = [];
@@ -240,7 +241,7 @@ export function estimateEdits(root: string, files: string[], budgetMs: number): 
 function gitBase(root: string): { repository: boolean; base?: string } {
   const git = (...args: string[]): string | undefined => {
     try {
-      return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      return execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     } catch {
       return undefined;
     }
@@ -253,7 +254,8 @@ function gitBase(root: string): { repository: boolean; base?: string } {
 // The test files that load generated output instead of the sources. An edit of a source does not change what they run.
 export function testsOfBuildOutput(root: string, tests: string[], manifest: PackageManifest, { ignored, aliases }: { ignored: string[]; aliases: boolean }): string[] {
   const isIgnored = (path: string): boolean => ignored.some(entry => path === posix(entry) || path.startsWith(posix(entry) + '/'));
-  const isOutput = (path: string): boolean => isInside(path, OUTPUT_DIRECTORIES) || (isInside(path, MAYBE_OUTPUT_DIRECTORIES) && isIgnored(path));
+  const isAtOrInside = (path: string, directories: ReadonlySet<string>): boolean => path.split('/').some(name => directories.has(name));
+  const isOutput = (path: string): boolean => isAtOrInside(path, OUTPUT_DIRECTORIES) || (isAtOrInside(path, MAYBE_OUTPUT_DIRECTORIES) && isIgnored(path));
   const entryPoints = JSON.stringify([manifest.main, manifest.module, manifest.exports]).match(/[^"]+/g) ?? [];
   // An alias of the test configuration can lead the package's own name back to its sources.
   const ownNameIsOutput = !aliases && Boolean(manifest.name) && entryPoints.some(entry => isOutput(entry.replace(/^\.\//, '')));
@@ -335,15 +337,16 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const root = canonicalPath(project);
   const manifest = readManifest(root);
   const runner = detectRunner(root, manifest, options.runner);
-  const { tests: found, copy } = surveyFiles(root, options, runner.name);
+  const git = gitBase(root);
+  const ignored = git.repository ? gitignoredCopyExclusions(root) : [];
+  const appliedGitignore = options['copy-exclude-gitignore'] ? ignored : [];
+  const { tests: found, copy } = surveyFiles(root, options, runner.name, appliedGitignore);
   const tests = options.test?.length ? options.test.map(posix) : found;
-  const exclusions = resolveCopyExclusions(root, options['copy-exclude']);
+  const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...appliedGitignore]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
   const sources = filterExcludedFiles(root, withoutTestFiles(root, listSource(root, exclusions, root, inclusions), tests), options.exclude).sort();
   const scope = files.length ? files : sources;
   const estimate = estimateEdits(root, scope, options.scanBudgetMs ?? 10_000);
-  const git = gitBase(root);
-  const ignored = git.repository ? gitignoredCopyExclusions(root) : [];
   const argument = options.projectArgument ?? '.';
   const configText = [...new Set([...runner.configFiles, ...(options.config ? [options.config] : [])])].map(file => withoutComments(readText(resolve(root, file)))).join('\n');
   const scriptText = Object.values(manifest.scripts ?? {}).filter(script => typeof script === 'string').join('\n');

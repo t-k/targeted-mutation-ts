@@ -1123,7 +1123,15 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     for (const mutant of judged) {
       if (mutant.status === 'ignored' || mutant.evidence === 'prior-report') continue;
       const gap = mutant._cachedDiagnostic ??
-        withEffects(targetedGap(mutant, observed[mutant.id]) ?? fullBuiltinGap(mutant, observed[mutant.id]), mutant);
+        withEffects(targetedGap(mutant, observed[mutant.id]) ?? fullBuiltinGap(mutant, observed[mutant.id]), mutant) ??
+        (mutant.status === 'survived' && mutant.targeted ? {
+          kind: 'SURVIVED',
+          site: mutant.id,
+          location: mutant.location,
+          rule: mutant.mutatorName ?? mutant.rule,
+          ...(mutant.original !== undefined ? { expression: mutant.original } : {}),
+          mutations: [{ rule: mutant.mutatorName ?? mutant.rule, edit: mutant.edit, replacement: mutant.replacement, evidence: mutant.evidence }],
+        } : null);
       if (gap) diagnostics.push(gap);
       const sessionKey = mutant.sharedWith && runnableIds.has(mutant.sharedWith) ? mutant.sharedWith : mutant.id;
       if (ckpt && !cachedById.has(mutant.id) && !persistedSessionIds.has(sessionKey) &&

@@ -224,6 +224,10 @@ test('own-key/v1 leaves out keys and uses that cannot differ', () => {
   ]) assert.equal(count(source, targetedRules.ownKey), 0, source);
   const inEdit = collectMutations('export const f = (k, o) => k in o.table;', 'a.mjs', { targeted: true }).find(m => m.name === targetedRules.ownKey)!;
   assert.equal(inEdit.replacement, 'Object.hasOwn(o.table, k)');
+  const orderedInEdit = collectMutations('export const f = (keys, objs, i) => keys[i++] in objs[i];', 'a.mjs', { targeted: true }).find(m => m.name === targetedRules.ownKey)!;
+  assert.equal(orderedInEdit.replacement, '((__tmt_k, __tmt_o) => Object.hasOwn(__tmt_o, __tmt_k))(keys[i++], objs[i])');
+  const findEdit = collectMutations('export const f = (xs: number[]) => xs.find(x => x !== 0) === -1;', 'a.ts', { targeted: true }).find(m => m.name === targetedRules.ends);
+  assert.ok(findEdit, 'find(...) === -1 must not be excluded by indexOf match-only check');
   const getEdit = collectMutations('export const f = (m, k) => { if (m.get(k)) g(); };', 'a.mjs', { targeted: true }).find(m => m.name === targetedRules.ownKey)!;
   assert.equal(getEdit.replacement, 'm.has(k)');
 });

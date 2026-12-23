@@ -1210,9 +1210,31 @@ export function collectMutations(
       } : {}),
     });
     if (operator === 'in') {
-      // Written out, the edit reads the object before the key; the probe keeps the order of the original.
+      // Written out, `Object.hasOwn(right, left)` evaluates `right` before `left`; preserve left-to-right order when
+      // either operand could have side effects (and skip if suspending keywords prevent wrapping in a helper call).
       if (!ownObject() && !hasKnownKey(node.left) && !lacksPrototype(node.right)) {
-        edit(targetedRules.ownKey, 'hasOwn', `Object.hasOwn(${right}, ${left})`, { right });
+        const isPureOperand = (expr: TsNode): boolean => {
+          const e = strip(expr);
+          if (ts.isIdentifier(e) || ts.isStringLiteral(e) || ts.isNumericLiteral(e) ||
+              e.kind === K.NoSubstitutionTemplateLiteral || e.kind === K.ThisKeyword ||
+              e.kind === K.TrueKeyword || e.kind === K.FalseKeyword || e.kind === K.NullKeyword) return true;
+          return ts.isPropertyAccessExpression(e) && isPureOperand(e.expression);
+        };
+        const hasSuspend = (expr: TsNode): boolean => {
+          let found = false;
+          const walk = (n: TsNode): void => {
+            if (found || ts.isFunctionLike(n)) return;
+            if (ts.isAwaitExpression(n) || ts.isYieldExpression(n)) { found = true; return; }
+            ts.forEachChild(n, walk);
+          };
+          walk(expr);
+          return found;
+        };
+        if (isPureOperand(node.left) && isPureOperand(node.right)) {
+          edit(targetedRules.ownKey, 'hasOwn', `Object.hasOwn(${right}, ${left})`, { right });
+        } else if (!hasSuspend(node.left) && !hasSuspend(node.right)) {
+          edit(targetedRules.ownKey, 'hasOwn', `((__tmt_k, __tmt_o) => Object.hasOwn(__tmt_o, __tmt_k))(${left}, ${right})`, { right });
+        }
       }
       return;
     }
@@ -1643,7 +1665,7 @@ export function collectMutations(
       // Without its comparison a sort orders numbers as text: 10 before 9.
       probed(node, name, [callee.expression, args[0]])(targetedRules.order, 'default', text.slice(begin(node), args.pos) + ')');
     } else if (endSwaps.has(name) && args.length === 1) {
-      if (onlyAsksForMatch(node)) return;
+      if ((name === 'indexOf' || name === 'lastIndexOf' || name === 'findIndex' || name === 'findLastIndex') && onlyAsksForMatch(node)) return;
       probed(node, name, [callee.expression, args[0]])(targetedRules.ends, endSwaps.get(name)!, rename(node, callee.name, endSwaps.get(name)!));
     } else if (name === 'at' && args.length === 1 && ['0', '-1'].includes(source(args[0]).replace(/\s/g, ''))) {
       const first = source(args[0]) === '0';

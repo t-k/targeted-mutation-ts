@@ -189,3 +189,12 @@ test('control characters in file names do not reach the terminal', t => {
   report.scope.largest[0].file = 'src/\u001b[31mred.ts';
   assert.ok(!renderDoctor(report).includes('\u001b'));
 });
+
+test('detects direct imports of dist or build directories', t => {
+  const root = makeProject(t, {
+    ...vitestProject,
+    'test/direct.test.ts': 'import { f } from "../dist";\nimport { expect, it } from "vitest";\nit("runs", () => expect(f()).toBe(1));\n',
+  });
+  const report = diagnoseProject(root);
+  assert.ok(report.warnings.some(w => w.code === 'tests-load-build'), JSON.stringify(report.warnings));
+});

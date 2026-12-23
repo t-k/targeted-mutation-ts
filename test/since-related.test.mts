@@ -58,6 +58,8 @@ test('the whole suite runs when the related tests leave something open', () => {
   for (const status of ['killed', 'survived', 'timeout', 'ignored']) assert.equal(wholeSuiteReason(report(status)), null, status);
   for (const status of ['unreached', 'unevaluated']) assert.match(wholeSuiteReason(report(status))!, /do not reach 1 edit$/, status);
   assert.match(wholeSuiteReason(report('ignored', { statusReason: 'No test passes a sequence' }))!, /1 edit$/);
+  assert.match(wholeSuiteReason(report('ignored', { statusReason: 'The searched value is a regular expression: with the g flag replace and replaceAll do the same, and without it replaceAll always throws' }))!, /1 edit$/);
+  assert.match(wholeSuiteReason(report('ignored', { statusReason: 'Every tested object has no prototype or is asked for an index, so in and Object.hasOwn give the same' }))!, /1 edit$/);
   assert.equal(wholeSuiteReason(report('ignored', { statusReason: 'tmt:ignore' })), null);
   assert.equal(wholeSuiteReason(report('ignored', { statusReason: 'tmt:ignore: No test covers it' })), null);
   assert.equal(wholeSuiteReason(report('timeout', { statusReason: 'No test finished' })), null);

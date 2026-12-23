@@ -903,7 +903,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       const seen = buildNamedAgreement(agreement.get(mutant.id), passedTests);
       const gap = res._cachedDiagnostic ?? targetedGap(res, seen) ?? fullBuiltinGap(res, seen);
       if (gap && !(hasUntrackedChild && gap.kind === 'INPUT GAP')) nonCompDiagnostics.push(gap);
-      else if (profile === 'targeted' || (hasUntrackedChild && (res.targeted || gap))) {
+      else if (profile === 'targeted' || (mayMissHits(res.location?.file) && (res.targeted || gap))) {
         nonCompDiagnostics.push({
           kind: 'SURVIVED',
           site: res.id,

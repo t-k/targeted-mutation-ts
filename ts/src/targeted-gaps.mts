@@ -116,6 +116,12 @@ const plainIndexReason = 'No test passes a sequence (array, string, or typed arr
 const mapReason = 'No test calls this get on a Map, so there is no entry to ask for with has';
 const prototypeReason = 'Every tested object has no prototype or is asked for an index, so in and Object.hasOwn give the same';
 
+const OBSERVATION_INAPPLICABLE_REASONS = new Set([regExpSearchReason, plainIndexReason, mapReason, prototypeReason]);
+
+export function isObservationInapplicableReason(reason: string | undefined): boolean {
+  return typeof reason === 'string' && (OBSERVATION_INAPPLICABLE_REASONS.has(reason) || /^No test /.test(reason));
+}
+
 export function inapplicableReason(targeted: TargetedMeta | undefined): string | undefined {
   switch (targeted?.operator) {
     case 'idx0': return plainIndexReason;
