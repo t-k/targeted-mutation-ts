@@ -3,11 +3,11 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, unanswered, withoutMutations, workerStopDetails } from './standard-plan.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
 import { createHitLedger, withoutExplainedStops } from './trial-control.mjs';
 import type { KnownHits } from './trial-control.mjs';
 import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
-import type { AgreementEntry, CoveragePlan, ReachedRun, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
+import type { AgreementEntry, CoveragePlan, ReachedRun, StartedModule, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
@@ -89,9 +89,7 @@ interface VitestContext {
   close: () => Promise<void>;
 }
 
-interface ReportedModule {
-  moduleId: string;
-  project: { name: string };
+interface ReportedModule extends StartedModule {
   errors: () => unknown[];
 }
 
@@ -189,6 +187,7 @@ interface SessionLane {
   context: VitestContext;
   specs?: VitestSpec[];
   timing?: ReturnType<typeof timeVitestRun>;
+  starts?: Map<string, number>;
   unhandled?: number;
   failedModules?: string[];
 }
@@ -519,6 +518,9 @@ try {
     }
     return lane.serial ? oneByOne : beside;
   };
+  // Projects that ask for `isolate: false` keep it in the baseline: starting a worker and its environment for each
+  // test file can take longer than the tests.
+  const sharedProjects = new Set<string>();
   createContext = async (lane: SessionLane) => {
     const workers = resolveWorkers(lane);
     const created: VitestContext = await createVitest('test', {
@@ -529,6 +531,7 @@ try {
       reporters: [{ onTestRunEnd(modules: ReportedModule[], errors: unknown[], reason: string) {
         lane.snapshot = snapshotVitestRun(workspace, modules, errors, reason);
         lane.timing = timeVitestRun(modules);
+        lane.starts = workerStarts(modules, sharedProjects);
         lane.unhandled = errors.length;
         lane.failedModules = modules.filter((module) => module.errors().length).map((module) => JSON.stringify([module.project.name, module.moduleId]));
       } }],
@@ -565,13 +568,13 @@ try {
   if (files.length && (files.some((file: string) => !discovered.has(file)) || discovered.size !== files.length)) {
     throw new Error('Vitest test selection mismatch');
   }
-  // Projects that ask for `isolate: false` keep it in the baseline: starting a worker and its environment for each
-  // test file can take longer than the tests.
-  const sharedProjects = new Set(baselineLane.context.projects.filter((project) => project.config.isolate === false).map((project) => project.name));
+  for (const { name, config } of baselineLane.context.projects) if (config.isolate === false) sharedProjects.add(name);
   const baselineState = { phase: 'baseline' };
   const baselineStarted = Date.now();
   const baseline = await run(specs, baselineState, baselineLane, baselineTimeout) as CompletedRun;
   const baselineTiming = baselineLane.timing;
+  const starts = baselineLane.starts;
+  const startMs = (module: string): number => starts?.get(module) ?? 0;
   const baselineTime = Date.now() - baselineStarted;
   const passed = baseline.snapshot.tests.filter((test) => test.status === 'passed');
   const tests = new Map<string, TestIdentity>(passed.map((test) => [test.id, test]));
@@ -627,6 +630,14 @@ try {
         differing: named(seen.differing), unsure: named(seen.unsure), outside: seen.outside, outsideUnsure: seen.outsideUnsure, differ: seen.differ, agree: seen.agree,
         unknown: seen.unknown, ...(seen.realCopy ? { realCopy: true } : {}), ...(seen.nonArray ? { nonArray: true } : {}), ...(seen.nonPlain ? { nonPlain: true } : {}), ...(seen.absorbed ? { absorbed: true } : {}), ...(seen.sameValueSkip ? { sameValueSkip: true } : {}), ...(seen.valueDiffer ? { valueDiffer: true } : {}) }])) });
     }
+    // The baseline time holds one start per test file, except where files shared a worker: the trials start one for each.
+    const unsharedStartsMs = (entries: PendingEntry[]): number => {
+      const everyTest = entries.some(({ plan }) => plan.staticActivation);
+      const reached = everyTest ? tests.keys() : new Set(entries.flatMap(({ plan }) => [...plan.covered]));
+      const modules = new Set([...reached].map(id => tests.get(id)).filter((test) => test !== undefined && sharedProjects.has(test.project))
+        .map((test) => JSON.stringify([test!.project, resolve(workspace, test!.file)])));
+      return [...modules].reduce((sum, module) => sum + startMs(module), 0);
+    };
     const pending: PendingEntry[] = [];
     let settledBeforeDecide = 0;
     for (const mutant of mutants.filter((candidate) => !candidate.parametric)) {
@@ -650,7 +661,7 @@ try {
     // For the parent's estimate. An isolated trial starts Vitest again, which these durations leave out.
     const reachedMs = isolatedTrials || !baselineTiming ? undefined : reachedTestsMs(
       pending.map(({ plan }) => ({ covered: plan.covered, everyTest: plan.staticActivation })),
-      new Map(Object.entries(baselineTiming.tests)));
+      new Map(Object.entries(baselineTiming.tests))) + unsharedStartsMs(pending);
     record({ plan: { baselineSettled: settledBeforeDecide, pendingTrials: pending.length, ...(reachedMs === undefined ? {} : { reachedMs }) } });
     let hadRunnerError = false;
     let hadTeardownOverrun = false;
@@ -773,25 +784,32 @@ try {
           }
           onTrialEvent?.(event);
         };
-        // The first lane starts alone with a deadline. Most plans end within it. What is left is timed by then, and a
-        // further lane, which costs a Vitest instance, its transforms and an environment per test file, opens for
-        // every six seconds of measured work in the longest test file.
+        // Mutations that some test file has killed. No other file has to run them again.
+        const killed = new Set<string>();
+        // The first lane starts alone with a deadline. Most plans end within it. What is left is timed by then, and
+        // further lanes open where they finish it sooner (see laneCount).
         const inLanes = async (step: WorkerPlans) => {
           if (!lanes.length) lanes.push(await openLane(0));
           const runShares = async (shares: WorkerPlans[], deadline?: number) => {
             const { known, probes } = hitLedger.brief(shares);
+            for (const { probe } of known.flatMap(files => Object.values(files))) {
+              if (probe) probe.stops = probe.stops.filter(({ plan }) => !killed.has(plan.id));
+            }
             // A clean run of the file comes on top of the trials the estimate counted.
             grantDeadline(probes * limit);
             const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, limit, known[index], deadline, onWorkerEvent, onProgressTick ?? undefined)))).flat();
             hitLedger.note(answered, plans);
+            for (const [id, { status }] of settleInThread(plans, answered, tests)) if (status === 'killed') killed.add(id);
             return answered;
           };
-          const events = await runShares([step], Date.now() + 2_000);
+          if (!Object.keys(step).length) return [];
+          const timedFirst = timedRound(step, { sliceMs: 2_000, workers: concurrency, startMs });
+          const events = await runShares([timedFirst.plans], Date.now() + timedFirst.durationMs);
           for (const ev of events) tryStreamSettled(ev);
           // Each further round takes what is left: entries the deadline cut off, and test files that start again
           // in a new worker after a control run differed.
           for (let round = 0; round < 12; round++) {
-            const left = unanswered(step, withoutExplainedStops(events), 8);
+            const left = withoutMutations(unanswered(step, withoutExplainedStops(events), 8), killed);
             const entries = Object.values(left).flat();
             if (!entries.length) break;
             const timed = events.filter(event => event.elapsed !== undefined);
@@ -799,9 +817,9 @@ try {
             const paid = timed.reduce((sum, event) => sum + (planned.get(JSON.stringify([event.module, event.id]))?.cost ?? 0) + 1, 0);
             // Before anything was timed, an entry is taken as its baseline cost twice: a trial and a control run.
             const rate = timed.length ? timed.reduce((sum, event) => sum + event.elapsed!, 0) / paid : 2;
-            // Test files already run beside each other inside a lane. A further lane only helps the longest file.
-            const work = Math.max(...Object.values(left).map(list => list.reduce((sum, plan) => sum + (plan.cost + 1) * rate, 0)));
-            const wanted = Math.max(1, Math.min(limits.trialLanes, Math.ceil(work / 6_000)));
+            const wanted = laneCount(Object.entries(left).map(([module, list]) => ({
+              work: list.reduce((sum, plan) => sum + (plan.cost + 1) * rate, 0), entries: list.length, startMs: startMs(module) })),
+            { maxLanes: limits.trialLanes, workers: concurrency });
             const opened = await Promise.all(Array.from({ length: Math.max(0, wanted - lanes.length) },
               (_, index) => openLane(lanes.length + index).catch(() => null)));
             lanes.push(...opened.filter((lane): lane is SessionLane => lane !== null));
@@ -813,18 +831,16 @@ try {
           }
           return events;
         };
+        // Each mutation first runs in the test file where it is cheapest, then in the others, the slow ones last.
         const { first, rest } = cheapestFirst(plans);
-        const firstEvents = await inLanes(first);
-        const killed = new Set<string>([...settleInThread(first, firstEvents, tests)].filter(([, verdict]) => verdict.status === 'killed').map(([id]) => id));
-        const restEvents = await inLanes(withoutMutations(rest, killed));
-        // A mutation killed in the first step is settled by that step alone. The others need every test file's answer.
-        const decisive = Object.fromEntries(Object.entries(plans).map(([module, list]) =>
-          [module, list.filter(plan => !killed.has(plan.id) || first[module]?.includes(plan))]).filter(([, list]) => list.length));
+        const answers: WorkerEvent[] = [];
+        for (const step of [first, ...fastestFirst(rest)]) answers.push(...await inLanes(withoutMutations(step, killed)));
         hitLedger.settleStops();
-        const allEvents = withoutExplainedStops([...firstEvents, ...restEvents]);
-        settled = settleInThread(decisive, allEvents, tests);
-        reasons = openReasons(decisive, allEvents);
-        stopDetails = workerStopDetails(decisive, allEvents);
+        // A killed mutation is settled by its killers alone. The others need every test file's answer.
+        const allEvents = withoutExplainedStops(answers);
+        settled = settleInThread(plans, allEvents, tests);
+        reasons = openReasons(plans, allEvents);
+        stopDetails = workerStopDetails(plans, allEvents);
         for (const event of allEvents) {
           if (event.stop === undefined) continue;
           totals.stopEvents.push({
@@ -841,7 +857,7 @@ try {
         }
         // What each surviving edit of the targeted rules changed in the code its tests run.
         const runs = new Map<string, ReachedRun[]>();
-        for (const event of [...firstEvents, ...restEvents]) {
+        for (const event of answers) {
           if (!event.reached || settled.get(event.id!)?.status !== 'survived') continue;
           if (!runs.has(event.id!)) runs.set(event.id!, []);
           runs.get(event.id!)!.push({ module: event.module, reached: event.reached });

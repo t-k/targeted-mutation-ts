@@ -435,8 +435,6 @@ export function settleInThread(plans: PlansOf<JudgedEntry>, events: readonly Wor
   return settled;
 }
 
-// Cuts each test file's list into parts of near-equal estimated cost, one part per lane. A lane runs its test
-// files beside each other, so every lane gets a part of every file that is long enough to cut.
 // How many Vitest instances ("lanes") a session may use. Every instance runs the project's globalSetup and keeps
 // it until it closes, numbers its workers from VITEST_POOL_ID=1, and shares the copy's TMT_WORKER_INDEX and
 // --worker-env values with the others. A suite that holds shared resources (globalSetup, fileParallelism: false,
@@ -449,21 +447,137 @@ export function laneLimits({ concurrency = 1, isolatedTrials = false, sharedReso
   };
 }
 
+const weightOf = (plan: PlanEntry): number => (plan.cost ?? 0) + 1;
+const listWeight = (list: readonly PlanEntry[]): number => list.reduce((sum, plan) => sum + weightOf(plan), 0);
+
+// Into how many parts a test file's list is cut for `lanes` lanes: enough for no part to outlast those of the longest
+// list. A cut beyond that only starts another worker for the file.
+function partsFor(work: number, entries: number, longest: number, lanes: number): number {
+  return Math.max(1, Math.min(lanes, entries, Math.ceil(work * lanes / longest)));
+}
+
+// Cuts the test files' lists into parts of near-equal estimated cost and hands them to the lanes. A lane runs its test
+// files beside each other, so only a list that is long beside the longest one is cut.
 export function sharePlans<Entry extends PlanEntry>(plans: PlansOf<Entry>, count: number): PlansOf<Entry>[] {
   const shares: PlansOf<Entry>[] = [];
+  const longest = Math.max(...Object.values(plans).map(listWeight));
   for (const [module, list] of Object.entries(plans)) {
-    const lanes = Math.max(1, Math.min(count, list.length));
-    const weight = (plan: Entry) => (plan.cost ?? 0) + 1;
-    const total = list.reduce((sum, plan) => sum + weight(plan), 0);
+    const total = listWeight(list);
+    const lanes = partsFor(total, list.length, longest, count);
     let spent = 0;
     for (const plan of list) {
       // An entry belongs to the lane in which its midpoint falls.
-      const lane = Math.min(lanes - 1, Math.floor((spent + weight(plan) / 2) * lanes / total));
-      spent += weight(plan);
+      const lane = Math.min(lanes - 1, Math.floor((spent + weightOf(plan) / 2) * lanes / total));
+      spent += weightOf(plan);
       ((shares[lane] ??= {})[module] ??= []).push(plan);
     }
   }
   return [...shares].filter(Boolean);
+}
+
+// What is left to run in one test file, in milliseconds: its trials with their control runs, and the start of a worker
+// with its environment, which comes on top once per worker that takes a part of the file.
+export interface FileLoad {
+  work: number;
+  entries: number;
+  startMs: number;
+}
+
+// A further lane is a further Vitest instance with its own transforms. It has to have this much of the longest file.
+const LANE_WORK_MS = 6_000;
+
+// How many lanes finish the given test files soonest. A lane already runs its files beside each other, so another one
+// only shortens the longest file, and it starts another worker for every file that is cut. All lanes together get
+// through `workers` files at a time: where the files and their starts fill those workers, more lanes only add starts.
+export function laneCount(files: readonly FileLoad[], { maxLanes, workers }: { maxLanes: number; workers: number }): number {
+  const longest = Math.max(0, ...files.map(({ work }) => work));
+  const elapsed = (lanes: number): number => {
+    let slowest = 0;
+    let busy = 0;
+    for (const { work, entries, startMs } of files) {
+      const parts = partsFor(work, entries, longest, lanes);
+      slowest = Math.max(slowest, startMs + work / parts);
+      busy += work + parts * startMs;
+    }
+    return Math.max(slowest, busy / workers);
+  };
+  let best = 1;
+  for (let lanes = 2; lanes <= Math.min(maxLanes, Math.ceil(longest / LANE_WORK_MS)); lanes++) {
+    if (elapsed(lanes) < elapsed(best)) best = lanes;
+  }
+  return best;
+}
+
+// The part of the plan that a first, timed round runs, and when that round ends. A file whose worker starts after the
+// end answers nothing, so only as many files take part as the workers can start in time, the longest ones first: they
+// decide how many lanes the rest is worth. The time to start a worker is not taken from the trials' time.
+export function timedRound<Entry extends PlanEntry>(plans: PlansOf<Entry>, { sliceMs, workers, startMs }: { sliceMs: number; workers: number; startMs: (module: string) => number }): { plans: PlansOf<Entry>; durationMs: number } {
+  // An entry takes its baseline cost at least twice: a trial and a control run.
+  const files = Object.entries(plans).map(([module, list]) => ({ module, list, work: 2 * listWeight(list), start: startMs(module) }))
+    .sort((a, b) => b.work - a.work);
+  const durationMs = sliceMs + Math.max(0, ...files.map(({ start }) => start));
+  const chosen: PlansOf<Entry> = {};
+  let busy = 0;
+  for (const { module, list, work, start } of files) {
+    if (busy >= durationMs * workers) break;
+    chosen[module] = list;
+    busy += start + Math.min(work, sliceMs);
+  }
+  return { plans: chosen, durationMs };
+}
+
+// A test file of which one run costs this many times another's waits for the answers of the faster one.
+const SLOWER_STEP = 4;
+// Differences below this cost are noise, and too small to be worth a step.
+const FAST_RUN_MS = 50;
+
+// Splits a plan into steps of test files, fastest first, by what one run costs in each. A mutation killed in one step
+// is left out of the next, so a slow file only runs what every faster one let pass. Files of similar cost share a step:
+// they run beside each other, and each step has to wait for its last file.
+export function fastestFirst<Entry extends PlanEntry>(plans: PlansOf<Entry>): PlansOf<Entry>[] {
+  const files = Object.entries(plans).filter(([, list]) => list.length)
+    .map(([module, list]) => ({ module, list, cost: list.reduce((sum, plan) => sum + (plan.cost ?? 0), 0) / list.length }))
+    .sort((a, b) => a.cost - b.cost);
+  const steps: PlansOf<Entry>[] = [];
+  let limit = -Infinity;
+  for (const { module, list, cost } of files) {
+    if (cost > limit) {
+      steps.push({});
+      limit = SLOWER_STEP * Math.max(cost, FAST_RUN_MS);
+    }
+    steps.at(-1)![module] = list;
+  }
+  return steps;
+}
+
+// What Vitest reports for a finished test file about the start of its worker.
+export interface StartedModule {
+  moduleId: string;
+  project: { name: string };
+  diagnostic?(): { environmentSetupDuration?: number; prepareDuration?: number; setupDuration?: number } | undefined;
+}
+
+// Starting the thread itself, which Vitest does not report.
+const THREAD_START_MS = 50;
+
+// How long each test file's worker takes until it can load the file. In a project whose baseline shared its workers
+// only the first file of a worker shows that, and in the trials every file starts one.
+export function workerStarts(modules: Iterable<StartedModule>, sharedProjects: ReadonlySet<string>): Map<string, number> {
+  const starts = new Map<string, number>();
+  const slowest = new Map<string, number>();
+  const shared: Array<{ key: string; project: string }> = [];
+  for (const module of modules) {
+    const project = module.project.name;
+    const key = JSON.stringify([project, module.moduleId]);
+    const { environmentSetupDuration = 0, prepareDuration = 0, setupDuration = 0 } = module.diagnostic?.() ?? {};
+    const start = THREAD_START_MS + environmentSetupDuration + prepareDuration + setupDuration;
+    starts.set(key, start);
+    if (!sharedProjects.has(project)) continue;
+    shared.push({ key, project });
+    slowest.set(project, Math.max(slowest.get(project) ?? 0, start));
+  }
+  for (const { key, project } of shared) starts.set(key, slowest.get(project)!);
+  return starts;
 }
 
 // The first step runs each mutation only in the test file where it is cheapest. Most mutations are killed there,

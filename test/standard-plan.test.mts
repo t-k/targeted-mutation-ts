@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { cheapestFirst, laneLimits, openReasons, sampleSettled, indexCoverage, assessTrial, planInThread, settleInThread, sharePlans, unanswered, withoutMutations } from '../src/standard-plan.mjs';
+import { cheapestFirst, fastestFirst, laneCount, laneLimits, openReasons, sampleSettled, indexCoverage, assessTrial, planInThread, settleInThread, sharePlans, timedRound, unanswered, withoutMutations, workerStarts } from '../src/standard-plan.mjs';
 
 const rows = readFileSync(new URL('../verification/pict/session-plan.tsv', import.meta.url), 'utf8')
   .trim().split('\n').slice(1).map(line => line.trim().split('\t'));
@@ -112,7 +112,7 @@ test('the in-worker plan gives each test file its own hits, tests and activation
   assert.equal(planInThread([records[0], records[0]], tests, pending, '/w'), null);
 });
 
-test('shares cut every test file across the lanes and keep each planned entry once', () => {
+test('shares cut the long test files across the lanes and keep each planned entry once', () => {
   const plans: any = { a: Array.from({ length: 7 }, (_, id) => ({ id })), b: [{ id: 7 }, { id: 8 }], c: [{ id: 9 }] };
   for (const count of [1, 2, 3, 4, 10, 40]) {
     const shares = sharePlans(plans, count);
@@ -220,4 +220,110 @@ for (const concurrency of [1, 2, 4]) {
 
 test('lane limits: concurrency defaults to one', () => {
   assert.deepEqual(laneLimits({}), { trialLanes: 1, freshLanes: 1, oneInstanceAtATime: false });
+});
+
+const load = (work: number, startMs = 0, entries = 100) => ({ work, startMs, entries });
+const wide = (count: number, work: number, startMs: number) => Array.from({ length: count }, () => load(work, startMs));
+
+test('a further lane opens only where it finishes the test files sooner', () => {
+  const lanes = (files: ReturnType<typeof load>[], maxLanes = 8, workers = 8) => laneCount(files, { maxLanes, workers });
+  // One long file: a lane for every six seconds, up to the limit and to the number of its entries.
+  assert.equal(lanes([]), 1);
+  assert.equal(lanes([load(0)]), 1);
+  assert.equal(lanes([load(6_000)]), 1);
+  assert.equal(lanes([load(6_001)]), 2);
+  assert.equal(lanes([load(18_000)]), 3);
+  assert.equal(lanes([load(90_000)]), 8);
+  assert.equal(lanes([load(90_000)], 1), 1);
+  assert.equal(lanes([load(90_000, 0, 3)]), 3);
+  assert.equal(lanes([load(90_000, 0, 1)]), 1);
+  // valibot: 210 test files with a jsdom each fill the workers whatever the longest one takes.
+  assert.equal(lanes([load(15_000, 800), ...wide(209, 300, 800)], 4, 4), 1);
+  // Files without a costly start fill them too when there is enough to run in them.
+  assert.equal(lanes([load(15_000), ...wide(209, 1_000, 0)], 4, 4), 1);
+  // Each part of a cut file starts a worker of its own: with two long files, four starts instead of two.
+  assert.equal(lanes([load(12_000, 13_000), load(12_000, 13_000)], 2, 3), 1);
+  assert.equal(lanes([load(12_000, 11_000), load(12_000, 11_000)], 2, 3), 2);
+  // A few short files beside the long one do not.
+  assert.equal(lanes([load(15_000, 800), ...wide(3, 300, 800)], 4, 4), 3);
+  assert.equal(lanes([load(15_000, 100), ...wide(20, 100, 100)], 4, 4), 3);
+});
+
+test('property: more lanes than one never leave the workers with more than they can run beside the longest file', () => {
+  let seed = 7;
+  const random = (limit: number) => (seed = (seed * 48_271) % 2_147_483_647) % limit;
+  let several = 0;
+  for (let round = 0; round < 2_000; round++) {
+    const workers = 1 + random(8);
+    const files = Array.from({ length: 1 + random(60) }, () => load(random(10) ? random(2_000) : random(60_000), random(1_500), 1 + random(50)));
+    const lanes = laneCount(files, { maxLanes: workers, workers });
+    assert.ok(lanes >= 1 && lanes <= workers);
+    if (lanes === 1) continue;
+    several++;
+    const slowest = Math.max(...files.map(({ work, startMs }) => work + startMs));
+    const busy = files.reduce((sum, { work, startMs }) => sum + work + startMs, 0) / workers;
+    assert.ok(slowest > busy, JSON.stringify({ files, workers, lanes }));
+  }
+  assert.ok(several > 100, String(several));
+});
+
+test('short test files are not cut: each cut would start another worker for them', () => {
+  const entries = (count: number, cost: number) => Array.from({ length: count }, (_, id) => ({ id: `${cost}:${id}`, cost }));
+  const shares = sharePlans({ short: entries(4, 9), long: entries(30, 99), half: entries(15, 99) }, 3);
+  assert.deepEqual(shares.map(share => Object.fromEntries(Object.entries(share).map(([module, list]) => [module, list.length]))),
+    [{ short: 4, long: 10, half: 7 }, { long: 10, half: 8 }, { long: 10 }]);
+  // A file just longer than one part of the longest is cut too, or its lane would be the last to finish.
+  assert.deepEqual(sharePlans({ long: entries(30, 99), some: entries(11, 99) }, 3).map(share => share.some?.length ?? 0), [5, 6, 0]);
+});
+
+test('slow test files wait for the faster ones, and files of similar cost run beside each other', () => {
+  const entry = (id: string, cost: number) => ({ id, cost });
+  const plans = {
+    properties: [entry('a', 1_900), entry('b', 1_900)], unit: [entry('a', 5), entry('b', 7)], other: [entry('a', 180)],
+    middle: [entry('b', 700)], late: [entry('a', 900)],
+  };
+  assert.deepEqual(fastestFirst(plans).map(step => Object.keys(step)), [['unit', 'other'], ['middle', 'late', 'properties']]);
+  assert.equal(fastestFirst(plans)[1].properties, plans.properties);
+  // The limits: up to four times the fastest of a step, which counts as 50 ms at least.
+  assert.equal(fastestFirst({ a: [entry('x', 0)], b: [entry('x', 200)] }).length, 1);
+  assert.equal(fastestFirst({ a: [entry('x', 0)], b: [entry('x', 201)] }).length, 2);
+  assert.equal(fastestFirst({ a: [entry('x', 100)], b: [entry('x', 400)] }).length, 1);
+  assert.equal(fastestFirst({ a: [entry('x', 100)], b: [entry('x', 401)] }).length, 2);
+  // What one run costs counts, not how many there are.
+  assert.equal(fastestFirst({ a: Array.from({ length: 90 }, (_, id) => entry(String(id), 40)), b: [entry('x', 40)] }).length, 1);
+  assert.deepEqual(fastestFirst({ none: [{ id: 'x' }] }), [{ none: [{ id: 'x' }] }]);
+  assert.deepEqual(fastestFirst({ empty: [] }), []);
+  assert.deepEqual(fastestFirst({}), []);
+});
+
+test('a timed round takes only the test files whose workers start before it ends, the longest first', () => {
+  const files = (count: number, cost: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`f${index}`, [{ id: 'm', cost }]]));
+  const names = (plans: Record<string, unknown>) => Object.keys(plans);
+  const round = (plans: Parameters<typeof timedRound>[0], workers: number, start = 0) => timedRound(plans, { sliceMs: 2_000, workers, startMs: () => start });
+  // Files that are quick to start and run all fit.
+  assert.equal(names(round(files(100, 4), 2).plans).length, 100);
+  // Three workers for 3 s: each start of 1 s with 200 ms of trials leaves room for eight files.
+  const slowStart = round(files(210, 99), 3, 1_000);
+  assert.equal(slowStart.durationMs, 3_000);
+  assert.equal(names(slowStart.plans).length, 8);
+  // A file that fills the round fills its worker, however long it is.
+  assert.equal(names(round(files(10, 60_000), 4).plans).length, 4);
+  const mixed = { short: [{ id: 'a', cost: 1 }], long: [{ id: 'a', cost: 5_000 }], longer: [{ id: 'a', cost: 5_000 }, { id: 'b', cost: 1 }] };
+  assert.deepEqual(names(round(mixed, 1).plans), ['longer']);
+  assert.deepEqual(names(round(mixed, 2).plans), ['longer', 'long']);
+  assert.equal(round(mixed, 2).plans.longer, mixed.longer);
+  assert.deepEqual(round({}, 4), { plans: {}, durationMs: 2_000 });
+});
+
+test('the start of a worker counts its environment, and once shared workers are gone every file has one', () => {
+  const started = (project: string, moduleId: string, diagnostic?: object) => ({ project: { name: project }, moduleId, diagnostic: () => diagnostic });
+  const modules = [
+    started('own', '/w/a.test.ts', { environmentSetupDuration: 400, prepareDuration: 20, setupDuration: 30 }), started('own', '/w/b.test.ts', {}),
+    started('shared', '/w/a.test.ts', { environmentSetupDuration: 700 }), started('shared', '/w/b.test.ts', { setupDuration: 5 }), started('shared', '/w/c.test.ts'),
+  ];
+  assert.deepEqual(Object.fromEntries(workerStarts(modules, new Set(['shared']))), {
+    '["own","/w/a.test.ts"]': 500, '["own","/w/b.test.ts"]': 50,
+    '["shared","/w/a.test.ts"]': 750, '["shared","/w/b.test.ts"]': 750, '["shared","/w/c.test.ts"]': 750,
+  });
+  assert.deepEqual([...workerStarts([{ project: { name: '' }, moduleId: '/w/a' }], new Set())], [['["","/w/a"]', 50]]);
 });
