@@ -354,16 +354,17 @@ describe('the trial time limit of --runner node', { concurrency: 4 }, () => {
     }));
   }
 
-  // The suite takes 15 s with the edit in place, which is more than the adaptive limit of a fast baseline even on slow CI runners.
-  const slowWhenEdited = {
+  // For the adaptive-limit check, sleep past the 60 s adaptive cap so slow CI baselines still hit the adaptive limit;
+  // for the explicit --timeout check, sleep longer than a fast adaptive limit (5 s) but well within --timeout 30.
+  const slowWhenEdited = (sleepMs: number) => ({
     'src/limit.mjs': limitSource,
-    'test/limit.test.mjs': `${imports}import { isLarge } from '../src/limit.mjs';\ntest('limit', async () => { if (!isLarge(100)) await new Promise(done => setTimeout(done, 15_000)); ${strictCheck} });\n`,
-  };
-  for (const [name, extra, expected] of [
-    ['the adaptive limit applies without --timeout', [], 'timeout'],
-    ['an explicit --timeout above the adaptive limit is kept', ['--timeout', '30'], 'killed'],
-  ] as Array<[string, string[], string]>) {
-    it(`O-5: ${name}`, () => withProject(slowWhenEdited, async root => {
+    'test/limit.test.mjs': `${imports}import { isLarge } from '../src/limit.mjs';\ntest('limit', async () => { if (!isLarge(100)) await new Promise(done => setTimeout(done, ${sleepMs})); ${strictCheck} });\n`,
+  });
+  for (const [name, sleepMs, extra, expected] of [
+    ['the adaptive limit applies without --timeout', 70_000, [], 'timeout'],
+    ['an explicit --timeout above the adaptive limit is kept', 10_000, ['--timeout', '30'], 'killed'],
+  ] as Array<[string, number, string[], string]>) {
+    it(`O-5: ${name}`, () => withProject(slowWhenEdited(sleepMs), async root => {
       const { report, detail } = await analyze(root, ['src/limit.mjs'], ['test/limit.test.mjs'], extra);
       assert.equal(boundaryOf(report)?.status, expected, detail);
     }));
