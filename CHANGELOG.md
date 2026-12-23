@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Warm Playwright trials wait at most three times the longest baseline assertion (at least one second, never more than the configured `expect.timeout`) and record no trace, video or screenshot. `TMT_PLAYWRIGHT_TRIAL_SHORTCUTS=0` turns this off.
+- `--runner playwright --audit` and session fallbacks run with `--retries=0`, and a trial stops at its first failing test. A killed edit lists the tests that failed until then.
+- The text and Markdown reports show why a session fell back to source rewrites, how often edits needed an isolated run and why, the survivors to confirm on a fresh server, and unconfirmed source application.
+
+### Fixed
+
+- Playwright sessions no longer report `killed` for an edit that fails only because of external state an earlier edit left behind. `--after-failed-trial` also runs after a failed control run, a kill that preceded a reset is confirmed from the reset state, an isolated kill needs the same tests to pass without the edit (otherwise the edit is `unstable`), and a failure only of tests that never ran the edit is not a kill.
+- A comparison edit that a Playwright session reported as `unstable` is no longer decided by one more run with the edit.
+- Playwright runs warn before the baseline when the configuration starts a different `webServer` under `CI=true`, which tmt always sets.
+- Trial copies no longer share `node_modules/.vite` and `node_modules/.cache` with the original checkout, so a dev server in a copy cannot rewrite its dependency cache.
+
 ## 0.15.1
 
 ### Changed

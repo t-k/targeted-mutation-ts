@@ -328,10 +328,56 @@
       "deadlock": true
     },
     {
+      "cfg": "PlaywrightHookOwnershipBefore.cfg",
+      "module": "PlaywrightHookOwnership.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "CorrectOwner"
+    },
+    {
       "cfg": "PlaywrightTargetedSession.cfg",
       "module": "PlaywrightTargetedSession.tla",
       "expect": "pass",
       "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
+    },
+    {
+      "cfg": "PlaywrightTargetedSessionNoHook.cfg",
+      "module": "PlaywrightTargetedSession.tla",
+      "expect": "pass",
+      "deadlock": false,
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
+    },
+    {
+      "cfg": "PlaywrightTargetedSessionNoHookOnControlFailureBefore.cfg",
+      "module": "PlaywrightTargetedSession.tla",
+      "expect": "violation",
+      "deadlock": false,
+      "violates": "ObservedDirtIsReset",
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
+    },
+    {
+      "cfg": "PlaywrightTargetedSessionNoKillConfirmationBefore.cfg",
+      "module": "PlaywrightTargetedSession.tla",
+      "expect": "violation",
+      "deadlock": false,
+      "violates": "KilledMeansCaused",
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
+    },
+    {
+      "cfg": "PlaywrightTargetedSessionNoFreshControlBefore.cfg",
+      "module": "PlaywrightTargetedSession.tla",
+      "expect": "violation",
+      "deadlock": false,
+      "violates": "KilledMeansCaused",
+      "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
+    },
+    {
+      "cfg": "PlaywrightTargetedSessionUnreachedFailureBefore.cfg",
+      "module": "PlaywrightTargetedSession.tla",
+      "expect": "violation",
+      "deadlock": false,
+      "violates": "KillNamesReachedTest",
       "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
@@ -346,6 +392,13 @@
       "module": "PlaywrightVerification.tla",
       "expect": "pass",
       "deadlock": true
+    },
+    {
+      "cfg": "PlaywrightVerificationBefore.cfg",
+      "module": "PlaywrightVerification.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "Priority"
     },
     {
       "cfg": "PreparedCompiler.cfg",

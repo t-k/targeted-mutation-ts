@@ -325,6 +325,10 @@ function collectModuleEntries(modulesDir: string, mergedDirectories: Set<string>
   });
 }
 
+// Directories a tool writes into below `node_modules`. Vite keeps its prebundled dependencies there under a hash that
+// includes the project root: in a copy the hash never matches, and Vite deletes the directory before it writes its own.
+const MODULE_CACHE_DIRECTORIES = new Set(['.vite', '.cache']);
+
 function linkInstalledModules(source: string, root: string, projectModules: string | null, installed: string, tools: { name: string; target: string; type: string }[], ancestorModulesList: string[] = []): void {
   const mergedDirectories = new Set(tools.map(({ name }) => dirname(name)));
   const seenNames = new Set(tools.map(({ name }) => name));
@@ -336,7 +340,8 @@ function linkInstalledModules(source: string, root: string, projectModules: stri
       rawEntries.push(item);
     }
   }
-  const modules = rawEntries.map(({ entry, name, baseDir }) => {
+  const caches = rawEntries.filter(({ name }) => MODULE_CACHE_DIRECTORIES.has(name)).map(({ name }) => name);
+  const modules = rawEntries.filter(({ name }) => !MODULE_CACHE_DIRECTORIES.has(name)).map(({ entry, name, baseDir }) => {
     const original = resolve(baseDir, name);
     const target = entry.isSymbolicLink() && existsSync(original) ? canonicalPath(original) : null;
     const within = target === null ? '..' : relative(source, target);
@@ -345,11 +350,13 @@ function linkInstalledModules(source: string, root: string, projectModules: stri
     const linkType = entry.isFile() ? 'file' : 'dir';
     return { name, target: local ? resolve(root, within) : original, local, type: linkType };
   });
-  if (projectModules && !ancestorModulesList.length && !tools.length && !modules.some(module => module.local)) {
+  if (projectModules && !ancestorModulesList.length && !tools.length && !caches.length && !modules.some(module => module.local)) {
     symlinkSync(projectModules, installed, 'dir');
     return;
   }
   linkModules(installed, [...modules, ...tools]);
+  // The copy starts with an empty cache of its own, so nothing it does reaches the original one.
+  for (const name of caches) mkdirSync(resolve(installed, name), { recursive: true });
 }
 
 function linkModules(installed: string, modules: { name: string; target: string; type: string }[]): void {

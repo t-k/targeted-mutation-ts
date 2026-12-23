@@ -177,6 +177,7 @@ export interface RenderableReport {
   scannedFiles?: number;
   sessionFailure?: { reason?: unknown; activeMutants?: Array<{ id?: string; file?: string; line?: number }>; [key: string]: unknown };
   shard?: { index: number; total: number };
+  sessionFallbackReason?: unknown;
   sourceApplication?: unknown;
   dynamicEditsPossible?: boolean;
   suppressed?: { baseline?: number; [key: string]: unknown };
@@ -1082,26 +1083,11 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     const mismatchCount = verified.mismatches?.length ?? 0;
     lines.push(`Verified ${plural(verified.sampled, 'session trial')} in isolated runs (${plural(mismatchCount, 'mismatch', 'mismatches')}).`);
   }
-  const warmServerSurvivors = mutants.filter(mutant => mutant.status === 'survived' && mutant.warmServer === true).length;
-  if (warmServerSurvivors > 0) {
-    lines.push(`${plural(warmServerSurvivors, 'survivor was', 'survivors were')} decided on a warm webServer; a server-side cache can hide an edit there. Confirm with --verify-trials ${warmServerSurvivors} or --isolated-trials.`);
+  if (!isListed) {
+    for (const note of [describeSessionFallback(report), describeWarmServerSurvivors(mutants)]) if (note) lines.push(note);
   }
-  const hasFallbackBreakdown = report.trials?.isolated! > 0 && report.trials?.fallbackReasons && Object.keys(report.trials.fallbackReasons).length > 0;
-  if (hasFallbackBreakdown) {
-    const workerStopSub = report.trials!.workerStopReasons && Object.keys(report.trials!.workerStopReasons).length > 0
-      ? Object.entries(report.trials!.workerStopReasons)
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([detail, count]) => `${count} ${printable(detail)}`)
-        .join(', ')
-      : '';
-    const breakdown = Object.entries(report.trials!.fallbackReasons!)
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([reason, count]) => reason === 'worker-stopped' && workerStopSub
-        ? `${count} ${printable(reason)} (${workerStopSub})`
-        : `${count} ${printable(reason)}`)
-      .join(', ');
-    lines.push(`Isolated fallback (${report.trials!.isolated}): ${breakdown}.`);
-  }
+  const fallbackBreakdown = describeIsolatedFallback(report.trials);
+  if (fallbackBreakdown) lines.push(fallbackBreakdown);
   const stops = report.trials?.workerStops ?? [];
   if (stops.length > 0) {
     const mutantLocById = new Map<string, string>();
@@ -1111,7 +1097,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
         mutantLocById.set(mid, `${printable(m.location.file)}:${m.location.line}`);
       }
     }
-    if (!hasFallbackBreakdown) lines.push('Worker stops:');
+    if (!fallbackBreakdown) lines.push('Worker stops:');
     const limit = verbose ? stops.length : 3;
     const shown = stops.slice(0, limit);
     for (const stop of shown) {
@@ -1148,7 +1134,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     lines.push('Note: integer threshold and margin edits synthesized from runtime observations are added during analysis.');
   }
   if (report.runner === 'playwright' && !isListed && report.sourceApplication === 'unconfirmed') {
-    lines.push("Warning: no runtime switch observations were recorded and source-rewrite edits may not have reached the app. If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.");
+    lines.push(`Warning: ${UNCONFIRMED_SOURCE_NOTE}`);
   } else if (report.runner === 'playwright' && !isListed && mutants.length > 0 && mutants.every(m => m.status === 'unreached')) {
     lines.push("Note: no test reached any selected edit. If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.");
   } else if (!isListed && mutants.length > 0 && mutants.every(m => m.status === 'unreached')) {
@@ -1186,6 +1172,44 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     (report.shard ? `, shard ${report.shard.index}/${report.shard.total}` : '') +
     (report.evaluation === 'evaluated' ? '' : `, evaluation ${report.evaluation}`));
   return lines.join('\n');
+}
+
+const UNCONFIRMED_SOURCE_NOTE = 'no runtime switch observations were recorded and source-rewrite edits may not have reached the app. ' +
+  "If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.";
+
+const SESSION_FALLBACK_REASONS: Record<string, string> = {
+  'missing-test-records': 'some tests left no coverage record',
+  'no-runtime-switch-observations': 'no test ran any instrumented code',
+  'non-cooperating-server-with-unloaded-files': 'the webServer gives no coverage and the browser did not load every selected file',
+  'playwright-runner-api-unavailable': 'this Playwright version does not offer the runner API the session needs',
+  'repeat-each-configured': 'repeatEach is configured',
+};
+
+// The three notes below are what a reader needs to tell a confirmed result from one that is not. Text and Markdown
+// (pull request comments) share them.
+function describeSessionFallback(report: RenderableReport): string | null {
+  if (!report.sessionFallbackReason) return null;
+  const reason = printable(report.sessionFallbackReason);
+  const detail = Object.hasOwn(SESSION_FALLBACK_REASONS, reason) ? `${SESSION_FALLBACK_REASONS[reason]} (${reason})` : reason;
+  return `Session fallback: ${detail}. Each edit ran as a source rewrite with the whole selected suite.`;
+}
+
+function describeWarmServerSurvivors(mutants: ReportedMutant[]): string | null {
+  const count = mutants.filter(mutant => mutant.status === 'survived' && mutant.warmServer === true).length;
+  if (!count) return null;
+  return `${plural(count, 'survivor was', 'survivors were')} decided on a warm webServer; a server-side cache can hide an edit there. Confirm with --verify-trials ${count} or --isolated-trials.`;
+}
+
+function describeIsolatedFallback(trials: ReportedTrials | undefined): string | null {
+  const byCount = (counts: Record<string, number>): Array<[string, number]> =>
+    Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const reasons = byCount(trials?.fallbackReasons ?? {});
+  if (!(trials?.isolated! > 0) || !reasons.length) return null;
+  const stops = byCount(trials!.workerStopReasons ?? {}).map(([detail, count]) => `${count} ${printable(detail)}`).join(', ');
+  const breakdown = reasons
+    .map(([reason, count]) => `${count} ${printable(reason)}${reason === 'worker-stopped' && stops ? ` (${stops})` : ''}`)
+    .join(', ');
+  return `Isolated fallback (${trials!.isolated}): ${breakdown}.`;
 }
 
 export function renderMarkdown(report: RenderableReport, { summaryOnly = false }: { summaryOnly?: boolean } = {}): string {
@@ -1229,6 +1253,16 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
   const suppressedNote = report.suppressed?.baseline! > 0 ? `, ${report.suppressed!.baseline} suppressed by baseline` : '';
   const evalNote = report.evaluation === 'incomplete' ? ', evaluation incomplete' : '';
   lines.push('', `${printable(report.runner ?? 'runner')}${mdBaselineLabel}: ${plural(mutants.length, 'edit')} (${tally}), ${plural(renderedGaps.length, 'test gap')}${mdEqNote}${mdCkptNote}${suppressedNote}${evalNote}.`);
+  if (report.evaluation !== 'listed') {
+    if (report.runner === 'playwright' && report.sourceApplication === 'unconfirmed') {
+      lines.push('', `> **Warning:** ${UNCONFIRMED_SOURCE_NOTE[0].toUpperCase()}${UNCONFIRMED_SOURCE_NOTE.slice(1)}`);
+    }
+    const warmServer = describeWarmServerSurvivors(mutants);
+    if (warmServer) lines.push('', `> **Warning:** ${warmServer}`);
+    for (const note of [describeSessionFallback(report), describeIsolatedFallback(report.trials)]) {
+      if (note) lines.push('', `> **Note:** ${note}`);
+    }
+  }
   if (report.interrupted) {
     const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
     lines.push('', `> **Warning:** Run interrupted by \`${printable(report.interruptedSignal ?? 'signal')}\` (${uneval} unevaluated).`);

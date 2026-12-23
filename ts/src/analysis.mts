@@ -709,12 +709,16 @@ function plainTrials(root: string, subjects: AnalysisSubject[], options: Analysi
   const playwright = asynchronous ? runPlaywrightAsync : runPlaywright;
   const node = asynchronous ? runNodeTestAsync : runNodeTest;
   const vitest = asynchronous ? runVitestAsync : runVitest;
-  const runnerFor = ({ trial, reachingTestFiles }: AttemptSettings) => (workspace: string, temp: string, settings: RunnerSettings) => {
+  const runnerFor = ({ trial, witness, reachingTestFiles }: AttemptSettings) => (workspace: string, temp: string, settings: RunnerSettings) => {
     const { isBaseline, witnessFile, signal } = settings;
     const timeout = ((isBaseline ? options['baseline-timeout'] : undefined) ?? options.timeout ?? 60) * 1000;
     if (options.runner === 'playwright') {
       const tests = options.test?.length && witnessFile ? [...options.test, witnessFile] : options.test;
-      return playwright(workspace, temp, { config: options.config, projects: options.project, original: root, tests, timeout, signal: signal as AbortSignal | undefined });
+      return playwright(workspace, temp, {
+        config: options.config, projects: options.project, original: root, tests, timeout, signal: signal as AbortSignal | undefined,
+        // A witness run is read test by test, so it runs them all.
+        bail: trial !== undefined && !witness, isBaseline,
+      });
     }
     if (options.runner === 'node') {
       return node(workspace, temp, {

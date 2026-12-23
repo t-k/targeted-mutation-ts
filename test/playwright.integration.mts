@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -754,6 +754,9 @@ test('Playwright live checkpoint persists each trial incrementally, flushes part
   assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
   const root = mkdtempSync(join(tmpdir(), 'tmt-pw-live-ckpt-'));
   const ckptPath = join(root, 'pw-live.jsonl');
+  // The full wait of an assertion (5 s) outlasts the test's own 3 s limit, which this test reads from the report.
+  // A shortened wait would fail the assertion first and give `killed`.
+  const env = { ...process.env, TMT_PLAYWRIGHT_TRIAL_SHORTCUTS: '0' };
   try {
     mkdirSync(join(root, 'src'), { recursive: true });
     mkdirSync(join(root, 'e2e'), { recursive: true });
@@ -826,7 +829,7 @@ test('checks rendered state', async ({ page }) => {
         '--runner', 'playwright', '--mutators', 'full',
         '--project', 'chromium', '--test', 'e2e/widget.spec.ts',
         '--timeout', '30', '--progress', '--checkpoint', ckptPath, '--format', 'json',
-      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      ], { env, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
       let signaled = false;
@@ -866,7 +869,7 @@ test('checks rendered state', async ({ page }) => {
       '--runner', 'playwright', '--mutators', 'full',
       '--project', 'chromium', '--test', 'e2e/widget.spec.ts',
       '--timeout', '30', '--checkpoint', ckptPath, '--format', 'json',
-    ]));
+    ], env));
     assert.equal(resumed.evaluation, 'evaluated');
     assert.ok(resumed.checkpoint?.reused >= 1, `expected resumed run to reuse checkpoint outcomes, got ${JSON.stringify(resumed.checkpoint)}`);
   } finally {
@@ -1236,4 +1239,222 @@ test('second does not use the old page', async () => {});
     assert.ok(edits.length > 0);
     assert.ok(edits.every(m => m.status === 'unreached'), JSON.stringify(edits));
   });
+});
+
+// A server whose state lives in a file outside the project copy, as a database would: a restart keeps it.
+function externalStateProject(root) {
+  mkdirSync(join(root, 'src'), { recursive: true });
+  mkdirSync(join(root, 'e2e'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'pw-external-state', type: 'module' }));
+  writeFileSync(join(root, 'playwright.config.ts'), `
+import { defineConfig } from '@playwright/test';
+const baseURL = 'http://127.0.0.1:' + process.env.PORT;
+export default defineConfig({
+  testDir: './e2e',
+  use: { baseURL, trace: 'on' },
+  expect: { timeout: 1_500 },
+  webServer: { command: 'node server.mjs', url: baseURL + '/ready', reuseExistingServer: false },
+});
+`);
+  // The first edit (\`>=\`) writes to the shared state and its own test does not notice. The second one is harmless:
+  // no test passes the boundary value.
+  writeFileSync(join(root, 'src/rules.ts'), [
+    'export const writesAudit = (amount: number) => amount > 5;',
+    'export const isLarge = (amount: number) => amount >= 10;',
+  ].join('\n') + '\n');
+  writeFileSync(join(root, 'server.mjs'), `
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import ts from 'typescript';
+const js = ts.transpileModule(readFileSync('src/rules.ts', 'utf8'), { compilerOptions: { target: 'ESNext', module: 'ESNext' } }).outputText;
+writeFileSync('rules.gen.mjs', js);
+const rules = await import('./rules.gen.mjs');
+createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const amount = Number(url.searchParams.get('amount'));
+  let body = 'ready';
+  if (url.pathname === '/save') { if (rules.writesAudit(amount)) writeFileSync(process.env.TMT_TEST_STATE, 'dirty'); body = 'saved'; }
+  if (url.pathname === '/size') { body = rules.isLarge(amount) ? 'large' : 'small'; if (existsSync(process.env.TMT_TEST_STATE)) body = 'conflict'; }
+  res.setHeader('content-type', 'text/html');
+  res.end('<p id="out">' + body + '</p>');
+}).listen(Number(process.env.PORT), '127.0.0.1');
+`);
+  const header = `
+import { appendFileSync } from 'node:fs';
+import { expect, test } from '@playwright/test';
+test.beforeEach(({}, testInfo) => { appendFileSync(process.env.TMT_TEST_RUNS, testInfo.title + ' ' + testInfo.project.use.trace + '\\n'); });
+`;
+  // Separate files: an isolated run takes every test of the file, and must not see its own edit's writes here.
+  writeFileSync(join(root, 'e2e/save.spec.ts'), header + `
+test('saves', async ({ page }) => {
+  await page.goto('/save?amount=5');
+  await expect(page.locator('#out')).toHaveText('saved');
+});
+`);
+  writeFileSync(join(root, 'e2e/size.spec.ts'), header + `
+test('sizes', async ({ page }) => {
+  await page.goto('/size?amount=12');
+  await expect(page.locator('#out')).toHaveText('large');
+  await page.goto('/size?amount=3');
+  await expect(page.locator('#out')).toHaveText('small');
+});
+`);
+}
+
+test('Playwright does not count state an earlier edit left outside the server as a kill, with a hook, without one, or isolated', () => {
+  assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-pw-external-'));
+  const outside = mkdtempSync(join(tmpdir(), 'tmt-pw-external-state-'));
+  try {
+    externalStateProject(root);
+    const state = join(outside, 'state');
+    const runs = join(outside, 'runs');
+    const analyze = (...flags) => {
+      rmSync(state, { force: true });
+      rmSync(runs, { force: true });
+      return JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/rules.ts', '--runner', 'playwright', '--mutators', 'targeted', ...flags],
+        { ...process.env, TMT_TEST_STATE: state, TMT_TEST_RUNS: runs }));
+    };
+    const boundary = (report, line) => report.mutants.find(m => m.location.line === line && m.rule === 'comparison-boundary/v1');
+    const hook = ['--after-failed-trial', 'rm -f "$TMT_TEST_STATE"'];
+    for (const [flags, expected] of [[hook, 'survived'], [[], 'unstable'], [['--isolated-trials'], 'unstable'], [['--isolated-trials', ...hook], 'survived']] as [string[], string][]) {
+      const report = analyze(...flags);
+      assert.equal(report.operatorExecution, 'session');
+      assert.equal(boundary(report, 1).status, 'survived', JSON.stringify(report.mutants));
+      assert.equal(boundary(report, 2).status, expected, `${flags.join(' ')}: ${JSON.stringify(report.mutants)}`);
+      const traces = new Set(readFileSync(runs, 'utf8').trim().split('\n').map(line => line.split(' ')[1]));
+      // Warm runs record nothing; the baseline and isolated runs keep the project's setting.
+      assert.deepEqual([...traces].sort(), flags.includes('--isolated-trials') ? ['on'] : ['off', 'on']);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('Playwright warm trials wait less for a failing assertion and reach the verdicts of the full wait', () => {
+  assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-pw-expect-'));
+  const outside = mkdtempSync(join(tmpdir(), 'tmt-pw-expect-state-'));
+  try {
+    externalStateProject(root);
+    // Every edit of this rule is caught: both sides of the limit are asserted.
+    const config = join(root, 'playwright.config.ts');
+    writeFileSync(config, readFileSync(config, 'utf8').replace('timeout: 1_500', 'timeout: 5_000'));
+    const spec = join(root, 'e2e/size.spec.ts');
+    // The limit that applied is read from the failure itself: elapsed time says little on a busy machine.
+    writeFileSync(spec, readFileSync(spec, 'utf8').replace('amount=12', 'amount=10').replace('amount=3', 'amount=9') + `
+test.afterEach(({}, info) => {
+  const limit = info.errors.map(error => /Timeout:\\s+(\\d+)ms/.exec(error.message ?? '')?.[1]).find(Boolean);
+  if (limit) appendFileSync(process.env.TMT_TEST_WAITS, limit + '\\n');
+});
+`);
+    const waits = join(outside, 'waits');
+    const analyze = env => {
+      rmSync(waits, { force: true });
+      const report = JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/rules.ts', '--lines', 'src/rules.ts:2-2', '--runner', 'playwright', '--mutators', 'full'],
+        { ...process.env, TMT_TEST_STATE: join(outside, 'state'), TMT_TEST_RUNS: join(outside, 'runs'), TMT_TEST_WAITS: waits, ...env }));
+      return { report, waits: readFileSync(waits, 'utf8').trim().split('\n').map(Number) };
+    };
+    const short = analyze({});
+    const full = analyze({ TMT_PLAYWRIGHT_TRIAL_SHORTCUTS: '0' });
+    const verdicts = ({ report }) => report.mutants.map(m => `${m.location.start} ${m.rule ?? m.mutatorName} ${m.replacement} ${m.status}`).sort();
+    assert.deepEqual(verdicts(short), verdicts(full));
+    const kills = short.report.mutants.filter(m => m.status === 'killed' && !m.sharedWith).length;
+    assert.ok(kills >= 2, JSON.stringify(short.report.mutants));
+    assert.ok(short.report.trials.expectTimeoutCapMs >= 1_000 && short.report.trials.expectTimeoutCapMs < 5_000, JSON.stringify(short.report.trials));
+    assert.equal(full.report.trials.expectTimeoutCapMs, undefined);
+    // Only an isolated run, which keeps the project's settings, waits in full.
+    const inFull = short.waits.filter(ms => ms === 5_000).length;
+    const shortened = short.waits.filter(ms => ms === short.report.trials.expectTimeoutCapMs).length;
+    assert.ok(shortened >= 2 && shortened + inFull === short.waits.length && inFull <= short.report.trials.isolated, JSON.stringify([short.waits, short.report.trials]));
+    assert.ok(full.waits.length >= kills && full.waits.every(ms => ms === 5_000), JSON.stringify(full.waits));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('Playwright --audit overrides retries that CI turns on, stops at the first failure, and warns about a webServer that depends on CI', () => {
+  assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-pw-retries-'));
+  const outside = mkdtempSync(join(tmpdir(), 'tmt-pw-retries-state-'));
+  try {
+    externalStateProject(root);
+    const config = join(root, 'playwright.config.ts');
+    writeFileSync(config, readFileSync(config, 'utf8')
+      .replace("testDir: './e2e',", "testDir: './e2e', retries: process.env.CI ? 2 : 0,")
+      .replace("command: 'node server.mjs'", "command: process.env.CI ? 'node server.mjs' : 'node server.mjs --dev'"));
+    rmSync(join(root, 'e2e/save.spec.ts'));
+    writeFileSync(join(root, 'e2e/size.spec.ts'), `
+import { appendFileSync } from 'node:fs';
+import { expect, test } from '@playwright/test';
+for (const title of ['first', 'second']) {
+  test(title, async ({ page }) => {
+    appendFileSync(process.env.TMT_TEST_RUNS, title + '\\n');
+    await page.goto('/size?amount=10');
+    await expect(page.locator('#out')).toHaveText('large', { timeout: 1_000 });
+  });
+}
+`);
+    const runs = join(outside, 'runs');
+    const child = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/rules.ts', '--lines', 'src/rules.ts:2-2', '--runner', 'playwright', '--audit'],
+      { encoding: 'utf8', timeout: 300_000, env: { ...process.env, TMT_TEST_STATE: join(outside, 'state'), TMT_TEST_RUNS: runs } });
+    assert.equal(child.status, 0, child.stderr + child.stdout);
+    const report = JSON.parse(child.stdout);
+    assert.deepEqual(report.mutants.map(m => [m.status, m.audit?.status]), [['killed', 'agreed']], child.stdout);
+    // Two baseline tests, then one failing test for the trial and one for its replay.
+    assert.deepEqual(readFileSync(runs, 'utf8').trim().split('\n'), ['first', 'second', 'first', 'first']);
+    assert.equal(child.stderr.match(/starts a different webServer when CI is set/g)?.length, 1, child.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('Playwright leaves the Vite dependency cache of the original checkout alone', () => {
+  assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-pw-vite-')));
+  try {
+    for (const directory of ['src', 'e2e', 'node_modules/tiny-dep']) mkdirSync(join(root, directory), { recursive: true });
+    mkdirSync(join(root, 'node_modules/@playwright'));
+    for (const name of ['vite', '@playwright/test']) symlinkSync(realpathSync(join('node_modules', name)), join(root, 'node_modules', name), 'dir');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'pw-vite', type: 'module', dependencies: { 'tiny-dep': '1.0.0' } }));
+    writeFileSync(join(root, 'package-lock.json'), '{"lockfileVersion":3}');
+    writeFileSync(join(root, 'node_modules/tiny-dep/package.json'), JSON.stringify({ name: 'tiny-dep', version: '1.0.0', main: 'index.js' }));
+    writeFileSync(join(root, 'node_modules/tiny-dep/index.js'), 'module.exports = { unit: "yen" };\n');
+    writeFileSync(join(root, 'index.html'), '<p id="out"></p><script type="module" src="/src/main.ts"></script>');
+    writeFileSync(join(root, 'src/main.ts'), "import dep from 'tiny-dep';\nimport { isLarge } from './rules.ts';\ndocument.querySelector('#out')!.textContent = (isLarge(10) ? 'large ' : 'small ') + dep.unit;\n");
+    writeFileSync(join(root, 'src/rules.ts'), 'export const isLarge = (amount: number) => amount >= 10;\n');
+    writeFileSync(join(root, 'playwright.config.ts'), `
+import { defineConfig } from '@playwright/test';
+const baseURL = 'http://127.0.0.1:' + process.env.PORT;
+export default defineConfig({
+  testDir: './e2e',
+  use: { baseURL },
+  webServer: { command: 'node node_modules/vite/bin/vite.js --host 127.0.0.1 --strictPort --port ' + process.env.PORT, url: baseURL },
+});
+`);
+    writeFileSync(join(root, 'e2e/a.spec.ts'), `
+import { expect, test } from '@playwright/test';
+test('shows the size', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#out')).toHaveText('large yen');
+});
+`);
+    exec(process.execPath, ['node_modules/vite/bin/vite.js', 'optimize', root]);
+    const cache = join(root, 'node_modules/.vite');
+    const snapshot = () => readdirSync(cache, { recursive: true }).map(String).sort().map(path => {
+      const st = statSync(join(cache, path));
+      return [path, st.mtimeMs, st.isFile() ? readFileSync(join(cache, path), 'utf8') : null];
+    });
+    const before = snapshot();
+    assert.ok(before.some(([path]) => String(path).includes('tiny-dep')), JSON.stringify(before.map(([path]) => path)));
+    const report = JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/rules.ts', '--runner', 'playwright']));
+    assert.equal(report.operatorExecution, 'session', JSON.stringify(report).slice(0, 2_000));
+    assert.equal(report.mutants.find(m => m.rule === 'comparison-boundary/v1').status, 'killed');
+    assert.deepEqual(snapshot(), before);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

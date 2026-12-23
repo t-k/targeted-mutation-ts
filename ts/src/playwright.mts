@@ -8,6 +8,8 @@ import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.m
 import { formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { readProcessStartSignature } from './playwright-bridge.mjs';
+import { resolvePlaywrightConfig, warnCiDependentWebServer } from './playwright-config.mjs';
+import { isMaxFailuresNotice } from './playwright-plan.mjs';
 import { extract } from './extract.mjs';
 import { selectScope } from './scope.mjs';
 import { warnAfterFailedTrialFailureOnce } from './standard-plan.mjs';
@@ -141,7 +143,6 @@ const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url
 const sessionEntry = fileURLToPath(new URL('./playwright-session.mjs', import.meta.url));
 const serverPreloadUrl = pathToFileURL(fileURLToPath(new URL('./playwright-server-preload.mjs', import.meta.url))).href;
 const workerPreloadUrl = pathToFileURL(fileURLToPath(new URL('./playwright-worker-preload.mjs', import.meta.url))).href;
-const defaultConfigs = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map(ext => 'playwright.config.' + ext);
 
 export interface PlaywrightConfigWrapperOptions {
   injectServerPreload?: boolean;
@@ -154,9 +155,7 @@ export function createPlaywrightConfigWrapper(root: string, name?: string, {
   originsFile = '',
   bridgeEnv = null,
 }: PlaywrightConfigWrapperOptions = {}): string {
-  const selected = name ?? defaultConfigs.find(file => existsSync(resolve(root, file)));
-  if (!selected) throw new Error('Playwright runs require a project configuration file');
-  const original = inside(root, selected);
+  const original = resolvePlaywrightConfig(root, name);
   const wrapper = resolve(dirname(original), `.tmt-playwright-${randomUUID()}.config.mts`);
   const serializedBridgeEnv = JSON.stringify(bridgeEnv ?? {});
   const serializedServerPreload = JSON.stringify(injectServerPreload ? serverPreloadUrl : '');
@@ -276,6 +275,16 @@ const capTimeoutValue = (configured, fallback) => {
   if (!Number.isFinite(num) || num <= 0) return rawCap;
   return Math.min(num, rawCap);
 };
+// Both settings below follow the environment of the run at hand, like the timeout above: only warm trials set them.
+const capExpect = configured => {
+  const cap = Number(process.env.TMT_PW_EXPECT_TIMEOUT_CAP_MS);
+  if (!Number.isFinite(cap) || cap <= 0) return configured;
+  const limit = configured?.timeout === undefined ? 5_000 : Number(configured.timeout);
+  return { ...configured, timeout: limit > 0 ? Math.min(limit, cap) : cap };
+};
+const withoutArtifacts = use => process.env.TMT_PW_ARTIFACTS_OFF === '1'
+  ? { ...use, trace: 'off', video: 'off', screenshot: 'off' }
+  : use;
 const projects = config.projects?.map(project => {
   const configuredTimeout = project.timeout !== undefined ? project.timeout : config.timeout;
   const next = {
@@ -291,6 +300,9 @@ const projects = config.projects?.map(project => {
     configurable: true,
     get: () => capTimeoutValue(project.timeout, config.timeout),
   });
+  // A project without assertion settings of its own takes the top-level ones, which are capped below.
+  if (project.expect) Object.defineProperty(next, 'expect', { enumerable: true, configurable: true, get: () => capExpect(project.expect) });
+  Object.defineProperty(next, 'use', { enumerable: true, configurable: true, get: () => withoutArtifacts(project.use) });
   return next;
 });
 const webServer = Array.isArray(config.webServer) ? servers : servers[0];
@@ -306,6 +318,8 @@ Object.defineProperty(wrappedConfig, 'timeout', {
   configurable: true,
   get: () => capTimeoutValue(config.timeout, undefined),
 });
+Object.defineProperty(wrappedConfig, 'expect', { enumerable: true, configurable: true, get: () => capExpect(config.expect) });
+Object.defineProperty(wrappedConfig, 'use', { enumerable: true, configurable: true, get: () => withoutArtifacts(config.use) });
 export default wrappedConfig;
 `, { flag: 'wx' });
   return wrapper;
@@ -362,11 +376,14 @@ export function classifyPlaywright(report: PlaywrightJsonReport, exitCode: numbe
       file: workspace ? relative(workspace, resolve(report.config.rootDir, error.location!.file!)) : error.location!.file!,
       message: String(error.message ?? error),
     }));
-  const status = report.errors.length || incomplete || !tests.length ? 'error'
+  // `--max-failures` ends the run with a notice among the errors. The tests it left out are listed as skipped.
+  const errors = report.errors.filter((error) => !isMaxFailuresNotice(error?.message));
+  const bailed = errors.length < report.errors.length;
+  const status = errors.length || incomplete || !tests.length ? 'error'
     : timeout ? 'timeout' : unstable ? 'unstable'
       : exitCode === 0 && !failed && tests.some(test => test.status === 'passed') ? 'passed'
         : exitCode === 1 && failed ? 'failed' : 'error';
-  return { status, tests, files, errors: report.errors.map((error) => error.message), fileErrors };
+  return { status, tests, files, errors: errors.map((error) => error.message), fileErrors, ...(bailed ? { bailed } : {}) };
 }
 
 // Playwright takes test files as patterns, so a path is passed with its pattern characters escaped.
@@ -379,17 +396,22 @@ export const exactTestFilters = (root: string, tests: string[] = []): string[] =
   // Playwright treats bare patterns as case-insensitive. Explicit RegExp syntax preserves case.
   .map(file => new RegExp(`^${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).toString());
 
-export function buildPlaywrightTestArgs({ wrapper, timeout = 60_000, outputDir, projects = [], filters = [] }: {
+// `--retries=0` overrides the project's setting: templates retry twice with CI set, which tmt always sets, and a killed
+// edit would then run every failing test three times.
+export function buildPlaywrightTestArgs({ wrapper, timeout = 60_000, outputDir, projects = [], filters = [], bail = false }: {
   wrapper: string;
   timeout?: number;
   outputDir: string;
   projects?: string[];
   filters?: string[];
+  bail?: boolean;
 }): string[] {
   return [
     'test',
     '--config', wrapper,
     '--workers=1',
+    '--retries=0',
+    ...(bail ? ['--max-failures=1'] : []),
     '--reporter=json',
     '--global-timeout', String(Math.max(100, timeout - 3000)),
     ...projects.map(project => `--project=${project}`),
@@ -411,12 +433,15 @@ export interface PlaywrightRunSettings {
   tests?: string[];
   timeout?: number;
   original?: string;
+  // The first failure decides a run with an edit; the rest of the suite is not needed.
+  bail?: boolean;
+  isBaseline?: boolean;
   wrapperOptions?: PlaywrightConfigWrapperOptions;
   extraEnv?: Record<string, string>;
   signal?: AbortSignal;
 }
 
-function playwrightCommand(root: string, temp: string, { config, projects = [], tests = [], timeout = 60_000, original, wrapperOptions, extraEnv }: PlaywrightRunSettings = {}) {
+function playwrightCommand(root: string, temp: string, { config, projects = [], tests = [], timeout = 60_000, original, bail, wrapperOptions, extraEnv }: PlaywrightRunSettings = {}) {
   const bin = resolve(dirname(runnerPackage(root, 'playwright')), 'cli.js');
   const pidsFile = resolve(temp, 'playwright-rewrite-pids.jsonl');
   const effectiveWrapperOptions = {
@@ -433,7 +458,7 @@ function playwrightCommand(root: string, temp: string, { config, projects = [], 
   const server = resolve(temp, 'server.pid');
   const attempt = randomUUID();
   const args = [supervisor, pid, String(timeout), bin, ...buildPlaywrightTestArgs({
-    wrapper, timeout, outputDir: resolve(temp, 'results'), projects, filters: exactTestFilters(root, tests),
+    wrapper, timeout, outputDir: resolve(temp, 'results'), projects, filters: exactTestFilters(root, tests), bail,
   })];
   const options = {
     cwd: root, encoding: 'utf8' as const, timeout: timeout + 5000, maxBuffer: 4 * 1024 * 1024,
@@ -459,6 +484,7 @@ export function runPlaywright(root: string, temp: string, settings?: PlaywrightR
 
 export async function runPlaywrightAsync(root: string, temp: string, settings?: PlaywrightRunSettings): Promise<PlaywrightRunOutcome> {
   if (settings?.signal?.aborted) return { status: 'error', tests: [], output: 'aborted' };
+  if (settings?.isBaseline) await warnCiDependentWebServer(root, temp, { config: settings.config, original: settings.original ?? root });
   const command = playwrightCommand(root, temp, settings);
   try {
     const child = await runSupervisedCommand(command, settings?.signal, 'Playwright');
@@ -821,6 +847,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
       if (!readFileSync(path).equals(originals.get(file)!)) throw new Error(`Source changed during analysis: ${file}`);
       writeFileSync(path, output);
     }
+    await warnCiDependentWebServer(workspace, temp, { config: options.config, original: root });
     const manifest = resolve(temp, 'playwright-session.json');
     const output = resolve(temp, 'playwright-session.jsonl');
     liveOutputPath = output;

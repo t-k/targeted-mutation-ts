@@ -1,20 +1,22 @@
 import childProcess, { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { comparisonRecordsToTrace, createEmptyBucket, drainSpoolDirectory, writeAtomicJson } from './playwright-bridge.mjs';
+import { decideIsolatedTrial, decideWarmTrial, type ResetOutcome } from './playwright-confirm.mjs';
 import {
   assessIsolatedPlaywrightPass,
   classifyIsolatedStartupFailure,
   playwrightSessionEndEvent,
-  classifyPlaywrightWarmTrial,
   diffLocatorSnapshots,
   effectsFromPlaywrightRecords,
+  expectTimeoutCapMs,
   extractPlaywrightTimeoutMs,
   formatPlaywrightTimeoutReason,
   indexPlaywrightBaseline,
+  isExpectWait,
+  isMaxFailuresNotice,
   isolatedTrialSelection,
   checkPlaywrightTestSelection,
   resolvePlaywrightTestTimeout,
@@ -22,12 +24,12 @@ import {
   sampleWarmVerdicts,
   webServerStartAllowanceMs,
 } from './playwright-plan.mjs';
+import { loadPlaywrightRunner } from './playwright-config.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
 import { createDeadlineGrant } from './session-deadline.mjs';
 import { reachedTestsMs, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { sameObservations } from './trace-buffer.mjs';
 import { failedTests } from './vitest-reporter.mjs';
-import { runnerPackage } from './vitest.mjs';
 
 interface PlaywrightSessionMutant {
   id: string;
@@ -96,6 +98,12 @@ interface PlaywrightTestResult {
   parallelIndex?: number;
   retry?: number;
   errors?: PlaywrightReporterError[];
+}
+
+interface PlaywrightTestStep {
+  category?: string;
+  title?: string;
+  duration?: number;
 }
 
 interface PlaywrightCollectedTest {
@@ -322,18 +330,9 @@ async function runSession() {
     return;
   }
 
-  const pwPkgPath = runnerPackage(workspace, 'playwright');
-  const reqFromWorkspace = createRequire(pwPkgPath);
-  let TestRunner: (new (config: Record<string, unknown>, opts: Record<string, unknown>) => PlaywrightRunnerInstance) | null = null;
-  let playwrightLib: Record<string, { launchServer?: (opts: { headless: boolean }) => Promise<PlaywrightBrowserServer> }> | null = null;
-  try {
-    const pwCorePkg = reqFromWorkspace.resolve('playwright/package.json');
-    const runnerMod = reqFromWorkspace(resolve(dirname(pwCorePkg), 'lib/runner/index.js'));
-    TestRunner = runnerMod?.testRunner?.TestRunner ?? null;
-    playwrightLib = reqFromWorkspace(resolve(dirname(pwPkgPath), 'index.js'));
-  } catch {
-    TestRunner = null;
-  }
+  const { TestRunner: RunnerClass, library } = loadPlaywrightRunner(workspace);
+  const TestRunner = RunnerClass as (new (config: Record<string, unknown>, opts: Record<string, unknown>) => PlaywrightRunnerInstance) | null;
+  const playwrightLib = library as Record<string, { launchServer?: (opts: { headless: boolean }) => Promise<PlaywrightBrowserServer> }> | null;
   if (!TestRunner) {
     record({ unsupportedSession: 'playwright-runner-api-unavailable' });
     exitStatus = 0;
@@ -515,7 +514,18 @@ async function runSession() {
 
   const initialLocations = exactTestFilters(workspace, tests);
 
-  const executePass = async ({ phase, activeMutant, shift = 0, hitLimit, testIds, locations, maxFailures, timeoutMs = runTimeout }: {
+  // The longest wait for an assertion in the unmodified suite. Undefined until one was seen.
+  let longestExpectMs: number | undefined;
+  // Warm trials and their control runs wait less for an assertion and record no artifacts. Isolated runs and the
+  // baseline keep the project's own settings: they are what the shortened runs are checked against.
+  const shortcutsEnabled = process.env.TMT_PLAYWRIGHT_TRIAL_SHORTCUTS !== '0';
+  const warmRunEnvironment = (): Record<string, string> => {
+    if (!shortcutsEnabled) return {};
+    const cap = expectTimeoutCapMs(longestExpectMs);
+    return { TMT_PW_ARTIFACTS_OFF: '1', ...(cap === undefined ? {} : { TMT_PW_EXPECT_TIMEOUT_CAP_MS: String(cap) }) };
+  };
+
+  const executePass = async ({ phase, activeMutant, shift = 0, hitLimit, testIds, locations, maxFailures, timeoutMs = runTimeout, warm = false }: {
     phase: string;
     activeMutant?: string;
     shift?: number;
@@ -524,6 +534,7 @@ async function runSession() {
     locations?: string[];
     maxFailures?: number;
     timeoutMs?: number;
+    warm?: boolean;
   }) => {
     rmSync(recordsFile, { force: true });
     setSessionMode({ phase, activeMutant, shift, hitLimit });
@@ -555,7 +566,7 @@ async function runSession() {
       },
       onError(error: PlaywrightReporterError) {
         const msg = String(error?.message ?? error);
-        if (/^Testing stopped early after \d+ maximum allowed failures\.$/.test(msg.trim())) return;
+        if (isMaxFailuresNotice(msg)) return;
         errors.push(msg);
         if (error?.location?.file) {
           fileErrors.push({ file: relative(workspace, error.location.file), message: msg });
@@ -564,6 +575,9 @@ async function runSession() {
       onTestBegin(testCase: PlaywrightTestCase) {
         startedTests++;
         activeTest = formatTestName(testCase);
+      },
+      onStepEnd(_testCase: PlaywrightTestCase, _result: PlaywrightTestResult, step: PlaywrightTestStep) {
+        if (phase === 'baseline' && isExpectWait(step)) longestExpectMs = Math.max(longestExpectMs ?? 0, step.duration!);
       },
       onTestEnd(testCase: PlaywrightTestCase, result: PlaywrightTestResult) {
         activeTest = null;
@@ -610,8 +624,10 @@ async function runSession() {
 
     const timeoutPlan = resolvePlaywrightTestTimeout(loadedConfig, activeProjects, timeoutMs);
     const trialCeilingMs = Math.max(500, timeoutMs - 2_000);
-    const prevTimeoutCap = process.env.TMT_PW_TEST_TIMEOUT_CAP_MS;
-    process.env.TMT_PW_TEST_TIMEOUT_CAP_MS = String(trialCeilingMs);
+    // Read by the config wrapper, which Playwright evaluates again for every run and in every worker.
+    const passEnvironment = { TMT_PW_TEST_TIMEOUT_CAP_MS: String(trialCeilingMs), ...(warm ? warmRunEnvironment() : {}) };
+    const previousEnvironment = Object.keys(passEnvironment).map(name => [name, process.env[name]] as const);
+    Object.assign(process.env, passEnvironment);
     let watchTimer: ReturnType<typeof setTimeout> | null = null;
     const deadlineFired = new Promise(resolveTimeout => {
       watchTimer = setTimeout(async () => {
@@ -638,8 +654,10 @@ async function runSession() {
       ]);
     } finally {
       if (watchTimer !== null) clearTimeout(watchTimer);
-      if (prevTimeoutCap === undefined) delete process.env.TMT_PW_TEST_TIMEOUT_CAP_MS;
-      else process.env.TMT_PW_TEST_TIMEOUT_CAP_MS = prevTimeoutCap;
+      for (const [name, value] of previousEnvironment) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
     }
 
     const records = readRecordsFile(recordsFile);
@@ -946,7 +964,7 @@ async function runSession() {
     afterFailedTrialFailures: number;
   } = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], fallbackReasons: Object.create(null), afterFailedTrialRuns: 0, afterFailedTrialFailures: 0 };
 
-  const invokeAfterFailedTrial = async (reason: string, mutantId: string) => {
+  const invokeAfterFailedTrial = async (reason: string, mutantId: string): Promise<ResetOutcome> => {
     if (!afterFailedTrial) return { ran: false, ok: true };
     const hookStartedAt = Date.now();
     const res = await runAfterFailedTrialHookAsync(afterFailedTrial, {
@@ -962,34 +980,70 @@ async function runSession() {
       totals.afterFailedTrialRuns++;
       const ok = res.status === 0 && !res.error;
       if (!ok) totals.afterFailedTrialFailures++;
-      return { ...res, ok };
+      return { ran: true, ok };
     }
     return { ran: false, ok: true };
   };
 
-  // Run an isolated trial with a freshly booted webServer (activating the mutant BEFORE webServer boot so
-  // `serverStatic` bindings evaluate with the mutant active) and full worker preload + inventory verification.
   // Managed-server breakdowns of isolated trials, for `playwrightSessionEndEvent`.
   const serverBreakdowns: Array<{ id: string; outcome: PlaywrightTrialOutcome }> = [];
   const noteRunnerBreakdown = (mutant: PlaywrightSessionMutant, outcome: PlaywrightTrialOutcome) => {
     if (outcome.status === 'error') serverBreakdowns.push({ id: mutant.id, outcome });
     return outcome;
   };
+  const testFilters = (testIds: string[]) =>
+    exactTestFilters(workspace, testIds.map(id => passedTests.get(id)?.file).filter((f): f is string => Boolean(f)));
+
+  // The tests that decided an isolated kill, on a freshly booted webServer without the edit.
+  const runIsolatedControl = async (testIds: string[]): Promise<{ ok: boolean; reason?: string }> => {
+    if (!await stopManagedServer()) return { ok: false, reason: 'the webServer did not stop, so the tests could not run without the edit' };
+    drainSpoolDirectory(spoolDir, createEmptyBucket());
+    setSessionMode({ phase: 'control' });
+    const started = await startManagedServer();
+    if (started.status !== 'passed') return { ok: false, reason: 'the webServer did not start without the edit either' };
+    // The server itself did not start with the edit: that it starts without the edit is the whole check.
+    if (!testIds.length) return { ok: true };
+    grantDeadline(runTimeout);
+    const pass = await executePass({ phase: 'control', testIds, locations: testFilters(testIds), maxFailures: 1 });
+    const passed = new Set(pass.tests.filter(t => t.status === 'passed').map(t => t.id));
+    return { ok: pass.status === 'passed' && testIds.every(id => passed.has(id)) };
+  };
+
   const runIsolatedTrial = async (mutant: PlaywrightSessionMutant, plan: PlaywrightPlan, fallbackReason?: string): Promise<PlaywrightTrialOutcome> => {
     totals.isolated++;
     if (fallbackReason) {
       totals.fallbackReasons[fallbackReason] = (totals.fallbackReasons[fallbackReason] ?? 0) + 1;
     }
+    let runs = 0;
+    return decideIsolatedTrial({
+      runTrial: () => {
+        if (runs++ > 0) grantDeadline(runTimeout);
+        return runIsolatedOnce(mutant, plan, fallbackReason);
+      },
+      runControl: runIsolatedControl,
+      reset: reason => invokeAfterFailedTrial(reason, mutant.id),
+    });
+  };
+
+  // One run with a freshly booted webServer (activating the mutant BEFORE webServer boot so `serverStatic` bindings
+  // evaluate with the mutant active) and full worker preload + inventory verification.
+  const runIsolatedOnce = async (mutant: PlaywrightSessionMutant, plan: PlaywrightPlan, fallbackReason?: string): Promise<{
+    outcome: PlaywrightTrialOutcome;
+    ranTestIds: string[];
+    reset: ResetOutcome;
+  }> => {
+    let reset: ResetOutcome = { ran: false, ok: true };
     const activeId = mutant.active ?? mutant.id;
     const stopStartedAt = Date.now();
     const stopped = await stopManagedServer();
     const serverStopMs = Date.now() - stopStartedAt;
     if (!stopped) {
-      return noteRunnerBreakdown(mutant, {
+      const outcome = noteRunnerBreakdown(mutant, {
         status: 'error',
         statusReason: 'Playwright webServer failed to stop cleanly before isolated trial',
         ...(fallbackReason ? { fallback: fallbackReason } : {}),
       });
+      return { outcome, ranTestIds: [], reset };
     }
 
     drainSpoolDirectory(spoolDir, createEmptyBucket());
@@ -1006,8 +1060,8 @@ async function runSession() {
     if (started.status !== 'passed') {
       const startupBucket = createEmptyBucket();
       drainSpoolDirectory(spoolDir, startupBucket);
-      await invokeAfterFailedTrial('startup-failed', mutant.id);
-      return noteRunnerBreakdown(mutant, classifyIsolatedStartupFailure({
+      reset = await invokeAfterFailedTrial('startup-failed', mutant.id);
+      const outcome = noteRunnerBreakdown(mutant, classifyIsolatedStartupFailure({
         plan,
         started,
         startupHitCount: startupBucket.hitCount,
@@ -1015,6 +1069,7 @@ async function runSession() {
         fallbackReason,
         serverStartMs,
       }));
+      return { outcome, ranTestIds: [], reset };
     }
 
     const { expectedTestIds, locations: targetLocations, testIds: isolatedTestIds } =
@@ -1036,8 +1091,9 @@ async function runSession() {
     const cleanupMs = Date.now() - cleanupStartedAt;
 
     if (isoPass.status !== 'passed') {
-      await invokeAfterFailedTrial(isoPass.status, mutant.id);
+      reset = await invokeAfterFailedTrial(isoPass.status, mutant.id);
     }
+    const ranTestIds = isoPass.tests.filter(t => t.status !== 'skipped' && passedTests.has(t.id)).map(t => t.id);
 
     const enrichedIsoPass = isoPass.timedOut
       ? {
@@ -1056,9 +1112,10 @@ async function runSession() {
       plan,
       expectedTestIds,
       passedTests,
+      activeId,
     });
 
-    // A kill stands on the failed test. Any other reading of a trial whose server then did not stop is not
+    // A kill is still checked against a run without the edit. Any other reading of a trial whose server then did not stop is not
     // trusted: the server may have been in that state while the tests ran.
     if (!stoppedAfterTrial) {
       const breakdown = {
@@ -1067,8 +1124,8 @@ async function runSession() {
         ...(fallbackReason ? { fallback: fallbackReason } : {}),
       };
       noteRunnerBreakdown(mutant, breakdown);
-      // The kill is kept; the session is still reported as broken down.
-      if (assessed.status !== 'killed') return breakdown;
+      // The session is reported as broken down whatever becomes of the kill.
+      if (assessed.status !== 'killed') return { outcome: breakdown, ranTestIds, reset };
     }
 
     let effectsObj = {};
@@ -1093,13 +1150,14 @@ async function runSession() {
       if (uiDiffs.length) uiDiffsObj = { uiDiffs };
     }
     const reachedTests = reachedTestsForPlan(plan);
-    return {
+    const outcome = {
       ...assessed,
       ...effectsObj,
       ...uiDiffsObj,
       ...(reachedTests.length ? { reachedTests } : {}),
       ...(fallbackReason ? { fallback: fallbackReason } : {}),
     };
+    return { outcome, ranTestIds, reset };
   };
 
   const decideList = async (items: Array<{ mutant: PlaywrightSessionMutant; plan: PlaywrightPlan }>, emitResult: (mutant: PlaywrightSessionMutant, result: PlaywrightTrialOutcome) => void) => {
@@ -1124,59 +1182,32 @@ async function runSession() {
           continue;
         }
         const activeId = mutant.active ?? mutant.id;
-        const targetLocations = exactTestFilters(workspace, plan.orderedTestIds.map((id: string) => passedTests.get(id)?.file).filter((f): f is string => Boolean(f)));
-
         warmAttempted.add(mutant.id);
-        const trialPass = await executePass({
-          phase: 'trial',
-          activeMutant: activeId,
-          shift: mutant.shift ?? 0,
-          hitLimit: plan.hitLimit,
-          testIds: plan.orderedTestIds,
-          locations: targetLocations,
-          maxFailures: 1,
-          timeoutMs: runTimeout,
-        });
-
-        if (trialPass.status !== 'passed') {
-          const hook = await invokeAfterFailedTrial(trialPass.status, mutant.id);
-          if (hook.ran && !hook.ok) {
-            serverRestarts++;
-            const stoppedOk = await stopManagedServer();
-            if (stoppedOk && serverRestarts <= MAX_SERVER_RESTARTS) {
-              setSessionMode({ phase: 'control' });
-              const restarted = await startManagedServer();
-              if (restarted.status !== 'passed') serverRestarts = MAX_SERVER_RESTARTS + 1;
-            } else {
-              serverRestarts = MAX_SERVER_RESTARTS + 1;
-            }
-            fallbackQueue.push({ ...item, reason: 'after-failed-trial-error' });
-            continue;
-          }
-        }
-
-        const ranIds = trialPass.tests.map(t => t.id).filter(id => passedTests.has(id));
-        const executedTestIds = ranIds.length ? ranIds : plan.orderedTestIds;
-        const controlLocations = exactTestFilters(workspace, executedTestIds.map((id: string) => passedTests.get(id)?.file).filter((f): f is string => Boolean(f)));
-
-        const controlPass = await executePass({
-          phase: 'control',
-          activeMutant: undefined,
-          shift: 0,
-          hitLimit: undefined,
-          testIds: executedTestIds,
-          locations: controlLocations,
-          maxFailures: 1,
-          timeoutMs: runTimeout,
-        });
-
-        const classified = classifyPlaywrightWarmTrial({
+        // The estimate covers one trial and one control run per edit; a hook can ask for one more of each.
+        const runs = { trial: 0, control: 0 };
+        const grantRepeat = (kind: 'trial' | 'control') => { if (runs[kind]++ > 0) grantDeadline(runTimeout); };
+        const { decision: classified, trialPass, executedTestIds } = await decideWarmTrial({
           activeId,
           plan,
-          trialPass,
-          controlPass,
-          executedTestIds,
           passedTests,
+          runTrial: () => {
+            grantRepeat('trial');
+            return executePass({
+              phase: 'trial',
+              activeMutant: activeId,
+              shift: mutant.shift ?? 0,
+              hitLimit: plan.hitLimit,
+              testIds: plan.orderedTestIds,
+              locations: testFilters(plan.orderedTestIds),
+              maxFailures: 1,
+              warm: true,
+            });
+          },
+          runControl: testIds => {
+            grantRepeat('control');
+            return executePass({ phase: 'control', testIds, locations: testFilters(testIds), maxFailures: 1, warm: true });
+          },
+          reset: reason => invokeAfterFailedTrial(reason, mutant.id),
         });
 
         if (classified.verdict === 'settled') {
@@ -1302,6 +1333,9 @@ async function runSession() {
       workers: 1,
       inWorker: totals.inWorker,
       isolated: totals.isolated,
+      ...(totals.inWorker && warmRunEnvironment().TMT_PW_EXPECT_TIMEOUT_CAP_MS
+        ? { expectTimeoutCapMs: Number(warmRunEnvironment().TMT_PW_EXPECT_TIMEOUT_CAP_MS) }
+        : {}),
       ...(fallbackReasons ? { fallbackReasons } : {}),
       ...(totals.afterFailedTrialRuns ? { afterFailedTrialRuns: totals.afterFailedTrialRuns } : {}),
       ...(totals.afterFailedTrialFailures ? { afterFailedTrialFailures: totals.afterFailedTrialFailures } : {}),

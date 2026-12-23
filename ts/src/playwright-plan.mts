@@ -82,6 +82,11 @@ interface ProjectDependencies {
 
 export const HIT_LIMIT_RE = /Mutation hit limit reached/;
 
+// The notice Playwright reports as an error when `maxFailures` ends a run.
+export function isMaxFailuresNotice(message: unknown): boolean {
+  return /^Testing stopped early after \d+ maximum allowed failures\.$/.test(String(message).trim());
+}
+
 // Normalize Playwright per-test worker records into the shape consumed by `standard-plan.mjs` and `playwright-bridge.mjs`.
 export function indexPlaywrightBaseline(
   records: WorkerRecord[] | undefined,
@@ -206,6 +211,18 @@ export function hasHitLimitFailure(pass: PlaywrightPass | null | undefined): boo
   return false;
 }
 
+// The failed tests that can speak for an edit: those that ran it in the baseline, or in this trial. A test that never
+// ran the edit fails for another reason, such as state an earlier trial left behind.
+function failuresReachingEdit(pass: PlaywrightPass, { reaching, activeId, passedTests }: {
+  reaching: Iterable<string>;
+  activeId?: string | number;
+  passedTests: Map<string, TestIdentity>;
+}) {
+  const failed = (pass.tests ?? []).filter(t => t.status === 'failed' && passedTests.has(t.id!));
+  const reached = new Set([...reaching, ...(activeId === undefined ? [] : perTestSwitchHitsMap(pass.records, activeId).keys())]);
+  return { failed, reaching: failed.filter(t => reached.has(t.id!)).map(({ id, project, file, name }) => ({ id, project, file, name })) };
+}
+
 // Verify post-trial control pass: every expected test must pass AND each individual test's switch hit count
 // must match its baseline `perTestHits` (preventing cross-test hit redistribution like [1, 1] -> [2, 0]).
 export function verifyPlaywrightControl(
@@ -262,15 +279,10 @@ export function classifyPlaywrightWarmTrial({ activeId, plan, trialPass, control
     };
   }
 
-  const failed = (trialPass.tests ?? []).filter(t => t.status === 'failed' && passedTests.has(t.id!));
+  const { failed, reaching } = failuresReachingEdit(trialPass, { reaching: plan.orderedTestIds ?? executedTestIds, activeId, passedTests });
   if ((trialPass.totalHits ?? 0) > 0 && failed.length > 0 && !trialPass.unstable) {
-    return {
-      verdict: 'settled',
-      result: {
-        status: 'killed',
-        tests: failed.map(({ id, project, file, name }) => ({ id, project, file, name })),
-      },
-    };
+    if (!reaching.length) return { verdict: 'fallback', reason: 'unreached-test-failed', needsServerRestart: false };
+    return { verdict: 'settled', result: { status: 'killed', tests: reaching } };
   }
 
   const trialPassedIds = new Set((trialPass.tests ?? []).filter(t => t.status === 'passed').map(t => t.id));
@@ -372,6 +384,21 @@ export function resolvePlaywrightTestTimeout(loadedConfig: TimeoutConfig | null 
     ...(maxConfigTimeoutMs > 0 ? { configTimeoutMs: maxConfigTimeoutMs } : {}),
     cappedFromConfig: maxConfigTimeoutMs > trialCeilingMs,
   };
+}
+
+// Whether a reported step is a wait that `expect.timeout` limits. `toPass` has a limit of its own and is left out; the
+// assertions it repeats are steps themselves.
+export function isExpectWait(step: { category?: string; title?: string; duration?: number } | null | undefined): boolean {
+  return step?.category === 'expect' && Number.isFinite(step.duration) &&
+    !/^(?:Expect "(?:poll |soft |not )*toPass"|expect(?:\.(?:poll|soft|not))*\.toPass)$/.test(step.title ?? '');
+}
+
+const MIN_EXPECT_TIMEOUT_MS = 1_000;
+
+// The limit for one assertion in a warm trial: three times the longest wait of the unmodified suite, at least a
+// second. The config wrapper never raises the project's own limit to it. No cap without a measured assertion.
+export function expectTimeoutCapMs(longestBaselineMs: number | undefined): number | undefined {
+  return longestBaselineMs === undefined ? undefined : Math.max(MIN_EXPECT_TIMEOUT_MS, Math.ceil(longestBaselineMs * 3));
 }
 
 const PLAYWRIGHT_TIMEOUT_RES = [
@@ -581,26 +608,33 @@ export function classifyIsolatedStartupFailure({ plan, started, startupHitCount,
   };
 }
 
-export function assessIsolatedPlaywrightPass({ isoPass, plan, expectedTestIds, passedTests }: {
+export function assessIsolatedPlaywrightPass({ isoPass, plan, expectedTestIds, passedTests, activeId }: {
   isoPass: PlaywrightPass;
   plan: TrialPlan;
   expectedTestIds: string[];
   passedTests: Map<string, TestIdentity>;
-}) {
+  activeId?: string | number;
+}): { status: string; statusReason?: string; tests?: TestIdentity[] } {
   if (hasHitLimitFailure(isoPass) || (isoPass.totalHits ?? 0) > plan.hitLimit! || HIT_LIMIT_RE.test(isoPass.output ?? '')) {
     return { status: 'timeout', statusReason: 'Mutation hit limit reached' };
   }
   if (isoPass.status === 'timeout' || isoPass.timedOut) {
     return { status: 'timeout', statusReason: isoPass.statusReason ?? 'Playwright test timeout' };
   }
-  const failed = (isoPass.tests ?? []).filter(t => t.status === 'failed' && passedTests.has(t.id!));
+  // The server evaluated a `server-static` edit before any test, so every test ran with it.
+  const { failed, reaching } = failuresReachingEdit(isoPass, {
+    reaching: plan.serverStatic ? passedTests.keys() : expectedTestIds, activeId, passedTests,
+  });
   // Even `serverStatic` trials must prove the active switch fired (`totalHits > 0` harvested from boot/spool/request)!
   const haveHits = (isoPass.totalHits ?? 0) > 0;
   if (haveHits && failed.length > 0 && !isoPass.unstable && !isoPass.errors?.length) {
-    return {
-      status: 'killed',
-      tests: failed.map(({ id, project, file, name }) => ({ id, project, file, name })),
-    };
+    if (!reaching.length) {
+      return {
+        status: 'unstable',
+        statusReason: 'Only tests that never ran this edit failed (state left by another test or trial, or a test that depends on an earlier one)',
+      };
+    }
+    return { status: 'killed', tests: reaching };
   }
   const actualPassed = new Set((isoPass.tests ?? []).filter(t => t.status === 'passed').map(t => t.id));
   if (haveHits && isoPass.status === 'passed' && !isoPass.errors?.length && !failed.length &&
