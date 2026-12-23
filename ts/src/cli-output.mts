@@ -284,7 +284,7 @@ Profiles (analyze):
   --displace-thresholds         Also try displaced thresholds (Vitest and Playwright).
   --concurrency N               Vitest workers that share the mutations (default: CPU count minus one).
                                 --concurrency 1 runs one suite at a time (also the focused recording run).
-                                With --runner node: concurrent mutant processes (default: up to 4).
+                                With --runner node: concurrent mutant processes (default: half the CPUs, or up to 4 on small machines).
                                 With --witnesses: suite runs side by side (default: up to 8).
   --verify-trials N             Run N of the mutations decided inside sessions again in fresh runs and
                                 report any verdict that differs (Vitest and Playwright).

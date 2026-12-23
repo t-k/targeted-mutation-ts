@@ -1,0 +1,8 @@
+Runner: Vitest, Playwright, Node
+Values: Integer, NegativeZero, Fraction, NaN, BigInt, String, Date, Mixed
+Place: Test, Outside, Concurrent
+Boundary: Seen, Missing
+Constraint: None, Unreachable, Violated
+Recording: Full, Partial
+IF [Recording]="Partial" THEN [Runner]="Node";
+IF [Constraint]<>"None" THEN [Values] IN {"Integer","Mixed"} AND [Boundary]="Missing";

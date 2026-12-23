@@ -82,6 +82,8 @@ export type NodeObservation = {
   isWorker?: boolean;
   untrackedChildSpawned?: boolean;
   childSpawned?: boolean;
+  // The process ran code in a `vm` context of its own, whose coverage is not recorded.
+  foreignContext?: boolean;
   concurrentTestsDetected?: boolean;
   coverage?: { static: Record<string, number>; perTest: Record<string, Record<string, number>> };
   observed?: Record<string, unknown>;
