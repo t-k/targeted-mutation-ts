@@ -308,14 +308,17 @@ export function shiftTrials(prepared: PreparedAnalysis, { sampledPriorKeys = nul
 
 // A comparison boundary is the same edit in both parts, so the session's run of it answers the focused trial.
 // A threshold or tightening trial is answered by the extra trial the session ran for the same comparison and shift.
-function sessionVerdicts(session: SessionReport, extras: ShiftExtra[] = [], { trustUnreached = false }: { trustUnreached?: boolean } = {}): (trial: OperatorTrial) => TrialVerdict | undefined {
+function sessionVerdicts(session: SessionReport, extras: ShiftExtra[] = [], { trustUnreached = false, keepUnstable = false }: { trustUnreached?: boolean; keepUnstable?: boolean } = {}): (trial: OperatorTrial) => TrialVerdict | undefined {
   const effectiveStatus = (mutant: OperatorMutant | SessionExtraResult): string =>
     (mutant.status === 'ignored' && mutant.auditStatus ? mutant.auditStatus : mutant.status);
   const effectiveTests = (mutant: OperatorMutant | SessionExtraResult): TestCaseResult[] | undefined =>
     (mutant.status === 'ignored' && mutant.auditTests ? mutant.auditTests : mutant.tests);
+  // A Playwright session ends as `unstable` when the tests fail without the edit too. One more run with the edit would
+  // fail for the same outside reason and read as a kill, so that answer stands.
+  const answers = (status: string) => definitive.has(status) || (keepUnstable && status === 'unstable');
   const shifted = new Map<string, SessionExtraResult | undefined>(extras.map((extra, index) => [`${extra.file}:${extra.at}:${shiftText(extra.shift)}`,
     (session.extras ?? []).find((result) => result.extra === index)]));
-  const swaps = new Map<string, OperatorMutant>(session.mutants.filter((mutant) => mutant.operatorSwap && definitive.has(effectiveStatus(mutant)))
+  const swaps = new Map<string, OperatorMutant>(session.mutants.filter((mutant) => mutant.operatorSwap && answers(effectiveStatus(mutant)))
     .map((mutant) => [`${mutant.location.file}:${mutant.operatorSwap!.join(':')}`, mutant]));
   return (trial) => {
     const shift = shiftOf(trial);
@@ -323,7 +326,7 @@ function sessionVerdicts(session: SessionReport, extras: ShiftExtra[] = [], { tr
       : trial.rule !== trial.site.rule || trial.source ? undefined
         : swaps.get(`${trial.site.location.file}:${trial.edit[0]}:${trial.replacement}`);
     const status = mutant ? effectiveStatus(mutant) : undefined;
-    if (!mutant || !status || !definitive.has(status)) return undefined;
+    if (!mutant || !status || !answers(status)) return undefined;
     const keepUnreached = trustUnreached && status === 'unreached' && mutant.evidence === 'coverage';
     // The focused analysis decides between unreached and survived from its own recorded comparisons,
     // unless a soundness-gated Playwright session already proved the edit was unreached by coverage.
@@ -810,7 +813,7 @@ async function runPlaywrightTargetedSession(
     activePrepared = { ...activePrepared, options: { ...activePrepared.options, sampledPriorKeys } };
   }
 
-  const baseSettled = sessionVerdicts(session, extras, { trustUnreached: session.sourceApplication !== 'unconfirmed' });
+  const baseSettled = sessionVerdicts(session, extras, { trustUnreached: session.sourceApplication !== 'unconfirmed', keepUnstable: true });
   const inputByFile = new Map<string, Buffer>((activePrepared.subjects ?? []).map((subject) => [subject.file, subject.input]));
   const skipKilledMap = runOptions.skipKilledMap as PriorKilledMap | undefined;
   const checkpointStore = runOptions.checkpointStore as CheckpointStore | undefined;

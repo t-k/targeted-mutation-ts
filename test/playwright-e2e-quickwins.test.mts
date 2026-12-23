@@ -1,0 +1,265 @@
+import assert from 'node:assert/strict';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { verdict } from '../src/analysis.mjs';
+import { renderMarkdown, renderText } from '../src/cli-output.mjs';
+import { describeCiWebServerDifference, warnCiDependentWebServer } from '../src/playwright-config.mjs';
+import { expectTimeoutCapMs, isExpectWait, isMaxFailuresNotice } from '../src/playwright-plan.mjs';
+import { buildPlaywrightTestArgs, classifyPlaywright, createPlaywrightConfigWrapper } from '../src/playwright.mjs';
+import { withCopy } from '../src/vitest.mjs';
+
+async function project(files: Record<string, string>, action: (root: string) => unknown) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-pw-quick-')));
+  try {
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), content);
+    }
+    await action(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function withEnvironment(values: Record<string, string | undefined>, action: () => unknown) {
+  const before = Object.keys(values).map(name => [name, process.env[name]] as const);
+  const apply = (entries: Iterable<readonly [string, string | undefined]>) => {
+    for (const [name, value] of entries) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  apply(Object.entries(values));
+  try {
+    await action();
+  } finally {
+    apply(before);
+  }
+}
+
+test('source-rewrite runs never retry, and only a run with an edit stops at its first failure', () => {
+  const args = (bail?: boolean) => buildPlaywrightTestArgs({ wrapper: 'w.mts', outputDir: 'out', filters: ['a'], ...(bail === undefined ? {} : { bail }) });
+  assert.ok(args().includes('--retries=0'));
+  assert.ok(!args().some(arg => arg.startsWith('--max-failures')));
+  assert.ok(!args(false).some(arg => arg.startsWith('--max-failures')));
+  assert.deepEqual(args(true).filter(arg => /^--(retries|max-failures)/.test(arg)), ['--retries=0', '--max-failures=1']);
+});
+
+test('a run that --max-failures ended is a kill, not a runner error', () => {
+  const report = (statuses: string[], errors: string[] = []) => ({
+    config: { rootDir: '/w', projects: [{ name: 'chromium', metadata: { tmtBrowser: 'chromium' } }] },
+    errors: errors.map(message => ({ message })),
+    suites: [{ specs: statuses.map((status, index) => ({
+      id: `t${index}`, file: 'a.spec.ts', title: `t${index}`,
+      tests: [{ projectName: 'chromium', status: { passed: 'expected', failed: 'unexpected', skipped: 'skipped' }[status]!, results: status === 'skipped' ? [] : [{ status }] }],
+    })) }],
+  });
+  const notice = 'Testing stopped early after 1 maximum allowed failures.';
+  const baseline = classifyPlaywright(report(['passed', 'passed', 'passed']) as any, 0);
+  assert.equal('bailed' in baseline, false);
+  const stopped = classifyPlaywright(report(['passed', 'failed', 'skipped'], [notice]) as any, 1);
+  assert.deepEqual([stopped.status, stopped.bailed, stopped.errors], ['failed', true, []]);
+  assert.equal(verdict(stopped as any, baseline as any), 'killed');
+  // A test skipped without the notice is a different inventory, and any other error still counts.
+  assert.equal(verdict(classifyPlaywright(report(['passed', 'failed', 'skipped']) as any, 1) as any, baseline as any), 'unstable');
+  assert.equal(classifyPlaywright(report(['passed', 'failed', 'skipped'], [notice, 'boom']) as any, 1).status, 'error');
+});
+
+test('only the exact --max-failures message is taken for its notice', () => {
+  for (const [message, expected] of [
+    ['Testing stopped early after 1 maximum allowed failures.', true],
+    ['\nTesting stopped early after 10 maximum allowed failures.\n', true],
+    ['Error: Testing stopped early after 1 maximum allowed failures.', false],
+    ['Testing stopped early after 1 maximum allowed failures. boom', false],
+    [undefined, false],
+  ] as const) assert.equal(isMaxFailuresNotice(message as any), expected, String(message));
+});
+
+test('the expect limit is three times the longest baseline wait and at least a second', () => {
+  assert.equal(expectTimeoutCapMs(undefined), undefined);
+  assert.deepEqual([0, 333, 334, 400.1, 400.5, 5_000].map(expectTimeoutCapMs), [1_000, 1_000, 1_002, 1_201, 1_202, 15_000]);
+  assert.equal(isExpectWait({ category: 'expect', title: 'Expect "toBeVisible"', duration: 3 }), true);
+  assert.equal(isExpectWait({ category: 'expect', title: 'Expect "poll toBe"', duration: 0 }), true);
+  assert.equal(isExpectWait({ category: 'expect', title: 'the page shows toPass', duration: 3 }), true);
+  assert.equal(isExpectWait({ category: 'expect', title: 'retry: expect.toPass', duration: 3 }), true);
+  assert.equal(isExpectWait({ category: 'expect', title: 'expect.toPassQuickly', duration: 3 }), true);
+  for (const step of [
+    undefined,
+    { category: 'pw:api', title: 'Click', duration: 3 },
+    { category: 'expect', title: 'Expect "toBeVisible"' },
+    { category: 'expect', title: 'Expect "toPass"', duration: 3 },
+    { category: 'expect', title: 'Expect "soft not toPass"', duration: 3 },
+    { category: 'expect', title: 'expect.soft.toPass', duration: 3 },
+    { category: 'expect', title: 'expect.soft.not.toPass', duration: 3 },
+  ]) assert.equal(isExpectWait(step), false, JSON.stringify(step));
+});
+
+test('the wrapped configuration shortens waits and drops artifacts only while a warm run asks for it', () => project({
+  'package.json': '{"type":"module"}',
+  'playwright.config.ts': `export default {
+    expect: { timeout: 8000, toHaveScreenshot: { maxDiffPixels: 3 } },
+    use: { trace: 'on', video: { mode: 'on' }, screenshot: 'on', locale: 'ja' },
+    webServer: { command: 'node s.mjs', url: 'http://127.0.0.1:4599' },
+    projects: [
+      { name: 'inherits' },
+      { name: 'own', expect: { timeout: 700 }, use: { video: 'on', colorScheme: 'dark' } },
+      { name: 'unlimited', expect: { timeout: 0 } },
+      { name: 'default', expect: {} },
+    ],
+  };`,
+}, async root => {
+  await withEnvironment({ TMT_WORKSPACE: root, TMT_ORIGINAL: undefined, TMT_PW_ARTIFACTS_OFF: undefined, TMT_PW_EXPECT_TIMEOUT_CAP_MS: undefined }, async () => {
+    const { default: config } = await import(pathToFileURL(createPlaywrightConfigWrapper(root)).href);
+    const limits = () => [config.expect.timeout, ...config.projects.map((p: any) => p.expect?.timeout)];
+    const plain = () => {
+      assert.deepEqual(limits(), [8_000, undefined, 700, 0, undefined]);
+      assert.deepEqual(config.use, { trace: 'on', video: { mode: 'on' }, screenshot: 'on', locale: 'ja' });
+      assert.deepEqual(config.projects.map((p: any) => p.use), [undefined, { video: 'on', colorScheme: 'dark' }, undefined, undefined]);
+    };
+    plain();
+    await withEnvironment({ TMT_PW_EXPECT_TIMEOUT_CAP_MS: '1200', TMT_PW_ARTIFACTS_OFF: '1' }, () => {
+      // Never above the project's own limit; no limit and the default of five seconds are both capped.
+      assert.deepEqual(limits(), [1_200, undefined, 700, 1_200, 1_200]);
+      assert.deepEqual(config.expect.toHaveScreenshot, { maxDiffPixels: 3 });
+      const off = { trace: 'off', video: 'off', screenshot: 'off' };
+      assert.deepEqual(config.use, { ...off, locale: 'ja' });
+      assert.deepEqual(config.projects[1].use, { ...off, colorScheme: 'dark' });
+    });
+    await withEnvironment({ TMT_PW_EXPECT_TIMEOUT_CAP_MS: '20000' }, () => assert.equal(config.expect.timeout, 8_000));
+    plain();
+  });
+}));
+
+test('webServer differences between a run with CI and one without are described without values that may be secret', () => {
+  const server = { command: 'vite dev', url: 'http://localhost:5173', reuseExistingServer: true, timeout: 1, env: { CI: '', KEY: 'a' } };
+  assert.equal(describeCiWebServerDifference([{ ...server, reuseExistingServer: false, timeout: 2, env: { CI: 'true', KEY: 'a' } }], [server]), null);
+  assert.equal(describeCiWebServerDifference([], []), null);
+  assert.equal(describeCiWebServerDifference([server], []), 'it has 1 webServer entries with CI and 0 without');
+  const changed = describeCiWebServerDifference(
+    [{ ...server, command: 'TOKEN=hunter2 NAME="two words" vite preview', port: 4173, env: { KEY: 'hunter3' } }], [server])!;
+  assert.match(changed, /webServer\.command is "TOKEN=\.\.\. NAME=\.\.\. vite preview" with CI and "vite dev" without/);
+  assert.match(changed, /webServer\.port is "4173" with CI and not set without/);
+  assert.match(changed, /webServer\.env differs in KEY/);
+  assert.doesNotMatch(changed, /hunter|two words/);
+  assert.match(describeCiWebServerDifference([server, { command: 'a' }], [server, { command: 'b' }])!, /webServer\[1\]\.command/);
+  assert.equal(describeCiWebServerDifference(
+    [{ command: "KEY='hunter two' a", url: 'http://localhost:1', cwd: 'dist', env: { B: '1', A: '1' } }], [{ command: 'a', url: 'http://localhost:2' }]),
+  'webServer.command is "KEY=... a" with CI and "a" without; webServer.url is "http://localhost:1" with CI and "http://localhost:2" without; ' +
+    'webServer.cwd is "dist" with CI and not set without; webServer.env differs in A, B');
+  assert.ok(describeCiWebServerDifference([{ command: 'x'.repeat(5_000) }], [{ command: 'a' }])!.length < 400, 'a long command is cut');
+});
+
+const configFor = (server: string) => ({
+  'package.json': '{"type":"module"}',
+  'playwright.config.ts': `import { defineConfig } from '@playwright/test';\nexport default defineConfig({ webServer: ${server} });\n`,
+});
+async function ciWarnings(server: string, times = 1, { files = configFor(server) as Record<string, string>, configs = [undefined] as Array<string | undefined> } = {}) {
+  const warnings: string[] = [];
+  await project(files, async root => {
+    symlinkSync(resolve('node_modules'), join(root, 'node_modules'), 'dir');
+    const temp = join(root, 'temp');
+    mkdirSync(temp);
+    for (let i = 0; i < times; i++) {
+      for (const config of configs) await warnCiDependentWebServer(root, temp, { config, original: root, onWarning: message => { warnings.push(message); } });
+    }
+  });
+  return warnings;
+}
+
+test('a webServer that depends on CI is announced once before the run', async () => {
+  const [changing, fixed] = await Promise.all([
+    ciWarnings("{ command: process.env.CI ? 'vite preview' : 'vite dev', url: 'http://localhost:4173', reuseExistingServer: !process.env.CI }", 2),
+    ciWarnings("{ command: 'vite dev', url: 'http://localhost:4173', reuseExistingServer: !process.env.CI, timeout: process.env.CI ? 2 : 1 }"),
+  ]);
+  assert.equal(changing.length, 1);
+  assert.match(changing[0], /^Warning: playwright\.config\.ts starts a different webServer when CI is set, and tmt always sets CI=true: webServer\.command is "vite preview" with CI and "vite dev" without\./);
+  assert.match(changing[0], /--config/);
+  assert.deepEqual(fixed, []);
+});
+
+test('a configuration that does not load gives no CI warning', async () => {
+  // Also when it loads only with CI, or only without: there is nothing to compare.
+  const all = await Promise.all([
+    ciWarnings('(() => { throw new Error("no") })()'),
+    ciWarnings("(() => { if (!process.env.CI) throw new Error('no'); return { command: 'a', port: 1 }; })()"),
+    ciWarnings("(() => { if (process.env.CI) throw new Error('no'); return { command: 'a', port: 1 }; })()"),
+    ciWarnings('', 1, { files: { 'package.json': '{}' } }),
+  ]);
+  assert.deepEqual(all, [[], [], [], []]);
+});
+
+test('the CI check reads the configuration that --config names, and each configuration on its own', async () => {
+  const files = { ...configFor("{ command: 'fixed', port: 1 }"), 'other.config.ts': configFor("{ command: process.env.CI ? 'a' : 'b', port: 1 }")['playwright.config.ts'] };
+  const warnings = await ciWarnings('', 1, { files, configs: [undefined, 'other.config.ts'] });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^Warning: other\.config\.ts starts/);
+});
+
+const cacheState = (directory: string) => readdirSync(directory, { recursive: true }).map(String).sort()
+  .map(path => { const st = statSync(join(directory, path)); return [path, st.mtimeMs, st.isFile() ? readFileSync(join(directory, path), 'utf8') : null]; });
+
+for (const [place, cache] of [['project', 'node_modules/.vite'], ['project', 'node_modules/.cache'], ['workspace package', 'packages/app/node_modules/.vite']]) {
+  test(`a copy has its own empty ${cache} (${place})`, () => project({
+    'package.json': '{}',
+    'node_modules/dep/index.js': 'module.exports = 1;',
+    [`${cache}/deps/react.js`]: 'prebundled',
+    [`${cache}/deps/_metadata.json`]: '{"hash":"original"}',
+  }, root => {
+    const original = join(root, cache);
+    utimesSync(join(original, 'deps/react.js'), 1_000, 1_000);
+    const before = cacheState(original);
+    const beforeDirectory = statSync(original).mtimeMs;
+    withCopy(root, workspace => {
+      const own = join(workspace, cache);
+      assert.equal(lstatSync(own).isDirectory(), true);
+      assert.deepEqual(readdirSync(own), []);
+      assert.equal(readFileSync(join(workspace, 'node_modules/dep/index.js'), 'utf8'), 'module.exports = 1;');
+      // What Vite does when the hash of the root differs: drop the directory and write its own.
+      rmSync(join(own, 'deps'), { recursive: true, force: true });
+      mkdirSync(join(own, 'deps'), { recursive: true });
+      writeFileSync(join(own, 'deps/_metadata.json'), '{"hash":"copy"}');
+    });
+    assert.deepEqual(cacheState(original), before);
+    assert.equal(statSync(original).mtimeMs, beforeDirectory);
+  }));
+}
+
+test('a cache hoisted above the project is not shared with the copy either', () => project({
+  'node_modules/.vite/deps/react.js': 'prebundled',
+  'node_modules/dep/index.js': '',
+  'app/package.json': '{}',
+}, root => withCopy(join(root, 'app'), workspace => {
+  assert.deepEqual(readdirSync(join(workspace, 'node_modules/.vite')), []);
+  assert.equal(existsSync(join(workspace, 'node_modules/dep/index.js')), true);
+})));
+
+const location = { file: 'src/a.ts', line: 1, column: 1, start: 0, end: 1 };
+const pullRequestReport = (extra = {}) => ({
+  schemaVersion: 1, runner: 'playwright', evaluation: 'evaluated', baseline: { status: 'passed', tests: 2 }, diagnostics: [],
+  mutants: [
+    { id: 'a', site: 'a', rule: 'r/v1', location, status: 'survived', warmServer: true },
+    { id: 'b', site: 'b', rule: 'r/v1', location, status: 'killed', warmServer: true },
+  ],
+  trials: { workers: 1, inWorker: 2, isolated: 3, fallbackReasons: { 'server-static': 1, 'control-differs': 2 } },
+  ...extra,
+});
+
+test('text and Markdown both say which results are not confirmed and why the session was left', () => {
+  const report = pullRequestReport({ sessionFallbackReason: 'missing-test-records', sourceApplication: 'unconfirmed' });
+  for (const output of [renderText(report as any), renderMarkdown(report as any), renderMarkdown(report as any, { summaryOnly: true })]) {
+    assert.match(output, /1 survivor was decided on a warm webServer.*--verify-trials 1/);
+    assert.match(output, /Isolated fallback \(3\): 2 control-differs, 1 server-static\./);
+    assert.match(output, /Session fallback: some tests left no coverage record \(missing-test-records\)\./);
+    assert.match(output, /no runtime switch observations were recorded and source-rewrite edits may not have reached the app/i);
+  }
+  assert.match(renderText(pullRequestReport({ sessionFallbackReason: 'something-new' }) as any), /Session fallback: something-new\./);
+});
+
+test('Markdown stays free of these notes when there is nothing to report, and for a listing', () => {
+  const quiet = renderMarkdown(pullRequestReport({ mutants: [], trials: { workers: 1, inWorker: 2, isolated: 0 } }) as any);
+  const listing = renderMarkdown(pullRequestReport({ evaluation: 'listed', sessionFallbackReason: 'missing-test-records', sourceApplication: 'unconfirmed' }) as any);
+  for (const output of [quiet, listing]) assert.doesNotMatch(output, /Session fallback|Isolated fallback|warm webServer|\*\*Warning:\*\*/);
+});

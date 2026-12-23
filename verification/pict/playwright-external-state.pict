@@ -1,0 +1,6 @@
+Path: Warm, Isolated
+Hook: None, Resets, Fails
+Edit: Breaks, Harmless
+Before: Clean, Dirty
+Leaves: Nothing, Pollution
+FailingTest: Reached, Unreached

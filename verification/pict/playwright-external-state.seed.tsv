@@ -1,0 +1,13 @@
+Path	Hook	Edit	Before	Leaves	FailingTest
+Warm	None	Breaks	Clean	Nothing	Reached
+Isolated	None	Breaks	Clean	Nothing	Reached
+Warm	Resets	Breaks	Clean	Nothing	Reached
+Isolated	Resets	Breaks	Clean	Nothing	Reached
+Warm	Resets	Harmless	Dirty	Nothing	Reached
+Warm	None	Harmless	Dirty	Nothing	Reached
+Isolated	None	Harmless	Dirty	Nothing	Reached
+Isolated	Resets	Harmless	Dirty	Nothing	Reached
+Warm	Resets	Harmless	Clean	Pollution	Reached
+Warm	Resets	Breaks	Dirty	Pollution	Reached
+Isolated	None	Breaks	Clean	Nothing	Unreached
+Warm	None	Breaks	Clean	Nothing	Unreached
