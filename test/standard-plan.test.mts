@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { cheapestFirst, fastestFirst, laneCount, laneLimits, openReasons, sampleSettled, indexCoverage, assessTrial, planInThread, settleInThread, sharePlans, timedRound, unanswered, withoutMutations, workerStarts } from '../src/standard-plan.mjs';
+import { cheapestFirst, fastestFirst, laneCount, laneLimits, openReasons, sampleSettled, indexCoverage, assessTrial, planInThread, settleInThread, sharePlans, staffLanes, timedRound, unanswered, withoutMutations, workerStarts } from '../src/standard-plan.mjs';
 
 const rows = readFileSync(new URL('../verification/pict/session-plan.tsv', import.meta.url), 'utf8')
   .trim().split('\n').slice(1).map(line => line.trim().split('\t'));
@@ -243,7 +243,9 @@ test('a further lane opens only where it finishes the test files sooner', () => 
   assert.equal(lanes([load(15_000), ...wide(209, 1_000, 0)], 4, 4), 1);
   // Each part of a cut file starts a worker of its own: with two long files, four starts instead of two.
   assert.equal(lanes([load(12_000, 13_000), load(12_000, 13_000)], 2, 3), 1);
-  assert.equal(lanes([load(12_000, 11_000), load(12_000, 11_000)], 2, 3), 2);
+  assert.equal(lanes([load(12_000, 11_000), load(12_000, 11_000)], 2, 4), 2);
+  // Four parts on three workers: one of them would run two parts after each other.
+  assert.equal(lanes([load(12_000, 11_000), load(12_000, 11_000)], 2, 3), 1);
   // A few short files beside the long one do not.
   assert.equal(lanes([load(15_000, 800), ...wide(3, 300, 800)], 4, 4), 3);
   assert.equal(lanes([load(15_000, 100), ...wide(20, 100, 100)], 4, 4), 3);
@@ -265,6 +267,60 @@ test('property: more lanes than one never leave the workers with more than they 
     assert.ok(slowest > busy, JSON.stringify({ files, workers, lanes }));
   }
   assert.ok(several > 100, String(several));
+});
+
+test('lanes divide the workers by what is left to run in them', () => {
+  const staff = (lanes: Array<[load: number, files: number]>, workers: number) => staffLanes(lanes.map(([work, files]) => ({ load: work, files })), workers);
+  assert.deepEqual(staff([], 4), []);
+  assert.deepEqual(staff([[10, 3]], 1), [1]);
+  // A lane gets no more workers than it has test files, however many are free.
+  assert.deepEqual(staff([[10, 3]], 8), [3]);
+  assert.deepEqual(staff([[100, 1], [10, 2]], 8), [1, 2]);
+  // What is free goes to the lane whose workers have the most to run; on a tie to the first.
+  assert.deepEqual(staff([[90, 9], [30, 9]], 4), [3, 1]);
+  assert.deepEqual(staff([[30, 9], [90, 9]], 4), [1, 3]);
+  assert.deepEqual(staff([[30, 9], [30, 9]], 3), [2, 1]);
+  // Workers that a lane already has share its load.
+  assert.deepEqual(staff([[40, 9], [90, 9]], 5), [2, 3]);
+  assert.deepEqual(staff([[90, 9], [40, 9]], 5), [3, 2]);
+  // Each lane needs a worker, so more lanes than workers cannot be staffed.
+  assert.throws(() => staff([[1, 1], [1, 1]], 1), /2 lanes cannot share 1 worker$/);
+  assert.throws(() => staff([[1, 1], [1, 1], [1, 1]], 2), /3 lanes cannot share 2 workers$/);
+});
+
+test('property: the lanes of a round never start more workers together than --concurrency allows', () => {
+  let seed = 11;
+  const random = (limit: number) => (seed = (seed * 48_271) % 2_147_483_647) % limit;
+  // How the estimated cost spreads over the entries: even, one long file, a long tail, or nothing measured.
+  const costs: Record<string, (file: number) => number> = {
+    even: () => 500, oneLong: file => (file === 0 ? 4_000 : 20), longTail: file => Math.round(6_000 / (file + 1)), mixed: () => random(3_000), unmeasured: () => 0,
+  };
+  let severalLanes = 0;
+  let overOnesOwn = 0;
+  for (let concurrency = 1; concurrency <= 32; concurrency++) {
+    for (const [shape, costOf] of Object.entries(costs)) {
+      for (const files of [1, 2, 3, 5, 8, 13, 40, 200]) {
+        const plans = Object.fromEntries(Array.from({ length: files }, (_, file) => [`f${file}`,
+          Array.from({ length: 1 + random(30) }, (_, entry) => ({ id: `${file}:${entry}`, cost: costOf(file) }))]));
+        const starts = random(1_500);
+        const loads = Object.values(plans).map(list => ({ work: list.reduce((sum, { cost }) => sum + 2 * (cost + 1), 0), entries: list.length, startMs: starts }));
+        const shares = sharePlans(plans, laneCount(loads, { maxLanes: concurrency, workers: concurrency }));
+        const workers = staffLanes(shares.map(share => ({ files: Object.keys(share).length,
+          load: Object.values(share).reduce((sum, list) => sum + starts + list.reduce((part, { cost }) => part + 2 * (cost + 1), 0), 0) })), concurrency);
+        const context = JSON.stringify({ concurrency, shape, files, workers });
+        assert.equal(workers.length, shares.length, context);
+        assert.ok(workers.reduce((sum, count) => sum + count, 0) <= concurrency, context);
+        assert.ok(workers.every((count, lane) => count >= 1 && count <= Object.keys(shares[lane]).length), context);
+        // No worker is left idle while a lane has a test file waiting for one.
+        const waiting = shares.some((share, lane) => Object.keys(share).length > workers[lane]);
+        assert.ok(!waiting || workers.reduce((sum, count) => sum + count, 0) === concurrency, context);
+        if (shares.length > 1) severalLanes++;
+        // What every lane having --concurrency workers of its own would have started.
+        if (shares.reduce((sum, share) => sum + Math.min(concurrency, Object.keys(share).length), 0) > concurrency) overOnesOwn++;
+      }
+    }
+  }
+  assert.ok(severalLanes > 100 && overOnesOwn > 50, JSON.stringify({ severalLanes, overOnesOwn }));
 });
 
 test('short test files are not cut: each cut would start another worker for them', () => {

@@ -97,10 +97,12 @@ If an unbundled installation reports that its compiler resolved to TypeScript 7,
 ## Use
 
 ```sh
+npx targeted-mutation doctor                       # look at the project first: runner, size, likely problems, a command to start with
 npx targeted-mutation analyze                      # every source file in the current project (default: targeted)
 npx targeted-mutation analyze src/cart.ts          # selected files, directories, globs, or '!pattern' exclusions (PROJECT defaults to '.')
 npx targeted-mutation analyze --lines src/cart.ts:10-40
 npx targeted-mutation analyze --since origin/main  # edits on lines changed since a revision (also flags weakened tests)
+npx targeted-mutation analyze --since origin/main --no-related    # run every test file, not the related ones first (Vitest)
 npx targeted-mutation analyze --since origin/main --undo-changes  # also: which changes do the tests pass without?
 npx targeted-mutation analyze --suggest-assertions # also: the exact value a weak assertion should compare with (Vitest)
 npx targeted-mutation analyze --mutators full      # full built-in StrykerJS-compatible mutation set (no StrykerJS required)
@@ -218,7 +220,7 @@ On a terminal the report is text. When the output is piped or redirected it is J
 
 When a long run is interrupted by `SIGINT` or `SIGTERM` (such as `timeout`) or finishes `incomplete` with `unevaluated` mutants, the CLI writes a partial report (`"interrupted": true`, `"unevaluatedCount"`) instead of losing progress; re-running the same command with the same `--checkpoint <file>` reuses all already-settled results and re-evaluates only the remaining `unevaluated` mutants to produce a complete report. Note that if `node` is launched through a version-manager shim (such as Volta or asdf), sending `SIGTERM` via `timeout` or CI can exit the shim before the underlying `node` process finishes flushing the partial report; invoke the resolved `node` binary directly (for example `$(volta which node)`) or wait for the output file to finish writing. For Playwright E2E suites that mutate external persistent state (such as a database), keep tests idempotent across repeated trial/control runs or pass `--after-failed-trial <cmd>` to reset state after failed trials. On Playwright, each test respects its `playwright.config` `timeout` when that limit fits inside the trial budget (`--timeout` minus 2s), and is capped to the trial budget otherwise.
 
-On Vitest 4 and 5 the mutations are decided inside running Vitest workers, several at a time, with a control run after each one. `--concurrency N` sets the number of workers, `--verify-trials N` re-runs a sample of those decisions in fresh Vitest runs, and `--isolated-trials` starts a fresh Vitest run for every mutation instead; see [How mutations run on Vitest](docs/analysis.md#how-mutations-run-on-vitest).
+On Vitest 4 and 5 the mutations are decided inside running Vitest workers, several at a time, with a control run after each one. `--concurrency N` sets the number of workers over all Vitest instances of the session, `--verify-trials N` re-runs a sample of those decisions in fresh Vitest runs, and `--isolated-trials` starts a fresh Vitest run for every mutation instead; see [How mutations run on Vitest](docs/analysis.md#how-mutations-run-on-vitest).
 
 `--deterministic` declares that the suite runs from the same state every time. Recorded comparison values then decide eligible comparison trials without re-running the tests, and each such decision is checked by `tmt-decide`, an executable extracted from a Lean 4 proof (with JavaScript instrumentation, observation collection, and test identity in the trusted runtime boundary). `--audit` re-runs those trials against the rewritten source and reports any disagreement.
 

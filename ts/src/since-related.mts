@@ -1,0 +1,71 @@
+// `--since` on Vitest starts with the test files that import the changed sources. Vitest finds them by following the
+// static imports, so a test that reaches a source another way (a computed import, a child process, a file it reads) is
+// not among them. The run is repeated with every test file whenever the related ones leave an edit without an answer.
+
+export interface SinceRelatedOptions {
+  since?: string;
+  runner?: string;
+  test?: string[];
+  related?: boolean;
+  'no-related'?: boolean;
+  audit?: boolean;
+  witnesses?: boolean;
+  list?: boolean;
+  checkpoint?: string;
+  'undo-changes'?: boolean;
+  [key: string]: unknown;
+}
+
+// Whether a run narrows itself. Any selection of tests the user made stands as it is, and so does `--no-related`.
+// Left out are the runs that could not tell that a test is missing, or for which a second run costs more than it saves:
+// - `--audit` and `--witnesses` do not record which edits the tests reach;
+// - `--undo-changes` would report a change as untested when only an unrelated test covers it;
+// - `--checkpoint` fingerprints the selected tests, so two selections in one run would keep discarding its records.
+export function narrowsToRelated(options: SinceRelatedOptions): boolean {
+  return options.since !== undefined &&
+    (options.runner === undefined || options.runner === 'vitest') &&
+    !options.test?.length && !options.related && !options['no-related'] &&
+    !options.audit && !options.witnesses && !options.list &&
+    options.checkpoint === undefined && !options['undo-changes'];
+}
+
+export interface RelatedSelection {
+  test: string[];
+  testSpecs: Array<{ project?: string; file: string }>;
+  testProjects?: string[];
+}
+
+// What `resolveRelatedVitestSpecs` found, as options of an analysis. Null when it is no smaller than the whole suite.
+export function relatedSelection({ tests, specs, total }: { tests: string[]; specs: Array<{ project?: string; file: string }>; total?: number }): RelatedSelection | null {
+  if (!specs.length || (total !== undefined && specs.length >= total)) return null;
+  const projects = specs.map(({ project }) => project).filter((name): name is string => Boolean(name));
+  return { test: tests, testSpecs: specs, ...(projects.length === specs.length ? { testProjects: [...new Set(projects)] } : {}) };
+}
+
+export interface NarrowedReport {
+  evaluation?: string;
+  interrupted?: boolean;
+  operatorExecution?: string;
+  baseline?: { status?: string };
+  mutants?: Array<{ status?: string; statusReason?: string }>;
+}
+
+const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+// Why the related test files are not enough to decide the run, or null when they are.
+export function wholeSuiteReason(report: NarrowedReport): string | null {
+  if (report.interrupted) return null;
+  // The whole suite takes no less time, so a baseline that ran out of it would again.
+  if (report.evaluation === 'baseline_error') return report.baseline?.status === 'timeout' ? null : 'the related test files do not pass on their own';
+  if (report.evaluation !== 'evaluated') return null;
+  const mutants = report.mutants ?? [];
+  // An edit is also set aside when no test gives its expression the kind of value it applies to.
+  const open = mutants.filter(({ status, statusReason }) => status === 'unreached' || status === 'unevaluated' ||
+    (status === 'ignored' && /^No test /.test(statusReason ?? ''))).length;
+  if (open) return `the related test files do not reach ${plural(open, 'edit')}`;
+  // Without a session a survivor may be an edit that no related test reached.
+  if (report.operatorExecution === 'source-rewrite' && mutants.some(({ status }) => status === 'survived')) {
+    return 'this run cannot tell which edits the related test files reach';
+  }
+  return null;
+}

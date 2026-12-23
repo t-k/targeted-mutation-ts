@@ -455,6 +455,19 @@
       "deadlock": true
     },
     {
+      "cfg": "SessionLanesOwnPoolsBefore.cfg",
+      "module": "SessionLanes.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "WorkersBounded"
+    },
+    {
+      "cfg": "SessionLanesWorkers.cfg",
+      "module": "SessionLanes.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
       "cfg": "SharedWorkerSession.cfg",
       "module": "SharedWorkerSession.tla",
       "expect": "pass",

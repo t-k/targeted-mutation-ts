@@ -1,0 +1,7 @@
+# When --since narrows a Vitest run to the test files related to the changed sources by itself.
+Runner:    Default, Vitest, Node, Playwright
+Since:     Given, Absent
+Test:      None, Given, Configured
+Related:   Unset, On, Off, ConfiguredOff
+Mode:      Session, Audit, Witnesses, List
+Campaign:  Plain, Checkpoint, UndoChanges

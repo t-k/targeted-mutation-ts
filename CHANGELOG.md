@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `tmt doctor [PROJECT] [FILE...]` looks at a project before its first run and prints the detected test runner and configuration, the number of source and test files, the size of a project copy, the approximate number of edits, likely problems (such as `isolate: false`, tests that load build output, or a large suite), and a command to start with. It runs none of the project's code. `--format json` prints the same as JSON.
+- `--no-related` and `"related": false` in the project configuration run every test file from the start with `--since`.
+- `TMT_FAST_CHECK_SEED` gives fast-check properties without a seed of their own the same seed in every run of a Vitest session.
+
+### Changed
+
+- `--since` on Vitest runs only the test files related to the changed sources first, as `--related` does. When they leave an edit unreached or undecided, all edits run again with every test file. JSON reports record the selection in `relatedTests`. An edit that the related tests reach but do not detect is reported as a gap without trying the other test files. The selection does not apply with `--test`, `--related`, `--audit`, `--witnesses`, `--checkpoint` or `--undo-changes`.
+- fast-check properties no longer shrink their counterexample in a trial inside a Vitest worker, where only the failure matters. The number of runs and the project's own `fc.configureGlobal` settings stay as they are. Set `TMT_FAST_CHECK_SHRINK=1` to keep shrinking.
+
+### Fixed
+
+- A Vitest session with several lanes no longer runs more workers at once than `--concurrency`. Each lane used to start up to `--concurrency` workers of its own; now the lanes of a round share that number.
+
 ## 0.15.1
 
 ### Changed

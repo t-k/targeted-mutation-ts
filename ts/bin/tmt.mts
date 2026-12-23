@@ -77,6 +77,7 @@ interface RunValues {
   testSpecs?: RelatedSpec[];
   testProjects?: string[];
   related?: boolean;
+  'no-related'?: boolean;
   exclude?: string[];
   'copy-exclude'?: string[];
   'copy-include'?: string[];
@@ -158,6 +159,7 @@ const CLI_OPTIONS = {
   config: { type: 'string' },
   test: { type: 'string', multiple: true },
   related: { type: 'boolean' },
+  'no-related': { type: 'boolean' },
   exclude: { type: 'string', multiple: true },
   'copy-exclude': { type: 'string', multiple: true },
   'copy-include': { type: 'string', multiple: true },
@@ -296,6 +298,7 @@ try {
     } = await import('../src/project-config.mjs');
     const { project, files: rawFiles } = resolveAnalyzePositionals(positionals);
     if (values['type-check'] && values['no-type-check']) throw new Error('--type-check cannot be combined with --no-type-check');
+    if (values.related && values['no-related']) throw new Error('--related cannot be combined with --no-related');
     if (values['copy-exclude-gitignore'] && values['no-copy-exclude-gitignore']) {
       throw new Error('--copy-exclude-gitignore cannot be combined with --no-copy-exclude-gitignore');
     }
@@ -403,6 +406,9 @@ try {
       }
       // Read by every copy this run makes (see copyParentDirectory in src/vitest.mjs).
       process.env.TMT_TMPDIR = tempDir;
+    }
+    if (process.env.TMT_FAST_CHECK_SEED && !/^-?\d{1,10}$/.test(process.env.TMT_FAST_CHECK_SEED)) {
+      throw new Error('Expected TMT_FAST_CHECK_SEED to be an integer');
     }
     {
       const { parseWorkerEnv } = await import('../src/worker-env.mjs');
@@ -684,6 +690,37 @@ try {
           }
         }
       }
+      // Without a selection of its own, a `--since` run starts with the related test files (see src/since-related.mjs).
+      const { narrowsToRelated, relatedSelection, wholeSuiteReason } = await import('../src/since-related.mjs');
+      let sinceRelated: ReturnType<typeof relatedSelection> = null;
+      let suiteFiles: number | undefined;
+      if (narrowsToRelated(runValues)) {
+        const { selectScope } = await import('../src/scope.mjs');
+        const changedSources = selectScope(validated.root, files, runValues).map(subject => subject.file);
+        const { createCopy, resolveRelatedVitestSpecs, runnerPackage } = await import('../src/vitest.mjs');
+        let installed = true;
+        // The analysis says what is missing.
+        try { runnerPackage(validated.root, 'vitest'); } catch { installed = false; }
+        if (installed && changedSources.length) {
+          const discoveryTimeoutSeconds = runValues['baseline-timeout'] ?? runValues.timeout;
+          relatedCopy = createCopy(validated.root, { exclude: runValues['copy-exclude'], include: runValues['copy-include'], onProgress: runValues.onProgress });
+          try {
+            const resolved = await resolveRelatedVitestSpecs(validated.root, changedSources, {
+              config: runValues.config,
+              onProgress: runValues.onProgress,
+              copy: relatedCopy,
+              ...(discoveryTimeoutSeconds ? { timeout: discoveryTimeoutSeconds * 1000 } : {}),
+            });
+            sinceRelated = relatedSelection(resolved);
+            suiteFiles = resolved.total;
+          } catch (error: unknown) {
+            // Nothing related, or a Vitest that cannot tell: the whole suite runs, in a copy the attempt did not touch.
+            relatedCopy.dispose();
+            relatedCopy = null;
+            logProgress(`Running every test file: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]}`);
+          }
+        }
+      }
       enablePreparedTypeScript();
       if (runValues.list) {
         result = listCandidates(project, files, { ...runValues, mutators: runValues.mutators ?? 'targeted', shard: runValues.shard, sharding });
@@ -696,13 +733,28 @@ try {
       } else {
         logProgress(`Analyzing ${files.length ? `${files.length} file(s)` : 'project'} (${runValues.mutators ?? 'targeted'})...`);
         const { analyzeOperators } = await import('../src/operator-analysis.mjs');
-        result = await analyzeOperators(project, files, {
+        const analyzeWith = async (selection: Record<string, unknown>): Promise<CliReport> => analyzeOperators(project, files, {
           ...runValues,
-          ...(relatedCopy ? { reusableCopy: relatedCopy } : {}),
+          ...selection,
           mutators: runValues.mutators ?? 'targeted',
           shard,
           sharding,
         });
+        const reusableCopy = relatedCopy ? { reusableCopy: relatedCopy } : {};
+        if (!sinceRelated) {
+          result = await analyzeWith(reusableCopy);
+        } else {
+          const relatedFiles = sinceRelated.testSpecs.length;
+          const suite = suiteFiles === undefined ? '' : ` of ${suiteFiles}`;
+          process.stderr.write(`Note: --since runs the ${relatedFiles}${suite} test files related to the changed sources first. Pass --no-related to run all of them.\n`);
+          result = await analyzeWith({ ...reusableCopy, ...sinceRelated });
+          const reason = interruptedSignal ? null : wholeSuiteReason(result);
+          if (reason) {
+            process.stderr.write(`Note: ${reason}; running all ${suiteFiles === undefined ? '' : `${suiteFiles} `}test files.\n`);
+            result = await analyzeWith({});
+          }
+          result = { ...result, relatedTests: { files: relatedFiles, ...(suiteFiles === undefined ? {} : { total: suiteFiles }), ...(reason ? { wholeSuite: reason } : {}) } };
+        }
       }
     } catch (error: unknown) {
       const hint = error instanceof Error && /^Install Vitest /.test(error.message) ? missingVitestHint(validated.root) : undefined;
@@ -1018,11 +1070,29 @@ try {
       process.off('SIGINT', onCliSigint);
       process.off('SIGTERM', onCliSigterm);
     }
+  } else if (command === 'doctor') {
+    const format = values.format ?? (process.stdout.isTTY === true ? 'text' : 'json');
+    if (format !== 'text' && format !== 'json') throw new Error('Expected --format text|json for doctor');
+    if (values.runner !== undefined && !['vitest', 'playwright', 'node'].includes(String(values.runner))) throw new Error('Expected --runner vitest|playwright|node');
+    enablePreparedTypeScript();
+    const { loadProjectConfig, mergeProjectConfig, resolveAnalyzePositionals, validateAndExpandInputs } = await import('../src/project-config.mjs');
+    const { diagnoseProject, renderDoctor } = await import('../src/doctor.mjs');
+    const { project, files } = resolveAnalyzePositionals(positionals);
+    // Only data is read here, as with --list: a configuration written as code does not run.
+    const loaded = values['no-config'] ? null : await loadProjectConfig(project, { allowCodeConfig: false });
+    const merged = mergeProjectConfig(loaded?.config, values, files, { sourceName: loaded?.source });
+    const runnerWasSet = values.runner !== undefined || typeof loaded?.config?.runner === 'string';
+    const validated = validateAndExpandInputs(project, merged.files, merged.values);
+    const report = diagnoseProject(validated.root, validated.files, {
+      ...merged.values, exclude: validated.exclude, test: validated.tests, projectArgument: project,
+      runner: runnerWasSet ? merged.values.runner as string : undefined,
+    });
+    console.log(format === 'json' ? JSON.stringify(report, null, 2) : renderDoctor(report));
   } else if (command === 'prototype' && positionals.length === 2) {
     enablePreparedTypeScript();
     const { runPrototype } = await import('../src/prototype.mjs');
     console.log(JSON.stringify(runPrototype(positionals[0], positionals[1], values), null, 2));
-  } else if (['extract', 'analyze', 'explain', 'prototype'].includes(command)) {
+  } else if (['extract', 'analyze', 'doctor', 'explain', 'prototype'].includes(command)) {
     throw new Error(`Unexpected arguments for ${command}.\n\n${usage}`);
   } else {
     throw new Error(`Unknown command: ${command}\n\n${usage}`);

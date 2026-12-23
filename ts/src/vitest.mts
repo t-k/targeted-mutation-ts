@@ -563,7 +563,7 @@ export function copyParentDirectory(): string {
   return process.env.TMT_TMPDIR || tmpdir();
 }
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)}GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(0)}MB`;
   if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)}KB`;
@@ -1155,7 +1155,7 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60
   return { status, tests, output: result.stderr + result.stdout };
 }
 
-export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: RelatedTestsOptions = {}) {
+export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: RelatedTestsOptions = {}): Promise<{ tests: string[]; specs: TestSpecSelection[]; total?: number }> {
   const root = canonicalPath(project);
   const relTargets = [...new Set(targetFiles.map(file => relative(root, inside(root, file))))];
   if (!relTargets.length) return { tests: [], specs: [] };
@@ -1221,13 +1221,13 @@ export async function resolveRelatedVitestSpecs(project: string, targetFiles: st
       const detail = (run.stderr || run.stdout || run.error?.message || '').trim();
       throw new Error(detail || 'Failed to resolve related Vitest tests');
     }
-    const { specs = [] } = JSON.parse(readFileSync(outputPath, 'utf8')) as { specs?: TestSpecSelection[] };
+    const { specs = [], total } = JSON.parse(readFileSync(outputPath, 'utf8')) as { specs?: TestSpecSelection[]; total?: number };
     const tests = [...new Set<string>(specs.map(spec => spec.file))].sort();
     if (!tests.length) {
       const shown = targetFiles.slice(0, 5).join(', ') + (targetFiles.length > 5 ? `, ... (${targetFiles.length} files)` : '');
       throw new Error(`No Vitest test files are related to ${shown}. Specify test files explicitly with --test <FILE>.`);
     }
-    return { tests, specs };
+    return { tests, specs, ...(total === undefined ? {} : { total }) };
   };
   if (copy?.beginUse?.()) {
     try {

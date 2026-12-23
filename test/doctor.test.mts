@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test, { describe, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { diagnoseProject, estimateEdits, renderDoctor, shellArgument, type DoctorReport } from '../src/doctor.mjs';
+
+const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
+const nodeModules = fileURLToPath(new URL('../node_modules', import.meta.url));
+
+const source = 'export function isAdult(age: number) { return age >= 18; }\n';
+const vitestTest = "import { expect, it } from 'vitest';\nimport { isAdult } from '../src/age.ts';\nit('knows adults', () => { expect([17, 18].map(isAdult)).toEqual([false, true]); });\n";
+const vitestManifest = { name: 'subject', type: 'module', scripts: { test: 'vitest run' }, devDependencies: { vitest: '*' } };
+const vitestProject = { 'src/age.ts': source, 'test/age.test.ts': vitestTest };
+
+function makeProject(t: TestContext, files: Record<string, string>, manifest: Record<string, unknown> = vitestManifest, { modules = true } = {}): string {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-doctor-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [name, content] of Object.entries({ 'package.json': JSON.stringify(manifest), ...files })) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), content);
+  }
+  if (modules) symlinkSync(nodeModules, join(root, 'node_modules'), 'dir');
+  return root;
+}
+
+const codes = (report: DoctorReport) => report.warnings.map(({ code }) => code);
+
+test('doctor names the runner that `npm test` uses before one that is only configured or installed', t => {
+  const cases: Array<[files: Record<string, string>, manifest: Record<string, unknown>, name: string, others: string[]]> = [
+    [{}, vitestManifest, 'vitest', []],
+    [{ 'vitest.config.ts': 'export default {};' }, {}, 'vitest', []],
+    [{}, { scripts: { test: 'node --test' } }, 'node', []],
+    [{}, { scripts: { test: 'node --test' }, devDependencies: { vitest: '*' } }, 'node', ['vitest']],
+    [{ 'playwright.config.ts': 'export default {};' }, { devDependencies: { '@playwright/test': '*' } }, 'playwright', []],
+    [{ 'playwright.config.ts': 'export default {};' }, vitestManifest, 'vitest', ['playwright']],
+    [{ 'playwright.config.ts': 'export default {};' }, { scripts: { test: 'playwright test' }, devDependencies: { vitest: '*' } }, 'playwright', ['vitest']],
+    // A Vite configuration alone belongs to a build.
+    [{ 'vite.config.ts': 'export default {};' }, { devDependencies: { vite: '*' } }, 'unknown', []],
+    [{}, {}, 'unknown', []],
+  ];
+  for (const [files, manifest, name, others] of cases) {
+    const { runner } = diagnoseProject(makeProject(t, files, manifest));
+    assert.deepEqual([runner.name, runner.others], [name, others], JSON.stringify({ files, manifest }));
+  }
+  const asked = diagnoseProject(makeProject(t, {}, vitestManifest), [], { runner: 'node' }).runner;
+  assert.deepEqual([asked.name, asked.others], ['node', ['vitest']]);
+});
+
+test('doctor counts what a trial copy holds and what there is to try', t => {
+  const root = makeProject(t, { ...vitestProject, 'src/plain.ts': 'export const name = 1;\n', 'dist/age.test.js': 'x', '.worktrees/old/src/age.ts': source });
+  const report = diagnoseProject(root);
+  assert.equal(report.size.sourceFiles, 2);
+  // The test in the build output is a copy of another one.
+  assert.equal(report.size.testFiles, 1);
+  // package.json, two sources, the test and the output; neither node_modules nor other worktrees.
+  assert.equal(report.size.copy.files, 5);
+  assert.ok(report.size.copy.bytes > source.length);
+  assert.equal(report.scope.estimated, false);
+  assert.deepEqual(report.scope.largest.map(({ file }) => file), ['src/age.ts']);
+  assert.equal(report.scope.edits, report.scope.largest[0].edits);
+  assert.ok(report.scope.edits > 0);
+  // Naming a file or leaving one out changes the scope, not the size of the project.
+  assert.equal(diagnoseProject(root, ['src/plain.ts']).scope.edits, 0);
+  assert.equal(diagnoseProject(root, [], { exclude: ['src/age.ts'] }).scope.edits, 0);
+});
+
+test('an estimate that runs out of time scales the scanned files up by size', t => {
+  const files = Object.fromEntries(Array.from({ length: 60 }, (_, index) => [`src/f${String(index).padStart(2, '0')}.ts`, source]));
+  const root = makeProject(t, files);
+  const exact = estimateEdits(root, Object.keys(files), 60_000);
+  const sampled = estimateEdits(root, Object.keys(files), 0);
+  assert.deepEqual([exact.estimated, exact.scannedFiles], [false, 60]);
+  assert.deepEqual([sampled.estimated, sampled.scannedFiles], [true, 20]);
+  assert.equal(sampled.edits, exact.edits);
+  assert.deepEqual(estimateEdits(root, [], 0), { edits: 0, estimated: false, scannedFiles: 0, unparsedFiles: [], perFile: [] });
+});
+
+test('doctor warns of what makes a first run fail or mislead', t => {
+  const report = (files: Record<string, string>, manifest: Record<string, unknown> = vitestManifest, more = {}) =>
+    diagnoseProject(makeProject(t, { ...vitestProject, ...files }, manifest, more));
+  const config = (text: string) => ({ 'vitest.config.ts': `export default { test: { ${text} } };` });
+  assert.deepEqual(codes(report({})), ['no-git']);
+  assert.ok(codes(report(config('isolate: false'))).includes('vitest-no-isolate'));
+  assert.ok(codes(report({}, { ...vitestManifest, scripts: { test: 'vitest run --no-isolate' } })).includes('vitest-no-isolate'));
+  assert.ok(!codes(report(config('/* isolate: false */ isolate: true, // isolate: false\n'))).includes('vitest-no-isolate'));
+  assert.ok(codes(report(config('browser: { enabled: true }'))).includes('vitest-browser'));
+  assert.ok(codes(report(config("globalSetup: './setup.ts'"))).includes('vitest-shared-resources'));
+  assert.ok(codes(report({}, vitestManifest, { modules: false })).includes('runner-not-installed'));
+  assert.ok(codes(report({ 'src/broken.ts': 'export const = ;' })).includes('unparsed-files'));
+  assert.ok(codes(diagnoseProject(makeProject(t, { 'src/age.ts': source }))).includes('no-tests'));
+  const workspace = diagnoseProject(makeProject(t, { 'packages/a/src/age.ts': source }, { workspaces: ['packages/*'] }));
+  assert.match(workspace.warnings.find(({ code }) => code === 'runner-unknown')!.suggestion!, /workspace root/);
+  const many = Object.fromEntries(Array.from({ length: 101 }, (_, index) => [`test/t${index}.test.ts`, "import { it } from 'vitest';\nit('runs', () => {});\n"]));
+  assert.match(report(many).warnings.find(({ code }) => code === 'large-suite')!.suggestion!, /--related/);
+});
+
+test('doctor finds tests that load built output', t => {
+  const loads = (specifier: string, manifest = {}, files = {}) => codes(diagnoseProject(makeProject(t, { 'src/age.ts': source, ...files,
+    'test/age.test.ts': `import { it } from 'vitest';\nimport { isAdult } from '${specifier}';\nit('runs', () => { isAdult(1); });\n` }, { ...vitestManifest, ...manifest }))).includes('tests-load-build');
+  assert.equal(loads('../src/age.ts'), false);
+  assert.equal(loads('../dist/age.js'), true);
+  // `lib` holds sources in many projects, and counts only where Git ignores it.
+  assert.equal(loads('../lib/age.js'), false);
+  assert.equal(loads('subject', { main: './dist/index.js' }), true);
+  assert.equal(loads('subject/age', { exports: { './age': './dist/age.js' } }), true);
+  assert.equal(loads('subject', { main: './src/index.ts' }), false);
+  assert.equal(loads('subject', { main: './dist/index.js' }, { 'vitest.config.ts': "export default { resolve: { alias: { subject: './src/age.ts' } } };" }), false);
+  assert.equal(loads('subjective', { main: './dist/index.js' }), false);
+});
+
+test('the recommended command names one tested file when the project is large, and quotes what a shell would split', t => {
+  const tests = Object.fromEntries(Array.from({ length: 25 }, (_, index) => [`test/t${index}.test.ts`, "import { it } from 'vitest';\nit('runs', () => {});\n"]));
+  const large = diagnoseProject(makeProject(t, { ...vitestProject, ...tests, 'src/untested.ts': source }));
+  assert.equal(large.recommended.command, 'npx targeted-mutation analyze . src/age.ts --related --progress');
+  assert.match(large.recommended.reason, /test\/age\.test\.ts/);
+  const small = diagnoseProject(makeProject(t, vitestProject), [], { projectArgument: 'packages/my app' });
+  assert.equal(small.recommended.command, "npx targeted-mutation analyze 'packages/my app' --progress");
+  const node = diagnoseProject(makeProject(t, { 'src/age.mjs': 'export const isAdult = age => age >= 18;\n', 'test/age.mjs': "import 'node:test';\n", 'test/helpers/setup.mjs': 'export {};\n' }, { scripts: { test: 'node --test' } }));
+  assert.equal(node.size.testFiles, 1);
+  assert.equal(node.recommended.command, 'npx targeted-mutation analyze . --runner node --progress');
+  assert.match(diagnoseProject(makeProject(t, { 'src/age.ts': source }, {})).recommended.command, /--list$/);
+  assert.equal(shellArgument("it's"), "'it'\\''s'");
+  assert.equal(shellArgument('src/app/[id]/$page.tsx'), "'src/app/[id]/$page.tsx'");
+});
+
+const run = async (args: string[], cwd?: string): Promise<{ status: number | null; stdout: string; stderr: string }> => {
+  const child = spawn(process.execPath, [cli, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const status = await new Promise<number | null>(resolve => child.once('close', resolve));
+  return { status, stdout, stderr };
+};
+
+describe('tmt doctor', { concurrency: 3 }, () => {
+  test('reports as JSON and as text, and the command it recommends works', async t => {
+    const root = makeProject(t, { ...vitestProject, '.gitignore': 'node_modules\n' });
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], { cwd: root, stdio: 'ignore' });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-qm', 'fixture');
+    const [json, text] = await Promise.all([run(['doctor', '--format', 'json'], root), run(['doctor', '.', 'src/age.ts', '--format', 'text'], root)]);
+    assert.equal(json.status, 0, json.stderr);
+    const report = JSON.parse(json.stdout) as DoctorReport;
+    assert.deepEqual([report.schemaVersion, report.command, report.runner.name, report.runner.installed], [1, 'doctor', 'vitest', true]);
+    assert.deepEqual(report.warnings, []);
+    assert.equal(report.next?.command, 'npx targeted-mutation analyze . --since HEAD');
+    assert.equal(text.status, 0, text.stderr);
+    assert.match(text.stdout, /^Runner: {6}vitest \d/);
+    assert.match(text.stdout, /Start with:\n {2}npx targeted-mutation analyze \. src\/age\.ts --related --progress\n/);
+    const [, ...recommended] = report.recommended.command.replace('npx ', '').split(' ');
+    const analysis = await run([...recommended, '--format', 'json'], root);
+    assert.equal(analysis.status, 0, analysis.stderr);
+    const analyzed = JSON.parse(analysis.stdout);
+    assert.equal(analyzed.evaluation, 'evaluated');
+    assert.ok(analyzed.mutants.length >= report.scope.edits, `${analyzed.mutants.length} edits against ${report.scope.edits}`);
+  });
+
+  test('runs none of the project, writes nothing, and takes the data-only configuration', async t => {
+    const leaveMark = (name: string) => `import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('./${name}.ran', import.meta.url), '');\nexport default {};\n`;
+    const root = makeProject(t, { ...vitestProject, 'vitest.config.mjs': leaveMark('vitest'), 'targeted-mutation.config.mjs': leaveMark('config') },
+      { ...vitestManifest, targetedMutation: { runner: 'node', exclude: ['src/age.ts'] } });
+    const before = readdirSync(root).sort();
+    const { status, stdout, stderr } = await run(['doctor', root, '--format', 'json']);
+    assert.equal(status, 0, stderr);
+    assert.deepEqual(readdirSync(root).sort(), before);
+    assert.ok(!existsSync(join(root, 'vitest.ran')) && !existsSync(join(root, 'config.ran')));
+    const report = JSON.parse(stdout) as DoctorReport;
+    assert.equal(report.runner.name, 'node');
+    assert.equal(report.scope.edits, 0);
+  });
+
+  test('refuses what it cannot do', async t => {
+    const root = makeProject(t, vitestProject);
+    const [format, runner, missing] = await Promise.all([run(['doctor', root, '--format', 'sarif']), run(['doctor', root, '--runner', 'jest']), run(['doctor', join(root, 'none')])]);
+    assert.deepEqual([format.status, runner.status, missing.status], [1, 1, 1]);
+    assert.match(format.stderr, /--format text\|json/);
+    assert.match(runner.stderr, /--runner vitest\|playwright\|node/);
+    assert.match(missing.stderr, /not found/);
+  });
+});
+
+test('control characters in file names do not reach the terminal', t => {
+  const report = diagnoseProject(makeProject(t, vitestProject));
+  report.scope.largest[0].file = 'src/\u001b[31mred.ts';
+  assert.ok(!renderDoctor(report).includes('\u001b'));
+});
