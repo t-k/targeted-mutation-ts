@@ -35,6 +35,20 @@ const workspace = safeCanonicalPath(process.env.TMT_WORKSPACE) ?? '';
 const getCurrentTest: CurrentTest = ((vitestApi as Record<string, unknown>).TestRunner as { getCurrentTest?: CurrentTest } | undefined)?.getCurrentTest ??
   createRequire(workspace ? resolve(workspace, 'package.json') : import.meta.url)('vitest/suite').getCurrentTest;
 const isSafeInteger = Number.isSafeInteger;
+const timeOf = Date.prototype.getTime;
+
+// An operand that is no safe integer, as text. A Date gives its own time, so `valueOf` is not called again; any
+// other object, and long text, is not kept.
+function keep(value: unknown): [string, string] | null {
+  const type = typeof value;
+  if (type === 'number' || type === 'bigint') return [type, String(value)];
+  if (type === 'string') return (value as string).length > 256 ? null : [type, value as string];
+  try {
+    return type === 'object' && value !== null ? ['Date', String(timeOf.call(value as Date))] : null;
+  } catch {
+    return null;
+  }
+}
 
 export function loaded(ids: unknown): void {
   if (writer) writer.write({ loaded: ids });
@@ -69,8 +83,11 @@ export function compare(site: string, original: string, replacement: string, lhs
     }
     return result;
   } finally {
-    if (writer) writer.write({
-      site, identity, operands: safe ? [lhs, rhs] : null, result: result ?? null, operator,
-    }, test);
+    if (writer) {
+      const values = safe ? null : [keep(lhs), keep(rhs)];
+      writer.write({
+        site, identity, operands: safe ? [lhs, rhs] : null, ...(values?.every(Boolean) ? { values } : {}), result: result ?? null, operator,
+      }, test);
+    }
   }
 }

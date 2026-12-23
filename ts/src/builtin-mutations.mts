@@ -169,6 +169,7 @@ interface TsApi {
   isJsxExpression(node: TsNode): boolean;
   isExternalModuleReference(node: TsNode): boolean;
   isModuleDeclaration(node: TsNode): boolean;
+  isMethodDeclaration(node: TsNode): boolean;
   isExportAssignment(node: TsNode): boolean;
   isExpressionWithTypeArguments(node: TsNode): boolean;
   isMetaProperty(node: TsNode): boolean;
@@ -190,7 +191,14 @@ export interface TypeEquivalenceHelper {
   isLiteralKey?(start: number, end: number): boolean;
   isRegExp?(start: number, end: number): boolean;
   isMap?(start: number, end: number): boolean | null;
+  optionalProperties?(start: number, end: number, names: string[]): string[];
 }
+
+// Options whose absence is a defect of its own rather than another preference, the most telling first.
+const TELLING_OPTIONS = ['httpOnly', 'secure', 'sameSite', 'signal', 'redirect', 'credentials', 'expires', 'maxAge', 'algorithms', 'audience', 'issuer',
+  'rejectUnauthorized', 'timeout', 'nonce', 'integrity', 'mode', 'flag', 'cache', 'domain', 'path'];
+// More than this from one call would ask the same question again.
+const MAX_DROPPED_OPTIONS = 2;
 
 interface StrykerDirectiveRule {
   names: string[];
@@ -268,7 +276,7 @@ const methods = new Map<string, string | null>([['charAt', null], ['endsWith', '
   ['setUTCFullYear', 'setUTCMonth'], ['setUTCHours', 'setUTCMinutes'], ['setUTCSeconds', 'setUTCMilliseconds']]);
 for (const [name, other] of [...methods]) if (other && name !== 'setUTCDate') methods.set(other, name);
 
-// Stands for the call that reads the active shift. The renderer puts the helper's name in its place.
+// Stands for the helper that applies the active shift to a value. The renderer puts its name there.
 export const shiftPlaceholder = '\u0000shift\u0000';
 export const relPlaceholder = '\u0000rel\u0000';
 export const propPlaceholder = '\u0000prop\u0000';
@@ -661,9 +669,10 @@ export function collectMutations(
         });
       }
       // The focused analysis moves a comparison's right side by an integer it only knows after a recorded run:
-      // another threshold, or one step tighter. One switch per comparison takes that amount at run time.
+      // another threshold, or one step tighter. One switch per comparison takes that amount, or the whole threshold
+      // where it is no integer, at run time.
       if ((shifts || recordComparisons) && ['<', '<=', '>', '>='].includes(operator)) {
-        const rhsExpr = shifts ? `((${source(node.right)}) + ${shiftPlaceholder})` : `(${source(node.right)})`;
+        const rhsExpr = shifts ? `${shiftPlaceholder}(${source(node.right)})` : `(${source(node.right)})`;
         add('ComparisonShift', node, `${text.slice(begin(node), token.end)} ${rhsExpr}`, undefined, {
           shift: begin(token),
           ...(recordComparisons ? { compareSpan: [begin(node.left), node.left.end, begin(node.right), node.right.end, operator] } : {}),
@@ -1255,13 +1264,18 @@ export function collectMutations(
       const more = { thunk: true, ...(isPureRight ? { pureRight: true, rightText: right } : {}) };
       const leftStripped = strip(node.left);
       const isChainedLeft = isLogical(leftStripped);
-      edit(targetedRules.ignored, 'left', `(${left}, ${right})`, {
+      const alwaysTruthy = alwaysMatches(leftStripped);
+      // `s.match(/x*/) && y` is `y` for every text.
+      if (!alwaysTruthy || operator !== '&&') edit(targetedRules.ignored, 'left', `(${left}, ${right})`, {
         ...more,
         ...(isChainedLeft ? { reportOffset: begin(token), selectionSpan: [begin(token), token.end] } : { selectionSpan: [begin(leftStripped), leftStripped.end] }),
         leftSpan: [begin(leftStripped), leftStripped.end],
       });
+      // The fallback of a search that finds something in every text never runs.
+      if (alwaysTruthy && operator !== '&&') return;
       edit(targetedRules.ignored, 'right', `(${left} ${operator} (${right}, ${ignoredValue[operator]}))`, {
         ...more,
+        ...(!boolean && operator !== '&&' && writtenFalsy(node.right) && source(strip(node.right)) !== ignoredValue[operator] ? { unfit: true } : {}),
         reportOffset: begin(node.right),
         selectionSpan: [begin(node.right), node.right.end],
       });
@@ -1720,6 +1734,23 @@ export function collectMutations(
     }
   }
 
+  // `s.match(/x*/)`, `/x*/.test(s)` and `/x*/.exec(s)`: a pattern that matches the empty text, and asks nothing about
+  // what stands around it, matches at the start of every text.
+  function alwaysMatches(node: TsNode): boolean {
+    const call = withoutTypeAssertion(node);
+    if (!ts.isCallExpression(call) || ts.isOptionalChain(call) || call.arguments.length !== 1 || !ts.isPropertyAccessExpression(call.expression)) return false;
+    const method = call.expression.name!.text;
+    const searched = withoutTypeAssertion(method === 'match' ? call.arguments[0] : call.expression.expression);
+    if (!['match', 'test', 'exec'].includes(method) || !ts.isRegularExpressionLiteral(searched)) return false;
+    const close = searched.text.lastIndexOf('/');
+    const pattern = searched.text.slice(1, close);
+    const flags = searched.text.slice(close + 1);
+    if (flags.includes('v') || !compilesRegex(pattern, flags)) return false;
+    // Without escaped characters and classes, what is left of `$`, `\b` and lookarounds asks about the surroundings.
+    if (/\\[bB]/.test(pattern) || /\$|\(\?<?[=!]/.test(pattern.replace(/\\./g, '').replace(/\[[^\]]*\]/g, ''))) return false;
+    return new RegExp(pattern, flags).test('');
+  }
+
   // `list.indexOf(x) === -1` and its like: whether there is a match, which both ends of the search answer alike.
   function onlyAsksForMatch(node: TsNode): boolean {
     const [parent, child] = up(node);
@@ -1810,7 +1841,7 @@ export function collectMutations(
     let asked = withoutTypeAssertion(test);
     while (ts.isPrefixUnaryExpression(asked) && asked.operator === K.ExclamationToken) asked = withoutTypeAssertion(asked.operand);
     if (written(asked) || (ts.isBinaryExpression(asked) && relationalOrLogical.has(operatorOf(asked)!))) return;
-    if (contains(asked, asksEnvironment) || isExhaustivenessCheck(node, leaving)) return;
+    if (alwaysMatches(asked) || contains(asked, asksEnvironment) || isExhaustivenessCheck(node, leaving)) return;
     const exit = ts.isThrowStatement(leaving) ? 'throw' : ts.isContinueStatement(leaving) ? 'continue' : 'return';
     // The condition is still evaluated, with what it assigns or calls: only its outcome is gone.
     add(targetedRules.guardOutcome, test, `(${source(test)}, false)`, undefined, {
@@ -1913,6 +1944,40 @@ export function collectMutations(
       cur = cur.parent;
     }
     return false;
+  }
+
+  // `cookie(name, value, { httpOnly: true })` without one of the options its type lets the caller leave out. An
+  // update that starts with a spread is `spread-property-drop/v1`; beside any other spread the option may come from there.
+  function optionEdits(node: TsNode): void {
+    if (!typeEquivalence?.optionalProperties) return;
+    for (const argument of node.arguments ?? []) {
+      const literal = strip(argument);
+      if (!ts.isObjectLiteralExpression(literal) || !literal.properties.length || literal.properties.some(ts.isSpreadAssignment)) continue;
+      const candidates: Array<{ key: string; property: TsNode }> = [];
+      for (const property of literal.properties) {
+        const name = property.name;
+        const shorthand = ts.isShorthandPropertyAssignment(property);
+        if (!shorthand && !ts.isPropertyAssignment(property) && !ts.isMethodDeclaration(property)) continue;
+        if (!name || !(ts.isIdentifier(name) || ts.isStringLiteral(name)) || name.text === '__proto__') continue;
+        const value = shorthand ? name : property.initializer;
+        if (value && nullishLiteral(value) === 'undefined') continue;
+        candidates.push({ key: name.text, property });
+      }
+      // A key written twice is still there without one of them.
+      const once = candidates.filter(({ key }) => literal.properties.filter(other => other.name && !ts.isComputedPropertyName(other.name) && other.name.text === key).length === 1);
+      if (!once.length) continue;
+      const optional = new Set(typeEquivalence.optionalProperties(begin(literal), literal.end, once.map(({ key }) => key)));
+      const rank = (key: string): number => TELLING_OPTIONS.includes(key) ? TELLING_OPTIONS.indexOf(key) : TELLING_OPTIONS.length;
+      const chosen = once.filter(({ key }) => optional.has(key)).sort((a, b) => rank(a.key) - rank(b.key)).slice(0, MAX_DROPPED_OPTIONS);
+      for (const { key, property } of chosen) {
+        const kept = literal.properties.filter(other => other !== property).map(source);
+        const replacement = kept.length ? `{ ${kept.join(', ')} }` : '{}';
+        const option = ts.isMethodDeclaration(property) ? `${key}()` : source(property);
+        add(targetedRules.optionDrop, literal, replacement,
+          { kind: 'expression', placement: [begin(literal), literal.end], mutated: ` ${replacement} ` },
+          { targeted: { operator: 'option', form: `drop:${key}`, left: source(node.expression), key, option }, selectionSpan: [begin(property), property.end] });
+      }
+    }
   }
 
   // Guards and error paths, and edits that no recording can judge: those change when something happens or which
@@ -2420,6 +2485,7 @@ export function collectMutations(
     if (ts.isExpressionStatement(node)) statementStart = begin(node.expression);
     const before = mutations.length;
     if (ts.isBinaryExpression(node)) binary(node);
+    if (targeted && (ts.isCallExpression(node) || ts.isNewExpression(node))) optionEdits(node);
     if (targeted && ts.isBinaryExpression(node)) targetedEdits(node);
     else if (targeted && ts.isCallExpression(node)) targetedCall(node);
     else if (targeted && ts.isElementAccessExpression(node)) targetedElement(node);

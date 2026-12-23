@@ -140,7 +140,7 @@ export function listCandidates(project: string, files: string[] | undefined, opt
   const candidates: ListedCandidate[] = [];
   const excludedComparisonParents: CandidateLike[] = [];
   const directivesByFile = new Map<string, Map<number, unknown>>();
-  const derivedPossible = !excludedRuleSet.has('comparison-threshold/v1') || !excludedRuleSet.has('comparison-margin/v1');
+  const derivedPossible = ['comparison-threshold/v1', 'comparison-margin/v1', 'comparison-value-threshold/v1'].some(rule => !excludedRuleSet.has(rule));
   let hasComparisonSites = false;
   for (const subject of subjects) {
     for (const site of subject.sites) {

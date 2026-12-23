@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import type { ByteSpan } from './types.mjs';
+import { isRecordedValue, type RecordedValue, type ThresholdShift } from './value-threshold.mjs';
 
 export const MAX_COMPARISON_ROWS_PER_TEST = 1024;
 
@@ -72,6 +73,9 @@ export interface ComparisonSlot {
   overflow: boolean;
   invalid: boolean;
   extrema?: ComparisonExtrema;
+  // Evaluations with an operand that is no safe integer, and whether some of them could not be kept.
+  values?: Array<[RecordedValue, RecordedValue, boolean]>;
+  opaque?: boolean;
 }
 
 // A bucket as another realm sent it (parsed JSON or a page binding). Each part may be missing or malformed, so
@@ -92,7 +96,7 @@ export interface RealmSnapshot {
 export interface RuntimeNamespace extends Partial<RealmBucket> {
   currentTestId?: string;
   activeMutant?: string;
-  shift?: number;
+  shift?: ThresholdShift;
   hitLimit?: number;
   tmtBeforeObservation?: () => void;
 }
@@ -131,6 +135,7 @@ export type BridgeTraceRow = {
   site?: string;
   identity?: Pick<TestIdentity, 'id' | 'project' | 'file'> | null;
   operands?: [number, number] | null;
+  values?: [RecordedValue, RecordedValue];
   result?: boolean | null;
   operator?: string;
   concurrent?: boolean;
@@ -203,6 +208,13 @@ function updateExtrema(ex: ComparisonExtrema, pair: ComparisonPair): void {
 export function mergeComparisonSlot(targetSlot: ComparisonSlot, incomingSlot: Partial<ComparisonSlot> | null | undefined): ComparisonSlot {
   if (!incomingSlot || typeof incomingSlot !== 'object') return targetSlot;
   if (incomingSlot.invalid) targetSlot.invalid = true;
+  if (incomingSlot.opaque) targetSlot.opaque = true;
+  for (const row of Array.isArray(incomingSlot.values) ? incomingSlot.values : []) {
+    if (!Array.isArray(row) || !isRecordedValue(row[0]) || !isRecordedValue(row[1])) continue;
+    const kept = targetSlot.values ?? (targetSlot.values = []);
+    if (kept.length < MAX_COMPARISON_ROWS_PER_TEST) kept.push(row);
+    else targetSlot.opaque = true;
+  }
   const incomingRows = Array.isArray(incomingSlot.rows) ? incomingSlot.rows : [];
   for (const row of incomingRows) {
     if (!Array.isArray(row) || row.length < 3) continue;
@@ -439,7 +451,10 @@ export function comparisonRecordsToTrace(
           for (const [lhs, rhs, result] of pairs) {
             rows.push({ site: site.id, identity, operands: [lhs, rhs], result, operator: site.operator, ...(isConcurrent ? { concurrent: true } : {}) });
           }
-          if (slot?.invalid) {
+          for (const [left, right, result] of slot?.values ?? []) {
+            rows.push({ site: site.id, identity, operands: null, values: [left, right], result, operator: site.operator, ...(isConcurrent ? { concurrent: true } : {}) });
+          }
+          if (slot?.invalid && (slot.opaque || !slot.values?.length)) {
             rows.push({ site: site.id, identity, operands: null, result: null, operator: site.operator, ...(isConcurrent ? { concurrent: true } : {}) });
           }
         }
@@ -460,7 +475,7 @@ export interface PlaywrightCoordinatorState {
   phase: string;
   currentTestId?: string;
   activeMutant?: string;
-  shift: number;
+  shift: ThresholdShift;
   hitLimit?: number;
 }
 

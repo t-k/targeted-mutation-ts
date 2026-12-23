@@ -25,6 +25,12 @@ import { inspectTrace, pendingTraceDirectory, sameObservations } from './trace-b
 import type { ReachabilityConstraint, ThresholdGapLike } from './reachability.mjs';
 import type { CheckpointOutcome } from './checkpoint.mjs';
 import type { BridgeTraceRow } from './playwright-bridge.mjs';
+import { constantThresholdLookup } from './constant-threshold.mjs';
+import {
+  VALUE_THRESHOLD_RULE, compareValues, displayInterval, displayValue, isComparablePair, isComputedValue, isNaNValue, isRecordedValue, jsonInterval,
+  jsonValue, recordOf, valueLiteral, valueOfRecord, valueThresholdGap,
+} from './value-threshold.mjs';
+import type { OrderedValue, RecordedValue, ValueThresholdGap } from './value-threshold.mjs';
 import type { HookTrialTotals } from './standard-plan.mjs';
 import type { ByteSpan, DiagnosticRecord, ExtractionRecord, MutantRecord, PriorKilledEntry, SourceLocation } from './types.mjs';
 
@@ -185,6 +191,24 @@ interface MatchedObservations {
   complete: boolean;
   tests: Map<string, TestCaseInfo>;
   loaded: boolean;
+  // Set when an operand was no safe integer and every evaluation could still be read back.
+  values?: ComparedValues[];
+}
+
+// One evaluation of a comparison whose operands are not all safe integers. `test` is missing outside the tests.
+interface ComparedValues {
+  left: OrderedValue;
+  right: OrderedValue;
+  result: boolean;
+  kind: RecordedValue[0];
+  test?: string;
+  concurrent?: boolean;
+}
+
+interface ValueThresholdInfo extends ValueThresholdGap {
+  threshold: OrderedValue;
+  kind: RecordedValue[0];
+  computed: boolean;
 }
 
 interface ComparisonMeta {
@@ -218,6 +242,9 @@ interface FocusedTrial {
   subjectText?: string;
   ignored?: string;
   ignoredSourceLine?: string;
+  // The gap around a threshold that is no integer, and the value its own trial moves the threshold to.
+  valueGap?: ValueThresholdInfo | null;
+  moveTo?: RecordedValue;
   [key: string]: unknown;
 }
 
@@ -375,7 +402,7 @@ interface GapDiagnostic extends DiagnosticRecord {
   tests?: TestCaseInfo[];
   witness?: {
     input?: number;
-    operands: [number, number];
+    operands: [number | string, number | string];
     original?: unknown;
     mutant?: unknown;
     [key: string]: unknown;
@@ -788,7 +815,44 @@ function matchObservations(site: CandidateSite, { tests, bySite, loaded }: Index
       observed.get(key)!.push(row.operands!);
     }
   }
-  return { observed, rows, complete, tests, loaded: loaded.has(site.id) };
+  const values = complete ? undefined : comparedValues(site, rows, tests);
+  return { observed, rows, complete, tests, loaded: loaded.has(site.id), ...(values ? { values } : {}) };
+}
+
+// Every evaluation of the comparison with the values it compared, or nothing when one of them cannot be read back:
+// an object, text beside a number, or a Date that compares as something else than its time.
+function comparedValues(site: CandidateSite, rows: TraceRow[], tests: Map<string, TestCaseInfo>): ComparedValues[] | undefined {
+  if (!rows.length || !['<', '<=', '>', '>='].includes(site.operator ?? '')) return undefined;
+  const out: ComparedValues[] = [];
+  for (const row of rows) {
+    const key = row.identity ? identity(row.identity) : null;
+    const known = key !== null && tests.has(key);
+    const recorded = row.values as unknown;
+    let pair: [OrderedValue, OrderedValue];
+    let kind: RecordedValue[0] = 'number';
+    if (validComparisonRow(site, row)) pair = row.operands!;
+    else if (Array.isArray(recorded) && recorded.length === 2 && recorded.every(isRecordedValue)) {
+      pair = [valueOfRecord(recorded[0]), valueOfRecord(recorded[1])];
+      kind = recorded[1][0];
+    } else return undefined;
+    if ((!known && row.concurrent !== true) || row.operator !== site.operator || !isComparablePair(...pair) ||
+        compareValues(site.operator!, ...pair) !== row.result) return undefined;
+    out.push({ left: pair[0], right: pair[1], result: row.result!, kind, ...(known ? { test: key! } : {}), ...(row.concurrent ? { concurrent: true } : {}) });
+  }
+  return out;
+}
+
+const sameValue = (a: OrderedValue, b: OrderedValue): boolean => a === b || (isNaNValue(a) && isNaNValue(b));
+
+// The gap around a threshold that is constant by its text and by its recorded values.
+function valueThreshold(site: CandidateSite, observation: MatchedObservations, leftText: string, isConstant: () => boolean): ValueThresholdInfo | null {
+  const { values } = observation;
+  if (!values?.length) return null;
+  const { right: threshold, kind } = values[0];
+  if (values.some(row => !sameValue(row.right, threshold)) || !isConstant()) return null;
+  const inputs = values.map(row => row.left);
+  const gap = valueThresholdGap(site.operator!, threshold, inputs, kind);
+  return gap && { ...gap, threshold, kind, computed: isComputedValue(leftText, inputs) };
 }
 
 function thresholdLookup(subject: AnalysisSubject): (site: CandidateSite) => ThresholdMeta | null {
@@ -864,7 +928,8 @@ export function matchComparisonSiteIgnore(subject: AnalysisSubject, site: Candid
     directivesByFile.set(subject.file, directives);
   }
   if (!directives.size) return undefined;
-  const isRhsRule = ruleName === 'comparison-threshold/v1' || ruleName === 'comparison-margin/v1' || ruleName === 'comparison-tighten/v1';
+  const isRhsRule = ruleName === 'comparison-threshold/v1' || ruleName === 'comparison-margin/v1' || ruleName === 'comparison-tighten/v1' ||
+    ruleName === VALUE_THRESHOLD_RULE;
   const charOffsetOf = (byteOff: number | undefined) => byteOff !== undefined
     ? subject.input.subarray(0, byteOff).toString('utf8').length
     : undefined;
@@ -922,6 +987,7 @@ export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyA
     constant: ConstantThresholdInfo | null;
     margin: VariableMarginInfo | null;
     reachability: ReachabilityConstraint | null;
+    valueGap: ValueThresholdInfo | null;
   }> = [];
   const thresholdRequests: ConstantThresholdInfo[] = [];
   const marginRequests: VariableMarginInfo[] = [];
@@ -929,6 +995,8 @@ export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyA
   for (const subject of subjects as AnalysisSubject[]) {
     const lookupThreshold = thresholdLookup(subject);
     const lookupReachability = subjectReachability(subject.file, subject.input);
+    const isConstantAt = constantThresholdLookup(subject.file, subject.input);
+    const charsBefore = (byte: number): number => subject.input.subarray(0, byte).toString('utf8').length;
     for (const site of subject.sites) {
       const observation = matchObservations(site, observations);
       const tightened = observationsIncomplete ? null : tightenComparison(subject.input, site, observation, Boolean(displaceThresholds)) as Partial<FocusedTrial> | null;
@@ -944,7 +1012,9 @@ export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyA
         thresholdRequests.push(constant);
       }
       if (margin) marginRequests.push(margin);
-      sites.push({ subject, site, observation, tightened, callable, constant, margin, reachability });
+      const valueGap = observationsIncomplete || !site.right ? null
+        : valueThreshold(site, observation, lhsText, () => isConstantAt(charsBefore(site.right![0]), charsBefore(site.right![1])));
+      sites.push({ subject, site, observation, tightened, callable, constant, margin, reachability, valueGap });
     }
   }
   const gaps = thresholdGaps(thresholdRequests.map(({ operator, value, inputs, min, max }) => ({
@@ -962,7 +1032,7 @@ export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyA
 
   const trials: FocusedTrial[] = [];
   const decodedSubjectText = new WeakMap<AnalysisSubject, string>();
-  for (const { subject, site, observation, tightened, callable, constant, margin, reachability } of sites) {
+  for (const { subject, site, observation, tightened, callable, constant, margin, reachability, valueGap } of sites) {
     if (callable && constant) callable.gap = constant.gap;
     const comparisonMeta: ComparisonMeta | undefined = site.left && site.right
       ? {
@@ -985,7 +1055,7 @@ export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyA
     const boundary: FocusedTrial = {
       site, edit: site.edit, replacement: site.replacement, source: site.source, rule: site.rule,
       observation, threshold: callable, thresholdGap: constant?.gap ?? null, marginGap: margin?.gap ?? null,
-      reachability,
+      reachability, ...(valueGap ? { valueGap } : {}),
       ...(comparisonMeta ? { comparison: comparisonMeta, subjectText } : {}),
       ...(boundaryIgnored !== undefined ? { ignored: boundaryIgnored.reason, ignoredSourceLine: boundaryIgnored.key } : {}),
     };
@@ -1011,6 +1081,16 @@ export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyA
           ...(ignored !== undefined ? { ignored: ignored.reason, ignoredSourceLine: ignored.key } : {}),
         });
       }
+    }
+    if (valueGap && !excludedRuleSet.has(VALUE_THRESHOLD_RULE)) {
+      const replacement = valueLiteral(valueGap.alternate, valueGap.kind);
+      const ignored = ignoreForTrial(subject, site, VALUE_THRESHOLD_RULE, replacement);
+      trials.push({
+        site, edit: site.right!, replacement, rule: VALUE_THRESHOLD_RULE, observation, valueGap,
+        moveTo: recordOf(valueGap.alternate, valueGap.kind),
+        ...(comparisonMeta ? { comparison: comparisonMeta, subjectText } : {}),
+        ...(ignored !== undefined ? { ignored: ignored.reason, ignoredSourceLine: ignored.key } : {}),
+      });
     }
     let marginAdjustment: number | undefined;
     if (margin?.gap?.alternate !== undefined && !excludedRuleSet.has('comparison-margin/v1')) {
@@ -1168,8 +1248,62 @@ function unreachableBoundaryReason({ site, rule, observation, reachability }: Fo
   return `Equivalent at this boundary: the left operand can never equal ${right} (${reachability.kind} constraint)`;
 }
 
+// The same findings for a comparison whose operands are not all safe integers.
+function diagnoseValues(trial: FocusedTrial, result: Record<string, unknown>, observationsIncomplete: boolean): GapDiagnostic | null {
+  const { site, observation, valueGap, comparison } = trial;
+  const rows = observation.values;
+  if (result.status !== 'survived' || !rows?.length) return null;
+  const moved = trial.moveTo ? valueOfRecord(trial.moveTo) : undefined;
+  const edited = (left: OrderedValue, right: OrderedValue): boolean =>
+    moved === undefined ? compareValues(trial.replacement, left, right) : compareValues(site.operator!, left, moved);
+  const shown = (row: ComparedValues): [number | string, number | string] => [jsonValue(row.left, row.kind), jsonValue(row.right, row.kind)];
+  const common = {
+    site: site.id, location: site.location, rule: trial.rule, operator: site.operator,
+    ...(comparison ? { comparison } : {}),
+  };
+  const differing = rows.filter(row => edited(row.left, row.right) !== row.result);
+  if (differing.length) {
+    const tests = [...new Set(differing.flatMap(row => row.test ?? []))].map(key => testcase(observation.tests.get(key)!));
+    const [example] = differing;
+    return {
+      kind: 'ASSERTION GAP', ...common, tests,
+      ...(tests.length ? {} : example.concurrent ? { concurrentTests: true } : { outsideTests: true }),
+      example: { operands: shown(example), original: example.result, mutant: !example.result },
+    };
+  }
+  if (observationsIncomplete) return null;
+  const left = comparison?.left ?? 'the left side';
+  const reachedTests = Array.isArray(result.reachedTests) && result.reachedTests.length ? { reachedTests: result.reachedTests } : {};
+  if (rows.every(row => isNaNValue(row.left))) {
+    const invalid = rows[0].kind === 'Date' ? 'an invalid date' : 'NaN';
+    return { kind: 'INPUT GAP', ...common, ...reachedTests, missing: `a test in which \`${left}\` is a number: it was ${invalid} in every recorded evaluation, and no threshold changes that comparison` };
+  }
+  const computed = valueGap?.computed ?? isComputedValue(left, rows.map(row => row.left));
+  const uncertain = computed ? { uncertain: true, note: 'these values are computed or read from a clock, so a test may not reach one exact value' } : {};
+  if (!valueGap) {
+    const right = rows[0].right;
+    const constant = rows.every(row => sameValue(row.right, right));
+    return {
+      kind: 'INPUT GAP', ...common, ...reachedTests, ...uncertain,
+      ...(constant ? { witness: { operands: [jsonValue(right, rows[0].kind), jsonValue(right, rows[0].kind)], original: compareValues(site.operator!, right, right), mutant: edited(right, right), expectation: 'hypothetical-operands' } }
+        : { missing: `a test in which both sides of \`${comparison?.expression ?? site.operator}\` are equal` }),
+    };
+  }
+  const { threshold, kind, witness } = valueGap;
+  const inputs = displayInterval(valueGap.inputs, kind);
+  return {
+    kind: 'INPUT GAP', ...common, ...reachedTests, ...uncertain,
+    ...(witness === undefined ? {} : {
+      witness: { operands: [jsonValue(witness, kind), jsonValue(threshold, kind)], original: compareValues(site.operator!, witness, threshold), mutant: edited(witness, threshold), expectation: 'hypothetical-operands' },
+    }),
+    missing: `a test in which \`${left}\` is ${witness === undefined ? '' : `${displayValue(witness, kind)} or elsewhere `}in ${inputs}`,
+    untestedInputs: { text: `no test has \`${left}\` in ${inputs}; every threshold there passes`, inputs: jsonInterval(valueGap.inputs, kind), thresholds: jsonInterval(valueGap.thresholds, kind) },
+  };
+}
+
 function diagnose(trial: FocusedTrial, result: Record<string, unknown>, root: string | undefined, runner = 'vitest', observationsIncomplete = false): GapDiagnostic | null {
   if (result.status !== 'survived') return null;
+  if (trial.observation.values && (trial.moveTo || trial.rule === trial.site.rule) && !trial.source) return diagnoseValues(trial, result, observationsIncomplete);
   const { site, threshold, observation } = trial;
   function values(lhs: number, rhs: number) {
     const original = compare(site.operator!, lhs, rhs);
@@ -2402,7 +2536,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         gap.verification = await verifyVitestWitness(root, attempt, baseline, trial, gap, options.signal);
       }
       const duplicate = trial.adjustment === undefined && (report.diagnostics as GapDiagnostic[]).find((other) => other.site === gap.site && other.kind === gap.kind &&
-        (gap.kind !== 'INPUT GAP' || gap.witness!.operands.every((value, index) => value === other.witness!.operands[index])));
+        (gap.kind !== 'INPUT GAP' || (gap.witness && other.witness ? gap.witness.operands.every((value, index) => value === other.witness!.operands[index]) : !gap.witness && !other.witness)));
       const mutationEntry = {
         rule: result.rule, edit: result.edit, replacement: result.replacement, evidence: result.evidence,
         ...(result.original !== undefined ? { original: result.original } : {}),

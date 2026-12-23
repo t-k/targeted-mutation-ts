@@ -160,7 +160,7 @@ The default profile uses the same session. Its comparison boundaries, `>=` with 
 
 ### Targeted edits (default)
 
-`--mutators targeted` is the default profile. It combines comparison boundaries (`<`, `<=`, `>`, `>=`) and constant-RHS integer thresholds with 23 value-aware rules, which `--help` lists too. Each rule replaces one expression by another that gives the same value for some operands and a different one for others, and still evaluates what the original evaluates.
+`--mutators targeted` is the default profile. It combines comparison boundaries (`<`, `<=`, `>`, `>=`) and constant-RHS integer thresholds with 25 value-aware rules, which `--help` lists too. Each rule replaces one expression by another that gives the same value for some operands and a different one for others, and still evaluates what the original evaluates.
 
 | Rule | Code | Edit | Differs when |
 |------|------|------|--------------|
@@ -191,6 +191,8 @@ The default profile uses the same session. Its comparison boundaries, `>=` with 
 | `catch-path/v1` | `try { ... } catch (e) { ... }` in a function, `promise.catch(handler)` | throw the error again before the block or handler runs; swallow it where the original only throws it again | the protected code throws, or the promise rejects |
 | `own-key/v1` | `key in object` | `Object.hasOwn(object, key)` | `object` inherits `key` (such as `constructor`) |
 | | `map.get(k)` where only its truth is used | `map.has(k)` | the entry is there and its value is falsy |
+| `comparison-value-threshold/v1` | `x < c`, `x <= c`, `x > c`, `x >= c` where `c` is a constant and the operands are fractions, `BigInt`, strings or `Date`s | the same comparison with the farthest threshold that agrees with every recorded evaluation | `x` lies between the two thresholds |
+| `option-drop/v1` | `f({ a: 1, b: 2 })`, `new C({ ... })` | the object without one property that its type makes optional | the option has a value other than `undefined`, and `f` does something with it |
 
 With Vitest 4 and 5 each such expression becomes a probe in the test session. While the baseline runs, the probe notes for every edit of the expression and for every test whether the edit would have given the same value after evaluating the same operands. The edits then run like any other switch, against the tests that reach them. A survivor is reported with what the recording says about it:
 
@@ -206,6 +208,38 @@ ASSERTION GAP src/form.ts:31:20  ignored-operand/v1
 
 An `INPUT GAP` means the edit agreed with the original at every evaluation in every passing test: no test has the input that tells them apart, and `missing` names it. An `ASSERTION GAP` lists the tests in which the edit went another way and that passed all the same, with the operands of the first such evaluation. In JSON the entries are in `diagnostics`, with `expression`, `missing`, `reachedBy`, `tests` and `example`.
 
+#### Thresholds that are no integers
+
+`comparison-value-threshold/v1` does for fractions, `BigInt`, strings and `Date`s what `comparison-threshold/v1` does for integers. From the recorded operands it works out the interval of thresholds that every test passes, tries one of them, and names the inputs that are missing:
+
+```
+INPUT GAP src/retry.ts:4:18
+  `elapsed >= 0.25`
+  no test has `elapsed` in [0.25, 0.4); every threshold there passes
+```
+
+In JSON this is `untestedInputs`, with the sentence in `text` and the two intervals in `inputs` and `thresholds`. The threshold has to be constant by its text: a literal, a `const` or an upper-case name, `new Date(...)`, `Date.UTC(...)` or `BigInt(...)` of constants, or arithmetic on these. Only primitive values and genuine `Date` objects are recorded, so `valueOf` never runs a second time. A comparison that only ever saw `NaN` asks for a number instead. Where the operand is computed (`price * 1.1`) or read from a clock, a test may not reach one exact value, so the finding is `uncertain`. Text longer than 256 characters and other objects are not looked into.
+
+#### Options no test looks at
+
+`option-drop/v1` needs type information (a `tsconfig.json` with `strictNullChecks`), because only the type says which properties may be left out. It offers at most two options per call, the telling ones first (`httpOnly`, `secure`, `sameSite`, `signal`, `redirect`, `credentials` and the like), and leaves out properties written as `undefined`. Object literals with a spread belong to `spread-property-drop/v1`. The finding names the test: `"sets a session cookie" passes without `httpOnly: true``. The values of options are not recorded, only whether they had one.
+
+#### Confidence of a finding
+
+Every entry of `diagnostics` has a `confidence` and a `confidenceReason`:
+
+| Confidence | When |
+|---|---|
+| `high` | the function around the edit returned another value and every test passed; a value `--suggest-assertions` compared differs; or every evaluation was recorded and none has the named input |
+| `medium` | the edit survives, and nothing more is known |
+| `low` | the function returned the same value with the edit; the edit is `likely-equivalent`; or the finding is `uncertain` |
+
+On Vitest, the value that the function around a targeted edit returns or throws is recorded in each test that reaches the edit, once with the edit and once in the run without it that follows. The function is the nearest one with a name, as a callback returns to the code around it. The result is in `returnValue`: `status` is `changed`, with `function`, `test`, `original` and `edited`, or `same`. Nothing is said (there is no `returnValue`) where the run without the edit does not repeat the baseline (a clock, a random number), the function returned a different number of times, it returns nothing, or a value cannot be read without running code of your program: a promise that is not awaited, a function, a class instance, a getter or a Proxy. Of an error only its name is reported.
+
+`same` does not mean that the edit is equivalent. The function may have written to a file, called a callback or changed an object, and none of that is compared. With `--isolated-trials` there is no run without the edit beside the trial, so only `same` is reported. Playwright, `--runner node`, comparison edits and the edits that only `--mutators full` adds have a `confidence` but no `returnValue`.
+
+An exported function whose arguments were all primitive also gives `returnValue.call`, such as `total(100, 0)`. `--suggest-assertions` turns it into an assertion when no expression of the test shows the difference. The call is written from the recorded one: if the function depends on state the test sets up, put the assertion in that test.
+
 For an edit that survived, the session also compares what each of its tests reached with the edit and without it. Where a test now evaluates an expression it did not reach before, or no longer evaluates one, the finding says so, for up to three expressions each way: `with the edit, \`rejects\` also evaluates \`value + 0\` (src/store.ts:5)`. Only expressions that carry a switch of the profile are seen. In JSON this is `effects`, with `nowRuns` and `noLongerRuns`.
 
 - Where only the truth of the value is used (a condition, under `!`, or an operand of `&&` or `||` used that way), an ignored right operand counts as agreeing when the truth is the same. Elsewhere the values must be the same, and `0` is not `-0`.
@@ -217,6 +251,7 @@ For an edit that survived, the session also compares what each of its tests reac
 - `guard-outcome/v1` leaves out checks of where the code runs (`process`, `window`, `import.meta`, `isBrowser`, `__DEV__`), and exhaustiveness checks (a `never` type or an `assertNever` call in the branch and, with type information, a `throw` about a value of type `never`). In the `full` profile, a finding for the `ConditionalExpression` edit of the same condition to `false` is left out (`coveredBy` on the edit in JSON).
 - `catch-path/v1` leaves out a `catch` or handler that does nothing and a `try` that runs while its module loads. The recording keeps the name of the first error (`SyntaxError`), never its message.
 - `own-key/v1` leaves out keys written in the code and, with type information, keys whose type lists its values, indexes, receivers that are not a `Map`, and maps whose values are never falsy.
+- `ignored-operand/v1` and `guard-outcome/v1` leave out a search whose regular expression matches every text (`input.match(/x*/) || []`), and `ignored-operand/v1` is `ignored`, with the reason, where the tests took a falsy fallback and the edit only replaced it by a falsy value of another type (`|| ''` by `|| false`). A fallback that no test takes is still reported.
 - `replace-multiplicity/v1` and `own-key/v1` are listed as `ignored`, with the reason, when no evaluation had what the rule is about: every searched value was a regular expression (with the `g` flag `replace` and `replaceAll` do the same, without it `replaceAll` always throws), every object had no prototype or was asked for an index, or no receiver was a `Map`. Vitest and Playwright sessions do not run such an edit. `--runner node` runs it first, so one that fails the tests there is listed as `killed`. Without a recording (`--audit`), such an edit is reported like any other.
 - `??` and `||` give the same for `null`, `undefined` and every object. When no test gave the left side a number, a string or a boolean and the two never differed, the edit is listed as `ignored` and not run. `||` is not taken for `??` where only the truth of its value is used.
 - The strict and loose comparison edits are offered only beside a written `null` or `undefined`.

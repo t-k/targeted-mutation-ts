@@ -44,7 +44,7 @@ function syncState(): void {
     g[sessionKey] = { phase: parsed.phase ?? 'baseline' };
     ns.currentTestId = parsed.currentTestId || undefined;
     ns.activeMutant = parsed.activeMutant || undefined;
-    ns.shift = Number.isSafeInteger(parsed.shift) ? parsed.shift : 0;
+    ns.shift = Number.isSafeInteger(parsed.shift) || Array.isArray(parsed.shift?.to) ? parsed.shift : 0;
     ns.hitLimit = typeof parsed.hitLimit === 'number' ? parsed.hitLimit : undefined;
   } catch {
     // Transient atomic rename race or missing file: keep current state.

@@ -15,6 +15,7 @@ import { computeShardSelection } from './shard.mjs';
 import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, mergeHookTrials, shareAfterFailedTrialTracker } from './standard-plan.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
+import { shiftText, type RecordedValue, type ThresholdShift } from './value-threshold.mjs';
 
 type AnyRecord = Record<string, unknown>;
 
@@ -53,6 +54,8 @@ interface OperatorTrial {
   replacement: string;
   adjustment?: number;
   threshold?: { meta: { threshold: number } };
+  // The other value a threshold that is no integer moves to.
+  moveTo?: RecordedValue;
   source?: unknown;
   ignored?: string;
 }
@@ -61,7 +64,7 @@ interface ShiftExtra {
   file: string;
   line?: number;
   at: number;
-  shift: number;
+  shift: ThresholdShift;
 }
 
 interface SessionExtraResult {
@@ -213,12 +216,13 @@ function fromSession(mutant: OperatorMutant, profile: string): OperatorMutant {
 const definitive = new Set(['killed', 'survived', 'timeout', 'unreached']);
 
 // How far a threshold or tightening trial moves the right side of its comparison, or nothing for other trials.
-function shiftOf(trial: OperatorTrial): number | undefined {
+function shiftOf(trial: OperatorTrial): ThresholdShift | undefined {
   if (trial.source || trial.rule === trial.site.rule) return undefined;
+  if (trial.moveTo) return { to: trial.moveTo };
   const shift = trial.adjustment ?? (trial.rule === 'comparison-threshold/v1' && trial.threshold ? Number(trial.replacement) - trial.threshold.meta.threshold : undefined);
   return Number.isSafeInteger(shift) && shift !== 0 ? shift : undefined;
 }
-const shiftKey = (trial: OperatorTrial, shift: number): string => `${trial.site.location.file}:${(trial.site.operatorEdit ?? trial.site.edit)[0]}:${shift}`;
+const shiftKey = (trial: OperatorTrial, shift: ThresholdShift): string => `${trial.site.location.file}:${(trial.site.operatorEdit ?? trial.site.edit)[0]}:${shiftText(shift)}`;
 
 interface PriorCandidate {
   location: SourceLocation;
@@ -309,7 +313,7 @@ function sessionVerdicts(session: SessionReport, extras: ShiftExtra[] = [], { tr
     (mutant.status === 'ignored' && mutant.auditStatus ? mutant.auditStatus : mutant.status);
   const effectiveTests = (mutant: OperatorMutant | SessionExtraResult): TestCaseResult[] | undefined =>
     (mutant.status === 'ignored' && mutant.auditTests ? mutant.auditTests : mutant.tests);
-  const shifted = new Map<string, SessionExtraResult | undefined>(extras.map((extra, index) => [`${extra.file}:${extra.at}:${extra.shift}`,
+  const shifted = new Map<string, SessionExtraResult | undefined>(extras.map((extra, index) => [`${extra.file}:${extra.at}:${shiftText(extra.shift)}`,
     (session.extras ?? []).find((result) => result.extra === index)]));
   const swaps = new Map<string, OperatorMutant>(session.mutants.filter((mutant) => mutant.operatorSwap && definitive.has(effectiveStatus(mutant)))
     .map((mutant) => [`${mutant.location.file}:${mutant.operatorSwap!.join(':')}`, mutant]));

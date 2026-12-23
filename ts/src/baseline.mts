@@ -403,6 +403,8 @@ const RUNTIME_SYNTHESIZED_RULES = new Set([
   'comparison-margin/v1',
   'comparison-tighten',
   'comparison-tighten/v1',
+  'comparison-value-threshold',
+  'comparison-value-threshold/v1',
 ]);
 
 export function collectReportUnusedTmtIgnores(fileTexts: Array<[string, string]>, report: BaselineReport, { isListed = false, knownRules = null, partialScope = false }: { isListed?: boolean; knownRules?: Set<string> | null; partialScope?: boolean } = {}): string[] {
@@ -1200,7 +1202,7 @@ function withoutPinnedInputGaps(prior: PriorSurvivorEntry): PriorSurvivorEntry {
     }
     const mutations = gap.mutations.filter((edit) => {
       const rule = edit.rule ?? gap.rule;
-      if (rule !== 'comparison-threshold/v1' && rule !== 'comparison-margin/v1') return true;
+      if (rule !== 'comparison-threshold/v1' && rule !== 'comparison-margin/v1' && rule !== 'comparison-value-threshold/v1') return true;
       for (const key of priorKilledKeysForMutant({ ...edit, rule, location: gap.location as SourceLocation })) retired.add(key);
       return false;
     });

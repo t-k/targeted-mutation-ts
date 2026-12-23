@@ -288,10 +288,16 @@ export function renderExplain(report: RenderableReport | null | undefined, query
     if (Array.isArray(diag.feasibleThresholds) && diag.feasibleThresholds.length === 2) {
       lines.push(`Feasible thresholds: [${printable(diag.feasibleThresholds[0])}, ${printable(diag.feasibleThresholds[1])}]`);
     }
+    if (diag.untestedInputs) lines.push(`Untested inputs: ${singleLine(diag.untestedInputs.text)}`);
     if (diag.example) {
       const exOps = Array.isArray(diag.example.operands) ? `(${diag.example.operands.map(printable).join(', ')})` : singleLine(JSON.stringify(diag.example));
       lines.push(`Observed example: ${exOps}`);
     }
+    if (diag.returnValue?.status === 'changed') {
+      lines.push(`Returned${diag.returnValue.function === undefined ? '' : ` by ${singleLine(diag.returnValue.function)}`}: ` +
+        `${singleLine(diag.returnValue.edited)} instead of ${singleLine(diag.returnValue.original)}`);
+    }
+    if (diag.confidence) lines.push(`Confidence: ${printable(diag.confidence)}${diag.confidenceReason ? ` (${singleLine(diag.confidenceReason)})` : ''}`);
     if (diag.missing) lines.push(`Missing: ${singleLine(diag.missing)}`);
     if (diag.advice) lines.push(`Advice: ${singleLine(diag.advice)}`);
     if (diag.equivalenceReason || diag.equivalenceHint) {

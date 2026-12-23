@@ -83,9 +83,14 @@ export interface ReportedGap {
   reachedTests?: ReportedTest[];
   observedInputs?: unknown[];
   feasibleThresholds?: unknown;
+  // The inputs of a comparison no test has, and the thresholds that pass because of it.
+  untestedInputs?: { text: string; inputs?: unknown; thresholds?: unknown };
   feasibleMargins?: unknown;
   missing?: string;
   uncertain?: boolean;
+  confidence?: string;
+  confidenceReason?: string;
+  returnValue?: { status?: string; function?: string; test?: ReportedTest; original?: string; edited?: string; call?: string };
   advice?: string;
   note?: string;
   equivalenceHint?: string;
@@ -238,7 +243,8 @@ Scope (analyze):
   --lines FILE:FROM-TO          Limit to a line range. FILE:N selects one line. Repeatable.
   --since REV                   Limit to lines added or changed since a Git revision.
   --suggest-assertions          For a survivor whose tests had the input: run the calls those tests make
-                                without pinning the result, and give the value to compare with (Vitest only).
+                                without pinning the result, or use a recorded call of the edited function,
+                                and give the value to compare with (Vitest only).
   --undo-changes                With --since: also put each change back as it was at REV and run the suite.
                                 A change the tests pass without is reported as UNTESTED CHANGE.
   --copy-exclude PATH           Leave a project path out of the temporary copies (warns and skips if missing). Repeatable.
@@ -651,6 +657,8 @@ function describeGap(gap: ReportedGap, { grouped = false }: { grouped?: boolean 
       lines.push(`${indent}${witness!.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
         `${cmpLabel}original ${printable(witness!.original)}, edited ${printable(witness!.mutant)}`);
     }
+    if (gap.untestedInputs) lines.push(`${indent}${printable(gap.untestedInputs.text)}`);
+    if (gap.kind === 'INPUT GAP' && gap.missing && !inputs) lines.push(`${indent}add ${printable(gap.missing)}`);
   } else if (inputs) {
     lines.push(`${indent}${witness!.arguments ? 'arguments' : 'operands'} (${inputs.map(printable).join(', ')}): ` +
       `original ${printable(witness!.original)}, edited ${printable(witness!.mutant)}`);
@@ -707,6 +715,14 @@ function describeGap(gap: ReportedGap, { grouped = false }: { grouped?: boolean 
         `\`${firstLine(entry.expression)}\` (${printable(entry.location.file)}:${entry.location.line})`);
     }
   }
+  const { returnValue } = gap;
+  if (returnValue?.status === 'changed' && !gap.strengthens) {
+    const [original, edited] = windowAroundDiff(flattenLines(returnValue.original), flattenLines(returnValue.edited));
+    const outcome = (text: string) => text.startsWith('throws ') ? text : `returns ${text}`;
+    const test = typeof returnValue.test === 'string' ? returnValue.test : returnValue.test?.name;
+    lines.push(`${indent}in \`${printable(test)}\`, ${returnValue.function === undefined ? 'the callback' : `\`${firstLine(returnValue.function)}\``} ` +
+      `${outcome(edited)} instead of ${original}, and the test passes`);
+  }
   if (gap.strengthens) {
     if (gap.strengthens.kind === 'state') {
       lines.push(`${indent}${printable(gap.strengthens.file)} > ${printable(gap.strengthens.test)} leaves \`${printable(gap.strengthens.expression)}\` unasserted: ` +
@@ -737,6 +753,7 @@ function describeGap(gap: ReportedGap, { grouped = false }: { grouped?: boolean 
   } else if (gap.note) {
     lines.push(`${indent}note: ${printable(gap.note)}`);
   }
+  if (gap.confidence === 'low' && gap.confidenceReason) lines.push(`${indent}low confidence: ${printable(gap.confidenceReason)}`);
   if (gap.ignoreSelector) {
     lines.push(`${indent}to ignore: // tmt:ignore[${printable(gap.ignoreSelector)}] <reason>`);
   }

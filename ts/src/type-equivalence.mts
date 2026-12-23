@@ -156,6 +156,22 @@ function mapKind(ts: TypeScriptApi, checker: ts.TypeChecker, type: ts.Type): boo
   return type.isClassOrInterface() && checker.getBaseTypes(type).some(base => mapKind(ts, checker, base) === true);
 }
 
+// The object types an argument may stand for. For a type parameter that is its constraint: what the call infers for
+// it is the type of the argument itself, where nothing is optional.
+function expectedMembers(ts: TypeScriptApi, checker: ts.TypeChecker, literal: ts.ObjectLiteralExpression): ts.Type[] {
+  let argument: ts.Expression = literal;
+  while (ts.isParenthesizedExpression(argument.parent)) argument = argument.parent;
+  const call = argument.parent;
+  let expected = checker.getContextualType(literal);
+  if (ts.isCallExpression(call) || ts.isNewExpression(call)) {
+    const parameter = checker.getResolvedSignature(call)?.getDeclaration()?.parameters[call.arguments?.indexOf(argument) ?? -1];
+    const declared = parameter && !parameter.dotDotDotToken ? checker.getTypeAtLocation(parameter) : undefined;
+    if (declared && declared.flags & ts.TypeFlags.TypeParameter) expected = checker.getBaseConstraintOfType(declared);
+  }
+  if (!expected) return [];
+  return (expected.isUnion() ? expected.types : [expected]).filter(member => member.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection));
+}
+
 function hasLocalValueBinding(ts: TypeScriptApi, checker: ts.TypeChecker, node: ts.Node, name: string): boolean {
   if (typeof checker.resolveName === 'function') {
     const sym = checker.resolveName(name, node, ts.SymbolFlags.Value, false);
@@ -415,6 +431,8 @@ export interface TypeEquivalence {
   isLiteralKey(nodeStart: number, nodeEnd: number): boolean;
   isRegExp(nodeStart: number, nodeEnd: number): boolean;
   isMap(nodeStart: number, nodeEnd: number): boolean | null;
+  // Which of these properties the type expected of an object literal lets the caller leave out.
+  optionalProperties(nodeStart: number, nodeEnd: number, names: string[]): string[];
 }
 
 type FileLookup = (absFile: string, resolved: string) => TypeEquivalence | null;
@@ -516,6 +534,16 @@ function buildGroupContext(ts: TypeScriptApi, info: LoadedConfig, absTargets: st
         const loaded = ensureLoaded(absFile, resolved);
         const node = loaded?.nodes.get(`${nodeStart}:${nodeEnd}`);
         return node ? mapKind(ts, loaded!.checker, soundTypeAtLocation(ts, loaded!.checker, node)) : null;
+      },
+      optionalProperties(nodeStart: number, nodeEnd: number, names: string[]) {
+        const loaded = ensureLoaded(absFile, resolved);
+        const node = loaded?.nodes.get(`${nodeStart}:${nodeEnd}`);
+        if (!node || !ts.isObjectLiteralExpression(node)) return [];
+        const expected = expectedMembers(ts, loaded!.checker, node);
+        return names.filter(name => {
+          const declared = expected.map(member => loaded!.checker.getPropertyOfType(member, name)).filter(symbol => symbol !== undefined);
+          return declared.length > 0 && declared.every(symbol => symbol.flags & ts.SymbolFlags.Optional);
+        });
       },
     };
     fileCache.set(absFile, helper);

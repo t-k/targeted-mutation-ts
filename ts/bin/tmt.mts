@@ -820,6 +820,8 @@ try {
     }
     const hasAnalysisError = ['baseline_error', 'incomplete'].includes(result.evaluation ?? '') ||
       (result.extraction ?? []).some((file) => file.path === 'diagnostic');
+    const { addConfidence } = await import('../src/gap-confidence.mjs');
+    addConfidence(result.diagnostics ?? []);
     if (!runValues.list && runValues['write-baseline'] && !hasAnalysisError) {
       // Any selection, the configured ones included, keeps the entries this run does not see.
       const partialInFile = partialRunSelection(runValues).length > 0;

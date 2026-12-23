@@ -13,6 +13,7 @@ import { candidateKey } from './shard.mjs';
 import { armExtendableDeadline, DEADLINE_EXTENSION_ENV, plannedEditShareMs } from './session-deadline.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import type { DiagnosticRecord, MutantRecord, PriorKilledEntry, SourceLocation } from './types.mjs';
+import { returnFinding } from './return-effects.mjs';
 import { selectScope, type ScopeEntry } from './scope.mjs';
 import { warnAfterFailedTrialFailureOnce } from './standard-plan.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -46,7 +47,7 @@ interface ConventionalMutant extends MutantRecord {
   auditIgnoreReason?: string;
   targeted?: { operator?: string; evidence?: boolean; [key: string]: unknown };
   fullDiagnostic?: DiagnosticRecord;
-  effects?: { now: EffectEntry[]; gone: EffectEntry[] };
+  effects?: { now: EffectEntry[]; gone: EffectEntry[]; returned?: Parameters<typeof returnFinding>[0] };
   source?: unknown;
   _cachedDiagnostic?: DiagnosticRecord;
 }
@@ -144,8 +145,9 @@ export async function analyzeConventional(project: string, files: string[], opti
       silent: options['type-check'] === 'auto',
     })
     : null;
-  const { sources, mutants: rawPrepared } = prepareBuiltinSwitches(targets, {
+  const { sources, mutants: rawPrepared, returnSites } = prepareBuiltinSwitches(targets, {
     dialect: options.dialect,
+    returns: true,
     shifts: awaitsExtras,
     excludeRules: options['exclude-rule'],
     typeContext,
@@ -258,7 +260,11 @@ export async function analyzeConventional(project: string, files: string[], opti
     const plain = mutant.targeted?.operator === 'await' || mutant.targeted?.operator === 'cleanup';
     const nowRuns = expressionsOf(mutant.effects.now, mutant.location, plain);
     const noLongerRuns = expressionsOf(mutant.effects.gone, mutant.location, plain);
-    return nowRuns.length || noLongerRuns.length ? { ...gap, effects: { nowRuns, noLongerRuns } } : gap;
+    const { returned } = mutant.effects, site = returnSites.get(mutant.id);
+    // Where no test evaluates the edit to another value, the function returns the same by itself.
+    const tells = returned && site && (returned.status === 'changed' || gap.kind === 'ASSERTION GAP' || gap.uncertain);
+    return { ...gap, ...(nowRuns.length || noLongerRuns.length ? { effects: { nowRuns, noLongerRuns } } : {}),
+      ...(tells ? { returnValue: returnFinding(returned, site) } : {}) };
   };
   const mutantsBySessionId = new Map();
   for (const mutant of mutants) {
@@ -332,6 +338,7 @@ export async function analyzeConventional(project: string, files: string[], opti
         // The session leaves the edit out when every observation is marked as none of the rule's business.
         ...(inapplicableReason(targeted) ? { sequenceIndex: true } : {}),
         ...(targeted ? { effects: true } : {}),
+        ...(targeted && returnSites.has(id) ? { returns: returnSites.get(id)!.key } : {}),
       })),
       isolatedTrials: options['isolated-trials'] === true,
       concurrency: sessionConcurrency,

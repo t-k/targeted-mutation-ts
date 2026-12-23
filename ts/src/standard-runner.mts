@@ -3,7 +3,9 @@ import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import * as vitestApi from 'vitest';
+import type { ReturnRecord, ReturnRecords } from './return-effects.mjs';
 import type { HitExpectation, KnownHits } from './trial-control.mjs';
+import type { ThresholdShift } from './value-threshold.mjs';
 
 type SwitchCounts = Record<string, number>;
 
@@ -13,9 +15,10 @@ interface SwitchNamespace {
   currentTestId?: string;
   hitCount?: number;
   hitLimit?: number;
-  shift?: number;
+  shift?: ThresholdShift;
   mutantCoverage?: { static?: SwitchCounts; perTest?: Record<string, SwitchCounts> };
   observed?: unknown;
+  returned?: ReturnRecords;
   loadedFiles?: unknown;
 }
 
@@ -77,7 +80,7 @@ type StartTests = (paths: string[], runner: VitestRunner) => Promise<RunnerFile[
 interface TrialState {
   phase: string;
   active?: string;
-  shift?: number;
+  shift?: ThresholdShift;
   hitLimit?: number;
   staticActivation?: boolean;
 }
@@ -89,8 +92,9 @@ interface TrialPlan {
   static: boolean;
   tests: string[];
   active?: string;
-  shift?: number;
+  shift?: ThresholdShift;
   effects?: boolean;
+  returns?: string;
 }
 
 // The value the session provides as `tmtSession` while the planned trials run.
@@ -239,7 +243,22 @@ function resetWorker(runner: VitestRunner): SwitchNamespace {
     node.importers.clear();
   }
   return Object.assign(namespace, { activeMutant: undefined, currentTestId: undefined, hitCount: 0, hitLimit: undefined, shift: 0,
-    mutantCoverage: { static: {}, perTest: {} } });
+    returned: undefined, mutantCoverage: { static: {}, perTest: {} } });
+}
+
+// What the function around an edit returned in each test, with the edit and without. Of the values themselves only
+// the first pair that differs is kept.
+function returnedIn({ returns, tests, static: everyTest }: TrialPlan, edited: ReturnRecords | undefined, original: ReturnRecords | undefined) {
+  const returned: Record<string, { trial?: ReturnRecord; control?: ReturnRecord }> = {};
+  for (const test of tests) {
+    const trial = edited?.[test]?.[returns!], control = original?.[test]?.[returns!];
+    // An edit made while the file loads runs with every test, and most of them need not call the function.
+    if (everyTest && !trial && !control) continue;
+    const at = trial && control ? (control.rows ?? []).findIndex(([text], index) => text !== trial.rows?.[index]?.[0]) : -1;
+    const only = (record: ReturnRecord) => ({ ...record, rows: at === -1 ? [] : (record.rows ?? []).slice(at, at + 1) });
+    returned[test] = { ...(trial ? { trial: only(trial) } : {}), ...(control ? { control: only(control) } : {}) };
+  }
+  return returned;
 }
 
 const isClean = (run: RunSummary & { unhandled: number }, expected: number): boolean =>
@@ -307,6 +326,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
           const reached = plan.effects && !trial.failed.length ? { ...Object.fromEntries(plan.tests.map(test => [test, []])),
             ...Object.fromEntries(Object.entries(coverage?.perTest ?? {}).map(([test, counts]) => [test, reachedIds(counts)])),
             '': reachedIds(coverage?.static) } : undefined;
+          const returnedWithEdit = globals.__stryker__!.returned;
           // From here on a silent worker is a failed control, not a mutation that never returns.
           if (state.afterFailedTrial && (trial.failed.length || trial.timeout || trial.unhandled || trial.errors.length)) {
             const hookReason = trial.timeout ? 'timeout' : trial.failed.length ? 'failed' : 'error';
@@ -362,7 +382,8 @@ export default class StandardMutationRunner extends VitestTestRunner {
             });
             break;
           }
-          emit({ id: plan.id, expected, ...trial, hits, elapsed: Date.now() - began, ...(reached ? { reached } : {}) });
+          const returned = reached && plan.returns ? returnedIn(plan, returnedWithEdit, globals.__stryker__!.returned) : undefined;
+          emit({ id: plan.id, expected, ...trial, hits, elapsed: Date.now() - began, ...(reached ? { reached } : {}), ...(returned ? { returned } : {}) });
           currentMutant = null;
         }
         currentMutant = null;
@@ -433,10 +454,10 @@ export default class StandardMutationRunner extends VitestTestRunner {
     super.onAfterRunFiles(files);
     const state = globals[sessionKey] as { phase?: string; destination: string } | undefined;
     if (!state || state.phase === 'trials') return;
-    const { mutantCoverage, hitCount, observed, loadedFiles } = globals.__stryker__!;
+    const { mutantCoverage, hitCount, observed, loadedFiles, returned } = globals.__stryker__!;
     appendFileSync(state.destination, JSON.stringify({
       modules: files.map(file => [file.projectName ?? '', file.filepath]),
-      coverage: mutantCoverage, hits: hitCount, observed,
+      coverage: mutantCoverage, hits: hitCount, observed, returned,
       ...(Array.isArray(loadedFiles) && loadedFiles.length ? { loadedFiles } : {}),
     }) + '\n');
   }

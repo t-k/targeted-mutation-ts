@@ -1,0 +1,9 @@
+Call	Shape	Value	Others	Profile
+Function	Assignment	Boolean	None	Targeted
+Method	Assignment	Boolean	Both	Targeted
+Method	Assignment	SideEffect	Both	Full
+Function	Shorthand	Undefined	None	Full
+New	Shorthand	Undefined	After	Targeted
+Awaited	Assignment	SideEffect	Before	Targeted
+Nested	Method	Text	After	Full
+Function	StringKey	Text	Both	Full
