@@ -266,7 +266,9 @@ test('O-4: progress names the work, each checked finding and the result', async 
 });
 
 test('O-4: the CLI reports the reason in JSON and, with --progress, on stderr', () => project({
-  'subject.ts': subject, 'subject.test.ts': suite(' [200].forEach(n => { expect(fee(n, 3)).toBeGreaterThan(0); }); '),
+  // A call with an object cannot be written from what the analysis recorded either.
+  'subject.ts': 'export const fee = (cents: number, { rate }: { rate: number }) => cents * rate;\n',
+  'subject.test.ts': suite(' [200].forEach(n => { expect(fee(n, { rate: 3 })).toBeGreaterThan(0); }); '),
 }, root => {
   const { report, stderr } = analyze(root, 'subject.ts', '--suggest-assertions', '--progress');
   const checked = report.assertionSuggestions;
@@ -276,6 +278,13 @@ test('O-4: the CLI reports the reason in JSON and, with --progress, on stderr', 
   assert.equal(checked.unsuggested.reduce((sum: number, entry: any) => sum + entry.count, 0), checked.checked);
   assert.ok(checked.unsuggested.some((entry: any) => entry.reason === 'no-comparable-expression'));
   assert.ok(stderr.includes(`[tmt] ${checked.summary}\n`), stderr);
+}));
+
+test('O-4: a call the test writes with a variable is suggested as it was recorded', () => project({
+  'subject.ts': subject, 'subject.test.ts': suite(' [200].forEach(n => { expect(fee(n, 3)).toBeGreaterThan(0); }); '),
+}, root => {
+  const { report, stderr } = analyze(root, 'subject.ts', '--suggest-assertions');
+  assert.ok(report.diagnostics.some((entry: any) => entry.suggestedTest === 'expect(fee(200, 3)).toBe(600)' && entry.strengthens.kind === 'return'), stderr);
 }));
 
 test('O-4: the warm session reports progress and a suggestion', () => project({ 'subject.ts': subject, 'subject.test.ts': suite(weak) }, root => {

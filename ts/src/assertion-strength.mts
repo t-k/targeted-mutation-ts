@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ReturnFinding } from './return-effects.mjs';
 import type ts from 'typescript';
 import type { AnalysisReport, ByteSpan, DiagnosticRecord, ScopeSubject, TestCaseResult } from './types.mjs';
 import { applyAfterFailedTrialTotals } from './standard-plan.mjs';
@@ -155,6 +156,7 @@ interface AssertionDiagnostic extends DiagnosticRecord {
   mutations?: AssertionMutation[];
   suggestedTest?: string;
   strengthens?: Record<string, unknown>;
+  returnValue?: ReturnFinding;
 }
 
 interface AssertionReport extends Omit<AnalysisReport, 'diagnostics'> {
@@ -1543,6 +1545,18 @@ async function withWarmAssertionSession<T>(
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
 }
 
+// The analysis saw an exported function return another value with the edit. The value repeated in the runs without the
+// edit, so the call itself makes a test even where no expression of the test shows it.
+function suggestFromReturn(gap: AssertionDiagnostic): boolean {
+  const { returnValue } = gap;
+  if (returnValue?.status !== 'changed' || !returnValue.call || returnValue.original.startsWith('throws ') || looksVolatile(returnValue.original)) return false;
+  const { call, original, edited, test } = returnValue;
+  const { file, name } = test as { file: string; name: string };
+  gap.suggestedTest = `expect(${call}).${original.startsWith('new Date(') ? 'toStrictEqual' : matcherFor(original)}(${original})`;
+  gap.strengthens = { kind: 'return', file, test: name, call, original, edited };
+  return true;
+}
+
 export async function strengthenAssertions(root: string, report: AssertionReport, options: AssertionOptions, run: AssertionRunner = defaultRun as AssertionRunner): Promise<AssertionReport> {
   const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials ?? (sourceTrialsAsync as AssertionRunner['sourceTrialsAsync'])!;
   const concurrency = options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1));
@@ -1552,6 +1566,9 @@ export async function strengthenAssertions(root: string, report: AssertionReport
   const candidates: PreparedAssertionCandidate[] = [];
   const outcomes = new Map<AssertionDiagnostic, UnsuggestedReason | 'suggested'>();
   const finish = (): AssertionReport => {
+    for (const [gap, outcome] of outcomes) {
+      if (outcome !== 'suggested' && outcome !== 'already-suggested' && suggestFromReturn(gap)) outcomes.set(gap, 'suggested');
+    }
     report.assertionSuggestions = summarizeSuggestions(outcomes.values());
     options.onProgress?.(report.assertionSuggestions.summary);
     return report;

@@ -3,6 +3,8 @@ import { relative, resolve } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
 import { HOOK_ESCALATION_MS, HOOK_SUPERVISOR_GRACE_MS, hookTimeoutMs } from './timer-limit.mjs';
+import type { ReturnRecord } from './return-effects.mjs';
+import type { ThresholdShift } from './value-threshold.mjs';
 
 type SwitchCounts = Record<string, number>;
 
@@ -111,7 +113,7 @@ export interface TrialVerdict {
 }
 
 export interface PendingTrial {
-  mutant: { id: string; active?: string; shift?: number; effects?: unknown };
+  mutant: { id: string; active?: string; shift?: ThresholdShift; effects?: unknown; returns?: string };
   plan: { hits: number };
 }
 
@@ -124,8 +126,10 @@ export interface WorkerPlan {
   cost: number;
   tests: string[];
   active?: string;
-  shift?: number;
+  shift?: ThresholdShift;
   effects?: boolean;
+  // The function whose returned values are compared, as named by the switches of its file.
+  returns?: string;
 }
 
 export type WorkerPlans = Record<string, WorkerPlan[]>;
@@ -168,6 +172,8 @@ export interface WorkerEvent {
   hits?: number;
   elapsed?: number;
   reached?: Record<string, string[]>;
+  // What the function around the edit returned in each test, with the edit and in the control run.
+  returned?: Record<string, { trial?: ReturnRecord; control?: ReturnRecord }>;
   // A stop for a changed hit count: the control run's hits on the switch, per test.
   seen?: Record<string, number>;
   // A run of the whole file without a mutation in a new worker: its hits, and the stopped mutations it explains.
@@ -391,7 +397,8 @@ export function planInThread(records: readonly ModuleRecord[], tests: ReadonlyMa
       // A mutation that is active while the file loads runs every test of the file.
       (plans[key] ??= []).push({ id: mutant.id, hits: local.hits, hitLimit: plan.hits * 100, static: local.staticActivation, cost,
         tests: local.staticActivation ? own : [...local.covered],
-        ...(mutant.active === undefined ? {} : { active: mutant.active, shift: mutant.shift }), ...(mutant.effects ? { effects: true } : {}) });
+        ...(mutant.active === undefined ? {} : { active: mutant.active, shift: mutant.shift }), ...(mutant.effects ? { effects: true } : {}),
+        ...(mutant.returns ? { returns: mutant.returns } : {}) });
     }
   }
   return plans;

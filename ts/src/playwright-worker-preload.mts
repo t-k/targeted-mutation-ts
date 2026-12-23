@@ -13,6 +13,7 @@ import {
   type RealmSnapshot,
 } from './playwright-bridge.mjs';
 import { runnerPackage } from './vitest.mjs';
+import type { ThresholdShift } from './value-threshold.mjs';
 
 const selfUrl = import.meta.url;
 const selfFlag = `--import ${selfUrl}`;
@@ -36,7 +37,7 @@ const collectLocatorHints = process.env.TMT_PW_LOCATOR_HINTS === '1';
 interface TrialSpec {
   phase: string;
   activeMutant?: string;
-  shift: number;
+  shift: ThresholdShift;
   hitLimit?: number;
   origins: string[];
 }

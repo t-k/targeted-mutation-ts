@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { tmtIgnoreLineSymbol } from './baseline.mjs';
 import { collectMutations, propPlaceholder, relPlaceholder, shiftPlaceholder } from './builtin-mutations.mjs';
+import { returnHelper } from './return-effects.mjs';
+import { returnSiteLookup } from './return-sites.mjs';
+import type { ReturnPlace, ReturnSite } from './return-sites.mjs';
 import type { CatchParts, TypeEquivalenceHelper } from './builtin-mutations.mjs';
 import { byteOffsets } from './source-text.mjs';
 import type { ByteSpan, SourceLocation } from './types.mjs';
@@ -13,6 +16,7 @@ interface TargetedMeta {
   pureRight?: boolean;
   literalSide?: number;
   leftSpan?: ByteSpan;
+  key?: string;
   spreadKeys?: string[];
   pureProps?: boolean[];
   clampMeta?: { outer: string; inner: string; innerPos: number; pures: boolean[] };
@@ -76,6 +80,15 @@ interface SwitchGroup extends IdentifiedMutant {
   mutants: IdentifiedMutant[];
 }
 
+// A place where a function around an edit returns, noted by the same renderer as the switches.
+interface ReturnGroup {
+  mutants?: undefined;
+  kind: 'return';
+  placement: ByteSpan;
+  site: ReturnSite;
+  place: ReturnPlace;
+}
+
 type ProbeRow = unknown[];
 
 export interface RenderedMutant {
@@ -101,6 +114,8 @@ export interface RenderedMutant {
 interface BuiltinSwitchOptions {
   keep?: (mutation: MutationRecord, text: string) => boolean;
   auditIgnores?: boolean;
+  // Note what the functions around targeted edits return, for a session that compares it.
+  returns?: boolean;
   trackWorkerSnapshots?: boolean;
   trackLoadedFile?: boolean;
   strykerOnly?: boolean;
@@ -125,10 +140,11 @@ interface PreparedSource {
 // Runtime switches for the built-in mutation set. Expressions become `on(id) ? mutated : (cover(id), original)`;
 // blocks, case clauses and removable statements become `if (on(id)) mutated else { cover(id); original }`.
 // The helpers speak the test session's protocol: one active mutation and per-test hit counts.
-const helpers = (on: string, cover: string, shift: string, scope: string, cmp: string, loadedComparisons: string[] = [], fileId: string = '', opt: string = '', cond: string = '', rel: string = '', prop: string = '', mark: string = '', path: string = '', handler: string = '') => `
-function ${shift}() {
-  var scope = ${scope};
-  return (scope.__stryker__ && scope.__stryker__.shift) || 0;
+const helpers = (on: string, cover: string, shift: string, scope: string, cmp: string, loadedComparisons: string[] = [], fileId: string = '', opt: string = '', cond: string = '', rel: string = '', prop: string = '', mark: string = '', path: string = '', handler: string = '', option: string = '') => `
+function ${shift}(value) {
+  var scope = ${scope}, by = (scope.__stryker__ && scope.__stryker__.shift) || 0;
+  if (typeof by !== 'object') return value + by;
+  return by.to[0] === 'string' ? by.to[1] : by.to[0] === 'bigint' ? scope.BigInt(by.to[1]) : +by.to[1];
 }
 function ${on}(id) {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
@@ -174,6 +190,13 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
     if (dr2 < 0) { dq2 -= 1; dr2 += 4; }
     return dq1 < dq2 ? -1 : dq1 > dq2 ? 1 : dr1 < dr2 ? -1 : dr1 > dr2 ? 1 : 0;
   }
+  // A value that is no safe integer is kept as text, a Date by its own time: valueOf is not called again.
+  function keep(value) {
+    var type = typeof value;
+    if (type === 'number' || type === 'bigint') return [type, scope.String(value)];
+    if (type === 'string') return value.length > 256 ? null : [type, value];
+    try { return type === 'object' && value ? ['Date', scope.String(scope.Date.prototype.getTime.call(value))] : null; } catch (notDate) { return null; }
+  }
   var result, threw = true;
   try {
     result = op === '<' ? lhs < rhs : op === '<=' ? lhs <= rhs : op === '>' ? lhs > rhs : lhs >= rhs;
@@ -189,6 +212,9 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
         var slot = byTest[test] || (byTest[test] = { rows: [], overflow: false, invalid: false });
         if (threw || !safe) {
           slot.invalid = true;
+          var left = threw ? null : keep(lhs), right = left && keep(rhs);
+          if (!right || (slot.values && slot.values.length >= 1024)) slot.opaque = true;
+          else (slot.values || (slot.values = [])).push([left, right, result]);
         } else if (slot.rows.length < 1024) {
           slot.rows.push([lhs, rhs, result]);
         } else {
@@ -338,6 +364,27 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
     ${path}(id, 1, error, startedIn);
     return scope.Reflect.apply(fn, this, arguments);
   };
+}
+` : ''}${option ? `function ${option}(dropped, options) {
+  // Whether each option had a value. Text is named by its type alone: an option can hold a token.
+  var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
+  try {
+    var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
+    if (state && state.phase === 'baseline') {
+      ${mark}
+      var seen = ns.observed || (ns.observed = {}), test = ns.currentTestId || '';
+      for (var i = 0; i < dropped.length; i++) {
+        var entry = seen[dropped[i][0]] || (seen[dropped[i][0]] = { tests: {} }), counts = entry.tests[test] || (entry.tests[test] = [0, 0, 0]);
+        var value = options[dropped[i][1]], type = typeof value;
+        if (value === void 0) counts[0]++;
+        else {
+          counts[1]++;
+          if (!entry.differ) entry.differ = [value === null ? 'null' : type === 'boolean' || type === 'number' ? '' + value : type];
+        }
+      }
+    }
+  } catch (ignoreOptionErr) {}
+  return options;
 }
 ` : ''}`;
 // The probe of the targeted rules. It takes the operands of one expression, the right one of a logical operator as a
@@ -918,7 +965,7 @@ function ${see}(i, l, r, r2, g) {
   }
 }
 `;
-const outerFirst: Record<string, number> = { statement: 0, block: 0, case: 0, catch: 0, expression: 1, observed: 2 };
+const outerFirst: Record<string, number> = { return: -1, statement: 0, block: 0, case: 0, catch: 0, expression: 1, observed: 2 };
 
 function unusedName(text: string, base: string): string {
   let name = base;
@@ -933,10 +980,11 @@ function asStatementStart(mutant: IdentifiedMutant, text: string): string {
   return risky ? ' void 0, ' + edited : mutant.mutated;
 }
 
-export function renderBuiltinSwitches(input: Buffer | string, file: string, selected: (line: number) => boolean = () => true, options: BuiltinSwitchOptions = {}): { output: string; mutants: RenderedMutant[] } {
+export function renderBuiltinSwitches(input: Buffer | string, file: string, selected: (line: number) => boolean = () => true, options: BuiltinSwitchOptions = {}): { output: string; mutants: RenderedMutant[]; returnSites?: Map<string, ReturnSite> } {
   const text = input.toString();
   const all = collectMutations(text, file, { ...options, selected }) as unknown as MutationRecord[];
   const found = options.keep ? all.filter((mutation) => options.keep!(mutation, text)) : all;
+  const returnSites = new Map<string, ReturnSite>();
   if (!found.length) return { output: text, mutants: [] };
   const shouldAuditIgnore = (mutation: MutationRecord): boolean => Boolean(options.auditIgnores && mutation.ignored !== undefined && mutation.ignoredSourceLine !== undefined);
   const live = found.filter((mutation) => mutation.ignored === undefined || shouldAuditIgnore(mutation));
@@ -961,18 +1009,21 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
   const prop = unusedName(text, '__tmtProp');
   const path = unusedName(text, '__tmtPath');
   const handler = unusedName(text, '__tmtHandler');
+  const option = unusedName(text, '__tmtOption');
+  const returned = unusedName(text, '__tmtReturned');
   let usedOpt = false;
   let usedCond = false;
   let usedRel = false;
   let usedProp = false;
   let usedPath = false;
   let usedHandler = false;
+  let usedOption = false;
   const probed: ProbeRow[] = [];
   const loadedComparisons: string[] = [];
   const identified = (mutation: MutationRecord): IdentifiedMutant => ({ ...mutation,
     id: createHash('sha256').update(JSON.stringify([file, mutation.name, mutation.start, mutation.end, mutation.replacement])).digest('hex').slice(0, 16) });
   const rawMutants: IdentifiedMutant[] = live.map(identified).map((mutant) => mutant.shift === undefined ? mutant
-    : { ...mutant, mutated: mutant.mutated.replace(shiftPlaceholder, `${shift}()`) });
+    : { ...mutant, mutated: mutant.mutated.replace(shiftPlaceholder, () => shift) });
   // Share execution between source-equivalent built-in mutations and their targeted probe counterparts in `full`:
   // both keep their original candidate IDs, while the targeted probe handles runtime activation and coverage for both.
   const targetedInFile = rawMutants.filter((mutant) => mutant.targeted !== undefined);
@@ -1037,7 +1088,18 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
     }
     group.mutants.push(mutant);
   }
-  const ordered = [...groups.values()].sort((a, b) => a.placement[0] - b.placement[0] || b.placement[1] - a.placement[1] ||
+  const returnGroups: ReturnGroup[] = [];
+  if (options.returns && mutants.some((mutant) => mutant.targeted)) {
+    const siteAt = returnSiteLookup(file, text);
+    for (const mutant of mutants) {
+      const site = mutant.targeted ? siteAt(...mutant.placement) : null;
+      if (site) returnSites.set(mutant.id, site);
+    }
+    for (const site of new Set(returnSites.values())) {
+      for (const place of site.places) returnGroups.push({ kind: 'return', placement: place.kind === 'nothing' ? [place.at, place.at] : place.span, site, place });
+    }
+  }
+  const ordered: Array<SwitchGroup | ReturnGroup> = [...groups.values(), ...returnGroups].sort((a, b) => a.placement[0] - b.placement[0] || b.placement[1] - a.placement[1] ||
     outerFirst[a.kind] - outerFirst[b.kind]);
   let index = 0;
 
@@ -1048,6 +1110,15 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
       const group = ordered[index++];
       const [first, last] = group.placement;
       out += text.slice(from, first);
+      if (group.mutants === undefined) {
+        const { site, place } = group as ReturnGroup;
+        const key = JSON.stringify(site.key);
+        // After a statement the note is one of its own; after `return` it is the returned value.
+        if (place.kind === 'nothing') out += place.bare ? ` ${returned}(${key})` : `; ${returned}(${key});`;
+        else out += `${returned}(${key}, (${render(first, last)})${place.kind === 'throw' ? ', void 0, 1' : site.parameters ? `, () => [${site.parameters.join(', ')}]` : ''})`;
+        from = last;
+        continue;
+      }
       const ids = group.mutants.map((mutant) => JSON.stringify(mutant.id));
       if (group.kind === 'expression') {
         const cmpMutant = group.mutants.find((mutant) => mutant.compareSpan !== undefined);
@@ -1124,6 +1195,11 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
         if (rejection) {
           usedPath = usedHandler = true;
           inner = `${handler}(${JSON.stringify(rejection.id)}, (${inner}))`;
+        }
+        const dropped = group.mutants.filter((mutant) => mutant.targeted?.operator === 'option' && mutant.start === first && mutant.end === last);
+        if (dropped.length) {
+          usedOption = true;
+          inner = `${option}(${JSON.stringify(dropped.map((mutant) => [mutant.id, mutant.targeted!.key]))}, (${inner}))`;
         }
         // An arrow function bound to a variable keeps the variable's name through an inner binding.
         // A property initializer names the function without adding a binding the function body could see.
@@ -1282,12 +1358,12 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
   const mark = options.trackWorkerSnapshots ? 'if (ns.tmtBeforeObservation) ns.tmtBeforeObservation();' : '';
   const output = mutants.length
     ? rendered + helpers(on, cover, shift, scope, cmp, loadedComparisons, options.trackLoadedFile ? file : '',
-      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark, usedPath ? path : '', usedHandler ? handler : '') + (probed.length ? probe(see, table, cover, scope, probed, mark) : '')
+      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark, usedPath ? path : '', usedHandler ? handler : '', usedOption ? option : '') + (returnGroups.length ? returnHelper(returned, scope) : '') + (probed.length ? probe(see, table, cover, scope, probed, mark) : '')
     : text;
   // Ignored mutations are reported in source order with the others and get no switch unless auditing tmt:ignore.
   const reported = [...rawMutants, ...found.filter((mutation) => mutation.ignored !== undefined && !shouldAuditIgnore(mutation)).map(identified)]
     .sort((a, b) => a.start - b.start || b.end - a.end);
-  return { output, mutants: reported.map((mutant): RenderedMutant => {
+  return { output, ...(options.returns ? { returnSites } : {}), mutants: reported.map((mutant): RenderedMutant => {
     const reportStart = mutant.reportOffset ?? mutant.start;
     const line = lineOf(reportStart);
     const edit: ByteSpan = [bytes[mutant.start], bytes[mutant.end]];
@@ -1340,9 +1416,10 @@ export function ignoredSwaps(input: Buffer | string, file: string, options: Buil
 // The targeted profile: its own rules, and the comparison boundaries the focused analysis asks about.
 export const targetedOrBoundary = (mutation: MutationRecord, text: string): boolean => mutation.targeted !== undefined || boundarySwap(mutation, text);
 
-export function prepareBuiltinSwitches(subjects: SwitchSubject[], options: BuiltinSwitchOptions = {}): { sources: PreparedSource[]; mutants: RenderedMutant[] } {
+export function prepareBuiltinSwitches(subjects: SwitchSubject[], options: BuiltinSwitchOptions = {}): { sources: PreparedSource[]; mutants: RenderedMutant[]; returnSites: Map<string, ReturnSite> } {
   const sources: PreparedSource[] = [];
   const mutants: RenderedMutant[] = [];
+  const returnSites = new Map<string, ReturnSite>();
   const { typeContext, ...restOptions } = options;
   for (const { file, input, selected } of subjects) {
     const typeEquivalence = typeContext?.forFile(file) ?? null;
@@ -1350,6 +1427,7 @@ export function prepareBuiltinSwitches(subjects: SwitchSubject[], options: Built
     if (!rendered.mutants.length) continue;
     if (rendered.output !== input.toString()) sources.push({ file, output: rendered.output });
     mutants.push(...rendered.mutants);
+    for (const [id, site] of rendered.returnSites ?? []) returnSites.set(id, site);
   }
-  return { sources, mutants };
+  return { sources, mutants, returnSites };
 }

@@ -1,0 +1,8 @@
+Call: Function, Method, New, Awaited, Nested
+Shape: Assignment, Shorthand, Method, StringKey
+Value: Boolean, Text, Undefined, SideEffect
+Others: None, Before, After, Both
+Profile: Targeted, Full
+
+IF [Shape] = "Method" THEN [Value] = "Text";
+IF [Shape] = "Shorthand" THEN [Value] <> "SideEffect";

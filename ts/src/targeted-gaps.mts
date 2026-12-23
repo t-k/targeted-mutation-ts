@@ -28,6 +28,10 @@ interface TargetedMeta {
   equivalenceReason?: string;
   guardExpression?: string;
   exit?: string;
+  // The option an edit leaves out, as it is written.
+  option?: string;
+  // The edit gives a falsy value of another type than the written falsy one.
+  unfit?: boolean;
 }
 
 interface FullDiagnosticMeta {
@@ -113,6 +117,7 @@ const rules = targetedRules;
 // those evaluations (`nonSequence`, `nonPlain`) and the others (`sequence`, `realCopy`).
 export const regExpSearchReason = 'The searched value is a regular expression: with the g flag replace and replaceAll do the same, and without it replaceAll always throws';
 const plainIndexReason = 'No test passes a sequence (array, string, or typed array) to this index expression';
+const unfitReason = 'Only the type of the value changes (such as false for an empty text), and both values are falsy';
 const mapReason = 'No test calls this get on a Map, so there is no entry to ask for with has';
 const prototypeReason = 'Every tested object has no prototype or is asked for an index, so in and Object.hasOwn give the same';
 
@@ -161,6 +166,7 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
   if (rule === rules.mergePrecedence) return `a test in which ${side} and \`${clip(rightExpr)}\` share a key with different values`;
   if (rule === rules.quantifierSwap) return `a test in which ${side} is empty or has elements where the predicate gives both true and false`;
   if (rule === rules.regexAnchor) return `a test in which \`${clip(argName)}\` matches without the ${form === 'dropStart' ? 'leading `^`' : 'trailing `$`'} anchor`;
+  if (rule === rules.optionDrop) return `a test in which the option \`${key}\` of ${side} is not undefined`;
   if (rule === rules.guardOutcome) return `a test in which ${side} is truthy, so the early ${exit} runs`;
   if (rule === rules.catchPath) {
     return operator === 'promiseCatch' ? `a test in which ${side} rejects, so the \`.catch()\` handler runs`
@@ -272,6 +278,14 @@ export function fullBuiltinGap(mutantInput: MutantInput, seenInput: unknown): Ga
   return null;
 }
 
+// `"sets a session cookie" passes without httpOnly: true`
+function withoutOption({ option, left }: TargetedMeta, tests: GapTest[]): string {
+  const names = tests.map(test => test.name).filter(name => name !== undefined);
+  const who = !names.length ? 'every test' : `"${clip(names[0])}"${names.length > 1 ? ` and ${names.length - 1} more` : ''}`;
+  const verb = names.length > 1 ? 'pass' : 'passes';
+  return `${who} ${verb} without \`${clip(option)}\`: assert on what \`${clip(left)}\` does with it`;
+}
+
 export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDiagnostic | null {
   const mutant = mutantInput as MutantInput & GapMutant;
   const seen = seenInput as SeenAgreement | null | undefined;
@@ -323,7 +337,9 @@ export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDi
         ...(seen.outside ? { outsideTests: true } : {}),
         ...(seen.differ ? { example: { operands: seen.differ } } : {}) };
     }
+    if (mutant.targeted.unfit) return { kind: 'INPUT GAP', ...common, inapplicable: unfitReason };
     return { kind: 'ASSERTION GAP', ...common, tests: seen.differing, ...(seen.outside ? { outsideTests: true } : {}),
+      ...(mutant.mutatorName === rules.optionDrop ? { advice: withoutOption(mutant.targeted, seen.differing) } : {}),
       ...(seen.differ ? { example: { operands: seen.differ } } : {}) };
   }
   const baseMissing = missingInput(mutant.targeted, mutant.original, mutant.mutatorName, mutant.replacement);

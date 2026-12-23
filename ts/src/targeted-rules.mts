@@ -29,6 +29,8 @@ const table = {
   cleanupDropped: { id: 'cleanup-dropped/v1', summary: 'a finally block without its cleanup call' },
   guardOutcome: { id: 'guard-outcome/v1', summary: 'an early return, throw or continue that never runs' },
   catchPath: { id: 'catch-path/v1', summary: 'an error passed on in place of its fallback' },
+  valueThreshold: { id: 'comparison-value-threshold/v1', summary: 'another fraction, BigInt, text or Date threshold' },
+  optionDrop: { id: 'option-drop/v1', summary: 'a call without one of its optional options' },
   ownKey: { id: 'own-key/v1', summary: 'Object.hasOwn for in, map.has(k) for a truthy map.get(k)' },
 } satisfies Record<string, TargetedRule>;
 

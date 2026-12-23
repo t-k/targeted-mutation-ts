@@ -3,12 +3,15 @@ import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
+import { compareReturns, returnDigest } from './return-effects.mjs';
+import type { ReturnComparison, ReturnEffect, ReturnRecords } from './return-effects.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, staffLanes, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
 import { createHitLedger, withoutExplainedStops } from './trial-control.mjs';
 import type { KnownHits } from './trial-control.mjs';
 import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import type { AgreementEntry, CoveragePlan, ReachedRun, StartedModule, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
+import type { ThresholdShift } from './value-threshold.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
 try { enableCompileCache?.(); } catch { /* The cache is an optimisation only. */ }
@@ -16,10 +19,11 @@ try { enableCompileCache?.(); } catch { /* The cache is an optimisation only. */
 interface SessionMutant {
   id: string;
   active?: string;
-  shift?: number;
+  shift?: ThresholdShift;
   // The position of a derived edit in the list the parent wrote.
   index?: number;
   effects?: unknown;
+  returns?: string;
   sequenceIndex?: unknown;
   parametric?: { file: string; at: number };
   location?: { file?: string; line?: number };
@@ -100,6 +104,7 @@ type SessionSnapshot = ReturnType<typeof snapshotVitestRun>;
 type SessionRecord = TrialRun['records'][number] & Parameters<typeof indexReach>[0][number] & {
   modules: Array<[project: string, file: string]>;
   observed?: Record<string, unknown> | null;
+  returned?: ReturnRecords;
   loadedFiles?: unknown;
 };
 
@@ -118,7 +123,7 @@ interface RunState {
   phase: string;
   id?: string;
   active?: string;
-  shift?: number;
+  shift?: ThresholdShift;
   hitLimit?: number;
   staticActivation?: boolean;
 }
@@ -146,12 +151,13 @@ interface DerivedEdit {
   file: string;
   line?: number;
   at: number;
-  shift: number;
+  shift: ThresholdShift;
 }
 
 interface TrialEffects {
   now: Array<{ id: string; test?: string }>;
   gone: Array<{ id: string; test?: string }>;
+  returned?: Extract<ReturnEffect, { status: 'same' }> | (Omit<Extract<ReturnEffect, { status: 'changed' }>, 'test'> & { test: { file: string; name: string } });
 }
 
 type SessionResult = TrialVerdict & { effects?: TrialEffects; fallback?: string };
@@ -631,6 +637,16 @@ try {
     const baselineCoverage = indexCoverage(baseline.records, tests);
     const agreement: Map<string, AgreementEntry> = indexAgreement(baseline.records, tests);
     const reach = indexReach(baseline.records);
+    const returnedBefore = new Map(baseline.records.flatMap(({ returned }) => Object.entries(returned ?? {})));
+    // What a surviving edit changed in the values the function around it returns, over the tests that reach it.
+    const returnEffectOf = ({ returns }: SessionMutant, runs: ReturnComparison[]): Pick<TrialEffects, 'returned'> => {
+      const effect = returns ? compareReturns(runs, test => returnDigest(returnedBefore.get(test)?.[returns])) : null;
+      if (effect?.status !== 'changed') return effect ? { returned: effect } : {};
+      const { name, file } = tests.get(effect.test)!;
+      return { returned: { ...effect, test: { file, name } } };
+    };
+    const comparisonsOf = (event: WorkerEvent): ReturnComparison[] =>
+      Object.entries(event.returned ?? {}).map(([test, { trial, control }]) => ({ test, trial, control }));
     if (agreement.size) {
       const named = (ids: Iterable<string>) => [...ids].map(id => tests.get(id)!).map(({ id, project, file, name }) => ({ id, project, file, name }));
       record({ observed: Object.fromEntries([...agreement].map(([id, seen]) => [id, { agreeing: seen.agreeing.size,
@@ -736,7 +752,7 @@ try {
           let effectObj;
           if (verdict.status === 'survived') {
             const reachedList = list.filter(ev => ev.reached).map(ev => ({ module: ev.module, reached: ev.reached! }));
-            if (reachedList.length) effectObj = effectsOf(reachedList);
+            if (reachedList.length) effectObj = { ...effectsOf(reachedList), ...returnEffectOf(mutant, list.flatMap(comparisonsOf)) };
           }
           report(mutant, { ...verdict, ...(effectObj ? { effects: effectObj } : {}) });
         };
@@ -875,7 +891,9 @@ try {
           if (!runs.has(event.id!)) runs.set(event.id!, []);
           runs.get(event.id!)!.push({ module: event.module, reached: event.reached });
         }
-        for (const [id, list] of runs) effects.set(id, effectsOf(list));
+        for (const [id, list] of runs) {
+          effects.set(id, { ...effectsOf(list), ...returnEffectOf(mutantById.get(id)!, answers.filter(event => event.id === id).flatMap(comparisonsOf)) });
+        }
       }
       for (const id of sampleSettled(pending.map(({ mutant }) => mutant.id).filter(id => settled.has(id)), Math.max(0, verifyTrials - totals.sampled))) sampled.add(id);
       // A verification re-run is a fresh trial on top of the in-worker one the estimate counted.
@@ -1031,7 +1049,11 @@ try {
                   recordFailedMutant(id);
                 }
                 if (mutant.effects && assessed.status === 'survived') {
-                  changed = { effects: effectsOf(reachOfRecords(trial.records, judged.keys())) };
+                  // No run without the edit follows here, so only values that repeat the baseline are told.
+                  const returned = new Map(trial.records.flatMap(record => Object.entries(record.returned ?? {})));
+                  const compared = mutant.returns ? [...plan.covered].filter(test => judged.has(test)).map(test => ({ test,
+                    trial: returned.get(test)?.[mutant.returns!], control: returnedBefore.get(test)?.[mutant.returns!] })) : [];
+                  changed = { effects: { ...effectsOf(reachOfRecords(trial.records, judged.keys())), ...returnEffectOf(mutant, compared) } };
                 }
               }
             } catch (trialError) {

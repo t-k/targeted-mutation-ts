@@ -1,0 +1,7 @@
+Baseline	Edited	Value	Rows	Second	Order
+repeats	changed	primitive	kept	none	first
+repeats	same	primitive	kept	none	first
+repeats	same	nothing	kept	none	first
+repeats	changed	primitive	dropped	none	first
+differs	changed	primitive	kept	none	first
+repeats	same	primitive	kept	unknown	last

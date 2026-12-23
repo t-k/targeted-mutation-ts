@@ -1,0 +1,13 @@
+# What two runs of a test say about the value the function around an edit returns.
+# Baseline: the run without the edit repeats the recorded baseline, does not, or was not recorded.
+# Edited: the values with the edit, compared with the run without it.
+# Value: what the function returns without the edit.
+# Second: another test that reaches the same edit.
+Baseline: repeats, differs, missing
+Edited: same, changed, fewer, unreadable, missing
+Value: nothing, primitive, object
+Rows: kept, dropped
+Second: none, same, changed, unknown
+Order: first, last
+
+IF [Second] = "none" THEN [Order] = "first";

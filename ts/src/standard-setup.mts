@@ -1,11 +1,13 @@
 import { afterEach, beforeAll, beforeEach, inject } from 'vitest';
+import type { ReturnRecords } from './return-effects.mjs';
+import type { ThresholdShift } from './value-threshold.mjs';
 
 interface TrialState {
   active?: string;
   hitLimit?: number;
   phase?: string;
   staticActivation?: boolean;
-  shift?: number;
+  shift?: ThresholdShift;
 }
 
 interface SwitchNamespace {
@@ -13,7 +15,9 @@ interface SwitchNamespace {
   currentTestId?: string;
   hitCount?: number;
   hitLimit?: number;
-  shift?: number;
+  shift?: ThresholdShift;
+  returned?: ReturnRecords;
+  returnedRows?: boolean;
 }
 
 interface SessionGlobals {
@@ -36,6 +40,9 @@ namespace.shift = shift ?? 0;
 // The baseline needs to know which test reaches which switch. A trial notes the same, so that what a surviving
 // edit changes in the code a test runs can be told per test, and a control run, whose hits are compared per test.
 if (phase === 'baseline' || phase === 'trial' || phase === 'control') {
+  // What the functions around targeted edits return, per test: the values themselves only where two runs are compared.
+  namespace.returned ??= {};
+  namespace.returnedRows = phase !== 'baseline';
   beforeEach(({ task }) => { namespace.currentTestId = task.id; });
   afterEach(() => { namespace.currentTestId = undefined; });
 }

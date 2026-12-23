@@ -1,0 +1,8 @@
+Kind: Fraction, BigInt, Text, Date
+Operator: Less, LessOrEqual, Greater, GreaterOrEqual
+AtThreshold: Seen, NotSeen
+Below: None, Near, Far
+Above: None, Near, Far
+NaNInput: Absent, Present
+
+IF [Kind] IN {"BigInt", "Text"} THEN [NaNInput] = "Absent";

@@ -1,0 +1,10 @@
+Kind	Operator	AtThreshold	Below	Above	NaNInput
+Fraction	GreaterOrEqual	NotSeen	Near	Near	Absent
+Fraction	Greater	NotSeen	Near	Near	Absent
+Fraction	Less	Seen	Near	Near	Absent
+Fraction	LessOrEqual	NotSeen	None	None	Present
+Fraction	GreaterOrEqual	Seen	None	None	Absent
+Fraction	GreaterOrEqual	Seen	Near	None	Absent
+BigInt	GreaterOrEqual	NotSeen	Far	None	Absent
+Text	Less	NotSeen	None	Far	Absent
+Date	GreaterOrEqual	NotSeen	Near	Far	Present

@@ -8,6 +8,10 @@
 - `guard-outcome/v1`: finds early `return`, `throw` and `continue` guards that no test takes, or that no assertion looks at, by holding the condition at `false`.
 - `catch-path/v1`: finds `catch` blocks and `.catch()` handlers whose fallback no test reaches or checks, by throwing the error again (or swallowing it where the original only throws it again).
 - `own-key/v1`: finds `key in object` that no test asks for an inherited name (`Object.hasOwn`), and truthiness checks of `map.get(k)` that no test gives a falsy entry (`map.has(k)`).
+- `comparison-value-threshold/v1`: finds constant thresholds on fractions, `BigInt`, strings and `Date`s that could move without a test failing, and names the interval of inputs no test has (`untestedInputs` in JSON).
+- `option-drop/v1`: finds optional properties in the options of a call (such as `httpOnly`, `secure` or `signal`) that can be left out without a test failing. Needs type information.
+- Every diagnostic has a `confidence` (`high`, `medium` or `low`) and a `confidenceReason`. No existing field changes.
+- On Vitest, findings of the targeted rules say whether the function around the edit returned another value (`returnValue`). `--suggest-assertions` uses the recorded call where no expression of the test shows the difference.
 - JSON reports have `timings` in milliseconds: `totalMs` on every runner, and `baselineMs` and `trialsMs` with `--runner node`.
 - `--help` lists every targeted rule.
 - `--no-related` and `"related": false` in the project configuration run every test file from the start with `--since`.
@@ -23,6 +27,8 @@
 - `--runner node` runs up to half as many trials at once as there are CPUs when `--concurrency` is not given (before: at most four; machines with up to nine CPUs are unaffected), and no longer waits for the last comparison trial before it starts the other edits.
 - The initial estimate of `--runner node` counts only the test files that reach each edit.
 - `sequence-end/v1` skips searches whose result only says whether there is a match (`indexOf(x) === -1`, `< 0`, `>= 0` and the like), where both ends give the same answer.
+- `ignored-operand/v1` and `guard-outcome/v1` skip searches with a regular expression that matches every text (`input.match(/x*/) || []`).
+- `ignored-operand/v1`: replacing a falsy fallback by a falsy value of another type (`|| ''` by `|| false`) is `ignored` where a test took the fallback. A fallback no test takes is still an `INPUT GAP`.
 - `literal-set-prune/v1` offers one edit per `[...].includes(x)` instead of one per literal: the last unique one.
 
 ### Fixed

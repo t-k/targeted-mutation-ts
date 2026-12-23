@@ -164,8 +164,12 @@ function messageFor(diagnostic: ReportedGap): string {
     const witnessSummary = formatWitnessSummary(diagnostic);
     parts.push(witnessSummary ? `${kind}${rule}: ${witnessSummary}.` : `${kind}${rule}.`);
   }
+  if (diagnostic.untestedInputs) parts.push(`${diagnostic.untestedInputs.text[0].toUpperCase()}${diagnostic.untestedInputs.text.slice(1)}.`);
   if (diagnostic.missing) parts.push(`Add ${diagnostic.missing}.`);
   else if (diagnostic.advice) parts.push(diagnostic.advice);
+  if (diagnostic.returnValue?.status === 'changed') {
+    parts.push(`${diagnostic.returnValue.function ?? 'The callback'} gives ${diagnostic.returnValue.edited} instead of ${diagnostic.returnValue.original}.`);
+  }
   if (diagnostic.note) parts.push(`Note: ${diagnostic.note}.`);
   if (diagnostic.suggestedTest) parts.push(`Suggested test: ${diagnostic.suggestedTest}`);
   else if (diagnostic.exampleCall) parts.push(`Example call: ${diagnostic.exampleCall}`);
@@ -201,6 +205,7 @@ export function renderSarif(report: RenderableReport, { version = '0.0.0', uriPr
         ...(diagnostic.tests?.length ? { tests: diagnostic.tests } : {}),
         ...(diagnostic.mutations?.length ? { mutations: diagnostic.mutations } : {}),
         ...(diagnostic.feasibleThresholds ? { feasibleThresholds: diagnostic.feasibleThresholds } : {}),
+        ...(diagnostic.untestedInputs ? { untestedInputs: diagnostic.untestedInputs } : {}),
         ...(diagnostic.feasibleMargins ? { feasibleMargins: diagnostic.feasibleMargins } : {}),
         ...(diagnostic.observedInputs ? { observedInputs: diagnostic.observedInputs } : {}),
         ...(diagnostic.ignoreSelector ? { ignoreSelector: diagnostic.ignoreSelector } : {}),
@@ -208,6 +213,8 @@ export function renderSarif(report: RenderableReport, { version = '0.0.0', uriPr
         ...(diagnostic.equivalenceHint ? { equivalenceHint: diagnostic.equivalenceHint } : {}),
         ...(diagnostic.note ? { note: diagnostic.note } : {}),
         ...(diagnostic.suggestedTest ? { suggestedTest: diagnostic.suggestedTest } : {}),
+        ...(diagnostic.returnValue ? { returnValue: diagnostic.returnValue } : {}),
+        ...(diagnostic.confidence ? { confidence: diagnostic.confidence, confidenceReason: diagnostic.confidenceReason } : {}),
         ...(diagnostic.weakened ? { weakened: diagnostic.weakened } : {}),
       },
     };

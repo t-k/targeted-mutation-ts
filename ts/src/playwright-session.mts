@@ -28,12 +28,13 @@ import { reachedTestsMs, runAfterFailedTrialHookAsync } from './standard-plan.mj
 import { sameObservations } from './trace-buffer.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { runnerPackage } from './vitest.mjs';
+import type { ThresholdShift } from './value-threshold.mjs';
 
 interface PlaywrightSessionMutant {
   id: string;
   active?: string;
   index?: number;
-  shift?: number;
+  shift?: ThresholdShift;
   parametric?: { file: string; at: number };
   sequenceIndex?: boolean;
   predictableFull?: boolean;
@@ -153,7 +154,7 @@ interface PlaywrightPlan {
 interface PlaywrightExtraEntry {
   file: string;
   at: number;
-  shift: number;
+  shift: ThresholdShift;
 }
 
 interface PlaywrightRunnerInstance {
@@ -419,7 +420,7 @@ async function runSession() {
   }
 
   let stateSeq = 1;
-  const setSessionMode = ({ phase, activeMutant, shift = 0, hitLimit }: { phase: string; activeMutant?: string; shift?: number; hitLimit?: number }) => {
+  const setSessionMode = ({ phase, activeMutant, shift = 0, hitLimit }: { phase: string; activeMutant?: string; shift?: ThresholdShift; hitLimit?: number }) => {
     stateSeq++;
     writeAtomicJson(trialFile, { phase, activeMutant, shift, hitLimit, origins });
     writeAtomicJson(stateFile, { seq: stateSeq, phase, currentTestId: undefined, activeMutant, shift, hitLimit });
@@ -518,7 +519,7 @@ async function runSession() {
   const executePass = async ({ phase, activeMutant, shift = 0, hitLimit, testIds, locations, maxFailures, timeoutMs = runTimeout }: {
     phase: string;
     activeMutant?: string;
-    shift?: number;
+    shift?: ThresholdShift;
     hitLimit?: number;
     testIds?: string[];
     locations?: string[];
