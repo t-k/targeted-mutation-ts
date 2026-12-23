@@ -116,15 +116,24 @@ if (obsDir && rawWorkspace) {
       }
     };
   }
-  // Code in another `vm` context has globals of its own, so what it covers is not recorded here.
+  // Code in another `vm` context has globals of its own, so what it covers is not recorded here. The probe of the
+  // regular expression rules (builtin-switches.mts) tries its patterns in one, which runs no code of the project.
+  const probeCode = '(function(p,f,s){return new RegExp(p,f).test(s);})';
   let foreignContext = false;
+  let isProbing = false;
   const noteForeignContext = <F extends object>(original: F): F => new Proxy(original, {
     apply(target, self, args) {
-      if (!foreignContext) {
+      const run = () => Reflect.apply(target as unknown as (...a: unknown[]) => unknown, self, args);
+      if (args[0] === probeCode) {
+        // `vm.runInNewContext` goes through the other wrapped functions.
+        isProbing = true;
+        try { return run(); } finally { isProbing = false; }
+      }
+      if (!foreignContext && !isProbing) {
         ns.tmtBeforeObservation?.();
         foreignContext = true;
       }
-      return Reflect.apply(target as unknown as (...a: unknown[]) => unknown, self, args);
+      return run();
     },
   });
   try {

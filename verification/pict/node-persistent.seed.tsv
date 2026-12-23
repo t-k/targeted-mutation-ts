@@ -1,0 +1,8 @@
+Modules	Tests	State	Hazard	Edit
+Esm	Sync	None	None	Function
+Cjs	Sync	None	None	Function
+TypeScript	Unawaited	None	None	Function
+Esm	Async	Package	None	Function
+Esm	Sync	Global	None	Function
+EsmImportsCjs	Suite	None	None	LoadTime
+Esm	Sync	None	LateError	Function

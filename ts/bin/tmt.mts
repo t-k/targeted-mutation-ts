@@ -363,11 +363,12 @@ try {
     if (runValues.mutators !== undefined && !['targeted', 'full'].includes(runValues.mutators)) throw new Error('Expected --mutators targeted|full');
     const session = runValues.runner !== 'node' && !runValues.witnesses && !runValues.audit;
     const vitestSession = session && runValues.runner !== 'playwright';
-    if (!session && runValues['isolated-trials']) {
-      warnOrThrowConfigOption('isolated-trials', '--isolated-trials and --verify-trials apply to Vitest and Playwright sessions, which --witnesses, --audit, and Node do not use');
+    const nodeWorkers = runValues.runner === 'node' && !runValues.witnesses && !runValues.audit;
+    if (!session && !nodeWorkers && runValues['isolated-trials']) {
+      warnOrThrowConfigOption('isolated-trials', '--isolated-trials applies to Vitest and Playwright sessions and to --runner node, but not to --witnesses and --audit, which start a fresh run for every edit anyway');
     }
     if (!session && runValues['verify-trials'] !== undefined) {
-      warnOrThrowConfigOption('verify-trials', '--isolated-trials and --verify-trials apply to Vitest and Playwright sessions, which --witnesses, --audit, and Node do not use');
+      warnOrThrowConfigOption('verify-trials', '--verify-trials applies to Vitest and Playwright sessions, which --witnesses, --audit, and Node do not use');
     }
     if (runValues.concurrency !== undefined && !vitestSession && !runValues.witnesses && runValues.runner !== 'node') {
       warnOrThrowConfigOption('concurrency', '--concurrency applies to Vitest sessions, --runner node, and --witnesses, not to --audit or Playwright');

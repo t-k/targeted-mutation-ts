@@ -1,58 +1,6 @@
-import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
-import { relative, resolve, sep } from 'node:path';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { run } from 'node:test';
-
-interface SerializedError {
-  message: string;
-  failureType?: string;
-  code?: string;
-}
-
-interface RunnerEventEntry {
-  type: string;
-  file: string | undefined;
-  name: string;
-  nesting: number;
-  testNumber: unknown;
-  line: unknown;
-  column: unknown;
-  skip?: true | string;
-  todo?: true | string;
-  testType?: string;
-  error?: SerializedError;
-}
-
-function canonicalPath(path: string): string {
-  try {
-    const resolved = realpathSync(path);
-    if (process.platform !== 'win32') return resolved;
-    const native = realpathSync.native(resolved);
-    return !resolved.startsWith('\\\\') && native.startsWith('\\\\') ? resolved : native;
-  } catch {
-    return path;
-  }
-}
-
-function normalizeFile(workspace: string, file: unknown): string | undefined {
-  if (typeof file !== 'string' || !file) return undefined;
-  const resolved = canonicalPath(resolve(workspace, file));
-  const rel = relative(workspace, resolved);
-  return sep === '/' ? rel : rel.replaceAll(sep, '/');
-}
-
-function serializeError(error: unknown): SerializedError | undefined {
-  if (!error) return undefined;
-  const err = error as { cause?: unknown; message?: unknown; failureType?: unknown; code?: unknown };
-  const cause = err.cause && typeof err.cause === 'object'
-    ? (err.cause as { message?: unknown; code?: unknown })
-    : null;
-  const rawMessage = cause?.message ?? err.message ?? String(error);
-  return {
-    message: String(rawMessage),
-    ...(err.failureType ? { failureType: String(err.failureType) } : {}),
-    ...(cause?.code ?? err.code ? { code: String(cause?.code ?? err.code) } : {}),
-  };
-}
+import { canonicalPath, isTestEvent, normalizeFile, serializeTestEvent, type RunnerEventEntry } from './node-test-events.mjs';
 
 const manifestPath = process.argv[2];
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -108,25 +56,10 @@ async function runFiles(selected: string[]): Promise<{ summary: RunSummary | nul
       }
       continue;
     }
-    if (type !== 'test:start' && type !== 'test:pass' && type !== 'test:fail') continue;
-    const file = normalizeFile(workspace, data.file);
-    const entry: RunnerEventEntry = {
-      type,
-      file,
-      name: String(data.name ?? ''),
-      nesting: Number(data.nesting ?? 0),
-      testNumber: data.testNumber,
-      line: data.line,
-      column: data.column,
-    };
-    if (type !== 'test:start') {
-      if (data.skip !== undefined && data.skip !== false) entry.skip = data.skip === true ? true : String(data.skip);
-      if (data.todo !== undefined && data.todo !== false) entry.todo = data.todo === true ? true : String(data.todo);
-      if (data.details?.type) entry.testType = String(data.details.type);
-      if (type === 'test:fail') entry.error = serializeError(data.details?.error);
-      // Node 22 and 24 count a file whose suite failed in an `after` hook as successful.
-      if (entry.todo === undefined && RUNTIME_FAILURES.has(entry.error?.failureType ?? '')) runtimeFailure = true;
-    }
+    if (!isTestEvent(type)) continue;
+    const entry = serializeTestEvent(workspace, type, data);
+    // Node 22 and 24 count a file whose suite failed in an `after` hook as successful.
+    if (type === 'test:fail' && entry.todo === undefined && RUNTIME_FAILURES.has(entry.error?.failureType ?? '')) runtimeFailure = true;
     events.push(entry);
   }
   return { summary: ownSummary, failed: ownSummary?.success !== true || runtimeFailure };

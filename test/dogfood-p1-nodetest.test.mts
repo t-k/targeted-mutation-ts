@@ -162,6 +162,7 @@ test('serves', async t => {
     }));
 });
 
+// Which processes a trial of its own starts. Shared processes start none (node-persistent-session.test.mts).
 describe('P1-5: test files a trial runs', { concurrency: 3 }, () => {
   it('O-5: a test file that does not reach the edit is not started by a trial', () =>
     withLog(log => ({
@@ -169,7 +170,7 @@ describe('P1-5: test files a trial runs', { concurrency: 3 }, () => {
       'test/a-unrelated.test.mjs': logStart(log, 'unrelated') + unrelatedTest,
       'test/b-reaching.test.mjs': logStart(log, 'reaching') + strictTest('at the limit'),
     }), async (root, log) => {
-      const { status, report, detail } = await analyze(root, ['test/a-unrelated.test.mjs', 'test/b-reaching.test.mjs']);
+      const { status, report, detail } = await analyze(root, ['test/a-unrelated.test.mjs', 'test/b-reaching.test.mjs'], ['--isolated-trials']);
       assert.equal(status, 0, detail);
       assert.equal(boundaryOf(report)?.status, 'killed', detail);
       const { baseline, trials } = startedFiles(log);
@@ -184,7 +185,7 @@ describe('P1-5: test files a trial runs', { concurrency: 3 }, () => {
       'test/a-slow.test.mjs': logStart(log, 'slow') + `${header}test('slow', async () => { await new Promise(done => setTimeout(done, 700)); ${check} });\n`,
       'test/z-fast.test.mjs': logStart(log, 'fast') + strictTest('fast'),
     }), async (root, log) => {
-      const { status, report, detail } = await analyze(root, ['test/a-slow.test.mjs', 'test/z-fast.test.mjs']);
+      const { status, report, detail } = await analyze(root, ['test/a-slow.test.mjs', 'test/z-fast.test.mjs'], ['--isolated-trials']);
       assert.equal(status, 0, detail);
       assert.equal(report.evaluation, 'evaluated', detail);
       const boundary = boundaryOf(report);
@@ -223,7 +224,7 @@ test('child', () => { assert.equal(execFileSync(process.execPath, ['src/cli.mjs'
       'test/b.test.mjs': logStart(log, 'b') + weakTest('weak b'),
       'test/c-unrelated.test.mjs': logStart(log, 'unrelated') + unrelatedTest,
     }), async (root, log) => {
-      const { report, detail } = await analyze(root, ['test/a.test.mjs', 'test/b.test.mjs', 'test/c-unrelated.test.mjs']);
+      const { report, detail } = await analyze(root, ['test/a.test.mjs', 'test/b.test.mjs', 'test/c-unrelated.test.mjs'], ['--isolated-trials']);
       const boundary = boundaryOf(report);
       assert.equal(boundary?.status, 'survived', detail);
       assert.deepEqual(boundary.reachedTests.map(test => test.name).sort(), ['weak a', 'weak b']);
@@ -286,7 +287,7 @@ test('carrier', async () => {
   for (const [name, reader] of [['in a test', inTest], ['while it loads', whileLoading]]) {
     it(`a file that needs the state of an earlier one ${name} does not kill an edit when it runs alone`, () =>
       withLog(log => dependentFiles(log, reader), async (root, log) => {
-        const { status, report, detail } = await analyze(root, dependentTests, ['--concurrency', '1']);
+        const { status, report, detail } = await analyze(root, dependentTests, ['--isolated-trials', '--concurrency', '1']);
         assert.equal(boundaryOf(report)?.status, 'survived', detail);
         assert.equal(report.evaluation, 'evaluated', detail);
         assert.equal(status, 0, detail);
@@ -316,12 +317,12 @@ test('carrier', async () => {
     }), async (root, log) => {
       const tests = ['test/a-unrelated.test.mjs', 'test/b-strict.test.mjs'];
       const settled = report => report.mutants.filter(mutant => mutant.status === 'killed').length;
-      const second = await analyze(root, tests);
+      const second = await analyze(root, tests, ['--isolated-trials']);
       assert.ok(settled(second.report) >= 2, second.detail);
       assert.equal(startedFiles(log).trials.length, second.report.mutants.filter(mutant => mutant.evidence === 'reexecuted').length + 1, second.detail);
       rmSync(log);
       // The strict file runs first in the baseline too.
-      const first = await analyze(root, [...tests].reverse());
+      const first = await analyze(root, [...tests].reverse(), ['--isolated-trials']);
       assert.equal(settled(first.report), settled(second.report), first.detail);
       assert.equal(startedFiles(log).trials.length, first.report.mutants.filter(mutant => mutant.evidence === 'reexecuted').length, first.detail);
     });

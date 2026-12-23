@@ -8,6 +8,9 @@ import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { extract } from './extract.mjs';
 import { inParallel } from './in-parallel.mjs';
+import { needsOwnProcess, switchOf } from './node-persistent-policy.mjs';
+import { canStayAlive, openPersistentLane } from './node-persistent-process.mjs';
+import { createPersistentSession } from './node-persistent-session.mjs';
 import { alignNodeTrial, runNodeTestAsync, type NodeTestOutcome } from './node-test.mjs';
 import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { selectScope } from './scope.mjs';
@@ -16,7 +19,7 @@ import { applyAfterFailedTrialTotals, indexAgreement, indexCoverage, recordAfter
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import type { ByteSpan, DiagnosticRecord, ExtractionRecord, MutantRecord, PriorKilledEntry, ScopeSubject, SourceLocation, TestCaseResult, TrialRunResult } from './types.mjs';
-import { canonicalPath, inside, lastCopyEnvironment, withCopy } from './vitest.mjs';
+import { canonicalPath, inside, lastCopyEnvironment, withCopy, workerEnvGiven } from './vitest.mjs';
 
 interface NodeTestCase extends TestCaseResult {
   id: string;
@@ -29,6 +32,7 @@ interface NodeMutant extends MutantRecord {
   mutatorName?: string;
   operatorSwap?: [number, string];
   parametric?: { file: string; at: number };
+  sharedWith?: string;
   targeted?: unknown;
   fullDiagnostic?: DiagnosticRecord;
   auditIgnoreReason?: string;
@@ -51,6 +55,7 @@ interface NodeTrialLike {
   };
   edit: ByteSpan;
   rule: string;
+  adjustment?: number;
   replacement: string;
   ignored?: unknown;
   observation?: { rows?: unknown[] };
@@ -118,6 +123,7 @@ interface NodeInstrumentedOptions {
   shardKeys?: Set<string>;
   concurrency?: number;
   'after-failed-trial'?: string;
+  'isolated-trials'?: boolean;
   [key: string]: unknown;
 }
 
@@ -192,6 +198,20 @@ export function reachedTrialsMs(plans: Array<string[] | undefined>, { files, fil
     const runMs = reaching?.reduce((sum, file) => sum + startMs + (fileDurations[file] ?? 0), 2 * startMs) ?? suiteMs;
     return total + copyMs + Math.min(runMs, suiteMs);
   }, 0);
+}
+
+// The time of trials in processes that stay alive: the files run twice, and nothing is copied or started for them.
+export function persistentTrialsMs(plans: string[][], fileDurations: Record<string, number> = {}): number {
+  return plans.reduce((total, files) => total + files.reduce((sum, file) => sum + 2 * (fileDurations[file] ?? 0), 0), 0);
+}
+
+// Why no trial may share a process with others, or nothing where they may. A reset command and `--worker-env` stand
+// for state outside the process, which a control run would not put back.
+function reasonForIsolation(options: NodeInstrumentedOptions): string | undefined {
+  if (options['isolated-trials']) return 'isolated-trials';
+  if (options['after-failed-trial']) return 'after-failed-trial';
+  if (workerEnvGiven()) return 'worker-env';
+  return canStayAlive() ? undefined : 'unsupported-node';
 }
 
 const startsWith = (files: string[], prefix: string[]): boolean => prefix.length <= files.length && prefix.every((file, index) => file === files[index]);
@@ -628,8 +648,39 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   };
   const baselineOrder = [...new Set(baseline.tests.map(test => test.testFile ?? test.file))];
   const controls = createSelectionControls(baselineOrder, async files => (await settle({ reachingTestFiles: files }, '')).status === 'survived');
-  const runTrial = async (trial: unknown, switchId: string | undefined, mutantId: string) => {
-    const reachingTestFiles = switchId === undefined ? undefined : reachingFilesOf(switchId);
+  const isolationReason = reasonForIsolation(options);
+  const persistent = isolationReason ? undefined : createPersistentSession({
+    baseline,
+    observations,
+    openLane: () => openPersistentLane(root, sources as Array<{ file: string; output: string }>, { exclude: options['copy-exclude'], include: options['copy-include'] }),
+    timeoutMs: adaptiveTrialTimeoutSeconds(options.timeout, suiteMs) * 1000,
+  });
+  const sharedSwitches = new Map(prepared.filter(mutant => mutant.sharedWith).map(mutant => [mutant.id, mutant.sharedWith!]));
+  const fallbackReasons: Record<string, number> = {};
+  let isolated = 0;
+  let inWorker = 0;
+  // A trial in a process that stays alive, if there is one that can decide it.
+  const tryPersistent = async (switched: ReturnType<typeof switchOf>, files: string[] | undefined) => {
+    const answer = !persistent ? { declined: isolationReason! }
+      : !files ? { declined: 'reach-unknown' }
+        : !switched ? { declined: 'no-switch' }
+          : await persistent.trial({ files, ...switched });
+    if (!('declined' in answer) && (answer.status === 'killed' || !answer.rest.length)) {
+      inWorker++;
+      return { answer };
+    }
+    if (!options.signal?.aborted) {
+      const reason = 'declined' in answer ? answer.declined : answer.restReason!;
+      fallbackReasons[reason] = (fallbackReasons[reason] ?? 0) + 1;
+      isolated++;
+    }
+    // The other files let the edit pass, so only these are left to run.
+    return { rest: 'declined' in answer ? files : answer.rest };
+  };
+  const runTrial = async (trial: Parameters<typeof switchOf>[0], switchId: string | undefined, mutantId: string): Promise<{ runResult: TrialRunResult & { tests?: NodeTestCase[] }; status: string }> => {
+    const reaching = switchId === undefined ? undefined : reachingFilesOf(switchId);
+    const { answer, rest: reachingTestFiles } = await tryPersistent(switchOf(trial, switchId, sharedSwitches), reaching);
+    if (answer) return { runResult: answer.run as TrialRunResult & { tests?: NodeTestCase[] }, status: answer.status };
     if (!reachingTestFiles || controls.isKnownToFail(reachingTestFiles)) return settle({ trial }, mutantId);
     const narrowed = await settle({ trial, reachingTestFiles }, mutantId);
     if (narrowed.status === 'survived' || cutBySignal(options.signal, narrowed.runResult)) return narrowed;
@@ -801,7 +852,10 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
 
   const totalActive = focusedTasks.length + nonCompTasks.length;
   const switchIds = [...focusedTasks.map(task => task.switchId), ...nonCompTasks.map(task => task.mutant.id)];
-  const reachedMs = reachedTrialsMs(switchIds.map(id => (id === undefined ? undefined : reachingFilesOf(id))), {
+  const ownProcess = persistent ? needsOwnProcess(observations) : undefined;
+  const plans = switchIds.map(id => (id === undefined ? undefined : reachingFilesOf(id)));
+  const isShared = (files: string[] | undefined): files is string[] => ownProcess !== undefined && files !== undefined && !files.some(file => ownProcess.has(file));
+  const reachedMs = persistentTrialsMs(plans.filter(isShared), baseline.fileDurations) + reachedTrialsMs(plans.filter(files => !isShared(files)), {
     files: baseline.files, fileDurations: baseline.fileDurations, suiteMs, copyMs: Math.max(0, baselineMs - suiteMs),
   });
   const eta = formatInitialEta(baselineMs, totalActive, concurrency, reachedMs);
@@ -836,7 +890,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       });
       return;
     }
-    const trial = { site: { location: mutant.location }, edit: mutant.edit, replacement: mutant.replacement, source: mutant.source };
+    const trial = { site: { location: mutant.location } as NodeTrialLike['site'], edit: mutant.edit, replacement: mutant.replacement, source: mutant.source };
     const { runResult, status } = await runTrial(trial, mutant.id, mutant.id);
     if (cutBySignal(options.signal, runResult)) {
       nonCompResults.set(mutant.id, {
@@ -880,7 +934,14 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     ...nonCompTasks.map(task => () => runNonComparison(task)),
   ];
   const trialsStartedAt = Date.now();
-  await inParallel(queue, concurrency, run => run());
+  const stopWorkers = () => { void persistent?.close(); };
+  options.signal?.addEventListener('abort', stopWorkers, { once: true });
+  try {
+    await inParallel(queue, concurrency, run => run());
+  } finally {
+    options.signal?.removeEventListener('abort', stopWorkers);
+    await persistent?.close();
+  }
   const trialsMs = Date.now() - trialsStartedAt;
 
   const trialIndexMap = new Map(focusedTrials.map((t, i) => [t, i]));
@@ -955,6 +1016,12 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
         ...(options.exclude?.length ? { exclude: options.exclude } : {}),
       },
     } : {}),
+    ...(totalActive ? { trials: {
+      workers: persistent?.stats().workers ?? 0,
+      inWorker,
+      isolated,
+      ...(isolated ? { fallbackReasons } : {}),
+    } } : {}),
     mutants: mergedMutants,
     diagnostics: mergedDiagnostics,
     timings: { baselineMs, trialsMs, totalMs: Date.now() - startedAt },

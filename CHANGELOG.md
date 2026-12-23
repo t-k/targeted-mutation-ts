@@ -12,9 +12,11 @@
 - `--help` lists every targeted rule.
 - `--no-related` and `"related": false` in the project configuration run every test file from the start with `--since`.
 - `TMT_FAST_CHECK_SEED` gives fast-check properties without a seed of their own the same seed in every run of a Vitest session.
+- JSON reports of instrumented `--runner node` runs have `trials`: how many trials were decided in shared processes (`inWorker`) and in processes of their own (`isolated`), and why (`fallbackReasons`).
 
 ### Changed
 
+- `--runner node` decides most edits in Node processes that stay alive, each followed by a control run without the edit, instead of starting processes for every edit. Edits that cannot be decided safely there run in processes of their own as before. `--isolated-trials`, which now also applies to `--runner node`, runs every edit that way; use it for suites with state outside the process.
 - **`--fail-on-gaps` can now exit with `2` where it exited with `0`.** A comparison edit that survives while its tests pass fractions, `NaN`, `BigInt`, strings, `Date` or a mix of these with integers is reported as `SURVIVED` on Vitest, Playwright and `node:test`. Before, it had no diagnostic, so neither the gate nor the Markdown and SARIF reports showed it. The same applies to targeted edits that survive a Vitest `--audit` or source-rewrite fallback. Add the missing test, or record the present state with `--write-baseline`. With the new rules, suites that passed `--fail-on-gaps` can also report new gaps (`--exclude-rule` leaves a rule out).
 - On Vitest and Playwright, integer operands that tell an edit apart are reported as an `ASSERTION GAP` even if other evaluations of the comparison had operands that are not integers, or ran outside a test. `node:test` already did this.
 - A comparison boundary that the left operand can never reach (such as `x % 10 >= 18`) is `ignored` with a `statusReason` and `sourceVerdict: "survived"` instead of a `survived` edit without a diagnostic. It still counts for `--require-exercised`.
