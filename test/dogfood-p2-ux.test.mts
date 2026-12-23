@@ -144,7 +144,12 @@ describe('O-1: a baseline whose tests fail does not run the whole suite a second
     assert.equal(report.evaluation, 'baseline_error');
     assert.deepEqual(report.baseline.failedTests.map((entry: any) => entry.name), ['fails']);
     assert.ok(existsSync(counter));
-    assert.deepEqual(readFileSync(counter, 'utf8').trim().split('\n').sort(), ['fails', 'fails', 'label']);
+    const runs = readFileSync(counter, 'utf8').trim().split('\n');
+    // The session baseline runs with bail: 1, so other.test.ts may run once or be skipped when subject.test.ts fails first,
+    // but it must never be re-run by the plain CLI fallback.
+    assert.equal(runs.filter(name => name === 'fails').length, 2, JSON.stringify(runs));
+    assert.ok(runs.filter(name => name === 'label').length <= 1, JSON.stringify(runs));
+    assert.ok(runs.every(name => name === 'fails' || name === 'label'), JSON.stringify(runs));
     // O-2: the failure of a run with a named source file points at the narrower selections.
     assert.ok(report.baseline.hints.some((hint: string) => /--related/.test(hint) && /--test/.test(hint)), JSON.stringify(report.baseline.hints));
   }));

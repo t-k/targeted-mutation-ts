@@ -66,7 +66,7 @@ const verdicts = (report: Report) => report.mutants
 const statusesAt = (report: Report, line: number) => report.mutants.filter(({ location }) => location.line === line).map(({ status }) => status);
 const trialsAt = (report: Report, line: number) => report.mutants.filter(({ location, sharedWith }) => location.line === line && !sharedWith).length;
 
-describe('the schedule of in-worker trials', { concurrency: 2 }, () => {
+describe('the schedule of in-worker trials', () => {
   test('a slow test file runs only the edits that every faster one let pass', async () => {
     const imports = "import { expect, it } from 'vitest';\nimport { double, isAdult, triple } from '../src/subject.ts';";
     const files = {
@@ -81,16 +81,17 @@ describe('the schedule of in-worker trials', { concurrency: 2 }, () => {
 it('calls everything', () => { double(3); isAdult(18); triple(3); });
 `,
       'test/fast.test.ts': `${note('fast')}${imports}
-it('doubles', async () => { await wait(40); expect(double(3)).toBe(6); });
-it('calls the rest', async () => { await wait(40); isAdult(18); triple(3); });
+it('doubles', async () => { await wait(20); expect(double(3)).toBe(6); });
+it('calls the rest', async () => { await wait(20); isAdult(18); triple(3); });
 `,
       'test/slow.test.ts': `${note('slow')}${imports}
-it('doubles slowly', async () => { note('double'); await wait(1_200); expect(double(3)).toBe(6); });
-it('knows adults', async () => { note('isAdult'); await wait(1_200); expect([17, 18, 19].map(isAdult)).toEqual([false, true, true]); });
-it('triples nothing', async () => { note('triple'); await wait(1_200); triple(3); });
+it('doubles slowly', async () => { note('double'); await wait(1_500); expect(double(3)).toBe(6); });
+it('knows adults', async () => { note('isAdult'); await wait(1_500); expect([17, 18, 19].map(isAdult)).toEqual([false, true, true]); });
+it('triples nothing', async () => { note('triple'); await wait(1_500); triple(3); });
 `,
     };
-    const [{ report, log }, fresh] = await Promise.all([analyze(files, ['--concurrency', '2']), analyze(files, ['--concurrency', '1', '--isolated-trials'])]);
+    const { report, log } = await analyze(files, ['--concurrency', '2']);
+    const fresh = await analyze(files, ['--concurrency', '1', '--isolated-trials']);
     const slowRuns = (name: string) => log.filter(run => run.phase === 'trial' && run.file === 'slow' && run.test === name).length;
     // Killed by the fast file: the slow one has nothing to add.
     assert.ok(statusesAt(report, 1).length > 0 && statusesAt(report, 1).every(status => status === 'killed'), JSON.stringify(report.mutants));
