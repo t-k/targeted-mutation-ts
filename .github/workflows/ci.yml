@@ -54,7 +54,7 @@ jobs:
         uses: actions/cache@v5.1.0
         with:
           path: proof/lean/.lake/build/bin
-          key: lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/**') }}
+          key: lean-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/**') }}
 
       - name: Cache pinned Lean toolchain
         if: steps.lean-bin.outputs.cache-hit != 'true'
@@ -72,6 +72,14 @@ jobs:
           use-mathlib-cache: false
           use-github-cache: true
           lake-package-directory: proof/lean
+
+      - name: Stage Lean licenses alongside cached binary
+        if: steps.lean-bin.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          prefix="$(cd proof/lean && lake env lean --print-prefix | tr -d '\r')"
+          mkdir -p proof/lean/.lake/build/bin/lean-licenses
+          cp "$prefix/LICENSE" "$prefix/LICENSES" proof/lean/.lake/build/bin/lean-licenses/
 
       - run: npm ci
 
@@ -122,7 +130,7 @@ jobs:
         uses: actions/cache@v5.1.0
         with:
           path: proof/lean/.lake/build/bin
-          key: lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/**') }}
+          key: lean-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/**') }}
 
       - name: Cache pinned Lean toolchain
         if: steps.lean-bin.outputs.cache-hit != 'true'
@@ -140,6 +148,14 @@ jobs:
           use-mathlib-cache: false
           use-github-cache: true
           lake-package-directory: proof/lean
+
+      - name: Stage Lean licenses alongside cached binary
+        if: steps.lean-bin.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          prefix="$(cd proof/lean && lake env lean --print-prefix | tr -d '\r')"
+          mkdir -p proof/lean/.lake/build/bin/lean-licenses
+          cp "$prefix/LICENSE" "$prefix/LICENSES" proof/lean/.lake/build/bin/lean-licenses/
 
       - run: npm ci
 
@@ -226,7 +242,7 @@ jobs:
         uses: actions/cache@v5.1.0
         with:
           path: proof/lean/.lake/build/bin
-          key: lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/**') }}
+          key: lean-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/**') }}
 
       - name: Cache pinned Lean toolchain
         if: steps.lean-bin.outputs.cache-hit != 'true'
@@ -244,6 +260,14 @@ jobs:
           use-mathlib-cache: false
           use-github-cache: true
           lake-package-directory: proof/lean
+
+      - name: Stage Lean licenses alongside cached binary
+        if: steps.lean-bin.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          prefix="$(cd proof/lean && lake env lean --print-prefix | tr -d '\r')"
+          mkdir -p proof/lean/.lake/build/bin/lean-licenses
+          cp "$prefix/LICENSE" "$prefix/LICENSES" proof/lean/.lake/build/bin/lean-licenses/
 
       - run: npm ci
 

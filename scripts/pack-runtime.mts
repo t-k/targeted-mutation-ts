@@ -59,11 +59,16 @@ function packMain() {
 
 // The Lean toolchain ships the licenses of the libraries linked into the decision executable.
 function leanLicenses(target: string): void {
-  const elan = resolve(homedir(), '.elan/bin', process.platform === 'win32' ? 'lake.exe' : 'lake');
-  const lake = process.env.LAKE ?? (existsSync(elan) ? elan : 'lake');
-  const prefix = run(lake, ['env', 'lean', '--print-prefix'], { cwd: resolve('proof/lean') }).trim();
   mkdirSync(target, { recursive: true });
-  for (const file of ['LICENSE', 'LICENSES']) copyFileSync(join(prefix, file), join(target, file));
+  const cached = resolve('proof/lean/.lake/build/bin/lean-licenses');
+  if (process.env.TMT_USE_CACHED_LEAN === '1' && existsSync(join(cached, 'LICENSE')) && existsSync(join(cached, 'LICENSES'))) {
+    for (const file of ['LICENSE', 'LICENSES']) copyFileSync(join(cached, file), join(target, file));
+  } else {
+    const elan = resolve(homedir(), '.elan/bin', process.platform === 'win32' ? 'lake.exe' : 'lake');
+    const lake = process.env.LAKE ?? (existsSync(elan) ? elan : 'lake');
+    const prefix = run(lake, ['env', 'lean', '--print-prefix'], { cwd: resolve('proof/lean') }).trim();
+    for (const file of ['LICENSE', 'LICENSES']) copyFileSync(join(prefix, file), join(target, file));
+  }
   // Lean's notice file omits the GPL text that the LGPL incorporates and the libuv notice.
   for (const file of ['GPL-3.0.txt', 'libuv-LICENSE.txt', 'libuv-LICENSE-extra.txt']) copyFileSync(join('licenses', file), join(target, file));
 }
