@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.1
+
+### Changed
+
+- Vitest sessions now factor measured per-worker and environment startup cost and `--concurrency` into lane-count decisions, split only long test files across lanes, start only test files that fit in the initial timed round, and add worker startup time to initial ETA estimates for `isolate: false` projects.
+- Vitest in-worker scheduling now defers test files whose per-trial cost is more than 4× slower than the fastest remaining file (such as property tests) to a later stage, and skips mutations already killed by earlier test files across rounds.
+
+### Fixed
+
+- `--runner node --audit` now runs unloaded-target detection before source-rewrite trials, reporting targets that tests never load (such as when tests import a prebuilt bundle instead of `src/`) as `unreached` with `unloadedFiles` instead of false `survived` gaps.
+
 ## 0.15.0
 
 ### Added
