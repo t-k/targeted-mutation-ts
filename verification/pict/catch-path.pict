@@ -1,0 +1,10 @@
+Form: TryStatement, CatchArrow, CatchFunction, CatchReference
+Binding: None, Identifier, Pattern
+Body: Fallback, WithVar, WrapThrow, RethrowOnly
+Finally: Absent, Present
+Host: Sync, Async, Generator
+Outcome: Succeeds, Fails
+
+IF [Form] <> "TryStatement" THEN [Finally] = "Absent" AND [Host] = "Async";
+IF [Form] = "CatchReference" THEN [Body] = "Fallback" AND [Binding] = "Identifier";
+IF [Body] = "RethrowOnly" THEN [Binding] = "Identifier";

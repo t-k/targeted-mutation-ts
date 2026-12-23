@@ -1,4 +1,5 @@
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
+import { targetedRuleList } from './targeted-rules.mjs';
 import type { SourceLocation } from './types.mjs';
 
 // The report as the renderers read it. It may come from a JSON file or an earlier version, so every field is
@@ -255,10 +256,7 @@ Scope (analyze):
 
 Profiles (analyze):
   --mutators targeted|full      targeted (default) edits comparison boundaries and integer thresholds
-                                across <, <=, >, >=, plus value-aware targeted rules: an equality that
-                                is always true or false, an operand of && || ?? that never decides,
-                                ?? for ||, == null for === null, another arithmetic operator, rounding or
-                                end of a list, a sort without its comparison, a dropped await or copy.
+                                across <, <=, >, >=, plus ${targetedRuleList.length} value-aware targeted rules (listed below).
                                 Each survivor names the missing input or what to assert.
                                 full adds the complete built-in mutation set (the StrykerJS mutators)
                                 without requiring any external instrumenter package.
@@ -313,6 +311,9 @@ Runner (analyze):
                                 keeps one Vitest instance open at a time; VITEST_POOL_ID tells its workers apart.
   --temp-dir DIR                Make the temporary project copies under DIR (default: TMT_TMPDIR, else TMPDIR
                                 or the system temporary directory).
+
+Targeted rules (names for --exclude-rule and tmt:ignore):
+${targetedRuleList.map(({ id, summary }) => `  ${id.padEnd(28)}  ${summary}`).join('\n')}
 
 Output & Baselines:
   --format text|json|jsonl|sarif|markdown

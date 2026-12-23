@@ -2,6 +2,7 @@
 // the edit would have given the same value as the original after evaluating the same operands.
 // No test in which it would not: the input that tells the two apart is missing. Otherwise the tests that had
 // such an input passed all the same, so an assertion is missing.
+import { targetedRules } from './targeted-rules.mjs';
 import type { ByteSpan, DiagnosticRecord, SourceLocation } from './types.mjs';
 
 // What the rule that proposed an edit noted about it (see `builtin-mutations.mts`).
@@ -26,6 +27,7 @@ interface TargetedMeta {
   equivalenceHint?: string;
   equivalenceReason?: string;
   guardExpression?: string;
+  exit?: string;
 }
 
 interface FullDiagnosticMeta {
@@ -89,6 +91,8 @@ export interface GapDiagnostic extends DiagnosticRecord {
   equivalenceHint?: string;
   equivalenceReason?: string;
   ignoreSelector?: string;
+  // The edit had nothing to say about the tests: it is listed as ignored for this reason and is no gap.
+  inapplicable?: string;
 }
 
 // Every profile keeps its own mutant type, and `seen` arrives as session JSON; the fields read here are the same.
@@ -103,11 +107,25 @@ const clip = (text: unknown): string => {
   return line.length > 60 ? line.slice(0, 57) + '...' : line;
 };
 
-const rules = { arithmetic: 'arithmetic-swap/v1', extreme: 'extreme-swap/v1', rounding: 'rounding-swap/v1', ends: 'sequence-end/v1',
-  order: 'sort-order/v1', awaited: 'await-dropped/v1', copy: 'copy-dropped/v1',
-  spreadDrop: 'spread-property-drop/v1', prefixSubstring: 'prefix-to-substring/v1', replaceMultiplicity: 'replace-multiplicity/v1',
-  clampBound: 'clamp-bound/v1', literalSetPrune: 'literal-set-prune/v1', mergePrecedence: 'merge-precedence/v1',
-  quantifierSwap: 'quantifier-swap/v1', regexAnchor: 'regex-anchor-slack/v1', cleanupDropped: 'cleanup-dropped/v1' };
+const rules = targetedRules;
+
+// An edit that says nothing about the tests when no evaluation had the operand its rule is about. The probe marks
+// those evaluations (`nonSequence`, `nonPlain`) and the others (`sequence`, `realCopy`).
+export const regExpSearchReason = 'The searched value is a regular expression: with the g flag replace and replaceAll do the same, and without it replaceAll always throws';
+const plainIndexReason = 'No test passes a sequence (array, string, or typed array) to this index expression';
+const mapReason = 'No test calls this get on a Map, so there is no entry to ask for with has';
+const prototypeReason = 'Every tested object has no prototype or is asked for an index, so in and Object.hasOwn give the same';
+
+export function inapplicableReason(targeted: TargetedMeta | undefined): string | undefined {
+  switch (targeted?.operator) {
+    case 'idx0': return plainIndexReason;
+    case 'replace':
+    case 'replaceAll': return regExpSearchReason;
+    case 'get': return mapReason;
+    case 'in': return prototypeReason;
+    default: return undefined;
+  }
+}
 // What to assert where no recording can say which input is missing.
 const advice: Record<string, string> = {
   [rules.awaited]: 'the tests pass when this call is not waited for: assert on what it has done before what follows it goes on',
@@ -123,7 +141,7 @@ const roundingDiffers: Record<string, string> = { 'floor trunc': 'negative and n
 const roundingDiffersNonNeg: Record<string, string> = { 'floor round': 'a number that rounds up (1.5)', 'ceil round': 'a number that rounds down (1.4)',
   'round trunc': 'a number that rounds away from zero (1.5)' };
 
-function missingInput({ operator, form, boolean, left, right: rightExpr, rightText, differsFor, subject, pureRight, rightFalsy, possibleFalsy, key, boundKind, pruned, argName, nonNegativeArg }: TargetedMeta, expression: unknown, rule: string, replacement: unknown): string {
+function missingInput({ operator, form, boolean, left, right: rightExpr, rightText, differsFor, subject, pureRight, rightFalsy, possibleFalsy, key, boundKind, pruned, argName, nonNegativeArg, exit }: TargetedMeta, expression: unknown, rule: string, replacement: unknown): string {
   const side = '`' + clip(left) + '`';
   if (rule === rules.spreadDrop) return `a test in which \`${clip(left)}.${key}\` is missing or differs from its updated value`;
   if (rule === rules.prefixSubstring) {
@@ -137,6 +155,15 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
   if (rule === rules.mergePrecedence) return `a test in which ${side} and \`${clip(rightExpr)}\` share a key with different values`;
   if (rule === rules.quantifierSwap) return `a test in which ${side} is empty or has elements where the predicate gives both true and false`;
   if (rule === rules.regexAnchor) return `a test in which \`${clip(argName)}\` matches without the ${form === 'dropStart' ? 'leading `^`' : 'trailing `$`'} anchor`;
+  if (rule === rules.guardOutcome) return `a test in which ${side} is truthy, so the early ${exit} runs`;
+  if (rule === rules.catchPath) {
+    return operator === 'promiseCatch' ? `a test in which ${side} rejects, so the \`.catch()\` handler runs`
+      : `a test in which ${left === 'try' ? 'the `try` block' : side} throws, so the catch block runs`;
+  }
+  if (rule === rules.ownKey) {
+    return operator === 'in' ? `a test in which ${side} names a property that \`${clip(rightExpr)}\` only inherits (such as "constructor")`
+      : `a test in which \`${clip(expression)}\` finds an entry whose value is falsy (undefined, null, false, 0 or '')`;
+  }
   if (rule === rules.arithmetic) return `a test in which \`${clip(expression)}\` is not \`${clip(replacement)}\``;
   if (rule === rules.order) return `a test in which ${side} holds numbers whose order as text is not their order as numbers (9 and 10)`;
   if (rule === rules.extreme) return `a test in which the two arguments of \`${clip(expression)}\` differ`;
@@ -281,6 +308,8 @@ export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDi
     return { kind: 'ASSERTION GAP', ...common, advice: note };
   }
   if (!seen) return { kind: 'ASSERTION GAP', ...common, advice: advice[mutant.mutatorName] };
+  const inapplicable = seen.nonPlain && !seen.realCopy && !seen.differing.length && !seen.outside ? inapplicableReason(mutant.targeted) : undefined;
+  if (inapplicable) return { kind: 'INPUT GAP', ...common, inapplicable };
   if (seen.differing.length || seen.outside) {
     if (seen.sameValueSkip && !seen.valueDiffer) {
       const baseMissing = missingInput(mutant.targeted, mutant.original, mutant.mutatorName, mutant.replacement);

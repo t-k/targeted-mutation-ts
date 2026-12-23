@@ -1,0 +1,7 @@
+Form: In, NotIn, MapIf, MapNot, MapAnd
+Receiver: Plain, NullProto, Inheriting, Array, Map, MapSubclass, MapLike, ProxyObject
+Entry: Own, OwnFalsy, Inherited, Absent
+
+IF [Form] IN {"In", "NotIn"} THEN [Receiver] IN {"Plain", "NullProto", "Inheriting", "Array", "ProxyObject"};
+IF [Form] IN {"MapIf", "MapNot", "MapAnd"} THEN [Receiver] IN {"Map", "MapSubclass", "MapLike"} AND [Entry] <> "Inherited";
+IF [Receiver] = "NullProto" THEN [Entry] <> "Inherited";

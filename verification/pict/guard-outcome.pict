@@ -1,0 +1,5 @@
+Exit: Return, ReturnValue, Throw, Continue
+Shape: Bare, Block, WorkThenExit
+Condition: Name, Call, NotCall, Member, InstanceOf, Awaited
+Value: Truthy, Falsy
+Profile: targeted, full

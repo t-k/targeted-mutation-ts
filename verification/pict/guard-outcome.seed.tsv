@@ -1,0 +1,7 @@
+Exit	Shape	Condition	Value	Profile
+ReturnValue	Bare	NotCall	Truthy	targeted
+ReturnValue	Bare	NotCall	Falsy	targeted
+Throw	Bare	NotCall	Falsy	targeted
+Continue	Bare	Call	Truthy	targeted
+Return	Block	Name	Truthy	full
+Throw	WorkThenExit	Awaited	Truthy	full

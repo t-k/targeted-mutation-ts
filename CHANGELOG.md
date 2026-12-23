@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `guard-outcome/v1`: finds early `return`, `throw` and `continue` guards that no test takes, or that no assertion looks at, by holding the condition at `false`.
+- `catch-path/v1`: finds `catch` blocks and `.catch()` handlers whose fallback no test reaches or checks, by throwing the error again (or swallowing it where the original only throws it again).
+- `own-key/v1`: finds `key in object` that no test asks for an inherited name (`Object.hasOwn`), and truthiness checks of `map.get(k)` that no test gives a falsy entry (`map.has(k)`).
+- `--help` lists every targeted rule.
+
+### Changed
+
+- `sequence-end/v1` skips searches whose result only says whether there is a match (`indexOf(x) === -1`, `< 0`, `>= 0` and the like), where both ends give the same answer.
+- `literal-set-prune/v1` offers one edit per `[...].includes(x)` instead of one per literal: the last unique one.
+- With the new rules, suites that passed `--fail-on-gaps` can report new gaps. `--exclude-rule` leaves a rule out.
+
+### Fixed
+
+- `replace-multiplicity/v1` no longer reports a gap for a regular expression that comes from another file. The edit is `ignored` with the reason, whether or not the expression has the `g` flag.
+
 ## 0.15.1
 
 ### Changed

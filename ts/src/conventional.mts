@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
-import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
+import { fullBuiltinGap, inapplicableReason, targetedGap } from './targeted-gaps.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { candidateKey } from './shard.mjs';
@@ -329,7 +329,8 @@ export async function analyzeConventional(project: string, files: string[], opti
         ...(location ? { location: { file: location.file, line: location.line } } : {}),
         ...(parametric ? { parametric } : {}),
         ...(targeted?.evidence ? { evidence: true } : {}),
-        ...(targeted?.operator === 'idx0' ? { sequenceIndex: true } : {}),
+        // The session leaves the edit out when every observation is marked as none of the rule's business.
+        ...(inapplicableReason(targeted) ? { sequenceIndex: true } : {}),
         ...(targeted ? { effects: true } : {}),
       })),
       isolatedTrials: options['isolated-trials'] === true,
@@ -533,7 +534,10 @@ export async function analyzeConventional(project: string, files: string[], opti
         };
       }
       // An edit the session left out was not run.
-      if (result?.status === 'ignored') return { ...mutant, ...result };
+      if (result?.status === 'ignored') {
+        const reason = inapplicableReason(mutant.targeted);
+        return { ...mutant, ...result, ...(reason ? { statusReason: reason } : {}) };
+      }
       if (result) {
         const prior = sampledPriorById.get(mutant.id);
         return {

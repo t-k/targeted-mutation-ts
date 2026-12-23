@@ -132,6 +132,30 @@ function falsyLabelsFromSet(falsy: Set<string> | 'any'): string[] | null {
   return labels;
 }
 
+function isDeclaredByLibrary(type: ts.Type, names: readonly string[]): boolean {
+  const symbol = type.getSymbol();
+  return Boolean(symbol && names.includes(symbol.name) && symbol.declarations?.some(decl => decl.getSourceFile().isDeclarationFile));
+}
+
+function everyMember(type: ts.Type, holds: (member: ts.Type) => boolean): boolean {
+  return type.isUnion() ? type.types.every(holds) : holds(type);
+}
+
+// Whether the type is one of the library's maps or a class that extends one; null where the type does not say.
+function mapKind(ts: TypeScriptApi, checker: ts.TypeChecker, type: ts.Type): boolean | null {
+  if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return null;
+  if (type.isUnion()) {
+    const kinds = type.types.filter(member => !(member.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))).map(member => mapKind(ts, checker, member));
+    return kinds.includes(true) ? true : kinds.includes(null) ? null : false;
+  }
+  if (type.flags & ts.TypeFlags.TypeParameter) {
+    const constraint = checker.getBaseConstraintOfType(type);
+    return constraint ? mapKind(ts, checker, constraint) : null;
+  }
+  if (isDeclaredByLibrary(type, ['Map', 'ReadonlyMap'])) return true;
+  return type.isClassOrInterface() && checker.getBaseTypes(type).some(base => mapKind(ts, checker, base) === true);
+}
+
 function hasLocalValueBinding(ts: TypeScriptApi, checker: ts.TypeChecker, node: ts.Node, name: string): boolean {
   if (typeof checker.resolveName === 'function') {
     const sym = checker.resolveName(name, node, ts.SymbolFlags.Value, false);
@@ -385,6 +409,12 @@ export interface TypeEquivalence {
   isNullishFallbackEquivalent(leftStart: number, leftEnd: number, rightFalsy: string): boolean;
   possibleNullishFallbackFalsy(leftStart: number, leftEnd: number): string[] | null;
   hasLocalNaNBinding(nodeStart: number, nodeEnd: number): boolean;
+  // No value is left for the expression where it stands.
+  isNever(nodeStart: number, nodeEnd: number): boolean;
+  // A key whose type lists its values (literals, `keyof T`, a unique symbol) or that is an index.
+  isLiteralKey(nodeStart: number, nodeEnd: number): boolean;
+  isRegExp(nodeStart: number, nodeEnd: number): boolean;
+  isMap(nodeStart: number, nodeEnd: number): boolean | null;
 }
 
 type FileLookup = (absFile: string, resolved: string) => TypeEquivalence | null;
@@ -464,6 +494,28 @@ function buildGroupContext(ts: TypeScriptApi, info: LoadedConfig, absTargets: st
         if (!loaded) return false;
         const node = loaded.nodes.get(`${nodeStart}:${nodeEnd}`);
         return node ? hasLocalValueBinding(ts, loaded.checker, node, 'NaN') : false;
+      },
+      isNever(nodeStart: number, nodeEnd: number) {
+        const loaded = ensureLoaded(absFile, resolved);
+        const node = loaded?.nodes.get(`${nodeStart}:${nodeEnd}`);
+        return Boolean(node && loaded!.checker.getTypeAtLocation(node).flags & ts.TypeFlags.Never);
+      },
+      isLiteralKey(nodeStart: number, nodeEnd: number) {
+        const loaded = ensureLoaded(absFile, resolved);
+        const node = loaded?.nodes.get(`${nodeStart}:${nodeEnd}`);
+        if (!node) return false;
+        const listed = ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLike | ts.TypeFlags.UniqueESSymbol | ts.TypeFlags.Index;
+        return everyMember(soundTypeAtLocation(ts, loaded!.checker, node), member => Boolean(member.flags & listed));
+      },
+      isRegExp(nodeStart: number, nodeEnd: number) {
+        const loaded = ensureLoaded(absFile, resolved);
+        const node = loaded?.nodes.get(`${nodeStart}:${nodeEnd}`);
+        return Boolean(node) && everyMember(soundTypeAtLocation(ts, loaded!.checker, node!), member => isDeclaredByLibrary(member, ['RegExp']));
+      },
+      isMap(nodeStart: number, nodeEnd: number) {
+        const loaded = ensureLoaded(absFile, resolved);
+        const node = loaded?.nodes.get(`${nodeStart}:${nodeEnd}`);
+        return node ? mapKind(ts, loaded!.checker, soundTypeAtLocation(ts, loaded!.checker, node)) : null;
       },
     };
     fileCache.set(absFile, helper);

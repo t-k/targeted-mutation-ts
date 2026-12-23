@@ -1,6 +1,8 @@
 import { mutatePattern } from './regex-mutations.mjs';
 import { matchTmtIgnoreDetail, registerLineCandidateProvider, tmtIgnoreDirectives } from './baseline.mjs';
 import { classifyRoundingEquivalence, isProvablyNonNegativeNode } from './reachability.mjs';
+import { regExpSearchReason } from './targeted-gaps.mjs';
+import { targetedRules } from './targeted-rules.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { isImportSource, parseSourceFile } from './typescript-source.mjs';
 import type { ByteSpan } from './types.mjs';
@@ -55,6 +57,8 @@ interface TsNode {
   isTypeOnly?: boolean;
   variableDeclaration?: TsNode;
   block: TsNode;
+  tryBlock: TsNode;
+  catchClause?: TsNode;
   thenStatement: TsNode;
   elseStatement?: TsNode;
   finallyBlock?: TsNode;
@@ -167,6 +171,8 @@ interface TsApi {
   isModuleDeclaration(node: TsNode): boolean;
   isExportAssignment(node: TsNode): boolean;
   isExpressionWithTypeArguments(node: TsNode): boolean;
+  isMetaProperty(node: TsNode): boolean;
+  isEmptyStatement(node: TsNode): boolean;
   isExpression(node: TsNode): boolean;
   isLabeledStatement(node: TsNode): boolean;
   isHeritageClause(node: TsNode): boolean;
@@ -180,6 +186,10 @@ export interface TypeEquivalenceHelper {
   hasLocalNaNBinding?(start: number, end: number): boolean;
   isNullishFallbackEquivalent?(start: number, end: number, rightFalsy: string | undefined): boolean;
   possibleNullishFallbackFalsy?(start: number, end: number): string[] | null;
+  isNever?(start: number, end: number): boolean;
+  isLiteralKey?(start: number, end: number): boolean;
+  isRegExp?(start: number, end: number): boolean;
+  isMap?(start: number, end: number): boolean | null;
 }
 
 interface StrykerDirectiveRule {
@@ -201,6 +211,18 @@ interface PlacementInfo {
   functionBody?: boolean;
 }
 
+// The parts of a `try` statement that the renderer puts its switch between.
+export interface CatchParts {
+  clauseStart: number;
+  // The parameter with its type annotation. `simple` when it is a plain name, which is then `errorName`.
+  parameter?: ByteSpan;
+  simple: boolean;
+  errorName: string;
+  block: ByteSpan;
+  // What the edit does in place of the block.
+  action: string;
+}
+
 interface MutationExtra {
   targeted?: { form?: string; operator?: string; [key: string]: unknown };
   selectionSpan?: ByteSpan;
@@ -215,6 +237,7 @@ interface MutationExtra {
   optReceiverSpan?: ByteSpan;
   continuesChain?: boolean;
   operands?: ByteSpan[];
+  catchParts?: CatchParts;
   [key: string]: unknown;
 }
 
@@ -253,14 +276,7 @@ export const propPlaceholder = '\u0000prop\u0000';
 // The targeted rules: edits whose behaviour on the values a test passes can be told from the operands alone, so a
 // recording run knows in which tests an edit would have gone another way. `ignored-operand` drops what one side
 // of a logical operator decides and still evaluates it.
-export const targetedRules = {
-  constant: 'equality-constant/v1', nullish: 'nullish-equality/v1', ignored: 'ignored-operand/v1', fallback: 'nullish-fallback/v1',
-  arithmetic: 'arithmetic-swap/v1', extreme: 'extreme-swap/v1', rounding: 'rounding-swap/v1', ends: 'sequence-end/v1',
-  order: 'sort-order/v1', awaited: 'await-dropped/v1', copy: 'copy-dropped/v1',
-  spreadDrop: 'spread-property-drop/v1', prefixSubstring: 'prefix-to-substring/v1', replaceMultiplicity: 'replace-multiplicity/v1',
-  clampBound: 'clamp-bound/v1', literalSetPrune: 'literal-set-prune/v1', mergePrecedence: 'merge-precedence/v1',
-  quantifierSwap: 'quantifier-swap/v1', regexAnchor: 'regex-anchor-slack/v1', cleanupDropped: 'cleanup-dropped/v1',
-};
+export { targetedRules };
 
 export const focusedRules = [
   'comparison-boundary/v1',
@@ -1193,6 +1209,13 @@ export function collectMutations(
         rawRightRendered: renderPureRuntimeGuard(node.right),
       } : {}),
     });
+    if (operator === 'in') {
+      // Written out, the edit reads the object before the key; the probe keeps the order of the original.
+      if (!ownObject() && !hasKnownKey(node.left) && !lacksPrototype(node.right)) {
+        edit(targetedRules.ownKey, 'hasOwn', `Object.hasOwn(${right}, ${left})`, { right });
+      }
+      return;
+    }
     if (isBinary(node) && arithmeticSwaps.has(operator)) {
       const leftKind = isBinary(strip(node.left)) ? strip(strip(node.left).right) : strip(node.left);
       // Text is joined with `+`; another operator there is a type error and not a wrong program.
@@ -1325,6 +1348,11 @@ export function collectMutations(
   function ownRegExp(): boolean {
     if (bindsRegExp === undefined) bindsRegExp = bindsIdentifier('RegExp', /\bRegExp\b/);
     return bindsRegExp;
+  }
+  let bindsObject: boolean | undefined;
+  function ownObject(): boolean {
+    if (bindsObject === undefined) bindsObject = bindsIdentifier('Object', /\bObject\b(?!\s*(?:\.|\?\.|\[))/);
+    return bindsObject;
   }
   const isModuleFile = ts.isExternalModule(tree) || /\.(?:mjs|mts)$/i.test(file);
   let mayMentionUndefined: boolean | undefined;
@@ -1615,6 +1643,7 @@ export function collectMutations(
       // Without its comparison a sort orders numbers as text: 10 before 9.
       probed(node, name, [callee.expression, args[0]])(targetedRules.order, 'default', text.slice(begin(node), args.pos) + ')');
     } else if (endSwaps.has(name) && args.length === 1) {
+      if (onlyAsksForMatch(node)) return;
       probed(node, name, [callee.expression, args[0]])(targetedRules.ends, endSwaps.get(name)!, rename(node, callee.name, endSwaps.get(name)!));
     } else if (name === 'at' && args.length === 1 && ['0', '-1'].includes(source(args[0]).replace(/\s/g, ''))) {
       const first = source(args[0]) === '0';
@@ -1627,7 +1656,11 @@ export function collectMutations(
     } else if ((name === 'replace' || name === 'replaceAll') && args.length === 2 && !ts.isRegularExpressionLiteral(strip(args[0])) &&
         !isGlobalRegExp(args[0]) && !staysInPlace(args[0]) && !staysInPlace(args[1])) {
       const swapped = name === 'replace' ? 'replaceAll' : 'replace';
-      probed(node, name, [callee.expression, args[0], args[1]])(targetedRules.replaceMultiplicity, swapped, rename(node, callee.name, swapped));
+      const search = strip(args[0]);
+      // The type of a search written as text is not asked for: that would load the type checker for nothing.
+      const typedRegExp = !isString(search) && typeEquivalence?.isRegExp?.(begin(search), search.end);
+      probed(node, name, [callee.expression, args[0], args[1]])(targetedRules.replaceMultiplicity, swapped, rename(node, callee.name, swapped),
+        typedRegExp ? { ignored: regExpSearchReason } : undefined);
     } else if ((name === 'every' || name === 'some') && args.length === 1 && !staysInPlace(args[0])) {
       const swapped = name === 'every' ? 'some' : 'every';
       probed(node, name, [callee.expression, args[0]])(targetedRules.quantifierSwap, swapped, rename(node, callee.name, swapped));
@@ -1642,14 +1675,22 @@ export function collectMutations(
           const counts = parsed.map((a) => parsed.filter((b) => sameValueZero(a.value, b.value)).length);
           const prunable = counts.map((count: number, idx: number) => count === 1 ? idx : -1).filter((idx: number) => idx >= 0);
           if (prunable.length) {
-            const edit = probed(node, 'literalIncludes', [args[0]], { setElems: elems, argName: source(args[0]) });
-            for (const j of prunable) {
-              const kept = elems.filter((_, idx) => idx !== j);
-              edit(targetedRules.literalSetPrune, `prune:${j}`, `[${kept.join(', ')}].includes(${source(args[0])})`, { pruned: elems[j] });
-            }
+            // One edit stands for the whole list. The last literal is the likeliest to have no test: lists grow at the end.
+            const j = prunable.at(-1)!;
+            const kept = elems.filter((_, idx) => idx !== j);
+            probed(node, 'literalIncludes', [args[0]], { setElems: elems, argName: source(args[0]) })(
+              targetedRules.literalSetPrune, `prune:${j}`, `[${kept.join(', ')}].includes(${source(args[0])})`, { pruned: elems[j] });
           }
         }
       }
+    } else if (name === 'catch' && args.length === 1) {
+      promiseCatch(node, args[0]);
+    } else if (name === 'get' && args.length === 1 && !staysInPlace(args[0]) && onlyTruthUsed(node)) {
+      // Something that is known not to be a map has no `has` to ask, and a value that is never falsy gives no difference.
+      const receiver = strip(callee.expression);
+      if (typeEquivalence?.isMap?.(begin(receiver), receiver.end) === false) return;
+      if (typeEquivalence?.possibleNullishFallbackFalsy?.(begin(node), node.end)?.length === 0) return;
+      probed(node, 'get', [callee.expression, args[0]])(targetedRules.ownKey, 'has', rename(node, callee.name, 'has'));
     } else if (name === 'test' && args.length === 1 && !staysInPlace(args[0])) {
       const recv = strip(callee.expression);
       if (recv.kind === K.RegularExpressionLiteral) {
@@ -1679,6 +1720,181 @@ export function collectMutations(
     }
   }
 
+  // `list.indexOf(x) === -1` and its like: whether there is a match, which both ends of the search answer alike.
+  function onlyAsksForMatch(node: TsNode): boolean {
+    const [parent, child] = up(node);
+    if (ts.isPrefixUnaryExpression(parent) && parent.operator === K.TildeToken) return onlyTruthUsed(parent);
+    if (!ts.isBinaryExpression(parent)) return false;
+    const onLeft = parent.left === child;
+    const bound = literalPrimitiveValue(onLeft ? parent.right : parent.left);
+    if (!bound.ok) return false;
+    const mirrored: Record<string, string> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=' };
+    const operator = operatorOf(parent)!;
+    const asked = onLeft ? operator : mirrored[operator] ?? operator;
+    return bound.value === -1 ? ['===', '!==', '==', '!=', '>', '<='].includes(asked) : bound.value === 0 && ['<', '>='].includes(asked);
+  }
+
+  // A key written in the code, or of a type that lists its values: the question is which kind of object this is, and
+  // no test would ask it with an inherited name.
+  function hasKnownKey(node: TsNode): boolean {
+    const key = withoutTypeAssertion(node);
+    if (ts.isPrivateIdentifier(key) || written(key)) return true;
+    if (ts.isPropertyAccessExpression(key) && ts.isIdentifier(key.expression) && key.expression.text === 'Symbol') return true;
+    const constant = ts.isIdentifier(key) ? constInitializerOf(key) : null;
+    return Boolean(constant && written(withoutTypeAssertion(constant))) || Boolean(typeEquivalence?.isLiteralKey?.(begin(key), key.end));
+  }
+
+  // A constant of this file made by `Object.create(null)` inherits nothing.
+  function lacksPrototype(node: TsNode): boolean {
+    const object = withoutTypeAssertion(node);
+    const made = ts.isIdentifier(object) ? constInitializerOf(object) : object;
+    if (!made) return false;
+    const call = withoutTypeAssertion(made);
+    return ts.isCallExpression(call) && source(call.expression) === 'Object.create' && call.arguments.length === 1 && nullishLiteral(call.arguments[0]) === 'null';
+  }
+
+  const relationalOrLogical = new Set([...equality.keys(), ...logical.keys()]);
+  // Names that tell where the code runs. The tests run in one place, so the other answer is not theirs to give.
+  const environmentName = /^(?:__\w+__|DEV|PROD|SSR|DEBUG|(?:is|in|IS_|IN_)(?:Browser|Server|Client|Node|NodeJS|Deno|Bun|SSR|Dev|Development|Prod|Production|Test|CI|Windows|Mac|MacOS|Linux|BROWSER|SERVER|CLIENT|NODE|DENO|BUN|DEV|DEVELOPMENT|PROD|PRODUCTION|TEST|WINDOWS|MAC|MACOS|LINUX))$/;
+  const environmentObjects = new Set(['process', 'globalThis', 'window', 'document', 'navigator', 'self', 'Deno', 'Bun']);
+
+  function contains(root: TsNode, matches: (node: TsNode) => boolean): boolean {
+    let found = false;
+    (function look(node: TsNode): void {
+      if (found) return;
+      if (matches(node)) found = true;
+      else ts.forEachChild(node, look);
+    })(root);
+    return found;
+  }
+
+  const asksEnvironment = (node: TsNode): boolean => ts.isMetaProperty(node) || (ts.isIdentifier(node) &&
+    !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
+    (environmentObjects.has(node.text) || (environmentName.test(node.text) && !isCalledWithValue(node))) && !isParameterOrLocal(node));
+
+  // `isNode(value)` asks about the value.
+  function isCalledWithValue(node: TsNode): boolean {
+    return ts.isCallExpression(node.parent) && node.parent.expression === node && node.parent.arguments.length > 0;
+  }
+
+  // `window` as a parameter is a value of the program and not the page's own.
+  function isParameterOrLocal(ident: TsNode): boolean {
+    for (let cur = ident.parent; cur; cur = cur.parent) {
+      if (ts.isFunctionLike(cur) && (cur.parameters?.some((parameter) => bindingNameContains(parameter.name, ident.text)) ||
+          (cur.body && ts.isBlock(cur.body) && resolveStatementsDeclaration(cur.body.statements, ident.text, Infinity, false) !== null))) return true;
+    }
+    return false;
+  }
+
+  function leavingStatement(node: TsNode): TsNode | null {
+    const last = ts.isBlock(node) ? node.statements.at(-1) : node;
+    return last && (ts.isReturnStatement(last) || ts.isThrowStatement(last) || ts.isContinueStatement(last)) ? last : null;
+  }
+
+  // The branch that no value should reach: it names the type `never`, calls `assertNever`, or throws about a value
+  // that has no type left.
+  function isExhaustivenessCheck(guard: TsNode, leaving: TsNode): boolean {
+    const body = guard.thenStatement;
+    if (contains(body, (node) => node.kind === K.NeverKeyword ||
+        (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && /^(?:assert|expect|is)?_?(?:never|unreachable|exhaustive\w*)$/i.test(node.expression.text)))) return true;
+    return Boolean(typeEquivalence?.isNever) && ts.isThrowStatement(leaving) &&
+      contains(leaving, (node) => ts.isIdentifier(node) && typeEquivalence!.isNever!(begin(node), node.end));
+  }
+
+  // `if (!verify(sig)) return null;`: a guard whose condition no other rule looks at. Comparisons and logical
+  // expressions have rules of their own.
+  function guardEdit(node: TsNode): void {
+    const leaving = leavingStatement(node.thenStatement);
+    if (!leaving || node.elseStatement) return;
+    const test = strip(node.expression);
+    let asked = withoutTypeAssertion(test);
+    while (ts.isPrefixUnaryExpression(asked) && asked.operator === K.ExclamationToken) asked = withoutTypeAssertion(asked.operand);
+    if (written(asked) || (ts.isBinaryExpression(asked) && relationalOrLogical.has(operatorOf(asked)!))) return;
+    if (contains(asked, asksEnvironment) || isExhaustivenessCheck(node, leaving)) return;
+    const exit = ts.isThrowStatement(leaving) ? 'throw' : ts.isContinueStatement(leaving) ? 'continue' : 'return';
+    // The condition is still evaluated, with what it assigns or calls: only its outcome is gone.
+    add(targetedRules.guardOutcome, test, `(${source(test)}, false)`, undefined, {
+      targeted: { operator: 'guard', form: 'false', left: source(test), exit },
+    });
+  }
+
+  let freeErrorName: string | undefined;
+  function errorName(): string {
+    if (freeErrorName === undefined) {
+      freeErrorName = 'tmtError';
+      while (text.includes(freeErrorName)) freeErrorName += '_';
+    }
+    return freeErrorName;
+  }
+
+  const doesNothing = (block: TsNode): boolean => block.statements.every(ts.isEmptyStatement);
+  const throwsAgain = (block: TsNode, parameter: TsNode | undefined): boolean => {
+    const [only] = block.statements;
+    return block.statements.length === 1 && ts.isThrowStatement(only) && Boolean(parameter && ts.isIdentifier(parameter)) &&
+      ts.isIdentifier(strip(only.expression)) && strip(only.expression).text === parameter!.text;
+  };
+
+  // The error goes on in place of what the `catch` makes of it. Where the `catch` only throws it again, it is swallowed.
+  function catchEdit(node: TsNode): void {
+    const clause = node.catchClause;
+    if (!clause || !node.tryBlock.statements.length || doesNothing(clause.block)) return;
+    // While a module loads, a `catch` is there to find out what the platform has, and no test runs yet.
+    let host = node.parent;
+    while (host && !ts.isFunctionLike(host)) host = host.parent;
+    if (!host) return;
+    const declared = clause.variableDeclaration;
+    const simple = Boolean(declared?.name && ts.isIdentifier(declared.name));
+    const name = simple ? declared!.name!.text : errorName();
+    const swallow = throwsAgain(clause.block, declared?.name);
+    const action = swallow ? '' : `throw ${name};`;
+    // A `var` of the block belongs to the function, which needs it whatever the block does.
+    const body = hasHoistedVar(clause.block) ? ` ${source(clause.block)}` : '';
+    const parameter = declared ? text.slice(begin(declared), declared.end) : name;
+    const replacement = swallow ? `catch (${parameter}) {}` : `catch (${simple ? parameter : name}) { ${action}${body} }`;
+    const first = node.tryBlock.statements[0];
+    add(targetedRules.catchPath, clause, replacement, {
+      kind: 'catch', placement: [begin(node), node.end],
+      mutated: text.slice(begin(node), begin(clause)) + replacement + text.slice(clause.end, node.end),
+    }, {
+      targeted: { operator: 'catch', form: swallow ? 'swallow' : 'rethrow', left: node.tryBlock.statements.length === 1 ? source(first) : 'try' },
+      selectionSpan: [begin(clause), clause.end],
+      catchParts: { clauseStart: begin(clause), ...(declared ? { parameter: [begin(declared), declared.end] as ByteSpan } : {}), simple, errorName: name,
+        block: [begin(clause.block), clause.block.end], action },
+    });
+  }
+
+  function hasHoistedVar(block: TsNode): boolean {
+    let found = false;
+    (function look(node: TsNode): void {
+      if (found || ts.isFunctionLike(node)) return;
+      if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.BlockScoped) === 0) found = true;
+      else ts.forEachChild(node, look);
+    })(block);
+    return found;
+  }
+
+  // `promise.catch(fallback)`, with the handler written in place or named.
+  function promiseCatch(node: TsNode, handler: TsNode): void {
+    const fn = strip(handler);
+    const inline = ts.isArrowFunction(fn) || ts.isFunctionExpression(fn);
+    if (!inline && !plainReference(fn)) return;
+    if (inline ? handlesNothing(fn) : /^(?:undefined|_?noop)$/i.test((fn.name ?? fn).text ?? '')) return;
+    const swallow = inline && ts.isBlock(fn.body) && throwsAgain(fn.body, fn.parameters[0]?.name);
+    const name = errorName();
+    const callee = node.expression;
+    add(targetedRules.catchPath, fn, swallow ? '() => {}' : `(${name}) => { throw ${name}; }`, undefined, {
+      targeted: { operator: 'promiseCatch', form: swallow ? 'swallow' : 'rethrow', left: source(callee.expression) },
+      reportOffset: begin(callee.name!),
+      selectionSpan: [begin(callee.name!), node.end],
+    });
+  }
+
+  function handlesNothing(fn: TsNode): boolean {
+    if (ts.isBlock(fn.body)) return doesNothing(fn.body);
+    const value = strip(fn.body);
+    return nullishLiteral(value) === 'undefined' || ts.isVoidExpression(value);
+  }
+
   // `(a, b) => a - b`: the comparison that puts numbers in ascending order.
   function ascending(node: TsNode): boolean {
     if (!ts.isArrowFunction(node) || node.parameters.length !== 2 || !node.parameters.every((parameter) => Boolean(parameter.name && ts.isIdentifier(parameter.name) && !parameter.initializer))) return false;
@@ -1699,8 +1915,11 @@ export function collectMutations(
     return false;
   }
 
-  // Edits that no recording can judge: they change when something happens or which object is which, not a value.
-  function unobservedEdits(node: TsNode): void {
+  // Guards and error paths, and edits that no recording can judge: those change when something happens or which
+  // object is which, not a value.
+  function statementAndLiteralEdits(node: TsNode): void {
+    if (ts.isIfStatement(node)) return guardEdit(node);
+    if (ts.isTryStatement(node)) return catchEdit(node);
     if (ts.isExpressionStatement(node)) {
       const expr = strip(node.expression);
       const isAwaited = ts.isAwaitExpression(expr);
@@ -2204,7 +2423,7 @@ export function collectMutations(
     if (targeted && ts.isBinaryExpression(node)) targetedEdits(node);
     else if (targeted && ts.isCallExpression(node)) targetedCall(node);
     else if (targeted && ts.isElementAccessExpression(node)) targetedElement(node);
-    else if (targeted) unobservedEdits(node);
+    else if (targeted) statementAndLiteralEdits(node);
     if (ts.isExpression(node) && !ts.isParenthesizedExpression(node)) condition(node);
     if (ts.isArrayLiteralExpression(node) && !isAssignmentTarget(node)) {
       add('ArrayDeclaration', node, node.elements.length ? '[]' : '["tmt-mutated"]');

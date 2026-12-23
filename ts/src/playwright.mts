@@ -12,7 +12,7 @@ import { extract } from './extract.mjs';
 import { selectScope } from './scope.mjs';
 import { warnAfterFailedTrialFailureOnce } from './standard-plan.mjs';
 import { candidateKey } from './candidate-key.mjs';
-import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
+import { fullBuiltinGap, inapplicableReason, targetedGap } from './targeted-gaps.mjs';
 import { armExtendableDeadline, DEADLINE_EXTENSION_ENV } from './session-deadline.mjs';
 import { clampTimerMs } from './timer-limit.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -874,7 +874,8 @@ export async function analyzePlaywrightSession(project: string, files: string[],
         id,
         ...(parametric ? { parametric } : {}),
         ...(targeted?.evidence ? { evidence: true } : {}),
-        ...(targeted?.operator === 'idx0' ? { sequenceIndex: true } : {}),
+        // The session leaves the edit out when every observation is marked as none of the rule's business.
+        ...(inapplicableReason(targeted) ? { sequenceIndex: true } : {}),
         ...(targeted ? { effects: true } : {}),
         ...((fullDiagnostic?.kind === 'optional-chaining' && fullDiagnostic.wrapSafe) ||
             (fullDiagnostic?.kind === 'condition' && fullDiagnostic.pureBoolean && fullDiagnostic.truthMode === 1)
@@ -1099,7 +1100,10 @@ export async function analyzePlaywrightSession(project: string, files: string[],
           ...(auditStatus === 'killed' && result?.tests ? { auditTests: result.tests } : {}),
         };
       }
-      if (result?.status === 'ignored') return { ...mutant, ...result };
+      if (result?.status === 'ignored') {
+        const reason = inapplicableReason(mutant.targeted);
+        return { ...mutant, ...result, ...(reason ? { statusReason: reason } : {}) };
+      }
       if (result) {
         const prior = sampledPriorById.get(mutant.id);
         return {
