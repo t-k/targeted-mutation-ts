@@ -275,6 +275,53 @@
       "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
+      "cfg": "NodePersistentSession.cfg",
+      "module": "NodePersistentSession.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "NodePersistentSessionLanes.cfg",
+      "module": "NodePersistentSession.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "NodePersistentSessionNoControlBefore.cfg",
+      "module": "NodePersistentSession.tla",
+      "expect": "violation",
+      "violates": "SoundVerdicts",
+      "deadlock": true
+    },
+    {
+      "cfg": "NodePersistentSessionStaleMutantBefore.cfg",
+      "module": "NodePersistentSession.tla",
+      "expect": "violation",
+      "violates": "SoundVerdicts",
+      "deadlock": true
+    },
+    {
+      "cfg": "NodePersistentSessionNoAwaitBefore.cfg",
+      "module": "NodePersistentSession.tla",
+      "expect": "violation",
+      "violates": "SoundVerdicts",
+      "deadlock": true
+    },
+    {
+      "cfg": "NodePersistentSessionNoConfirmBefore.cfg",
+      "module": "NodePersistentSession.tla",
+      "expect": "violation",
+      "violates": "SoundVerdicts",
+      "deadlock": true
+    },
+    {
+      "cfg": "NodePersistentSessionNoGlobalsBefore.cfg",
+      "module": "NodePersistentSession.tla",
+      "expect": "violation",
+      "violates": "SoundVerdicts",
+      "deadlock": true
+    },
+    {
       "cfg": "NodeSelectionControl.cfg",
       "module": "NodeSelectionControl.tla",
       "expect": "pass",

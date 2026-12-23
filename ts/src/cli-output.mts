@@ -297,7 +297,7 @@ Profiles (analyze):
   --verify-trials N             Run N of the mutations decided inside sessions again in fresh runs and
                                 report any verdict that differs (Vitest and Playwright).
   --isolated-trials             Start a fresh run for every mutation instead of switching mutations
-                                inside a warm session (Vitest and Playwright). Slower; for stateful suites.
+                                inside a warm session (Vitest, Playwright, and --runner node). Slower; for stateful suites.
 
 Runner (analyze):
   --runner vitest|playwright|node

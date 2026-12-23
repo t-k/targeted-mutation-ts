@@ -40,7 +40,7 @@ function extractStderrDetail(stderrText: unknown): string {
 }
 
 // What `node-test-runner.mts` writes: the `node:test` events it kept, and the final summary.
-interface NodeTestEvent {
+export interface NodeTestEvent {
   type?: string;
   file?: unknown;
   name?: unknown;

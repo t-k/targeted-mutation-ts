@@ -61,7 +61,7 @@ In a Playwright session, a managed web server that does not stop or start for an
 
 On `--runner node`, a trial that fails through an `uncaughtException`, an `unhandledRejection` or a failed hook is a kill: the baseline passed, so the suite reacted to the edit. The same failure in the baseline is still a baseline error, and a trial whose test file does not load is still an `error`.
 
-An instrumented `--runner node` trial starts only the test files that reached the edit in the baseline, fastest first, and stops after the first file that fails, so `tests` of a kill names the failing tests of that file only. Files that started a child process or `Worker` always take part, since a child can end without recording what it covered. Where the recording is incomplete, a trial runs every selected test file. Test files therefore have to pass on their own and in any order: a file that depends on what another one left behind can fail without the edit being the cause.
+An instrumented `--runner node` trial runs only the test files that reached the edit in the baseline, fastest first, and stops after the first file that fails, so `tests` of a kill names the failing tests of that file only. Files that started a child process or `Worker` always take part, since a child can end without recording what it covered. Where the recording is incomplete, a trial runs every selected test file. Test files therefore have to pass on their own and in any order: a file that depends on what another one left behind can fail without the edit being the cause. Most trials run in processes that stay alive; see [How mutations run on `--runner node`](#how-mutations-run-on---runner-node).
 
 On `--runner node`, a child process that a test stops with `SIGTERM`, `SIGINT` or `SIGHUP` still writes what it covered. Windows ends such a process without running any of its code, so there the edits only it reached are reported `unreached`; let the child exit on its own (a shutdown request, `server.close()`) to have them counted.
 
@@ -157,6 +157,41 @@ Test files run beside each other, each in its own worker, unless the project set
 Two limits come with runtime switches, here as in StrykerJS. A test that reads source text or positions (`Function.prototype.toString`, stack frames, snapshot of an error's line, the message of a `TypeError` that quotes the expression) sees the switched code and not the mutated file. A Vite plugin that rewrites the project's source at build time receives the switched expression, so a compile-time transform may treat it differently from the mutation written out. `--audit` in the default profile, and the Playwright path, run the edit as plain source instead.
 
 The default profile uses the same session. Its comparison boundaries, `>=` with `>` and `<=` with `<`, are decided in a worker. So are its threshold edits and the tightened comparisons of `--displace-thresholds`: every comparison gets one more switch that moves its right side by an integer chosen at run time, and once the recorded comparisons show which thresholds to try, the session runs them through that switch. `n >= 100` with a shift of 3 behaves as `n >= 103`. The profile starts Vitest once on its own, for the run that records the comparisons; that run also serves as its baseline when it passes, because the session runs the suite beside it. When the recording run does not pass, the plain baseline runs and is reported as before. `--audit` and Playwright run every edit against the rewritten source instead.
+
+### How mutations run on `--runner node`
+
+An instrumented `--runner node` run (`operatorExecution: "instrumented-baseline"`) decides mutations in Node processes that stay alive, up to one per `--concurrency`. Each process has one copy of the project in which every mutation is a runtime switch. For a trial it loads the test files that reach the mutation again, together with the project's own modules, and runs them with the switch on. Modules in `node_modules` and Node's own modules are loaded once per process. Directly after the trial the same files run once more with every switch off. This control run must pass, with the same tests and the same number of hits on every switch as in the baseline, apart from switches whose count already varies between runs without a mutation.
+
+A process answers only in two cases: every test passed, or a test failed through its own error or a subtest's. Everything else is run again in processes of its own, as before:
+
+- The control run differs or fails: the trial or the test file changed something that loading the modules again does not undo.
+- The trial ends in any other way: a test timeout, a time or hit limit, `process.exit`, a file that does not load, a failed hook, an error outside a test, a timer or server left open, an exit listener, or a changed global or built-in object.
+- The test file started a child process or a `Worker`, or ran code in a `vm` context, in the baseline. The switch cannot be relied on there.
+- Without a mutation, the test file does not pass twice in one process, listens on a port, or leaves a global or a built-in object (such as `Array.prototype`) changed. Each file is checked for this before its first trial. A file whose control run fails three times in a row is no longer run in a shared process.
+
+When only some of the files that reach a mutation can run in the shared process, these run first. The rest follow in processes of their own if the mutation survives.
+
+When a test file uses modules that stay loaded, something that an earlier run left in them could hide a mutation. A survivor of such a file counts only from the first run of a new process. A process is replaced after 40 trials, when its heap passes 512 MB, and after every trial it could not answer.
+
+The report's `trials` has `workers` (the most processes alive at once), `inWorker` and `isolated` (trials decided each way), and `fallbackReasons`, which counts the isolated ones:
+
+| Reason | Meaning |
+|--------|---------|
+| `control-failed` | the control run failed, or differed from the baseline |
+| `own-process` | a file that reaches the mutation starts child processes or `Worker` threads, or uses a `vm` context |
+| `cannot-run-again` | a file does not pass twice in one process, or listens on a port |
+| `changes-globals` | a file, or the trial, leaves a changed global or built-in object behind |
+| `too-many-failures` | a file's control run failed three times in a row |
+| `hits-vary` | the baseline and an unmutated run hit this switch a different number of times |
+| `tests-differ`, `runtime-failure`, `edit-not-reached` | the trial ran other tests than the baseline, failed outside a test's own code, or never reached the mutation |
+| `reach-unknown`, `no-switch` | the recording is incomplete, or the edit has no switch |
+| `isolated-trials`, `after-failed-trial`, `worker-env`, `unsupported-node` | no trial of this run shares a process: because of the option, or because this Node has no `module.registerHooks` |
+
+The other reasons name what the run or its process did: `timeout`, `hit-limit`, `load-error`, `child-process`, `port`, `vm-context`, `exit-listener`, `exit-code`, `late-error`, `open-handles`, `test-outside-run`, `worker-ended` and `worker-unavailable`.
+
+`--isolated-trials` runs every trial in processes of its own. Use it for suites that keep state outside the process, such as a database, a fixed port or files in the project directory. The control run notices such state only when it makes a test fail or changes what the tests reach. `--after-failed-trial` and `--worker-env` declare such state, so they turn shared processes off too, and `--audit` runs every edit as plain source in processes of its own.
+
+An endless loop costs the time limit twice, once in the shared process (5 times what the files normally take, at least one second) and once in a process of its own. Where most mutations of a file end that way, `--isolated-trials` can be faster.
 
 ### Targeted edits (default)
 

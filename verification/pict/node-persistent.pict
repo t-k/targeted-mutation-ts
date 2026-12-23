@@ -1,0 +1,9 @@
+# Test files for --runner node whose trials must end the same in a shared process and in processes of their own.
+Modules:   Esm, Cjs, EsmImportsCjs, TypeScript
+Tests:     Sync, Async, Unawaited, Suite, Hooks
+State:     None, Module, Global, Package, Environment
+Hazard:    None, ExitListener, LateError, Port, ProcessExit, ChildProcess
+Edit:      Function, LoadTime
+
+# A test file does one unusual thing at a time.
+IF [Hazard] <> "None" THEN [State] = "None";
