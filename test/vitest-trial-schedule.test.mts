@@ -123,12 +123,12 @@ export default { name: 'slow', viteEnvironment: 'ssr', async setup() {
 } };
 `,
       'src/subject.ts': functions.map((name, index) => `export const ${name} = (value: number) => value + ${index + 2};`).join('\n') + '\n',
-      // Every edit survives in every file. In this one they take more than six seconds, for which another instance used
-      // to open, but not long enough per run to wait for the others.
+      // Every edit survives in every file. This file is slower than each wide file, but its total work stays well below
+      // the remaining wide files, so opening another instance cannot finish the suite sooner.
       'test/long.test.ts': `${note('long')}
 import { expect, it } from 'vitest';
 ${callsAll}
-it('takes a while', async () => { await wait(150); callAll(); expect(1).toBe(1); });
+it('takes a while', async () => { await wait(50); callAll(); expect(1).toBe(1); });
 `,
     };
     for (let index = 0; index < wide; index++) files[`test/wide${index}.test.ts`] = `${note(`wide${index}`)}
