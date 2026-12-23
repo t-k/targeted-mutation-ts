@@ -78,7 +78,7 @@ it('keeps operand and coercion order', () => {
     assert.equal(result.instrumented.status, 'passed');
     assert.equal(result.mutants[0].status, 'survived');
     assert.equal(result.mutants[0].evidence, 'reexecuted');
-    assert.deepEqual(result.diagnostics, []);
+    assert.deepEqual(result.diagnostics.map(gap => [gap.kind, gap.site, gap.mutations.map(edit => edit.replacement)]), [['SURVIVED', result.mutants[0].id, ['>']]]);
     assert.equal(readFileSync(join(root, 'subject.ts'), 'utf8'), source);
   } finally {
     rmSync(root, { recursive: true, force: true });

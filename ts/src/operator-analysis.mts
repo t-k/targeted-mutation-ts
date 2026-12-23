@@ -952,6 +952,7 @@ export async function analyzeOperators(
     analyzeConventional: analyzeConventional as unknown as OperatorRunDeps['analyzeConventional'],
   },
 ): Promise<SessionReport> {
+  const startedAt = Date.now();
   const profile = (options.mutators as string | undefined) ?? 'targeted';
   const shardSelection = options.shard ? computeShardSelection(project, files, { ...options, mutators: profile }) : null;
   let checkpointStore: CheckpointStore | null = null;
@@ -977,6 +978,7 @@ export async function analyzeOperators(
   const signal = runOptions.signal as AbortSignal | undefined;
   const finalize = (report: SessionReport): SessionReport => {
     let out: SessionReport = shardSelection?.meta ? { ...report, shard: shardSelection.meta } : report;
+    out = { ...out, timings: { ...(out.timings as Record<string, number> | undefined), totalMs: Date.now() - startedAt } };
     applyAfterFailedTrialTotals(out, runOptions);
     if (checkpointStore) {
       if (!signal?.aborted && out.evaluation === 'evaluated') checkpointStore.complete();

@@ -4,6 +4,7 @@ import { realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import vm from 'node:vm';
 import workerThreads from 'node:worker_threads';
 import { createObservationFlusher } from './node-observation-flush.mjs';
 import type { RuntimeNamespace } from './playwright-bridge.mjs';
@@ -115,6 +116,22 @@ if (obsDir && rawWorkspace) {
       }
     };
   }
+  // Code in another `vm` context has globals of its own, so what it covers is not recorded here.
+  let foreignContext = false;
+  const noteForeignContext = <F extends object>(original: F): F => new Proxy(original, {
+    apply(target, self, args) {
+      if (!foreignContext) {
+        ns.tmtBeforeObservation?.();
+        foreignContext = true;
+      }
+      return Reflect.apply(target as unknown as (...a: unknown[]) => unknown, self, args);
+    },
+  });
+  try {
+    vm.createContext = noteForeignContext(vm.createContext);
+    vm.runInNewContext = noteForeignContext(vm.runInNewContext);
+    vm.Script.prototype.runInNewContext = noteForeignContext(vm.Script.prototype.runInNewContext);
+  } catch {}
   try { syncBuiltinESMExports(); } catch {}
 
   const activeTests: string[] = [];
@@ -161,6 +178,7 @@ if (obsDir && rawWorkspace) {
         ...(isMainThread ? {} : { isWorker: true }),
         ...(untrackedChildSpawned ? { untrackedChildSpawned: true } : {}),
         ...(childSpawned ? { childSpawned: true } : {}),
+        ...(foreignContext ? { foreignContext: true } : {}),
         ...(concurrentTestsDetected ? { concurrentTestsDetected: true } : {}),
         coverage: ns.mutantCoverage ?? { static: {}, perTest: {} },
         observed: ns.observed ?? {},

@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
-import { analyzeNodeAsync, baselineRunSymbol, completeAnalysis, cutBySignal, prepareAnalysisFromTrace, sourceTrialsAsync, verdict, type AnalysisOptions } from './analysis.mjs';
+import { analyzeNodeAsync, baselineRunSymbol, completeAnalysis, cutBySignal, defaultNodeConcurrency, prepareAnalysisFromTrace, sourceTrialsAsync, verdict, type AnalysisOptions } from './analysis.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
@@ -83,6 +82,7 @@ interface NodeObservationRecord {
   isChildProcess?: boolean;
   untrackedChildSpawned?: boolean;
   childSpawned?: boolean;
+  foreignContext?: boolean;
   file?: string;
   coverage?: { static: Record<string, unknown>; perTest: Record<string, unknown> };
   observed?: Record<string, unknown>;
@@ -173,6 +173,25 @@ export function indexReachingTestFiles(observations: NodeObservationRecord[], ba
     return [...new Set([...(direct.get(id) ?? []), ...parents])]
       .sort((a, b) => (duration(a) === duration(b) ? a.localeCompare(b) : duration(a) - duration(b)));
   };
+}
+
+interface NodeSuiteCost {
+  files: string[];
+  fileDurations?: Record<string, number>;
+  suiteMs: number;
+  copyMs: number;
+}
+
+// The time the trials take one after another: each copies the project and runs the test files that reach its edit, or
+// all of them where that is unknown (`undefined`). What the suite took beyond its files' own time went into starting
+// processes: one for each file, the runner and its supervisor.
+export function reachedTrialsMs(plans: Array<string[] | undefined>, { files, fileDurations = {}, suiteMs, copyMs }: NodeSuiteCost): number {
+  const own = files.reduce((sum, file) => sum + (fileDurations[file] ?? 0), 0);
+  const startMs = Math.max(0, suiteMs - own) / (files.length + 2);
+  return plans.reduce((total, reaching) => {
+    const runMs = reaching?.reduce((sum, file) => sum + startMs + (fileDurations[file] ?? 0), 2 * startMs) ?? suiteMs;
+    return total + copyMs + Math.min(runMs, suiteMs);
+  }, 0);
 }
 
 const startsWith = (files: string[], prefix: string[]): boolean => prefix.length <= files.length && prefix.every((file, index) => file === files[index]);
@@ -283,6 +302,11 @@ export function withLoadProbe(input: Buffer, statement: string): Buffer {
   return Buffer.from(prefix + strict + statement + body, 'utf8');
 }
 
+// How long an unmarked target holds up the suite: clearly longer than the suite takes without it.
+export function loadCheckStallMs(suiteMs: number, timeoutMs: number): number {
+  return Math.max(suiteMs + 1_000, Math.min(Math.max(5_000, suiteMs * 3), timeoutMs));
+}
+
 interface LoadCheck {
   // Whether the suite passed with the markers in place; nothing is known about the targets otherwise.
   passed: boolean;
@@ -290,34 +314,63 @@ interface LoadCheck {
   unloaded: Set<string>;
 }
 
+// Holds the thread for `stallMs` and then throws. A frozen clock (a mocked `Date`) ends the loop too, so that no
+// process is left spinning.
+export const stallStatement = (stallMs: number): string =>
+  `for(let last=Date.now(),end=last+${stallMs},same=0;last<end&&same<1e8;){const now=Date.now();same=now===last?same+1:0;last=now}throw new Error("targeted-mutation load check");`;
+
 // Which targets no selected test loads. A plain run cannot tell an edit that no test executes from one that the
 // tests miss, for example where they import a built copy in `lib/`. The first run marks every target that is
-// evaluated, in whatever process. A target without a mark counts as unloaded only if the suite also passes while it
-// throws, since the code may run where it cannot write the mark (a `vm` context, a restricted child).
-async function checkLoadedTargets(root: string, targets: Array<{ file: string; input: Buffer }>, options: NodeInstrumentedOptions, timeout: number): Promise<LoadCheck> {
-  const runWith = (edited: Array<{ file: string; input: Buffer }>, statementFor: (marker: string) => string) =>
-    withCopy(root, async (workspace: string, temp: string) => {
-      const markers = resolve(temp, 'load-check');
-      mkdirSync(markers);
-      for (const [index, { file, input }] of edited.entries()) {
-        writeFileSync(inside(workspace, file), withLoadProbe(input, statementFor(resolve(markers, String(index)))));
-      }
-      const startedAt = Date.now();
-      const run = await runNodeTestAsync(workspace, temp, {
-        testFiles: options.test,
-        timeout,
-        ...(options.signal ? { signal: options.signal } : {}),
-      });
-      const suiteMs = Date.now() - startedAt;
-      return { passed: run.status === 'passed', suiteMs, unmarked: edited.filter((_, index) => !existsSync(resolve(markers, String(index)))) };
-    }, { exclude: options['copy-exclude'], include: options['copy-include'] });
-
-  const marked = await runWith(targets, marker => `try{globalThis.process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(marker)},"")}catch{}`);
+// evaluated, in whatever process. Code can also run where it cannot write the mark (a `vm` context, a restricted
+// child), and its tests may expect it to throw. So a target without a mark counts as unloaded only if the suite also
+// passes, in less time than the target would hold it up, while the target stalls and then throws. The edits of any
+// other target are tried as usual.
+async function checkLoadedTargets(root: string, targets: NodeTarget[], options: NodeInstrumentedOptions, timeout: number): Promise<LoadCheck> {
+  const marked = await runWithLoadProbes(root, targets, options, timeout, marker => `try{globalThis.process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(marker)},"")}catch{}`);
   const result: LoadCheck = { passed: marked.passed, suiteMs: marked.suiteMs, unloaded: new Set() };
   if (!marked.passed || !marked.unmarked.length || options.signal?.aborted) return result;
-  const throwing = await runWith(marked.unmarked, () => 'throw new Error("targeted-mutation load check");');
-  if (throwing.passed) result.unloaded = new Set(marked.unmarked.map(target => target.file));
+  if (await passesWhileStalled(root, marked.unmarked, options, marked.suiteMs, timeout)) result.unloaded = new Set(marked.unmarked.map(target => target.file));
   return result;
+}
+
+interface NodeTarget {
+  file: string;
+  input: Buffer;
+}
+
+function runWithLoadProbes(root: string, edited: NodeTarget[], options: NodeInstrumentedOptions, timeout: number, statementFor: (marker: string) => string) {
+  return withCopy(root, async (workspace: string, temp: string) => {
+    const markers = resolve(temp, 'load-check');
+    mkdirSync(markers);
+    for (const [index, { file, input }] of edited.entries()) {
+      writeFileSync(inside(workspace, file), withLoadProbe(input, statementFor(resolve(markers, String(index)))));
+    }
+    const startedAt = Date.now();
+    const run = await runNodeTestAsync(workspace, temp, {
+      testFiles: options.test,
+      timeout,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    const suiteMs = Date.now() - startedAt;
+    return { passed: run.status === 'passed', suiteMs, unmarked: edited.filter((_, index) => !existsSync(resolve(markers, String(index)))) };
+  }, { exclude: options['copy-exclude'], include: options['copy-include'] });
+}
+
+async function passesWhileStalled(root: string, targets: NodeTarget[], options: NodeInstrumentedOptions, suiteMs: number, timeout: number): Promise<boolean> {
+  const stallMs = loadCheckStallMs(suiteMs, timeout);
+  const stalled = await runWithLoadProbes(root, targets, options, stallMs, () => stallStatement(stallMs));
+  return stalled.passed && stalled.suiteMs < stallMs;
+}
+
+// Targets that the instrumented baseline did not record although a test may have run them in a `vm` context.
+async function findUndecidedTargets(root: string, targets: NodeTarget[], observations: NodeObservationRecord[], options: NodeInstrumentedOptions, suiteMs: number, timeout: number): Promise<Set<string>> {
+  if (!observations.some(record => record.foreignContext)) return new Set();
+  const loaded = new Set(observations.flatMap(record => record.loadedFiles ?? []));
+  const unrecorded = targets.filter(target => !loaded.has(target.file));
+  if (!unrecorded.length || options.signal?.aborted) return new Set();
+  options.onProgress?.('Checking which targets the tests load...');
+  const areUnloaded = await passesWhileStalled(root, unrecorded, options, suiteMs, timeout);
+  return new Set(areUnloaded ? [] : unrecorded.map(target => target.file));
 }
 
 type NodeCheckpointStore = NonNullable<AnalysisOptions['checkpointStore']>;
@@ -426,6 +479,7 @@ function setUnreached(report: Awaited<ReturnType<typeof analyzeNodeAsync>>, unlo
 // and only the targets that no test loads are set aside. Returns `null` where there is nothing to analyze (no
 // targets, or none that parses), and the caller then runs the plain path itself.
 export async function analyzeNodeInstrumentedAsync(project: string, files: string[], options: NodeInstrumentedOptions): Promise<Record<string, unknown> | null> {
+  const startedAt = Date.now();
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
   const targets = selectScope(root, files, options).map((subject) => ({
@@ -498,6 +552,10 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   }
   const observations = baseline.observations as NodeObservationRecord[];
   const hasUntrackedChild = observations.some((rec) => rec?.untrackedChildSpawned === true);
+
+  const undecided = hasUntrackedChild ? new Set<string>() : await findUndecidedTargets(root, targets, observations, options, suiteMs, baselineTimeoutMs);
+  // Where the recording may have missed the code, having no hits does not make an edit unreached.
+  const mayMissHits = (file: string) => hasUntrackedChild || undecided.has(file);
 
   const passedTests = new Map<string, NodeTestCase>((baseline.tests as NodeTestCase[]).filter((t) => t.status === 'passed').map((t) => [t.id, t]));
   const normalized = observations.map((rec) => ({
@@ -583,7 +641,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   };
 
   const inputByFile = new Map<string, Buffer>(targets.map((t) => [t.file, t.input]));
-  const concurrency = options.concurrency ?? Math.max(1, Math.min(4, availableParallelism() - 1));
+  const concurrency = options.concurrency ?? defaultNodeConcurrency();
   const auditIgnores = options['audit-ignores'] === true;
 
   // 1. Evaluate focused comparison trials (boundaries + synthesized thresholds/margins).
@@ -651,7 +709,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
         continue;
       }
       const cached = options.checkpointStore?.get(checkpointKeyForTrial(trial));
-      if (cached && !(hasUntrackedChild && cached.status === 'unreached')) {
+      if (cached && !(mayMissHits(file) && cached.status === 'unreached')) {
         focusedVerdicts.set(index, { ...cached, [checkpointRestoredSymbol]: true });
         continue;
       }
@@ -661,7 +719,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       ? boundarySwitchByKey.get(`${file}:${trial.edit[0]}:${trial.replacement}`)
       : shiftSwitchByKey.get(`${file}:${opAt}`);
     const cov = switchId !== undefined ? coverageOf(switchId) : null;
-    if (!hasUntrackedChild && cov && cov.hits === 0 && (trial.observation?.rows?.length ?? 0) === 0) {
+    if (!mayMissHits(file) && cov && cov.hits === 0 && (trial.observation?.rows?.length ?? 0) === 0) {
       focusedVerdicts.set(index, { status: 'unreached', evidence: 'coverage' });
       continue;
     }
@@ -723,14 +781,14 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
         continue;
       }
       const cached = options.checkpointStore?.get(checkpointKeyForTrial(mutant));
-      if (cached && !(hasUntrackedChild && cached.status === 'unreached')) {
+      if (cached && !(mayMissHits(mutant.location.file) && cached.status === 'unreached')) {
         const { diagnostic: _diag, ...outcome } = cached;
         nonCompResults.set(mutant.id, { ...mutant, ...outcome, evidence: outcome.evidence ?? 'checkpoint', _cachedDiagnostic: hasUntrackedChild ? undefined : cached.diagnostic, [checkpointRestoredSymbol]: true });
         continue;
       }
     }
     const cov = coverageOf(mutant.id);
-    if (!hasUntrackedChild && cov.hits === 0) {
+    if (!mayMissHits(mutant.location.file) && cov.hits === 0) {
       if (isAuditIgnore) {
         nonCompResults.set(mutant.id, { ...mutant, status: 'ignored', statusReason: mutant.auditIgnoreReason, evidence: 'ignored', auditStatus: 'unreached' });
       } else {
@@ -742,11 +800,15 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   }
 
   const totalActive = focusedTasks.length + nonCompTasks.length;
-  const eta = formatInitialEta(baselineMs, totalActive, concurrency);
+  const switchIds = [...focusedTasks.map(task => task.switchId), ...nonCompTasks.map(task => task.mutant.id)];
+  const reachedMs = reachedTrialsMs(switchIds.map(id => (id === undefined ? undefined : reachingFilesOf(id))), {
+    files: baseline.files, fileDurations: baseline.fileDurations, suiteMs, copyMs: Math.max(0, baselineMs - suiteMs),
+  });
+  const eta = formatInitialEta(baselineMs, totalActive, concurrency, reachedMs);
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${totalActive} reached trial(s)${eta}...`);
   let done = 0;
 
-  await inParallel(focusedTasks, concurrency, async ({ index, trial, cov, switchId }) => {
+  const runFocused = async ({ index, trial, cov, switchId }: (typeof focusedTasks)[number]) => {
     if (options.signal?.aborted) return;
     const { runResult, status } = await runTrial(trial, switchId, trial.site.id ?? '');
     // A runner the signal stopped did not finish its tests; a trial that completed keeps its verdict.
@@ -762,9 +824,9 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     focusedVerdicts.set(index, entry);
     done++;
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed`);
-  });
+  };
 
-  await inParallel(nonCompTasks, concurrency, async ({ mutant, cov, isAuditIgnore }) => {
+  const runNonComparison = async ({ mutant, cov, isAuditIgnore }: (typeof nonCompTasks)[number]) => {
     if (options.signal?.aborted) {
       nonCompResults.set(mutant.id, {
         ...mutant,
@@ -810,12 +872,24 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     }
     done++;
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed`);
-  });
+  };
+
+  // One queue, so that no lane waits for the last comparison trial before the other edits start.
+  const queue = [
+    ...focusedTasks.map(task => () => runFocused(task)),
+    ...nonCompTasks.map(task => () => runNonComparison(task)),
+  ];
+  const trialsStartedAt = Date.now();
+  await inParallel(queue, concurrency, run => run());
+  const trialsMs = Date.now() - trialsStartedAt;
 
   const trialIndexMap = new Map(focusedTrials.map((t, i) => [t, i]));
-  const focusedPrepWithSampling = focusedPrep.options && sampledPriorKeys.size
-    ? { ...focusedPrep, options: { ...focusedPrep.options, sampledPriorKeys } }
-    : focusedPrep;
+  // A survivor without recorded operands stands where the recording may have missed them.
+  const undecidedSites = ((focusedPrep.subjects ?? []) as unknown as ScopeSubject[]).filter(({ file }) => undecided.has(file)).flatMap(({ sites }) => sites.map(site => site.id));
+  const standingPrep = undecidedSites.length ? { ...focusedPrep, serverStaticSites: new Set(undecidedSites) } : focusedPrep;
+  const focusedPrepWithSampling = standingPrep.options && sampledPriorKeys.size
+    ? { ...standingPrep, options: { ...standingPrep.options, sampledPriorKeys } }
+    : standingPrep;
   const completedFocused = (focusedPrepWithSampling.trials
     ? await completeAnalysis(focusedPrepWithSampling, (trial: NodeTrialLike) => focusedVerdicts.get(trialIndexMap.get(trial)!))
     : focusedPrepWithSampling.report) as { mutants?: NodeMutant[]; diagnostics?: DiagnosticRecord[]; evaluation?: string };
@@ -845,32 +919,14 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     }
   }
 
-  // A comparison edit that survived where nothing was recorded for it (its code ran in a child or Worker without
-  // the preload) has no operands to explain it with: it is still a gap.
-  const focusedDiagnostics: DiagnosticRecord[] = [...(completedFocused.diagnostics ?? [])];
-  if (hasUntrackedChild) {
-    const explained = new Set(focusedDiagnostics.flatMap((gap) => [gap.site, ...(gap.mutations ?? []).map((edit) => `${gap.location?.file}:${(edit.edit as ByteSpan | undefined)?.join('-')}:${edit.replacement}`)]));
-    for (const mutant of completedFocused.mutants ?? []) {
-      if (mutant.status !== 'survived' || explained.has(mutant.id) || explained.has(`${mutant.location?.file}:${mutant.edit?.join('-')}:${mutant.replacement}`)) continue;
-      focusedDiagnostics.push({
-        kind: 'SURVIVED',
-        site: mutant.id,
-        location: mutant.location,
-        rule: mutant.rule,
-        ...(mutant.original !== undefined ? { expression: mutant.original } : {}),
-        mutations: [{ rule: mutant.rule, edit: mutant.edit, replacement: mutant.replacement, evidence: mutant.evidence }],
-      });
-    }
-  }
-
   const mergedMutants = [...(completedFocused.mutants ?? []), ...nonCompMutantsFinal].sort(order);
   const mergedDiagnostics = suppressEnclosingDiagnostics(
-    [...focusedDiagnostics, ...nonCompDiagnostics],
+    [...(completedFocused.diagnostics ?? []), ...nonCompDiagnostics],
     mergedMutants,
   );
 
   const loadedFileSet = new Set(normalized.flatMap((n) => n.loadedFiles ?? []));
-  const unloadedFiles = hasUntrackedChild ? [] : targets.map((t) => t.file).filter((f) => !loadedFileSet.has(f));
+  const unloadedFiles = hasUntrackedChild ? [] : targets.map((t) => t.file).filter((f) => !loadedFileSet.has(f) && !undecided.has(f));
   const interrupted = Boolean(options.signal?.aborted);
   const hasIncomplete = interrupted || completedFocused.evaluation === 'incomplete' ||
     mergedMutants.some((m) => m.status === 'error' || m.status === 'unevaluated' || m.auditStatus === 'error');
@@ -881,8 +937,8 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     runner: 'node',
     mutators: profile,
     operatorExecution: 'instrumented-baseline',
-    // With a child or Worker that recorded nothing, a survivor may never have been reached: only a kill proves exercise.
-    capabilities: { operandRecording: true, thresholdSynthesis: !hasUntrackedChild, reachability: !hasUntrackedChild },
+    // With a child, Worker or `vm` context that recorded nothing, a survivor may never have been reached: only a kill proves exercise.
+    capabilities: { operandRecording: true, thresholdSynthesis: !hasUntrackedChild, reachability: !hasUntrackedChild && !undecided.size },
     instrumented: { status: 'passed' },
     extraction,
     baseline: { status: 'passed', tests: baseline.tests.length },
@@ -901,6 +957,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     } : {}),
     mutants: mergedMutants,
     diagnostics: mergedDiagnostics,
+    timings: { baselineMs, trialsMs, totalMs: Date.now() - startedAt },
   };
   Object.defineProperty(finalReport, baselineRunSymbol, {
     value: { status: baseline.status, tests: baseline.tests, plain: false },

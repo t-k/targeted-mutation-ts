@@ -1141,8 +1141,35 @@ function formatSuggestedAssertion(callExpr: string, expected: unknown, runner = 
   return `expect(${callExpr}).toBe(${formatted})`;
 }
 
+// A survivor that no operand explains is still a gap: its operands were not integers, or some of its evaluations
+// were not recorded. Edits of the complete built-in set are counted as other survivors, not as gaps.
+function unexplainedSurvivor(trial: FocusedTrial, result: Record<string, unknown>): GapDiagnostic | null {
+  const { site, observation } = trial;
+  if (result.status !== 'survived' || (site.unobserved && !/\/v\d+$/.test(trial.rule))) return null;
+  const hasUnusableOperands = observation.rows.some((row) => !validComparisonRow(site, row));
+  return {
+    kind: 'SURVIVED',
+    site: site.id,
+    location: site.location,
+    rule: trial.rule,
+    ...(result.original !== undefined ? { expression: result.original as string } : {}),
+    ...(site.equivalenceHint ? { equivalenceHint: site.equivalenceHint, equivalenceReason: site.equivalenceReason }
+      : hasUnusableOperands ? { note: 'some recorded operands are not safe integers, so the missing input cannot be named' } : {}),
+  };
+}
+
+// Why no input can tell a surviving boundary edit apart: the two sides are never equal. Only complete recordings
+// that agree with the constraint support this.
+function unreachableBoundaryReason({ site, rule, observation, reachability }: FocusedTrial, observationsIncomplete: boolean): string | null {
+  if (observationsIncomplete || !observation.complete || rule !== site.rule || !reachability) return null;
+  const right = observation.rows[0]?.operands?.[1];
+  if (right === undefined || observation.rows.some((row) => row.operands![1] !== right)) return null;
+  if (isBoundaryReachable(reachability, right, observation.rows.map((row) => row.operands![0]))) return null;
+  return `Equivalent at this boundary: the left operand can never equal ${right} (${reachability.kind} constraint)`;
+}
+
 function diagnose(trial: FocusedTrial, result: Record<string, unknown>, root: string | undefined, runner = 'vitest', observationsIncomplete = false): GapDiagnostic | null {
-  if (result.status !== 'survived' || (!trial.observation.complete && runner !== 'node')) return null;
+  if (result.status !== 'survived') return null;
   const { site, threshold, observation } = trial;
   function values(lhs: number, rhs: number) {
     const original = compare(site.operator!, lhs, rhs);
@@ -1171,7 +1198,7 @@ function diagnose(trial: FocusedTrial, result: Record<string, unknown>, root: st
       location: site.location,
       tests,
       ...(!tests.length && differingRow?.concurrent ? { concurrentTests: true } : {}),
-      ...(!tests.length && !differingRow?.concurrent && runner === 'node' ? { outsideTests: true } : {}),
+      ...(!tests.length && !differingRow?.concurrent ? { outsideTests: true } : {}),
       ...(example ? { example: { operands: example, ...values(example[0], example[1]) } } : {}),
       ...(zeroDiffEq ? {
         equivalenceHint: 'likely-equivalent',
@@ -1184,10 +1211,6 @@ function diagnose(trial: FocusedTrial, result: Record<string, unknown>, root: st
   const binary = observation.rows[0]?.operands;
   if (!binary) return null;
   const isConstantRhs = observation.rows.every((row) => row.operands![1] === binary[1]);
-  if (isConstantRhs && trial.rule === site.rule && trial.reachability &&
-      !isBoundaryReachable(trial.reachability, binary[1], observation.rows.map((row) => row.operands![0]))) {
-    return null;
-  }
   const gap = trial.rule === 'comparison-threshold/v1' ? trial.thresholdGap : null;
   const mGap = trial.rule === 'comparison-margin/v1' ? trial.marginGap : null;
   const input = gap?.witness ?? (mGap?.witness !== undefined ? binary[1] + mGap.witness : binary[1] + (trial.adjustment ?? 0));
@@ -1741,6 +1764,12 @@ export function hookAfterFailedRunsAsync(attempt: AttemptFn, root: string, optio
   };
 }
 
+// Trials of `--runner node` that run at once without `--concurrency`. A trial runs its test files one after another,
+// but each file is a process beside its runner, so a trial counts as two of the CPUs. Small machines keep up to four.
+export function defaultNodeConcurrency(cpus: number = availableParallelism()): number {
+  return Math.max(1, Math.min(4, cpus - 1), Math.floor(cpus / 2));
+}
+
 export async function analyzeNodeAsync(project: string, files: string[] | undefined, options: AnalysisOptions): Promise<AnalysisReportState> {
   const root = canonicalPath(project);
   const { subjects, extraction } = collectComparisons(root, files, options);
@@ -1806,7 +1835,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
     if (!sampledNodeIndices.has(m.id)) nodePriorByIndex.set(m.id, m.hit);
     else sampledNodePriorByIndex.set(m.id, m.hit);
   }
-  const concurrency = options.concurrency ?? Math.max(1, Math.min(4, availableParallelism() - 1));
+  const concurrency = options.concurrency ?? defaultNodeConcurrency();
   const runnableCount = entries.filter(({ site, ignored }, idx) => {
     if (ignored !== undefined && !options['audit-ignores']) return false;
     if (nodePriorByIndex.has(idx) && ignored === undefined) return false;
@@ -1819,6 +1848,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
   const eta = formatInitialEta(baselineMs, runnableCount, concurrency);
   options.onProgress?.(`Baseline passed (${baseline.tests!.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
   let done = 0;
+  const trialsStartedAt = Date.now();
   const indexedEntries = entries.map((entry, idx) => ({ ...entry, idx }));
   const outcomes = await inParallel(indexedEntries, concurrency, async ({ site, trial, ignored, idx }): Promise<SiteOutcome> => {
     if (ignored !== undefined && !options['audit-ignores']) {
@@ -1900,6 +1930,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
     options.onProgress?.(`Mutants: ${done}/${entries.length} completed`);
     return built;
   });
+  report.timings = { baselineMs, trialsMs: Date.now() - trialsStartedAt };
   for (const { result, diagnostic } of outcomes) {
     report.mutants.push(result);
     if (result.status === 'error' || result.status === 'unevaluated' || ('auditStatus' in result && result.auditStatus === 'error')) report.evaluation = 'incomplete';
@@ -2353,11 +2384,17 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
     report.mutants.push(result);
     // The runner broke down in this trial, which is neither a kill nor a survivor: the analysis is not complete.
     if (result.status === 'error') report.evaluation = 'incomplete';
-    const gap = diagnose(trial, result, root, report.runner, observationsIncomplete);
+    const unreachableReason = result.status === 'survived' ? unreachableBoundaryReason(trial, observationsIncomplete) : null;
+    const gap = unreachableReason !== null ? null
+      : diagnose(trial, result, root, report.runner, observationsIncomplete) ?? unexplainedSurvivor(trial, result);
     if (gap && result.uiDiffs?.length) gap.uiDiffs = result.uiDiffs;
     if (gap && result.priorKilled) gap.priorKilled = result.priorKilled;
     if (options.checkpointStore && result.status !== 'unevaluated') {
       options.checkpointStore.record(checkpointKeyForTrial(result), result, gap ?? undefined);
+    }
+    // After the checkpoint, which keeps the verdict of the trial: a later run records its operands again.
+    if (unreachableReason !== null) {
+      Object.assign(result, { status: 'ignored', evidence: 'ignored', sourceVerdict: 'survived', statusReason: unreachableReason });
     }
     if (gap) {
       if (options.audit && gap.suggestedTest && !options.signal?.aborted) {
@@ -2365,7 +2402,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         gap.verification = await verifyVitestWitness(root, attempt, baseline, trial, gap, options.signal);
       }
       const duplicate = trial.adjustment === undefined && (report.diagnostics as GapDiagnostic[]).find((other) => other.site === gap.site && other.kind === gap.kind &&
-        (gap.kind === 'ASSERTION GAP' || gap.witness!.operands.every((value, index) => value === other.witness!.operands[index])));
+        (gap.kind !== 'INPUT GAP' || gap.witness!.operands.every((value, index) => value === other.witness!.operands[index])));
       const mutationEntry = {
         rule: result.rule, edit: result.edit, replacement: result.replacement, evidence: result.evidence,
         ...(result.original !== undefined ? { original: result.original } : {}),
