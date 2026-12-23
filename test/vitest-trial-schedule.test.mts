@@ -81,13 +81,13 @@ describe('the schedule of in-worker trials', () => {
 it('calls everything', () => { double(3); isAdult(18); triple(3); });
 `,
       'test/fast.test.ts': `${note('fast')}${imports}
-it('doubles', async () => { await wait(20); expect(double(3)).toBe(6); });
-it('calls the rest', async () => { await wait(20); isAdult(18); triple(3); });
+it('doubles', async () => { await wait(5); expect(double(3)).toBe(6); });
+it('calls the rest', async () => { await wait(5); isAdult(18); triple(3); });
 `,
       'test/slow.test.ts': `${note('slow')}${imports}
-it('doubles slowly', async () => { note('double'); await wait(1_500); expect(double(3)).toBe(6); });
-it('knows adults', async () => { note('isAdult'); await wait(1_500); expect([17, 18, 19].map(isAdult)).toEqual([false, true, true]); });
-it('triples nothing', async () => { note('triple'); await wait(1_500); triple(3); });
+it('doubles slowly', async () => { note('double'); await wait(2_500); expect(double(3)).toBe(6); });
+it('knows adults', async () => { note('isAdult'); await wait(2_500); expect([17, 18, 19].map(isAdult)).toEqual([false, true, true]); });
+it('triples nothing', async () => { note('triple'); await wait(2_500); triple(3); });
 `,
     };
     const { report, log } = await analyze(files, ['--concurrency', '2']);

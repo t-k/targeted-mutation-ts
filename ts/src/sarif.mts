@@ -172,6 +172,7 @@ function messageFor(diagnostic: ReportedGap): string {
   }
   if (diagnostic.note) parts.push(`Note: ${diagnostic.note}.`);
   if (diagnostic.suggestedTest) parts.push(`Suggested test: ${diagnostic.suggestedTest}`);
+  else if (diagnostic.exampleCall) parts.push(`Example call: ${diagnostic.exampleCall}`);
   if (diagnostic.weakened) {
     parts.push(`Weakened test: tests as they were at ${String(diagnostic.weakened.since).slice(0, 12)} caught this.`);
   }
@@ -200,6 +201,7 @@ export function renderSarif(report: RenderableReport, { version = '0.0.0', uriPr
         ...(diagnostic.example ? { example: diagnostic.example } : {}),
         ...(diagnostic.missing ? { missing: diagnostic.missing } : {}),
         ...(diagnostic.advice ? { advice: diagnostic.advice } : {}),
+        ...(diagnostic.exampleCall ? { exampleCall: diagnostic.exampleCall } : {}),
         ...(diagnostic.tests?.length ? { tests: diagnostic.tests } : {}),
         ...(diagnostic.mutations?.length ? { mutations: diagnostic.mutations } : {}),
         ...(diagnostic.feasibleThresholds ? { feasibleThresholds: diagnostic.feasibleThresholds } : {}),
