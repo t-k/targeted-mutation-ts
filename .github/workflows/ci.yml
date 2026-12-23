@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   test:
-    name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
+    name: Test (${{ matrix.os }}, Node ${{ matrix.node }}${{ matrix.shard != '1/1' && format(', shard {0}', matrix.shard) || '' }})
     # Workflows start once the repository is public.
     if: github.event.repository.visibility == 'public'
     runs-on: ${{ matrix.os }}
@@ -25,13 +25,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, node: 26 }
-          - { os: ubuntu-24.04, node: 24.14.0 }
-          - { os: ubuntu-24.04, node: 22.18.0 }
-          - { os: ubuntu-24.04-arm, node: 24.14.0 }
-          - { os: macos-15, node: 26 }
-          - { os: macos-15, node: 24.14.0 }
-          - { os: macos-15-intel, node: 24.14.0 }
+          - { os: ubuntu-24.04, node: 26, shard: '1/2' }
+          - { os: ubuntu-24.04, node: 26, shard: '2/2' }
+          - { os: ubuntu-24.04, node: 24.14.0, shard: '1/2' }
+          - { os: ubuntu-24.04, node: 24.14.0, shard: '2/2' }
+          - { os: ubuntu-24.04, node: 22.18.0, shard: '1/2' }
+          - { os: ubuntu-24.04, node: 22.18.0, shard: '2/2' }
+          - { os: ubuntu-24.04-arm, node: 24.14.0, shard: '1/2' }
+          - { os: ubuntu-24.04-arm, node: 24.14.0, shard: '2/2' }
+          - { os: macos-15, node: 26, shard: '1/1' }
+          - { os: macos-15, node: 24.14.0, shard: '1/1' }
+          - { os: macos-15-intel, node: 24.14.0, shard: '1/3' }
+          - { os: macos-15-intel, node: 24.14.0, shard: '2/3' }
+          - { os: macos-15-intel, node: 24.14.0, shard: '3/3' }
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -43,13 +49,22 @@ jobs:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
 
+      - name: Cache built Lean decision executable
+        id: lean-bin
+        uses: actions/cache@v5.1.0
+        with:
+          path: proof/lean/.lake/build/bin
+          key: lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/**') }}
+
       - name: Cache pinned Lean toolchain
+        if: steps.lean-bin.outputs.cache-hit != 'true'
         uses: actions/cache@v5.1.0
         with:
           path: ~/.elan/toolchains
           key: elan-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/lean-toolchain') }}
 
       - name: Install the pinned Lean toolchain and build the decision executable
+        if: steps.lean-bin.outputs.cache-hit != 'true'
         uses: leanprover/lean-action@v1.7.1
         with:
           auto-config: false
@@ -60,13 +75,24 @@ jobs:
 
       - run: npm ci
 
-      - run: npm run typecheck
+      - if: startsWith(matrix.shard, '1/')
+        run: npm run typecheck
 
-      - run: npm run lint
+      - if: startsWith(matrix.shard, '1/')
+        run: npm run lint
 
-      - run: npm test
+      - name: Build artifacts and run tests (${{ matrix.shard }})
+        env:
+          TMT_USE_CACHED_LEAN: ${{ steps.lean-bin.outputs.cache-hit == 'true' && '1' || '' }}
+          TEST_SHARD: ${{ matrix.shard }}
+        run: |
+          node scripts/build-all.mts
+          node --test --test-shard="$TEST_SHARD" test/*.test.mts
 
       - name: Pack and test the installed packages
+        if: startsWith(matrix.shard, '1/')
+        env:
+          TMT_USE_CACHED_LEAN: ${{ steps.lean-bin.outputs.cache-hit == 'true' && '1' || '' }}
         run: |
           npm run pack:runtime
           npm run test:package
@@ -91,13 +117,22 @@ jobs:
           node-version: 24.14.0
           package-manager-cache: false
 
+      - name: Cache built Lean decision executable
+        id: lean-bin
+        uses: actions/cache@v5.1.0
+        with:
+          path: proof/lean/.lake/build/bin
+          key: lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/**') }}
+
       - name: Cache pinned Lean toolchain
+        if: steps.lean-bin.outputs.cache-hit != 'true'
         uses: actions/cache@v5.1.0
         with:
           path: ~/.elan/toolchains
           key: elan-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/lean-toolchain') }}
 
       - name: Install the pinned Lean toolchain and build the decision executable
+        if: steps.lean-bin.outputs.cache-hit != 'true'
         uses: leanprover/lean-action@v1.7.1
         with:
           auto-config: false
@@ -116,6 +151,8 @@ jobs:
           node -e 'const v = require("vitest/package.json").version; const exp = process.env.EXPECTED_VITEST; if (!v.startsWith(exp + ".")) throw new Error("Expected Vitest " + exp + ".x, got " + v); console.log("Verified Vitest", v);'
 
       - name: Build native and syntax artifacts
+        env:
+          TMT_USE_CACHED_LEAN: ${{ steps.lean-bin.outputs.cache-hit == 'true' && '1' || '' }}
         run: node scripts/build-all.mts
 
       - name: Run Vitest session and runner compatibility tests
@@ -184,13 +221,22 @@ jobs:
           node-version: 24.14.0
           package-manager-cache: false
 
+      - name: Cache built Lean decision executable
+        id: lean-bin
+        uses: actions/cache@v5.1.0
+        with:
+          path: proof/lean/.lake/build/bin
+          key: lean-bin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/**') }}
+
       - name: Cache pinned Lean toolchain
+        if: steps.lean-bin.outputs.cache-hit != 'true'
         uses: actions/cache@v5.1.0
         with:
           path: ~/.elan/toolchains
           key: elan-toolchains-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('proof/lean/lean-toolchain') }}
 
       - name: Install the pinned Lean toolchain and build the decision executable
+        if: steps.lean-bin.outputs.cache-hit != 'true'
         uses: leanprover/lean-action@v1.7.1
         with:
           auto-config: false
@@ -202,6 +248,8 @@ jobs:
       - run: npm ci
 
       - name: Build and exercise the local native runtime
+        env:
+          TMT_USE_CACHED_LEAN: ${{ steps.lean-bin.outputs.cache-hit == 'true' && '1' || '' }}
         run: |
           npm run build:ts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -212,6 +260,8 @@ jobs:
           node --test test/runtime-binaries.test.mts test/release-manifests.test.mts test/ci-build-and-manifest.test.mts test/extract.test.mts test/positions.test.mts test/pulse-native-limits.test.mts test/lean.test.mts test/margin-gaps.test.mts
 
       - name: Pack and test the installed packages
+        env:
+          TMT_USE_CACHED_LEAN: ${{ steps.lean-bin.outputs.cache-hit == 'true' && '1' || '' }}
         run: |
           npm run pack:runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
