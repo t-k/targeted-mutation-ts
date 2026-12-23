@@ -44,7 +44,10 @@ const failing = report => Object.fromEntries(report.mutants.filter(mutant => mut
 
 // Compares the runs, with `--audit` for the edits it knows: thresholds come from recorded operands.
 async function compare(root: string, ...args: string[]) {
-  const [shared, isolated, audit] = await Promise.all([analyze(root, ...args), analyze(root, '--isolated-trials', ...args), analyze(root, '--audit', ...args)]);
+  // Run sequentially so the three comparison runs do not starve each other's per-trial timeouts on small CI runners.
+  const shared = await analyze(root, ...args);
+  const isolated = await analyze(root, '--isolated-trials', ...args);
+  const audit = await analyze(root, '--audit', ...args);
   assert.equal(shared.report.instrumented?.status, 'passed', shared.stderr);
   assert.deepEqual(verdicts(shared.report), verdicts(isolated.report));
   assert.deepEqual(failing(shared.report), failing(isolated.report));
@@ -156,7 +159,7 @@ describe('verdicts in shared processes', { concurrency: 3 }, () => {
       // The edit changes a global for good, which no test notices.
       'src/dirt.js': 'export function mark(n) {\n  if (n >= 10) return true;\n  globalThis.tmtDirt = true;\n  return true;\n}\nexport const isClean = () => globalThis.tmtDirt === undefined;\n',
       'test/dirt.test.js': "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { isClean, mark } from '../src/dirt.js';\ntest('starts clean', () => { assert.equal(isClean(), true); assert.equal(mark(10), true); });\n",
-    }), '--mutators', 'full', '--timeout', '5');
+    }), '--mutators', 'full', '--timeout', '15');
     const statusesOf = file => new Set(report.mutants.filter(mutant => mutant.location.file === file).map(mutant => mutant.status));
     assert.ok(statusesOf('src/loop.js').has('timeout'), [...statusesOf('src/loop.js')].join());
     assert.ok(statusesOf('src/dirt.js').has('survived'));
