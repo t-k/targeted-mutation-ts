@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { priorKilledKeysForMutant, writeBaseline } from '../src/baseline.mjs';
 import { classifyNodeTestEvents } from '../src/node-test.mjs';
-import { adaptiveTrialTimeoutSeconds, describeInstrumentedFailure, withLoadProbe } from '../src/node-test-instrumented.mjs';
+import { adaptiveTrialTimeoutSeconds, analyzeNodeInstrumentedAsync, describeInstrumentedFailure, withLoadProbe } from '../src/node-test-instrumented.mjs';
 
 const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
 
@@ -218,6 +219,109 @@ test('vm', () => { vm.runInNewContext(readFileSync(new URL('../src/limit.mjs', i
     assert.equal(probed('\ufefflet a;\n'), '\ufeffPROBE;let a;\n');
     assert.equal(probed('#!/usr/bin/env node'), '#!/usr/bin/env node');
   });
+});
+
+describe('Marked v0.15.0 P2: --audit and targets that no test loads', { concurrency: 3 }, () => {
+  const bundledTest = `${imports}import { isLarge } from '../lib/limit.mjs';\ntest('limit', () => { ${strictCheck} });\n`;
+  const weakTest = `${imports}import { isLarge } from '../src/limit.mjs';\ntest('weak', () => { assert.equal(typeof isLarge(100), 'boolean'); });\n`;
+  const statusesOf = (report, file) => [...new Set(report.mutants.filter(mutant => mutant.location.file === file).map(mutant => mutant.status))];
+
+  // Keeps what the run asks of a checkpoint and what it records there.
+  function checkpointSpy(known: Record<string, unknown> | undefined = undefined) {
+    const recorded: string[] = [];
+    return { recorded, get: () => known, has: () => known !== undefined, record: (key: string) => { recorded.push(key); return true; } };
+  }
+
+  async function audit(root: string, sources: string[], tests: string[], extra: Record<string, unknown> = {}): Promise<any> {
+    const report = await analyzeNodeInstrumentedAsync(root, sources, { audit: true, mutators: 'targeted', test: tests, ...extra });
+    assert.ok(report, 'the audit path has to check which targets the tests load');
+    return report;
+  }
+
+  it('O-1 (CLI): --runner node --audit reports unreached edits and empty baseline for an unloaded target', () => withProject({
+    'src/limit.mjs': limitSource,
+    'lib/limit.mjs': limitSource,
+    'test/limit.test.mjs': bundledTest,
+  }, async root => {
+    const baselineFile = join(root, 'tmt-baseline.json');
+    const { status, report, detail } = await analyze(root, ['src/limit.mjs'], ['test/limit.test.mjs'], ['--audit', '--fail-on-gaps', '--write-baseline', baselineFile]);
+    assert.equal(status, 0, detail);
+    assert.equal(report.evaluation, 'evaluated', detail);
+    assert.equal(report.operatorExecution, 'source-rewrite', detail);
+    assert.deepEqual(report.unloadedFiles, ['src/limit.mjs'], detail);
+    assert.deepEqual(statusesOf(report, 'src/limit.mjs'), ['unreached'], detail);
+    assert.equal(report.diagnostics.length, 0, detail);
+    const written = JSON.parse(readFileSync(baselineFile, 'utf8'));
+    assert.deepEqual(written.findings, [], detail);
+  }));
+
+  it('O-1: a suite that only loads the built copy reports unreached edits, no gap and an empty baseline', () => withProject({
+    'src/limit.mjs': limitSource,
+    'lib/limit.mjs': limitSource,
+    'test/limit.test.mjs': bundledTest,
+  }, async root => {
+    const checkpointStore = checkpointSpy();
+    const progress: string[] = [];
+    const report = await audit(root, ['src/limit.mjs'], ['test/limit.test.mjs'], { checkpointStore, onProgress: (message: string) => progress.push(message) });
+    const detail = JSON.stringify(report);
+    assert.equal(report.evaluation, 'evaluated', detail);
+    assert.equal(report.operatorExecution, 'source-rewrite', detail);
+    assert.ok(report.mutants.length > 0, detail);
+    assert.deepEqual(statusesOf(report, 'src/limit.mjs'), ['unreached'], detail);
+    assert.ok(report.mutants.every(mutant => mutant.site && mutant.evidence === 'coverage'), detail);
+    assert.deepEqual(report.unloadedFiles, ['src/limit.mjs'], detail);
+    assert.deepEqual(report.diagnostics, [], detail);
+    assert.equal(report.instrumented, undefined, 'no instrumented baseline was attempted');
+    assert.deepEqual(checkpointStore.recorded, [], 'an unloaded file must be checked again on resume');
+    assert.ok(progress.some(message => /Running 0 mutant\(s\)/.test(message)), progress.join('\n'));
+    const baseline = join(root, 'baseline.json');
+    writeBaseline(baseline, report.diagnostics);
+    assert.deepEqual(JSON.parse(readFileSync(baseline, 'utf8')).findings, []);
+  }));
+
+  for (const [name, test, expected] of [['killed', strictTest, 'killed'], ['survived', weakTest, 'survived']]) {
+    it(`O-2: an edit of a loaded target is ${name} by source rewriting`, () => withProject({
+      'src/limit.mjs': limitSource,
+      'test/limit.test.mjs': test,
+    }, async root => {
+      const report = await audit(root, ['src/limit.mjs'], ['test/limit.test.mjs']);
+      const detail = JSON.stringify(report);
+      assert.equal(report.operatorExecution, 'source-rewrite', detail);
+      assert.equal(boundaryOf(report)?.status, expected, detail);
+      assert.equal(report.unloadedFiles, undefined, detail);
+      assert.equal(report.capabilities.reachability, false, detail);
+      assert.equal(report.diagnostics.length > 0, expected === 'survived', detail);
+    }));
+  }
+
+  it('O-2: a baseline that fails is a baseline error, not an unloaded target', () => withProject({
+    'src/limit.mjs': limitSource,
+    'test/limit.test.mjs': `${imports}test('broken', () => { assert.fail('always'); });\n`,
+  }, async root => {
+    const report = await audit(root, ['src/limit.mjs'], ['test/limit.test.mjs']);
+    assert.equal(report.evaluation, 'baseline_error');
+    assert.equal(report.unloadedFiles, undefined);
+  }));
+
+  it('O-3: only the unloaded file of a mixed selection is set aside, and the other one is run afresh', () => withProject({
+    'src/limit.mjs': limitSource,
+    'src/other.mjs': 'export const isSmall = n => n <= 5;\n',
+    'test/limit.test.mjs': weakTest,
+  }, async root => {
+    // --audit reuses neither a checkpoint nor a prior report, also where a part of the selection is set aside.
+    const checkpointStore = checkpointSpy({ status: 'killed' });
+    const plain = await audit(root, ['src/limit.mjs'], ['test/limit.test.mjs']);
+    const skipKilledMap = new Map(plain.mutants.flatMap(mutant => priorKilledKeysForMutant(mutant)).map(key => [key, {}]));
+    assert.ok(skipKilledMap.size > 0);
+    const report = await audit(root, ['src/limit.mjs', 'src/other.mjs'], ['test/limit.test.mjs'], { checkpointStore, skipKilledMap });
+    const detail = JSON.stringify(report);
+    assert.equal(report.operatorExecution, 'source-rewrite', detail);
+    assert.deepEqual(statusesOf(report, 'src/limit.mjs'), ['survived'], detail);
+    assert.deepEqual(statusesOf(report, 'src/other.mjs'), ['unreached'], detail);
+    assert.deepEqual(report.unloadedFiles, ['src/other.mjs'], detail);
+    assert.ok(report.diagnostics.length > 0 && report.diagnostics.every(gap => gap.location.file === 'src/limit.mjs'), detail);
+    assert.ok(checkpointStore.recorded.length > 0 && checkpointStore.recorded.every(key => key.startsWith('src/limit.mjs:')), checkpointStore.recorded.join('\n'));
+  }));
 });
 
 describe('the trial time limit of --runner node', { concurrency: 4 }, () => {

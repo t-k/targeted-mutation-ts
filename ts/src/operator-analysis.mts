@@ -1018,10 +1018,10 @@ export async function analyzeOperators(
     return carryBaseline(finalize({ ...annotated, mutators: profile, operatorExecution: 'source-rewrite' }), out);
   };
   if (runOptions.runner === 'node') {
-    if (!runOptions.audit && !run.analyzeNodeAsync) {
+    if (!run.analyzeNodeAsync) {
       const instrumentedOut = await analyzeNodeInstrumentedAsync(project, files, { ...runOptions, mutators: profile }) as SessionReport | null;
       if (instrumentedOut) return carryBaseline(finalize(instrumentedOut), instrumentedOut);
-    } else if (!runOptions.audit && run.analyzeNodeAsync === analyzeNodeAsync) {
+    } else if (run.analyzeNodeAsync === analyzeNodeAsync) {
       const instrumentedOut = await analyzeNodeInstrumentedAsync(project, files, { ...runOptions, mutators: profile }) as SessionReport | null;
       if (instrumentedOut) return carryBaseline(finalize(instrumentedOut), instrumentedOut);
     }

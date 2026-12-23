@@ -333,6 +333,42 @@ function settleUnloaded(unloaded: Set<string>, store: NodeCheckpointStore | unde
   };
 }
 
+// `--audit` runs every edit again. Its results are recorded, but nothing recorded earlier answers for an edit.
+const recordOnly = (store: NodeCheckpointStore): NodeCheckpointStore => ({
+  get: () => undefined,
+  has: () => false,
+  record: (key, outcome, diagnostic) => store.record(key, outcome, diagnostic),
+});
+
+function warnUnloaded(unloaded: Set<string>): void {
+  if (!unloaded.size) return;
+  process.stderr.write(`Warning: no selected test loaded ${listSome([...unloaded].map(oneLine))}; edits there are reported as unreached. The tests may load a built copy (such as lib/ or dist/) instead of the source.\n`);
+}
+
+// Plain source rewrites on request (`--audit`). Without the load check, every edit of a target that no test loads
+// would survive and be reported as a gap.
+async function analyzeAudit(project: string, files: string[], options: NodeInstrumentedOptions, targets: Array<{ file: string; input: Buffer }>): Promise<Record<string, unknown>> {
+  const auditOptions = { ...options, runner: 'node' } as AnalysisOptions;
+  if (options.signal?.aborted) return analyzePlain(project, files, auditOptions);
+
+  options.onProgress?.('Checking which targets the tests load...');
+  const { unloaded } = await checkLoadedTargets(canonicalPath(project), targets, options, (options['baseline-timeout'] ?? options.timeout ?? 60) * 1000);
+  if (!unloaded.size) return analyzePlain(project, files, auditOptions);
+
+  warnUnloaded(unloaded);
+  // The plain path consults no checkpoint under `audit`, and the checkpoint is what answers for the unloaded targets.
+  // So `audit` is off here, and the reuse it rules out (prior reports, recorded outcomes) is taken away by hand.
+  const store = auditOptions.checkpointStore;
+  const report = await analyzePlain(project, files, {
+    ...auditOptions,
+    audit: false,
+    skipKilledMap: null,
+    checkpointStore: settleUnloaded(unloaded, store && recordOnly(store as NodeCheckpointStore)),
+  });
+  if (report.evaluation !== 'baseline_error') setUnreached(report, unloaded);
+  return report;
+}
+
 // Plain source rewrites, for a project whose instrumented baseline cannot be used. The report says why.
 async function analyzeWithoutInstrumentation(project: string, files: string[], options: NodeInstrumentedOptions, targets: Array<{ file: string; input: Buffer }>, failure: InstrumentedFailure): Promise<Record<string, unknown>> {
   const plainOptions = { ...options, runner: 'node' } as AnalysisOptions;
@@ -344,9 +380,7 @@ async function analyzeWithoutInstrumentation(project: string, files: string[], o
   const { unloaded } = loadCheck;
   const warn = () => {
     process.stderr.write(`Warning: the instrumented baseline could not be used (${failure.status}): ${failure.reason}. Continuing with plain source rewrites, without reachability or operand recording.\n`);
-    if (unloaded.size) {
-      process.stderr.write(`Warning: no selected test loaded ${listSome([...unloaded].map(oneLine))}; edits there are reported as unreached. The tests may load a built copy (such as lib/ or dist/) instead of the source.\n`);
-    }
+    warnUnloaded(unloaded);
   };
   if (loadCheck.passed) warn();
 
@@ -388,10 +422,10 @@ function setUnreached(report: Awaited<ReturnType<typeof analyzeNodeAsync>>, unlo
 // Runs baseline once under `node:test` with pure-JS instrumentation + `--import` preload to record
 // per-test reachability and operand observations, synthesizes threshold/margin trials, skips unreached
 // mutants, and runs reached trials in parallel. If instrumentation or observation capture is incomplete, the
-// analysis continues with plain source rewrites. Returns `null` where there is nothing to instrument (`--audit`,
-// no targets), and the caller then runs the plain path itself.
+// analysis continues with plain source rewrites. `--audit` asks for these from the start: nothing is instrumented,
+// and only the targets that no test loads are set aside. Returns `null` where there is nothing to analyze (no
+// targets, or none that parses), and the caller then runs the plain path itself.
 export async function analyzeNodeInstrumentedAsync(project: string, files: string[], options: NodeInstrumentedOptions): Promise<Record<string, unknown> | null> {
-  if (options.audit) return null;
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
   const targets = selectScope(root, files, options).map((subject) => ({
@@ -407,9 +441,11 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   }
   const unparsed = extraction.filter(entry => entry.path === 'diagnostic');
   if (unparsed.length === targets.length) return null;
+  const unparsedFiles = new Set(unparsed.map(entry => entry.file));
+  const parsed = targets.filter(({ file }) => !unparsedFiles.has(file));
+  if (options.audit) return analyzeAudit(project, files, options, parsed);
   if (unparsed.length) {
-    const unparsedFiles = new Set(unparsed.map(entry => entry.file));
-    return analyzeWithoutInstrumentation(project, files, options, targets.filter(({ file }) => !unparsedFiles.has(file)), {
+    return analyzeWithoutInstrumentation(project, files, options, parsed, {
       status: 'skipped',
       reason: listSome(unparsed.map(({ file, reason }) => `${oneLine(file)}: ${oneLine(reason ?? 'not analyzed')}`)),
     });
