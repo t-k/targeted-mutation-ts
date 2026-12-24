@@ -8,7 +8,7 @@ import test from 'node:test';
 const root = 'fixtures/witnesses';
 function invoke(project, source, suite, ...options) {
   return spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', project, source,
-    '--witnesses', '--test', suite, ...options], { encoding: 'utf8', timeout: 40_000 });
+    '--witnesses', '--test', suite, '--no-fail-on-gaps', ...options], { encoding: 'utf8', timeout: 40_000 });
 }
 
 function analyze(source, suite, ...options) {

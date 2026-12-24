@@ -125,7 +125,7 @@ test('each change since a revision is put back alone, and a change the tests pas
   writeFileSync(join(root, 'subject.test.ts'), tests.replace('toBe(50)', 'toBe(60)'));
   writeFileSync(join(root, 'added.ts'), 'export const fresh = (n: number) => n === 1;\n');
   const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, '--since', 'HEAD', '--undo-changes', '--format', 'json'], { encoding: 'utf8', timeout: 120_000 });
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
   assert.equal(readFileSync(join(root, 'subject.ts'), 'utf8'), changed);
   const undone = report.mutants.filter(mutant => mutant.rule === 'change-undone/v1');

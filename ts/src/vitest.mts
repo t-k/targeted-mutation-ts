@@ -442,9 +442,11 @@ function cleanupActiveCopies() {
   }
 }
 
-let gracefulSignalHandler: ((signal: NodeJS.Signals, code: number) => boolean | void) | null = null;
+// `true` takes the signal over. A number is the code for the forced exit, in place of the code of this signal.
+type GracefulSignalHandler = (signal: NodeJS.Signals, code: number) => boolean | number | void;
+let gracefulSignalHandler: GracefulSignalHandler | null = null;
 
-export function setGracefulSignalHandler(handler: ((signal: NodeJS.Signals, code: number) => boolean | void) | null): () => void {
+export function setGracefulSignalHandler(handler: GracefulSignalHandler | null): () => void {
   const prev = gracefulSignalHandler;
   gracefulSignalHandler = typeof handler === 'function' ? handler : null;
   return () => {
@@ -452,10 +454,13 @@ export function setGracefulSignalHandler(handler: ((signal: NodeJS.Signals, code
   };
 }
 
-function handleSignal(signal: NodeJS.Signals, code: number): void {
+function handleSignal(signal: NodeJS.Signals, ownCode: number): void {
+  let code = ownCode;
   if (gracefulSignalHandler) {
     try {
-      if (gracefulSignalHandler(signal, code) === true) return;
+      const answer = gracefulSignalHandler(signal, code);
+      if (answer === true) return;
+      if (typeof answer === 'number') code = answer;
     } catch {
       // Fall through to forced cleanup on handler error.
     }

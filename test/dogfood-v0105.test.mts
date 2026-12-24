@@ -318,7 +318,7 @@ test('Proposal: --skip-killed-from skips mutants killed in a prior JSON report a
       '--runner', 'node', '--test', 'test/bounds.test.mjs',
       '--json-out', priorPath, '--format', 'json',
     ], { encoding: 'utf8', timeout: 30_000 });
-    assert.equal(first.status, 0, first.stderr);
+    assert.equal(first.status, 2, first.stderr);
     const firstReport = JSON.parse(first.stdout);
     assert.equal(firstReport.mutants.filter(m => m.status === 'killed').length, 1);
     assert.ok(firstReport.mutants.filter(m => m.status === 'survived').length >= 1);
@@ -335,7 +335,7 @@ test('Proposal: --skip-killed-from skips mutants killed in a prior JSON report a
       '--runner', 'node', '--test', 'test/bounds.test.mjs',
       '--skip-killed-from', priorPath, '--format', 'json',
     ], { encoding: 'utf8', timeout: 30_000 });
-    assert.equal(second.status, 0, second.stderr);
+    assert.equal(second.status, 2, second.stderr);
     const secondReport = JSON.parse(second.stdout);
     const priorSkipped = secondReport.mutants.find(m => m.evidence === 'prior-report');
     assert.ok(priorSkipped, 'expected killed mutant to be skipped with evidence: prior-report');
@@ -373,11 +373,10 @@ test('Proposal: --skip-killed-from skips mutants killed in a prior JSON report a
 });
 
 test('Codex review regressions: prototype safety, runner section tests vs top-level related, and Stryker disable isolation', () => {
-  const malicious = JSON.parse('{"__proto__":{"afterFailedTrial":"echo pwn","runner":"node"},"related":true,"vitest":{"tests":["test/a.test.ts"]}}');
-  const warnings = [];
-  const merged = mergeProjectConfig(malicious, {}, [], {
+  const malicious = JSON.parse('{"__proto__":{"afterFailedTrial":"echo pwn","runner":"node"}}');
+  assert.throws(() => mergeProjectConfig(malicious, {}, []), /unknown key "__proto__"/);
+  const merged = mergeProjectConfig({ related: true, vitest: { tests: ['test/a.test.ts'] } }, {}, [], {
     sourceName: 'targeted-mutation.config.json',
-    onWarning: msg => warnings.push(msg),
   });
   assert.equal(merged.values['after-failed-trial'], undefined);
   assert.equal(merged.values.runner, undefined);

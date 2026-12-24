@@ -213,7 +213,7 @@ test('an overlapping child trace retries before the focused audit trusts orderin
     `);
     const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.mjs', 'other.cjs', '--deterministic', '--audit'],
       { encoding: 'utf8', timeout: 90_000 });
-    assert.equal(run.status, 0, run.error?.message ?? run.stderr + run.stdout);
+    assert.equal(run.status, 2, run.error?.message ?? run.stderr + run.stdout);
     const report = JSON.parse(run.stdout);
     assert.deepEqual(report.instrumented, { status: 'passed', stable: true });
     const trial = report.mutants.find(mutant => mutant.location.file === 'subject.mjs' && mutant.rule === 'comparison-boundary/v1');

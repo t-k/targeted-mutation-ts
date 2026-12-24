@@ -84,7 +84,7 @@ test('Issue 1: PICT full-profile-targeted covers Session, List, and SourceRewrit
     const targetedRun = spawnSync(process.execPath, [
       cli, 'analyze', (projects as any).LogicalAndSpread, 'subject.ts', '--mutators', 'targeted', '--format', 'json',
     ], { encoding: 'utf8', timeout: 120_000 });
-    assert.equal(targetedRun.status, 0, targetedRun.stderr + targetedRun.stdout);
+    assert.equal(targetedRun.status, 2, targetedRun.stderr + targetedRun.stdout);
     const targetedReport = JSON.parse(targetedRun.stdout);
     const targetedGapKeys = new Set(targetedReport.diagnostics.map(g => `${g.rule}:${g.location.line}:${g.location.column}`));
     assert.ok(targetedGapKeys.size >= 2, 'Expected targeted gaps on LogicalAndSpread');
@@ -110,7 +110,7 @@ test('Issue 1: PICT full-profile-targeted covers Session, List, and SourceRewrit
         const run = spawnSync(process.execPath, [
           cli, 'analyze', dir, 'subject.ts', '--mutators', mutators, '--format', 'json',
         ], { encoding: 'utf8', timeout: 120_000 });
-        assert.equal(run.status, 0, `${line}: ${run.stderr + run.stdout}`);
+        assert.equal(run.status, 2, `${line}: ${run.stderr + run.stdout}`);
         const report = JSON.parse(run.stdout);
         assert.equal(report.evaluation, 'evaluated', line);
         const names = new Set(report.mutants.map(m => m.mutatorName ?? m.rule));
@@ -288,7 +288,7 @@ test('Issue 2: Boolean(a || b) with undefined operands reports INPUT GAP rather 
     const run = spawnSync(process.execPath, [
       cli, 'analyze', project, 'store.ts', '--format', 'json',
     ], { encoding: 'utf8', timeout: 120_000 });
-    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.equal(run.status, 2, run.stderr + run.stdout);
     const report = JSON.parse(run.stdout);
     const rightGap = report.diagnostics.find(g => g.rule === 'ignored-operand/v1' && g.mutations?.[0]?.replacement?.includes('false'));
     assert.ok(rightGap, 'Expected ignored-operand/v1 gap for right operand');

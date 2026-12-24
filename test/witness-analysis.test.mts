@@ -11,7 +11,7 @@ const suite = 'test/queries.test.ts';
 
 function runWitness(project, target, selected, ...args) {
   const run = spawnSync(process.execPath,
-    ['bin/tmt.mjs', 'analyze', project, target, '--witnesses', '--test', selected, ...args],
+    ['bin/tmt.mjs', 'analyze', project, target, '--witnesses', '--test', selected, '--no-fail-on-gaps', ...args],
     { encoding: 'utf8', timeout: 40_000 });
   assert.equal(run.status, 0, run.stderr + run.stdout);
   return JSON.parse(run.stdout);
@@ -45,7 +45,7 @@ import { positionOf } from './${file}';
 const expected = 0;
 ${entry}
 `);
-      const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', project, '--witnesses', '--test', 'position.test.js'],
+      const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', project, '--witnesses', '--no-fail-on-gaps', '--test', 'position.test.js'],
         { encoding: 'utf8', timeout: 30_000 });
       assert.equal(run.status, 0, run.stderr + run.stdout);
       const report = JSON.parse(run.stdout);

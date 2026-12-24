@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **`analyze` exits with `2` when test gaps remain.** Before, it exited with `0` unless `--fail-on-gaps` was given. `--no-fail-on-gaps`, or `"failOnGaps": false` in the project configuration, brings the old exit code back. `--fail-on-gaps` stays valid and overrides `"failOnGaps": false`. Scripts that only write a report or a baseline (`--write-baseline`) need `--no-fail-on-gaps` if they stop at a non-zero exit code. JSON reports now have `gate` by default.
+- **An `incomplete` run exits with `3`** instead of `1`, whether or not it found gaps. If more than one exit code applies, the order is `130`/`143` (signal), `1` (error), `3` (incomplete), `2` (gaps), `0`, as in the other TMT tools.
+- **A mistake in the project configuration is an error.** An unknown key, which printed a warning, and a value of the wrong type (such as `"mutators": ["full"]` or a `tests` that is not an array), which was ignored, now stop the command with exit code `1` before anything runs. The message names every such key. This includes the sections of other runners and a `targetedMutation` field in `package.json` that is not an object. A configuration written as code must hold plain objects and arrays without empty slots: a `Promise` or `Map`, whose settings were dropped without a word, is an error. A top-level `"$schema"` string is allowed.
+- **`gate.reason` names the error behind exit code `1`.** It is `baseline_error` or `analysis_error` (a source file could not be analyzed). It was the value of `evaluation`, such as `evaluated` or `incomplete`.
+
+### Fixed
+
+- An error about `workerEnv` or `--worker-env` prints no value, which may be a secret. A wrong `--worker-env` is named by its position, a value in the configuration by its type only, and a `targeted-mutation.config.json` that is not valid JSON without the text around the error.
+- A name in `workerEnv` that is not the name of an environment variable is an error in every section. `{"PORT=123": "456"}` set `PORT` to `123=456`.
+- A second signal of another kind no longer changes the exit code, and a signal that arrives while the output is prepared is also in the JSON report (`interrupted`, `gate`).
+- A signal that arrives while the output is prepared no longer lets `--write-baseline` or `--replace-baseline` change the baseline.
+- `--json-out` writes no report if another output, such as `--sarif-out`, cannot be written. The report named exit code `2` or `0` while the command exited with `1`.
+- An exit code that a configuration written as code has set no longer replaces the `0` of a run without errors.
+- `gate.reason` is also there with `--no-fail-on-gaps --ignore-likely-equivalent`.
+- A run interrupted by `SIGINT` or `SIGTERM` keeps exit code `130` or `143` if an error follows, for example when the report cannot be written.
+
 ## 0.16.0
 
 ### Added

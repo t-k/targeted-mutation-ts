@@ -158,7 +158,7 @@ test('serves', async t => {
       const mutant = report.mutants.find(entry => entry.rule === 'comparison-boundary/v1' && entry.location.line === 2);
       assert.equal(mutant?.status, 'error', detail);
       assert.equal(report.evaluation, 'incomplete', detail);
-      assert.equal(status, 1, detail);
+      assert.equal(status, 3, detail);
     }));
 });
 
@@ -290,7 +290,7 @@ test('carrier', async () => {
         const { status, report, detail } = await analyze(root, dependentTests, ['--isolated-trials', '--concurrency', '1']);
         assert.equal(boundaryOf(report)?.status, 'survived', detail);
         assert.equal(report.evaluation, 'evaluated', detail);
-        assert.equal(status, 0, detail);
+        assert.equal(status, 2, detail);
         const { trials } = startedFiles(log);
         // One trial and one control alone; from then on every trial runs both files.
         assert.deepEqual(trials.slice(0, 3), [['reads'], ['reads'], ['writes', 'reads']]);

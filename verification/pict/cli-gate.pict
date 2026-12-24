@@ -1,7 +1,7 @@
 Mode: normal, list
 Signal: none, SIGINT, SIGTERM
 AnalysisError: false, true
-Evaluation: evaluated, no_sites, incomplete
+Evaluation: evaluated, no_sites, incomplete, baseline_error
 RequireExercised: false, true
 FailOnGaps: false, true
 IgnoreLikelyEq: false, true
@@ -9,5 +9,5 @@ Exercised: none, some
 GateGaps: zero, positive
 HasReachability: true, false
 
-IF [Evaluation] = "no_sites" THEN [Exercised] = "none" AND [GateGaps] = "zero";
-IF [Evaluation] = "incomplete" THEN [AnalysisError] = "true";
+IF [Evaluation] IN {"no_sites", "baseline_error"} THEN [Exercised] = "none" AND [GateGaps] = "zero";
+IF [Evaluation] = "baseline_error" THEN [AnalysisError] = "true";

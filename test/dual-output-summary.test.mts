@@ -101,7 +101,7 @@ test('CLI writes --json-out and --sarif-out while printing --format text to stdo
       '--sarif-out', sarifPath,
       '--progress',
     ], { encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.status, 2, run.stderr);
     assert.match(run.stdout, /vitest, \d+ baseline tests?:/);
     assert.match(run.stderr, /\[tmt\] Completed \(evaluated, \d+ edits? \([^)]+\), \d+ gaps?\)\./);
     assert.ok(existsSync(jsonPath));

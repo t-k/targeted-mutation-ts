@@ -41,7 +41,7 @@ it('adult', () => { expect(adult(20)).toBe(true); expect(adult(10)).toBe(false);
 
 test('the targeted profile names the missing input of each survivor and keeps the focused analysis', () => {
   const { status, stderr, report } = analyzeProject({ 'subject.ts': subject, 'subject.test.ts': tests });
-  assert.equal(status, 0, stderr);
+  assert.equal(status, 2, stderr);
   assert.equal(report.evaluation, 'evaluated');
   assert.equal(report.mutators, 'targeted');
   assert.equal(report.operatorExecution, 'session');
@@ -87,7 +87,7 @@ test('the targeted profile names the missing input of each survivor and keeps th
 test('a line scope, a disabling comment and a failing baseline apply to the targeted edits', () => {
   const files = { 'subject.ts': subject.replace('export const kind', '// Stryker disable next-line all: generated\nexport const kind'), 'subject.test.ts': tests };
   const scoped = analyzeProject(files, '--lines', 'subject.ts:1-1', '--lines', 'subject.ts:5-5');
-  assert.equal(scoped.status, 0, scoped.stderr);
+  assert.equal(scoped.status, 2, scoped.stderr);
   assert.deepEqual([...new Set(scoped.report.mutants.map(mutant => mutant.location.line))], [1, 5]);
   assert.ok(scoped.report.mutants.filter(mutant => mutant.location.line === 5).every(mutant => mutant.status === 'ignored' && mutant.statusReason === 'generated'));
   const failing = analyzeProject({ 'subject.ts': subject, 'subject.test.ts': tests.replace('toBe(3)', 'toBe(4)') });
@@ -184,7 +184,7 @@ it('firstOdd', () => { expect(firstOdd([2, 3, 4])).toBe(3); });
 it('where', () => { expect(where(['a', 'b'], 'b')).toBe(1); });
 `;
   const { status, stderr, report } = analyzeProject({ 'subject.ts': values, 'subject.test.ts': suite });
-  assert.equal(status, 0, stderr);
+  assert.equal(status, 2, stderr);
   const verdict = replacement => report.mutants.find(mutant => mutant.replacement === replacement)?.status;
   const gap = replacement => report.diagnostics.find(entry => entry.mutations.some(mutation => mutation.replacement === replacement));
   // `fee` is always 0 and `factor` always 1.
@@ -262,7 +262,7 @@ it('writes', () => { expect(commit([['a', 1]])).toBe(true); expect(read('a')).to
 it('rejects', () => { commit([['b', -5]]); });
 `;
   const { status, stderr, report } = analyzeProject({ 'subject.ts': store, 'subject.test.ts': suite }, '--suggest-assertions');
-  assert.equal(status, 0, stderr);
+  assert.equal(status, 2, stderr);
   const gap = report.diagnostics.find(entry => entry.mutations[0].replacement === '(invalid, true, false)');
   assert.deepEqual([gap.kind, gap.tests.map(entry => entry.name)], ['ASSERTION GAP', ['rejects']]);
   // With the check gone the rejected batch is written: the test that passes it now reaches the write.
@@ -305,7 +305,7 @@ it('records', async () => { expect(await record('a')).toBe(1); });
 it('options', () => { expect(options({ size: 2 })).toEqual({ size: 2 }); });
 `;
   const { status, stderr, report } = analyzeProject({ 'subject.ts': code, 'subject.test.ts': suite });
-  assert.equal(status, 0, stderr);
+  assert.equal(status, 2, stderr);
   const gap = replacement => report.diagnostics.find(entry => entry.mutations[0].replacement === replacement);
   assert.deepEqual([gap('[...list].sort()').kind, gap('[...list].sort()').missing],
     ['INPUT GAP', 'a test in which `[...list]` holds numbers whose order as text is not their order as numbers (9 and 10)']);
@@ -336,7 +336,7 @@ it('iterates unique', () => { const out = []; for (const n of unique([1, 1, 2]))
 it('reads property', () => { expect(safeCopy(new Box(7)).a).toBe(7); });
 `;
   const { status, stderr, report } = analyzeProject({ 'subject.ts': code, 'subject.test.ts': suite });
-  assert.equal(status, 0, stderr);
+  assert.equal(status, 2, stderr);
   const firstGap = report.diagnostics.find(entry => entry.rule === 'sequence-end/v1');
   assert.equal(firstGap.kind, 'INPUT GAP');
   assert.equal(firstGap.uncertain, true);

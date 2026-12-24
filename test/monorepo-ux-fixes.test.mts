@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { collectMutations } from '../src/builtin-mutations.mjs';
-import { renderText } from '../src/cli-output.mjs';
+import { evaluateAnalyzeGate } from '../src/cli-gate.mjs';
+import { countGateGaps, renderText } from '../src/cli-output.mjs';
 import { createTypeContext } from '../src/type-equivalence.mjs';
 import { withCopy } from '../src/vitest.mjs';
 
@@ -38,7 +39,7 @@ test('Issue 1: comparison-boundary ASSERTION GAP renders mutation, tests, operan
     ].join('\n') + '\n');
 
     const run = spawnSync(process.execPath, [cli, 'analyze', dir, 'src/check.ts', '--format', 'text'], { encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.status, 2, run.stderr);
     assert.match(run.stdout, /ASSERTION GAP.*comparison-boundary\/v1/);
     assert.match(run.stdout, /  edit `< -> <=` survived/);
     assert.match(run.stdout, /  the edit gives another value in: test\/check\.test\.ts > calls boundary without pinning result \(operands 5, 5\)/);
@@ -259,7 +260,7 @@ test('Issue 3: CLI --progress prints copying and baseline stages during analysis
   const run = spawnSync(process.execPath, [
     cli, 'analyze', fixture, 'src/shipping.ts', '--progress', '--format', 'text',
   ], { encoding: 'utf8' });
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /\[tmt\] Copying project to temporary workspace\.\.\./);
   assert.match(run.stderr, /\[tmt\] Running baseline tests\.\.\./);
   assert.match(run.stderr, /\[tmt\] Completed \(/);
@@ -343,6 +344,14 @@ test('Issue 5: PICT cli-output-and-exit matrix covers verbosity, switch case dis
     };
     const text = renderText(report, { verbose: verbosity === 'Verbose', onlyGaps: verbosity === 'OnlyGaps' });
 
+    const decision = evaluateAnalyzeGate({
+      list: evalKey === 'listed', interruptedSignal: null, hasAnalysisError: evalKey === 'baseline_error', evaluation: evalKey,
+      failOnGaps: failOnGaps === 'On', requireExercised: false, ignoreLikelyEquivalent: false, gateGapCount: countGateGaps(report.diagnostics),
+      mutantCount: report.mutants.length, exercisedCount: report.mutants.length, hasReachability: true, runner: report.runner, statusBreakdown: '',
+    });
+    const expectedExit = evalKey === 'baseline_error' ? 1 : evalKey === 'incomplete' ? 3 : failOnGaps === 'On' && gapKind !== 'None' ? 2 : 0;
+    assert.equal(decision.exitCode, expectedExit, [gapKind, failOnGaps, evaluation].join(' '));
+
     if (evalKey === 'baseline_error') {
       assert.match(text, /--baseline-timeout/);
       continue;
@@ -370,10 +379,6 @@ test('Issue 5: PICT cli-output-and-exit matrix covers verbosity, switch case dis
       assert.match(text, /operands 5, 5/);
       assert.match(text, /add an assertion on what this value decides/);
     }
-    // Verify exit-code contract matches expectation:
-    const expectedExit = ['baseline_error', 'incomplete'].includes(evalKey) ? 1
-      : (failOnGaps === 'On' && report.diagnostics.length > 0) ? 2 : 0;
-    assert.ok([0, 1, 2].includes(expectedExit));
   }
 });
 

@@ -14,7 +14,7 @@ const modes: Record<string, string[]> = {
   'line-scope / source replay': ['--lines', 'src/eligibility.ts:1-1'],
   'line-scope / Lean replay': ['--lines', 'src/eligibility.ts:1-1', '--deterministic'],
 };
-const fixture = ['bin/tmt.mjs', 'analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--spec', 'spec.json'];
+const fixture = ['bin/tmt.mjs', 'analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--spec', 'spec.json', '--no-fail-on-gaps'];
 const repetitions = 5;
 const results: Record<string, BenchRun[]> = Object.fromEntries(Object.keys(modes).map(mode => [mode, []]));
 let expected: [unknown, unknown][] | undefined;

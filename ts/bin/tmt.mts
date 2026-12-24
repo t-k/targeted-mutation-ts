@@ -6,7 +6,9 @@ import { parseArgs } from 'node:util';
 import { chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 import type { AnalysisReport, DiagnosticRecord, ExtractionRecord, MutantRecord, WeakenedSummary } from '../src/types.mjs';
-import type { AnalyzeGateSummary } from '../src/cli-gate.mjs';
+import { evaluateAnalyzeGate, signalExitCode } from '../src/cli-gate.mjs';
+import { assertWritable } from '../src/output-files.mjs';
+import type { AnalyzeGateSummary, InterruptSignal } from '../src/cli-gate.mjs';
 
 interface RelatedSpec {
   project?: string;
@@ -94,6 +96,7 @@ interface RunValues {
   verbose?: boolean;
   'only-gaps'?: boolean;
   'fail-on-gaps'?: boolean;
+  'no-fail-on-gaps'?: boolean;
   'ignore-likely-equivalent'?: boolean;
   'require-exercised'?: boolean;
   'json-out'?: string;
@@ -129,6 +132,9 @@ interface RunValues {
 }
 
 type CliValues = Record<string, string | boolean | string[] | undefined>;
+
+// The first signal that reached `analyze`. It decides the exit code, whatever happens after it.
+const interruption: { signal: InterruptSignal | null } = { signal: null };
 
 process.stdout.on('error', (error: NodeJS.ErrnoException) => {
   if (error?.code === 'EPIPE') process.exit(process.exitCode ?? 0);
@@ -176,6 +182,7 @@ const CLI_OPTIONS = {
   verbose: { type: 'boolean' },
   'only-gaps': { type: 'boolean' },
   'fail-on-gaps': { type: 'boolean' },
+  'no-fail-on-gaps': { type: 'boolean' },
   'ignore-likely-equivalent': { type: 'boolean' },
   'require-exercised': { type: 'boolean' },
   'json-out': { type: 'string' },
@@ -299,6 +306,7 @@ try {
     const { project, files: rawFiles } = resolveAnalyzePositionals(positionals);
     if (values['type-check'] && values['no-type-check']) throw new Error('--type-check cannot be combined with --no-type-check');
     if (values.related && values['no-related']) throw new Error('--related cannot be combined with --no-related');
+    if (values['fail-on-gaps'] && values['no-fail-on-gaps']) throw new Error('--fail-on-gaps cannot be combined with --no-fail-on-gaps');
     if (values['copy-exclude-gitignore'] && values['no-copy-exclude-gitignore']) {
       throw new Error('--copy-exclude-gitignore cannot be combined with --no-copy-exclude-gitignore');
     }
@@ -339,6 +347,7 @@ try {
     if (runValues.witnesses && (runValues.shard !== undefined || runValues.checkpoint !== undefined)) {
       throw new Error('--witnesses does not support --shard or --checkpoint');
     }
+    if (runValues['no-fail-on-gaps']) runValues['fail-on-gaps'] = false;
     if (runValues['no-copy-exclude-gitignore']) runValues['copy-exclude-gitignore'] = false;
     if (runValues['no-type-check']) {
       runValues['type-check'] = false;
@@ -601,15 +610,14 @@ try {
     let result: CliReport;
     const SIGNAL_BURST_DEBOUNCE_MS = 250;
     const shutdownController = new AbortController();
-    let interruptedSignal: string | null = null;
     let signalCount = 0;
     let firstSignalAt = 0;
     let restoreGracefulSignal: (() => void) | null = null;
-    const onCliSigint = () => onCliSignal('SIGINT', 130);
-    const onCliSigterm = () => onCliSignal('SIGTERM', 143);
-    const onCliSignal = (sig: string, code: number): void => {
+    const onCliSigint = () => onCliSignal('SIGINT');
+    const onCliSigterm = () => onCliSignal('SIGTERM');
+    const onCliSignal = (sig: InterruptSignal): void => {
       const now = performance.now();
-      if (signalCount === 1 && sig === interruptedSignal && (now - firstSignalAt) < SIGNAL_BURST_DEBOUNCE_MS) {
+      if (signalCount === 1 && sig === interruption.signal && (now - firstSignalAt) < SIGNAL_BURST_DEBOUNCE_MS) {
         // Process managers such as GNU `timeout` (without --foreground) deliver the same signal
         // back-to-back (to the child PID and to its process group). Coalesce that immediate burst
         // so partial results can finish flushing.
@@ -617,14 +625,16 @@ try {
       }
       signalCount++;
       if (signalCount === 1) {
-        interruptedSignal = sig;
+        // Kept by an error on the way out as well: the signal ended the run, whatever failed after it.
+        interruption.signal = sig;
+        process.exitCode = signalExitCode(sig);
         firstSignalAt = now;
         if (runValues.progress) {
           process.stderr.write(`[tmt] Received ${sig}, flushing partial results...\n`);
         }
         shutdownController.abort(sig);
       } else {
-        setImmediate(() => process.exit(code)).unref?.();
+        setImmediate(() => process.exit(signalExitCode(interruption.signal ?? sig))).unref?.();
       }
     };
     if (!runValues.list) {
@@ -632,7 +642,7 @@ try {
       runValues.signal = shutdownController.signal;
       process.on('SIGINT', onCliSigint);
       process.on('SIGTERM', onCliSigterm);
-      restoreGracefulSignal = setGracefulSignalHandler(() => signalCount <= 1);
+      restoreGracefulSignal = setGracefulSignalHandler(signal => signalCount <= 1 || signalExitCode(interruption.signal ?? (signal as InterruptSignal)));
     }
     try {
       if (runValues.related && !runValues.list) {
@@ -749,7 +759,7 @@ try {
           const suite = suiteFiles === undefined ? '' : ` of ${suiteFiles}`;
           process.stderr.write(`Note: --since runs the ${relatedFiles}${suite} test files related to the changed sources first. Pass --no-related to run all of them.\n`);
           result = await analyzeWith({ ...reusableCopy, ...sinceRelated });
-          const reason = interruptedSignal ? null : wholeSuiteReason(result);
+          const reason = interruption.signal ? null : wholeSuiteReason(result);
           if (reason) {
             process.stderr.write(`Note: ${reason}; running all ${suiteFiles === undefined ? '' : `${suiteFiles} `}test files.\n`);
             result = await analyzeWith({});
@@ -764,20 +774,19 @@ try {
       relatedCopy?.dispose();
     }
     try {
-      if (interruptedSignal && result) {
-      result = {
-        ...result,
-        evaluation: result.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
-        interrupted: true,
-        unevaluatedCount: (result.mutants ?? []).filter((m) => m.status === 'unevaluated').length,
-      };
-    }
+    const asInterrupted = (report: CliReport): CliReport => ({
+      ...report,
+      evaluation: report.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
+      interrupted: true,
+      unevaluatedCount: (report.mutants ?? []).filter((m) => m.status === 'unevaluated').length,
+    });
+    if (interruption.signal && result) result = asInterrupted(result);
     if (!runValues.witnesses && !runValues.list) {
       const { strengthenAssertions, withoutSourceEdits } = await import('../src/assertion-strength.mjs');
       if (runValues['suggest-assertions'] && result.evaluation === 'evaluated') result = await strengthenAssertions(realpathSync(project), result, runValues);
       withoutSourceEdits(result);
     }
-    if (runValues['undo-changes'] && !runValues.list && !interruptedSignal) {
+    if (runValues['undo-changes'] && !runValues.list && !interruption.signal) {
       const { analyzeUndoneChangesAsync, withUndoneChanges } = await import('../src/change-undone.mjs');
       const { baselineRunSymbol } = await import('../src/analysis.mjs');
       if (result.evaluation !== 'baseline_error' && !result.sessionFailure?.teardownOverran) {
@@ -785,24 +794,17 @@ try {
         result = withUndoneChanges(result, await analyzeUndoneChangesAsync(project, files, { ...runValues, existingBaseline }));
       }
     }
-    if (runValues.since && !runValues.list && !runValues.witnesses && !interruptedSignal && result.evaluation === 'evaluated') {
+    if (runValues.since && !runValues.list && !runValues.witnesses && !interruption.signal && result.evaluation === 'evaluated') {
       const { detectWeakenedTests } = await import('../src/weakened-tests.mjs');
       result = await detectWeakenedTests(project, result as AnalysisReport, runValues);
-      if (!interruptedSignal && result.weakened && result.weakened.unchecked > 0) {
+      if (!interruption.signal && result.weakened && result.weakened.unchecked > 0) {
         const limit = result.weakened.limit ?? result.weakened.checked;
         process.stderr.write(
           `Warning: Weakened-test check (--since) checked ${result.weakened.checked} of ${result.weakened.totalSurvivors} surviving mutant(s); ${result.weakened.unchecked} unchecked (limit ${limit}).\n`,
         );
       }
     }
-    if (interruptedSignal && result && !result.interrupted) {
-      result = {
-        ...result,
-        evaluation: result.evaluation === 'baseline_error' ? 'baseline_error' : 'incomplete',
-        interrupted: true,
-        unevaluatedCount: (result.mutants ?? []).filter((m) => m.status === 'unevaluated').length,
-      };
-    }
+    if (interruption.signal && result && !result.interrupted) result = asInterrupted(result);
     if (priorSurvivors && !runValues.list && result.evaluation !== 'baseline_error') {
       // The second stage of a two-stage run reports the verdict per edit across both stages.
       result = carryPriorSurvivors(result, priorSurvivors, { excludeRules: runValues['exclude-rule'] ?? [], killedKeys: runValues.skipKilledMap ?? null });
@@ -819,23 +821,25 @@ try {
         result = { ...result, baseline: { status: result.baseline?.status ?? 'error', tests: result.baseline?.tests ?? 0, ...result.baseline, hints: [...(result.baseline?.hints ?? []), ...hints] } };
       }
     }
-    const hasAnalysisError = ['baseline_error', 'incomplete'].includes(result.evaluation ?? '') ||
+    const hasAnalysisError = result.evaluation === 'baseline_error' ||
       (result.extraction ?? []).some((file) => file.path === 'diagnostic');
     const { addConfidence } = await import('../src/gap-confidence.mjs');
     addConfidence(result.diagnostics ?? []);
-    if (!runValues.list && runValues['write-baseline'] && !hasAnalysisError) {
+    // Called when the output is written. It records the findings as they are here, before a baseline is applied to them.
+    const findings = result;
+    const recordBaseline = (path: string): void => {
       // Any selection, the configured ones included, keeps the entries this run does not see.
       const partialInFile = partialRunSelection(runValues).length > 0;
       const isScopedRun = files.length > 0 || Boolean(runValues.exclude?.length) || partialInFile;
       let scopedFiles: Set<string> | null = null;
       if (isScopedRun) {
-        const extracted = (result.extraction ?? []).map((entry) => entry.file).filter((f): f is string => Boolean(f));
-        const mutantFiles = (result.mutants ?? []).map((m) => m.location?.file).filter((f): f is string => Boolean(f));
+        const extracted = (findings.extraction ?? []).map((entry) => entry.file).filter((f): f is string => Boolean(f));
+        const mutantFiles = (findings.mutants ?? []).map((m) => m.location?.file).filter((f): f is string => Boolean(f));
         scopedFiles = new Set([...files, ...extracted, ...mutantFiles]);
       }
-      const written = writeBaseline(runValues['write-baseline'], result.diagnostics ?? [], {
+      const written = writeBaseline(path, findings.diagnostics ?? [], {
         replace: runValues['replace-baseline'] === true,
-        evaluation: result.evaluation,
+        evaluation: findings.evaluation,
         scopedFiles,
         partialInFile,
         ambiguousScope: partialSelection.length > 0,
@@ -845,22 +849,22 @@ try {
         const where = `${item.file || 'unknown file'}${item.line !== undefined ? `:${item.line}` : ''}`;
         const recorded = item.baselineLine !== undefined ? ` (recorded at line ${item.baselineLine})` : '';
         process.stderr.write(
-          `Warning: The finding at ${where} was not recorded in ${runValues['write-baseline']}, and baseline entry ${item.id}${recorded} was kept: this run covers only part of the file's findings (${partialSelection.join(', ')}), so the finding may be a different one with the same ID. Run without ${partialSelection.join(', ')} to record it.\n`,
+          `Warning: The finding at ${where} was not recorded in ${path}, and baseline entry ${item.id}${recorded} was kept: this run covers only part of the file's findings (${partialSelection.join(', ')}), so the finding may be a different one with the same ID. Run without ${partialSelection.join(', ')} to record it.\n`,
         );
       }
       if (written.preserved) {
         process.stderr.write(
-          `Baseline preserved (no edit sites in selected scope): kept ${written.stats.kept} existing finding(s) in ${runValues['write-baseline']}. Pass --replace-baseline to clear it.\n`,
+          `Baseline preserved (no edit sites in selected scope): kept ${written.stats.kept} existing finding(s) in ${path}. Pass --replace-baseline to clear it.\n`,
         );
       } else if (written.stats) {
         const { total, added, kept, removed } = written.stats;
         if (added > 0 || removed > 0 || runValues.progress) {
           process.stderr.write(
-            `Baseline updated (${runValues['write-baseline']}): ${total} finding(s) (${added} added, ${kept} kept, ${removed} removed).\n`,
+            `Baseline updated (${path}): ${total} finding(s) (${added} added, ${kept} kept, ${removed} removed).\n`,
           );
         }
       }
-    }
+    };
     if (!runValues.list && baselineData) {
       // A run over part of the files' findings cannot tell which of several identical findings it sees.
       result = applyBaseline(result, baselineData, {
@@ -987,13 +991,28 @@ try {
         recommendation: 'Provide a data-only targeted-mutation.config.json for matching --list previews.',
       };
     }
+    // Everything the output needs is loaded here. From the check for a signal below to the end of the output nothing waits,
+    // so the exit code, `gate`, `interrupted` and the baseline cannot disagree about a signal that arrives in between.
+    const { countExercisedMutants, reportRecordsReachability } = await import('../src/exercise-gate.mjs');
+    const sarif = format === 'sarif' || format === 'jsonl' || runValues['sarif-out'] ? await import('../src/sarif.mjs') : null;
+    const todos = runValues['emit-todos'] ? await import('../src/explain.mjs') : null;
+    const outputPaths: string[] = [];
+    if (runValues['sarif-out']) outputPaths.push(runValues['sarif-out']);
+    if (todos && runValues['emit-todos'] && (result.diagnostics?.length ?? 0) > 0) outputPaths.push(runValues['emit-todos']);
+    if (runValues['json-out']) outputPaths.push(runValues['json-out']);
+    for (const path of outputPaths) mkdirSync(dirname(path), { recursive: true });
+    for (const path of outputPaths) assertWritable(path);
+    // Yield one turn after synchronous output pre-checks so any pending SIGINT/SIGTERM is delivered before committing.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (interruption.signal && !result.interrupted) result = asInterrupted(result);
+    const baselineOutput = !runValues.list && !interruption.signal && !hasAnalysisError && result.evaluation !== 'incomplete'
+      ? runValues['write-baseline'] : undefined;
     const gateGapCount = countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true });
     const mutantsForGate = result.mutants ?? [];
     let hasReachability = true;
     let exercisedCount = 0;
     let statusBreakdown = '';
-    if (!interruptedSignal && !hasAnalysisError && !runValues.list && runValues['require-exercised']) {
-      const { countExercisedMutants, reportRecordsReachability } = await import('../src/exercise-gate.mjs');
+    if (!interruption.signal && !hasAnalysisError && !runValues.list && runValues['require-exercised']) {
       hasReachability = reportRecordsReachability(result);
       exercisedCount = countExercisedMutants(result);
       if (mutantsForGate.length > 0 && exercisedCount === 0) {
@@ -1005,13 +1024,12 @@ try {
         statusBreakdown = [...counts].map(([status, count]) => `${count} ${status}`).join(', ');
       }
     }
-    const { evaluateAnalyzeGate } = await import('../src/cli-gate.mjs');
     const gateDecision = evaluateAnalyzeGate({
       list: runValues.list === true,
-      interruptedSignal,
+      interruptedSignal: interruption.signal,
       hasAnalysisError,
       evaluation: result.evaluation,
-      failOnGaps: runValues['fail-on-gaps'] === true,
+      failOnGaps: runValues['fail-on-gaps'] !== false,
       requireExercised: runValues['require-exercised'] === true,
       ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true,
       gateGapCount,
@@ -1026,45 +1044,39 @@ try {
     if (gateDecision.gate) {
       result.gate = gateDecision.gate;
     }
-    // Set exitCode before writing stdout so an EPIPE on a closed downstream pipe preserves the gate/error code.
-    if (computedExitCode !== 0) process.exitCode = computedExitCode;
+    // Set exitCode before writing stdout so an EPIPE on a closed downstream pipe preserves the gate/error code. Also a 0:
+    // a configuration written as code may have set another one.
+    process.exitCode = computedExitCode;
     logProgress(formatProgressSummary(result));
     const jsonPayload = (format === 'json' || runValues['json-out']) ? JSON.stringify(result, null, 2) : null;
     let sarifPayload: string | null = null;
-    if (format === 'sarif' || runValues['sarif-out']) {
-      const { renderSarif, sarifUriPrefix } = await import('../src/sarif.mjs');
+    if (sarif && (format === 'sarif' || runValues['sarif-out'])) {
+      const { renderSarif, sarifUriPrefix } = sarif;
       const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
       sarifPayload = JSON.stringify(renderSarif(result, { version, uriPrefix: sarifUriPrefix(validated.root) }), null, 2);
     }
-    if (runValues['json-out']) {
-      mkdirSync(dirname(runValues['json-out']), { recursive: true });
-      writeFileSync(runValues['json-out'], jsonPayload + '\n', 'utf8');
-    }
-    if (runValues['sarif-out']) {
-      mkdirSync(dirname(runValues['sarif-out']), { recursive: true });
-      writeFileSync(runValues['sarif-out'], sarifPayload + '\n', 'utf8');
-    }
-    if (runValues['emit-todos']) {
+    let text: string;
+    if (format === 'json') text = jsonPayload!;
+    else if (sarif && format === 'jsonl') text = sarif.renderJsonl(result);
+    else if (format === 'sarif') text = sarifPayload!;
+    else if (format === 'markdown') text = renderMarkdown(result, { summaryOnly: runValues['markdown-summary'] === true });
+    else text = renderText(result, { verbose: runValues.verbose === true, onlyGaps: runValues['only-gaps'] === true });
+
+    const reports: Array<{ path: string; content: string; flag: 'w' | 'wx' }> = [];
+    if (runValues['sarif-out']) reports.push({ path: runValues['sarif-out'], content: sarifPayload + '\n', flag: 'w' });
+    if (todos && runValues['emit-todos']) {
       if ((result.diagnostics?.length ?? 0) === 0) {
         process.stderr.write(`Note: No test gaps reported; skipped creating ${runValues['emit-todos']}.\n`);
       } else {
-        const { renderTodos } = await import('../src/explain.mjs');
-        mkdirSync(dirname(runValues['emit-todos']), { recursive: true });
-        writeFileSync(runValues['emit-todos'], renderTodos(result), { encoding: 'utf8', flag: 'wx' });
+        reports.push({ path: runValues['emit-todos'], content: todos.renderTodos(result), flag: 'wx' });
       }
     }
-    if (format === 'json') {
-      console.log(jsonPayload);
-    } else if (format === 'jsonl') {
-      const { renderJsonl } = await import('../src/sarif.mjs');
-      console.log(renderJsonl(result));
-    } else if (format === 'sarif') {
-      console.log(sarifPayload);
-    } else if (format === 'markdown') {
-      console.log(renderMarkdown(result, { summaryOnly: runValues['markdown-summary'] === true }));
-    } else {
-      console.log(renderText(result, { verbose: runValues.verbose === true, onlyGaps: runValues['only-gaps'] === true }));
-    }
+    // The last one, because it names the exit code: an error in writing another output changes that to 1.
+    if (runValues['json-out']) reports.push({ path: runValues['json-out'], content: jsonPayload + '\n', flag: 'w' });
+    // Before the reports, so that a baseline that cannot be read or written leaves none of them behind.
+    if (baselineOutput) recordBaseline(baselineOutput);
+    for (const { path, content, flag } of reports) writeFileSync(path, content, { encoding: 'utf8', flag });
+    console.log(text);
     if (requireExercisedError) {
       process.stderr.write(requireExercisedError);
     }
@@ -1102,5 +1114,5 @@ try {
   }
 } catch (error: unknown) {
   console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  process.exitCode = interruption.signal ? signalExitCode(interruption.signal) : 1;
 }

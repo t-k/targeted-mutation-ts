@@ -532,7 +532,7 @@ test('Follow-up feedback: isolated fallback text summary, parallel isolated exec
     const run = spawnSync(process.execPath, [
       cli, 'analyze', 'src/preview.ts', '--mutators', 'full', '--isolated-trials', '--concurrency', '2', '--format', 'json',
     ], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
-    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.status, 2, run.stderr);
     const report = JSON.parse(run.stdout);
     assert.equal(report.evaluation, 'evaluated');
 

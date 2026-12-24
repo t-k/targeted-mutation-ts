@@ -226,7 +226,7 @@ it('renders scrolled row into container', () => {
     const storeRun = spawnSync(process.execPath, [cli, 'analyze', dir, 'src/store.ts', '--test', 'src/store.test.ts', '--suggest-assertions', '--format', 'json'], {
       encoding: 'utf8', timeout: 120_000,
     });
-    assert.equal(storeRun.status, 0, storeRun.stderr);
+    assert.equal(storeRun.status, 2, storeRun.stderr);
     const storeReport = JSON.parse(storeRun.stdout);
     const proxyGap = storeReport.diagnostics.find(d => d.kind === 'ASSERTION GAP' && d.suggestedTest);
     assert.ok(proxyGap, `Expected concrete suggestion for Proxy store: ${JSON.stringify(storeReport.diagnostics)}`);
@@ -237,7 +237,7 @@ it('renders scrolled row into container', () => {
     const domRun = spawnSync(process.execPath, [cli, 'analyze', dir, 'src/virtual-list.ts', '--test', 'src/virtual-list.test.ts', '--suggest-assertions', '--format', 'json'], {
       encoding: 'utf8', timeout: 120_000,
     });
-    assert.equal(domRun.status, 0, domRun.stderr);
+    assert.equal(domRun.status, 2, domRun.stderr);
     const domReport = JSON.parse(domRun.stdout);
     const domGap = domReport.diagnostics.find(d => d.kind === 'ASSERTION GAP' && d.suggestedTest);
     assert.ok(domGap, `Expected concrete suggestion for DOM virtual-list: ${JSON.stringify(domReport.diagnostics)}`);

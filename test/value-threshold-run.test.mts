@@ -42,7 +42,7 @@ function analyzeProject(runner: string, args: string[] = [], format = 'json') {
   const root = mkdtempSync(join(tmpdir(), 'tmt-value-threshold-'));
   try {
     for (const [name, content] of Object.entries({ 'subject.mjs': subject, 'package.json': '{"type":"module"}', 'subject.test.mjs': suite(runner) })) writeFileSync(join(root, name), content);
-    const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.mjs', '--runner', runner, '--format', format, ...args], { encoding: 'utf8', timeout: 120_000 });
+    const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.mjs', '--runner', runner, '--format', format, '--no-fail-on-gaps', ...args], { encoding: 'utf8', timeout: 120_000 });
     assert.equal(run.status, 0, run.stderr);
     // The session tries every threshold itself: no edit falls back to a run of its own.
     if (runner === 'vitest') assert.doesNotMatch(run.stderr, /source-rewrite/i);

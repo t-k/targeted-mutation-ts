@@ -61,14 +61,12 @@ test('New 1: subdir with colocated *.test.tsx or __tests__ defaults PROJECT to "
   }
 });
 
-test('New 2: unknown config key warning includes running targeted-mutation version', () => {
-  const warnings = [];
-  mergeProjectConfig({ unknownKeyName: true }, {}, [], {
-    sourceName: 'targeted-mutation.config.json',
-    onWarning: msg => warnings.push(msg),
+test('New 2: unknown config key error includes running targeted-mutation version', () => {
+  assert.throws(() => mergeProjectConfig({ unknownKeyName: true }, {}, [], { sourceName: 'targeted-mutation.config.json' }), (error: Error) => {
+    assert.match(error.message, /unknown key "unknownKeyName"/);
+    assert.ok(error.message.includes(`targeted-mutation ${pkgVersion}`), error.message);
+    return true;
   });
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], new RegExp(`targeted-mutation ${pkgVersion.replaceAll('.', '\\.')}`));
 });
 
 test('New 3: multiline logical chain reports each dropped operand on its own line so tmt:ignore does not hide siblings', () => {
@@ -268,7 +266,7 @@ test('Codex Round 1 regressions: Stryker/bare multiline compat, --list ignored c
     const nodeRun = spawnSync(process.execPath, [
       cli, 'analyze', '--runner', 'node', '--test', 'test/check.test.mjs', '--format', 'json', 'src/check.mjs',
     ], { cwd: nodeDir, encoding: 'utf8', timeout: 30_000 });
-    assert.equal(nodeRun.status, 0, nodeRun.stderr);
+    assert.equal(nodeRun.status, 2, nodeRun.stderr);
     assert.equal(nodeRun.stderr.includes('Unused tmt:ignore'), false, nodeRun.stderr);
     const nodeReport = JSON.parse(nodeRun.stdout);
     assert.equal(nodeReport.evaluation, 'evaluated');
@@ -314,7 +312,7 @@ test('New 4: comparison-boundary/v1 and comparison-threshold/v1 honor tmt:ignore
     const run = spawnSync(process.execPath, [
       cli, 'analyze', 'src/serialize.ts', '--format', 'json',
     ], { cwd: dir, encoding: 'utf8', timeout: 60_000 });
-    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.status, 2, run.stderr);
     const report = JSON.parse(run.stdout);
     assert.equal(report.evaluation, 'evaluated');
 

@@ -44,7 +44,7 @@ function analyzeProject({ commonjs = false, throwOperand = false, audit = false 
       it('does not reach eligibility', () => expect(6).toBe(6));
     `);
     const run = spawnSync(process.execPath,
-      ['bin/tmt.mjs', 'analyze', root, file, '--deterministic', ...(audit ? ['--audit'] : [])],
+      ['bin/tmt.mjs', 'analyze', root, file, '--deterministic', '--no-fail-on-gaps', ...(audit ? ['--audit'] : [])],
       { encoding: 'utf8', timeout: 25_000 });
     assert.equal(run.status, 0, run.error?.message ?? run.stderr + run.stdout);
     const report = JSON.parse(run.stdout);

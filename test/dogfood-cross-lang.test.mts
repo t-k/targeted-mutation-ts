@@ -184,7 +184,7 @@ describe('Cross-language dogfooding improvements', () => {
           '--test', 'test/http.test.mjs',
           '--format', 'text',
         ], dir);
-        assert.equal(res.status, 0, res.stderr);
+        assert.equal(res.status, 2, res.stderr);
         assert.match(res.stdout, /INPUT GAP src\/http\.mjs:2:/);
         assert.match(res.stdout, /note: HTTP 1xx status \(199\).*RFC 9110/);
         assert.match(res.stdout, /to ignore: \/\/ tmt:ignore\[comparison-threshold@\d+\] <reason>/);
@@ -425,7 +425,7 @@ describe('Cross-language dogfooding improvements', () => {
           '--require-exercised',
           '--format', 'json',
         ], dir);
-        assert.equal(res.status, 0, `Expected exit 0 when timeout mutant is exercised, got ${res.status}: ${res.stderr}`);
+        assert.equal(res.status, 2, `Expected exit 2 when timeout mutant is exercised, got ${res.status}: ${res.stderr}`);
         const report = JSON.parse(res.stdout);
         assert.equal(report.evaluation, 'evaluated');
         assert.ok(report.mutants.some(m => m.status === 'timeout'), 'Expected at least one timeout mutant');

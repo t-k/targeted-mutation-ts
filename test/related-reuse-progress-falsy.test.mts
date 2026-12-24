@@ -72,7 +72,7 @@ test('Issue 1: CLI --related --progress copies the project once (reusing workspa
     const res = spawnSync(process.execPath, [
       cli, 'analyze', dir, 'src/value.ts', '--related', '--progress', '--format', 'json',
     ], { encoding: 'utf8' });
-    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.status, 2, res.stderr);
     const copyLines = res.stderr.split('\n').filter(line => line.includes('Copying project to temporary workspace...'));
     assert.equal(copyLines.length, 1, `Expected exactly 1 project copy, got ${copyLines.length}:\n${res.stderr}`);
     const report = JSON.parse(res.stdout);
@@ -113,7 +113,7 @@ test('Issue 1 & 4: PICT related-copy-reuse matrix verifies single copy, no temp 
       }
       writeFileSync(join(dir, 'test/unrelated.test.ts'), "import { expect, test } from 'vitest';\ntest('u', () => { expect(1).toBe(1); });\n");
 
-      const args = [cli, 'analyze', dir, 'src/target.ts', '--progress', '--format', 'json'];
+      const args = [cli, 'analyze', dir, 'src/target.ts', '--progress', '--no-fail-on-gaps', '--format', 'json'];
       if (relatedMode === 'On') args.push('--related');
       if (consumerPath === 'Audit') args.push('--audit');
       if (consumerPath === 'DisjointTestError') args.push('--test', 'test/unrelated.test.ts');
@@ -375,21 +375,21 @@ test('Issue 3: CLI --type-check narrows rowOffsets[mid] ?? 0 suggestion to NaN o
     const withTc = spawnSync(process.execPath, [
       cli, 'analyze', dir, 'src/offsets.ts', '--type-check', '--format', 'text',
     ], { encoding: 'utf8' });
-    assert.equal(withTc.status, 0, withTc.stderr);
+    assert.equal(withTc.status, 2, withTc.stderr);
     assert.match(withTc.stdout, /add a test in which `rowOffsets\[mid\]` is NaN\b/);
     assert.doesNotMatch(withTc.stdout, /0n, ''/);
 
     const autoTc = spawnSync(process.execPath, [
       cli, 'analyze', dir, 'src/offsets.ts', '--format', 'text',
     ], { encoding: 'utf8' });
-    assert.equal(autoTc.status, 0, autoTc.stderr);
+    assert.equal(autoTc.status, 2, autoTc.stderr);
     assert.match(autoTc.stdout, /add a test in which `rowOffsets\[mid\]` is NaN\b/);
     assert.doesNotMatch(autoTc.stdout, /0n, ''/);
 
     const withoutTc = spawnSync(process.execPath, [
       cli, 'analyze', dir, 'src/offsets.ts', '--no-type-check', '--format', 'text',
     ], { encoding: 'utf8' });
-    assert.equal(withoutTc.status, 0, withoutTc.stderr);
+    assert.equal(withoutTc.status, 2, withoutTc.stderr);
     assert.match(withoutTc.stdout, /add a test in which `rowOffsets\[mid\]` is 0n, '', false or NaN\b/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -431,7 +431,7 @@ test('Review fix: --related discards reused copy when Vitest config mutates work
     const res = spawnSync(process.execPath, [
       cli, 'analyze', dir, 'src/val.ts', '--related', '--progress', '--format', 'json',
     ], { encoding: 'utf8', env: { ...process.env, TMPDIR: childTmp, TEMP: childTmp, TMP: childTmp } });
-    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.status, 2, res.stderr);
     const report = JSON.parse(res.stdout);
     assert.equal(report.evaluation, 'evaluated');
     const copyLines = res.stderr.split('\n').filter(line => line.includes('Copying project to temporary workspace...'));

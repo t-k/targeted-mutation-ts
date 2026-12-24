@@ -70,7 +70,7 @@ export default defineConfig({
       '--format', 'json',
     ], { encoding: 'utf8', timeout: 120_000 });
 
-    assert.equal(res.status, 0, `expected exit 0, got ${res.status}\nstderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
+    assert.equal(res.status, 2, `expected exit 2, got ${res.status}\nstderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
     const report = JSON.parse(res.stdout);
     assert.equal(report.evaluation, 'evaluated', `expected evaluated campaign, got ${report.evaluation}`);
     assert.equal(report.sessionFailure, undefined);
@@ -99,7 +99,7 @@ export default defineConfig({
       '--checkpoint', ckptPath,
       '--format', 'json',
     ], { encoding: 'utf8', timeout: 60_000 });
-    assert.equal(resumeRes.status, 0, resumeRes.stderr);
+    assert.equal(resumeRes.status, 2, resumeRes.stderr);
     const resumed = JSON.parse(resumeRes.stdout);
     assert.equal(resumed.evaluation, 'evaluated');
     assert.ok(resumed.checkpoint?.reused >= report.mutants.length - report.mutants.filter(m => m.status === 'ignored').length);
@@ -163,7 +163,7 @@ export default defineConfig({
       '--format', 'json',
     ], { encoding: 'utf8', timeout: 120_000 });
 
-    assert.equal(res.status, 0, `expected exit 0, got ${res.status}\nstderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
+    assert.equal(res.status, 2, `expected exit 2, got ${res.status}\nstderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
     const report = JSON.parse(res.stdout);
     assert.equal(report.evaluation, 'evaluated');
     assert.equal(report.mutants.filter(m => m.status === 'unevaluated').length, 0);
@@ -264,7 +264,7 @@ export default defineConfig({
       '--format', 'json',
     ], { encoding: 'utf8', timeout: 120_000 });
 
-    assert.equal(res.status, 0, `expected exit 0, got ${res.status}\nstderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
+    assert.equal(res.status, 2, `expected exit 2, got ${res.status}\nstderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
     const report = JSON.parse(res.stdout);
     assert.equal(report.evaluation, 'evaluated');
     assert.ok(report.mutants.some(m => m.status === 'timeout'), 'expected timed-out fresh trial');

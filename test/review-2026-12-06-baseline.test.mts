@@ -124,7 +124,7 @@ test('A3 CLI: a --test run does not hide a finding behind the entry recorded for
   const dir = a3Project();
   try {
     const write = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/f.test.mjs', '--write-baseline', 'b.json', '--format', 'json'], dir);
-    assert.equal(write.status, 0, write.stderr);
+    assert.equal(write.status, 2, write.stderr);
     const recorded = JSON.parse(readFileSync(join(dir, 'b.json'), 'utf8')).findings;
     assert.ok(recorded.length > 0 && recorded.every(entry => entry.line === 2));
     const read = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/g.test.mjs', '--baseline', 'b.json', '--fail-on-gaps', '--format', 'json'], dir);
@@ -142,10 +142,10 @@ test('A3 CLI: a --test run with --write-baseline keeps the entry of another occu
   const dir = a3Project();
   try {
     const first = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/f.test.mjs', '--write-baseline', 'b.json', '--format', 'json'], dir);
-    assert.equal(first.status, 0, first.stderr);
+    assert.equal(first.status, 2, first.stderr);
     const before = readFileSync(join(dir, 'b.json'), 'utf8');
     const second = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/g.test.mjs', '--write-baseline', 'b.json', '--format', 'json'], dir);
-    assert.equal(second.status, 0, second.stderr);
+    assert.equal(second.status, 2, second.stderr);
     assert.equal(readFileSync(join(dir, 'b.json'), 'utf8'), before);
     assert.match(second.stderr, /was not recorded/);
     assert.match(second.stderr, /--test/);
@@ -171,7 +171,7 @@ test('B3: config baseline and skipKilledFrom resolve against the project root, C
     assert.equal(fromRoot.status, 0, fromRoot.stderr);
     const analyzed = runCli(['analyze', 'pkg', '--format', 'json'], root);
     assert.doesNotMatch(analyzed.stderr, /ENOENT|not found/, analyzed.stderr);
-    assert.equal(analyzed.status, 0, analyzed.stderr);
+    assert.equal(analyzed.status, 2, analyzed.stderr);
     // A CLI flag still names a path from where the command runs.
     const cliMissing = runCli(['analyze', 'pkg', '--baseline', 'tmt-baseline.json', '--format', 'json'], root);
     assert.equal(cliMissing.status, 1);

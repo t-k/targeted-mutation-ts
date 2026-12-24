@@ -233,7 +233,7 @@ it('checks affordability with wide margin', () => {
 `);
     const runResult = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--mutators', 'targeted', '--format', 'json'],
       { encoding: 'utf8', timeout: 60_000 });
-    assert.equal(runResult.status, 0, runResult.stderr);
+    assert.equal(runResult.status, 2, runResult.stderr);
     const report = JSON.parse(runResult.stdout);
     const marginMutant = report.mutants.find(m => m.rule === 'comparison-margin/v1');
     assert.equal(marginMutant?.status, 'survived');

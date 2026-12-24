@@ -259,7 +259,7 @@ it('normalizes single dash', () => {
 `);
     const runResult = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--mutators', 'targeted', '--format', 'json'],
       { encoding: 'utf8', timeout: 60_000 });
-    assert.equal(runResult.status, 0, runResult.stderr);
+    assert.equal(runResult.status, 2, runResult.stderr);
     const report = JSON.parse(runResult.stdout);
     const spreadGap = report.diagnostics.find(d => d.rule === targetedRules.spreadDrop);
     const prefixGap = report.diagnostics.find(d => d.rule === targetedRules.prefixSubstring);

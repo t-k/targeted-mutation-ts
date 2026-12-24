@@ -254,7 +254,7 @@ describe('O-3: the initial estimate follows the tests the edits reach', () => {
     }
     withProject(files, root => {
       const result = cli(['analyze', root, 'subject.ts', '--mutators', 'full', '--concurrency', '1', '--progress', '--format', 'json']);
-      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.status, 2, result.stderr);
       const line = /Baseline passed \(\d+ tests, ([\d.]+)s\)\. Running (\d+) mutant\(s\) \(est\. (?:~(\d+)s|<1s)\)/.exec(result.stderr);
       assert.ok(line, result.stderr);
       const [, baselineSeconds, count, estimate = '0'] = line;

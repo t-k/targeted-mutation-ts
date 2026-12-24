@@ -108,7 +108,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       const run = spawnSync(process.execPath, [
         cli, 'analyze', root, 'src/age.ts', 'src/legacy.cjs', '--deterministic', '--audit', '--format', 'json',
       ], { encoding: 'utf8', timeout: 60_000 });
-      assert.equal(run.status, 0, run.stderr + run.stdout);
+      assert.equal(run.status, 2, run.stderr + run.stdout);
       const report = JSON.parse(run.stdout);
       assert.equal(report.evaluation, 'evaluated');
       assert.equal(report.instrumented.status, 'passed');
@@ -171,7 +171,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       const shared = spawnSync(process.execPath, [
         cli, 'analyze', root, 'src/subject.ts', 'src/names.ts', '--mutators', 'full', '--concurrency', '2', '--verify-trials', '4', '--baseline-timeout', '30', '--timeout', '5', '--format', 'json',
       ], { encoding: 'utf8', timeout: 120_000 });
-      assert.equal(shared.status, 0, shared.stderr + shared.stdout);
+      assert.equal(shared.status, 2, shared.stderr + shared.stdout);
       const sharedReport = JSON.parse(shared.stdout);
       assert.equal(sharedReport.evaluation, 'evaluated');
       assert.equal(sharedReport.operatorExecution, 'session');
@@ -181,7 +181,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       const isolated = spawnSync(process.execPath, [
         cli, 'analyze', root, 'src/subject.ts', 'src/names.ts', '--mutators', 'full', '--isolated-trials', '--baseline-timeout', '30', '--timeout', '5', '--format', 'json',
       ], { encoding: 'utf8', timeout: 120_000 });
-      assert.equal(isolated.status, 0, isolated.stderr + isolated.stdout);
+      assert.equal(isolated.status, 2, isolated.stderr + isolated.stdout);
       const isolatedReport = JSON.parse(isolated.stdout);
       assert.equal(isolatedReport.operatorExecution, 'session');
       assert.equal(isolatedReport.trials.inWorker, 0);
@@ -413,7 +413,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       const run = spawnSync(process.execPath, [
         cli, 'analyze', root, 'src/fees.ts', '--related', '--suggest-assertions', '--format', 'json',
       ], { encoding: 'utf8', timeout: 60_000 });
-      assert.equal(run.status, 0, run.stderr + run.stdout);
+      assert.equal(run.status, 2, run.stderr + run.stdout);
       const report = JSON.parse(run.stdout);
       assert.equal(report.evaluation, 'evaluated');
       assert.deepEqual(report.selection.tests, ['test/fees.test.ts']);
@@ -445,7 +445,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       const run = spawnSync(process.execPath, [
         cli, 'analyze', root, 'src/seed.mjs', '--suggest-assertions', '--format', 'json',
       ], { encoding: 'utf8', timeout: 60_000 });
-      assert.equal(run.status, 0, run.stderr + run.stdout);
+      assert.equal(run.status, 2, run.stderr + run.stdout);
       const report = JSON.parse(run.stdout);
       assert.equal(report.evaluation, 'evaluated');
       const suggested = report.diagnostics.map(d => d.suggestedTest).filter(Boolean);

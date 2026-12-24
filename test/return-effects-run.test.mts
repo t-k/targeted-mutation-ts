@@ -36,7 +36,7 @@ async function analyzeProject(runner: string, args: string[] = [], format = 'jso
   const root = mkdtempSync(join(tmpdir(), 'tmt-return-'));
   try {
     for (const [name, content] of Object.entries(project(runner))) writeFileSync(join(root, name), content);
-    const { stdout } = await run(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--runner', runner, '--format', format, ...args], { timeout: 120_000, maxBuffer: 1 << 26 });
+    const { stdout } = await run(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--runner', runner, '--format', format, '--no-fail-on-gaps', ...args], { timeout: 120_000, maxBuffer: 1 << 26 });
     return format === 'json' ? JSON.parse(stdout) : stdout;
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 function analyze(...args) {
-  const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', ...args], { encoding: 'utf8', timeout: 90_000 });
+  const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', ...args], { encoding: 'utf8', timeout: 90_000 });
   assert.equal(run.status, 0, run.error?.message ?? run.stderr + run.stdout);
   return JSON.parse(run.stdout);
 }
@@ -261,7 +261,7 @@ test('analyze succeeds via the TypeScript parser when the native addon is unavai
       }
       const run = spawnSync(process.execPath, [join(tool, 'bin/tmt.mjs'), 'analyze', project, 'src/eligibility.ts', '--format', 'json'],
         { encoding: 'utf8', timeout: 60_000 });
-      assert.equal(run.status, 0, `${label}: ${run.stderr}${run.stdout}`);
+      assert.equal(run.status, 2, `${label}: ${run.stderr}${run.stdout}`);
       const report = JSON.parse(run.stdout);
       assert.equal(report.evaluation, 'evaluated', label);
       assert.equal(report.extraction[0].path, 'fallback', label);

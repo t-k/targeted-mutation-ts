@@ -73,7 +73,7 @@ test('implicit package detection distinguishes erased declarations and runtime E
 });
 
 function analyze(root, filename) {
-  const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, filename, '--audit'],
+  const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, filename, '--audit', '--no-fail-on-gaps'],
     { encoding: 'utf8', timeout: 45_000 });
   assert.equal(run.status, 0, run.error?.message ?? (run.stderr + run.stdout));
   return JSON.parse(run.stdout);

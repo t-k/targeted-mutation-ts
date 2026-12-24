@@ -203,7 +203,7 @@ describe('v0.11.3 dogfood fixes: SARIF, witness columns, and witness tmt:ignore'
       ].join('\n'));
 
       // Default instrumented node run suggests assert.equal (not expect().toBe()).
-      const normalOut = execFileSync(process.execPath, [cli, 'analyze', dir, '--runner', 'node', '--format', 'json'], { encoding: 'utf8' });
+      const normalOut = execFileSync(process.execPath, [cli, 'analyze', dir, '--runner', 'node', '--no-fail-on-gaps', '--format', 'json'], { encoding: 'utf8' });
       const normalReport = JSON.parse(normalOut);
       const suggested = normalReport.diagnostics.map(d => d.suggestedTest).filter(Boolean);
       assert.ok(suggested.length >= 1, 'expected at least one suggestedTest');
@@ -229,7 +229,7 @@ describe('v0.11.3 dogfood fixes: SARIF, witness columns, and witness tmt:ignore'
       assert.match(todos, /\/\/ source test: test\/party\.test\.mjs > small party/);
 
       // --runner node --audit succeeds and falls back to uninstrumented source-rewrite.
-      const auditOut = execFileSync(process.execPath, [cli, 'analyze', dir, '--runner', 'node', '--audit', '--format', 'json'], { encoding: 'utf8' });
+      const auditOut = execFileSync(process.execPath, [cli, 'analyze', dir, '--runner', 'node', '--audit', '--no-fail-on-gaps', '--format', 'json'], { encoding: 'utf8' });
       const auditReport = JSON.parse(auditOut);
       assert.equal(auditReport.evaluation, 'evaluated');
       assert.equal(auditReport.operatorExecution, 'source-rewrite');

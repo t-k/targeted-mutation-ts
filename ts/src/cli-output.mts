@@ -337,8 +337,10 @@ Output & Baselines:
                                 A test gap is an edit that no test detected, with the missing input or assertion.
   --summary by-function         Count survivors, gaps, and unreached edits per file and enclosing function
                                 (text and markdown table; "functionSummary" in JSON).
-  --fail-on-gaps                Exit with code 2 when one or more test gaps are reported.
-  --ignore-likely-equivalent    With --fail-on-gaps: do not fail the gate on likely-equivalent gaps alone (still reported in tally).
+  --fail-on-gaps                Exit with code 2 when one or more test gaps are reported (default).
+  --no-fail-on-gaps             Do not exit with code 2 for test gaps ("failOnGaps": false in the config).
+                                Errors, incomplete runs and signals keep their exit codes.
+  --ignore-likely-equivalent    Do not exit with code 2 for likely-equivalent gaps alone (still reported in tally).
   --require-exercised           Exit with code 1 when the selected scope has no edit sites or no edit is exercised by tests.
   --json-out FILE               Also write the JSON report to FILE (can be combined with --format text).
   --sarif-out FILE              Also write the SARIF report to FILE (can be combined with --format text).
@@ -350,7 +352,15 @@ Output & Baselines:
   --mode script|module          extract: parse goal.
   --dialect ts|tsx              extract: source dialect.
   -h, --help                    Show this help.
-  -v, --version                 Show the version.`;
+  -v, --version                 Show the version.
+
+Exit codes of analyze (the first that applies):
+  130, 143                      Interrupted by SIGINT or SIGTERM (the first signal counts).
+  1                             Error: wrong arguments or configuration, a failing baseline, a source file that does
+                                not parse, or --require-exercised not met.
+  3                             The run is incomplete: some edit could not be judged.
+  2                             Test gaps remain (see --no-fail-on-gaps).
+  0                             None of the above.`;
 
 export function chooseFormat(requested: string | undefined, terminal: boolean): string {
   if (requested === undefined) return terminal ? 'text' : 'json';

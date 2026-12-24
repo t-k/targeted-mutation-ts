@@ -14,7 +14,7 @@ mkdirSync(output, { recursive: true });
 
 const analysis = await analyze(fixture, ['src/eligibility.tsx', 'src/save.tsx'], { runner: 'playwright', spec: 'spec.json', audit: true });
 assert.equal(analysis.evaluation, 'evaluated', String((analysis.baseline as { output?: string } | undefined)?.output ?? ''));
-assert.deepEqual(analysis.diagnostics.map(gap => gap.verification), [
+assert.deepEqual(analysis.diagnostics.map((gap: object) => (gap as { verification?: unknown }).verification), [
   { baselineWithWitness: 'passed', rewriteWithWitness: 'failed' },
   { baselineWithWitness: 'passed', rewriteWithWitness: 'failed' },
 ]);

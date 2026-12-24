@@ -19,7 +19,7 @@ function exec(command, args, env = process.env, timeout = 300_000) {
 }
 
 function analyzeAudit(root, ...scope) {
-  return JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/eligibility.tsx', 'src/save.tsx',
+  return JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/eligibility.tsx', 'src/save.tsx',
     '--runner', 'playwright', '--spec', 'spec.json', '--audit', ...scope]));
 }
 
@@ -61,7 +61,7 @@ test('isolated Playwright rewrites reveal an age boundary and a pending submissi
 
     // Also verify `--spec spec.json` WITHOUT `--audit` (warm session path) confirms both witnesses cleanly.
     const sessionSpec = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/eligibility.tsx', 'src/save.tsx', '--runner', 'playwright', '--spec', 'spec.json',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/eligibility.tsx', 'src/save.tsx', '--runner', 'playwright', '--spec', 'spec.json',
     ]));
     assert.equal(sessionSpec.operatorExecution, 'session');
     assert.deepEqual(sessionSpec.diagnostics.map(gap => gap.verification), [
@@ -232,7 +232,7 @@ test('renders browser form state without pinning subtotal value', async ({ page,
 
     // Part A: Pure warm session (shipping + client + unused — zero server state pollution, so server boots ONCE!).
     const report = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/shipping.ts', 'src/client.ts', 'src/unused.ts', '--runner', 'playwright',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/shipping.ts', 'src/client.ts', 'src/unused.ts', '--runner', 'playwright',
     ], { ...process.env, TMT_TEST_BOOT_LOG: bootLog }));
 
     assert.equal(report.runner, 'playwright');
@@ -277,7 +277,7 @@ test('renders browser form state without pinning subtotal value', async ({ page,
 
     // Part B: `--deterministic` skips eligible comparison trials via Lean `tmt-decide` (`evidence: "predicted"`).
     const detReport = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/shipping.ts', '--runner', 'playwright', '--deterministic',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/shipping.ts', '--runner', 'playwright', '--deterministic',
       '--test', 'e2e/shop.spec.ts',
     ]));
     const predictedThreshold = detReport.mutants.find(m => m.rule === 'comparison-threshold/v1' && m.replacement === '4999');
@@ -296,7 +296,7 @@ test('acquires and releases exclusive server lock', async ({ page }) => {
 `);
     rmSync(bootLog, { force: true });
     const lockReport = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/lock.ts', '--runner', 'playwright', '--test', 'e2e/lock.spec.ts',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/lock.ts', '--runner', 'playwright', '--test', 'e2e/lock.spec.ts',
     ], { ...process.env, TMT_TEST_BOOT_LOG: bootLog }));
     assert.equal(lockReport.evaluation, 'evaluated');
     const cleanupMutant = lockReport.mutants.find(m => m.rule === 'cleanup-dropped/v1');
@@ -311,7 +311,7 @@ test('acquires and releases exclusive server lock', async ({ page }) => {
 
     // Part D: `--isolated-trials` activates browser-only switches cleanly and kills `!valid` drop.
     const isoClientReport = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/client.ts', '--runner', 'playwright', '--isolated-trials', '--test', 'e2e/shop.spec.ts',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/client.ts', '--runner', 'playwright', '--isolated-trials', '--test', 'e2e/shop.spec.ts',
     ]));
     assert.equal(isoClientReport.evaluation, 'evaluated');
     assert.equal(isoClientReport.trials.inWorker, 0);
@@ -324,7 +324,7 @@ test('acquires and releases exclusive server lock', async ({ page }) => {
     // Part D2: `--mutators full` shares trial execution across overlapping built-in/targeted mutations (`price * qty` -> `price / qty`)
     // and attaches relational-complement / ConditionalExpression diagnostics on Playwright with 100% `--audit` verdict parity.
     const fullSessionReport = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/shipping.ts', 'src/client.ts', '--runner', 'playwright', '--mutators', 'full', '--test', 'e2e/shop.spec.ts',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/shipping.ts', 'src/client.ts', '--runner', 'playwright', '--mutators', 'full', '--test', 'e2e/shop.spec.ts',
     ]));
     assert.equal(fullSessionReport.evaluation, 'evaluated');
     assert.equal(fullSessionReport.operatorExecution, 'session');
@@ -335,7 +335,7 @@ test('acquires and releases exclusive server lock', async ({ page }) => {
     assert.ok(arithFullBuiltin?.sharedWith, 'Playwright --mutators full should share execution on overlapping arithmetic swap');
 
     const fullAuditClient = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/client.ts', '--runner', 'playwright', '--mutators', 'full', '--audit', '--test', 'e2e/shop.spec.ts',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/client.ts', '--runner', 'playwright', '--mutators', 'full', '--audit', '--test', 'e2e/shop.spec.ts',
     ]));
     const auditMap = new Map(fullAuditClient.mutants.map(m => [`${m.location.start}:${m.location.end}:${m.rule ?? m.mutatorName}:${m.replacement}`, m.status]));
     for (const m of fullSessionReport.mutants.filter(x => x.location.file === 'src/client.ts')) {
@@ -451,7 +451,7 @@ test('unrelated page load without overview module', async ({ page }) => {
 `);
 
     const report = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/overview.ts', '--runner', 'playwright', '--mutators', 'full', '--project', 'chromium',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/overview.ts', '--runner', 'playwright', '--mutators', 'full', '--project', 'chromium',
     ]));
     assert.equal(report.operatorExecution, 'session');
     assert.equal(report.evaluation, 'evaluated');
@@ -484,7 +484,7 @@ test('unrelated page load without overview module', async ({ page }) => {
 
     // 4. Text output includes compact `(reached by: ...)` hint on the survivor lacking a specialized gap diagnostic.
     const textOutput = exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/overview.ts', '--runner', 'playwright', '--mutators', 'full', '--project', 'chromium', '--format', 'text',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/overview.ts', '--runner', 'playwright', '--mutators', 'full', '--project', 'chromium', '--format', 'text',
     ]);
     assert.match(textOutput, /EqualityOperator:.*\(reached by: e2e\/overview\.spec\.ts > renders overview items boundary\)/);
   } finally {
@@ -589,7 +589,7 @@ test('nested suffix match must not be selected', async () => {
       '--project', 'chromium',
       '--test', 'e2e/selected.spec.ts',
     ], { encoding: 'utf8', timeout: 120_000, env: { ...process.env, SERVE_FROZEN: '1' } });
-    assert.equal(singleFallbackRun.status, 1, `expected exit 1 for unconfirmed frozen fallback, got ${singleFallbackRun.status}\n${singleFallbackRun.stderr}`);
+    assert.equal(singleFallbackRun.status, 3, `expected exit 3 for unconfirmed frozen fallback, got ${singleFallbackRun.status}\n${singleFallbackRun.stderr}`);
     const singleFallback = JSON.parse(singleFallbackRun.stdout);
     assert.equal(singleFallback.operatorExecution, 'source-rewrite');
     assert.equal(singleFallback.baseline?.status, 'passed');
@@ -604,7 +604,7 @@ test('nested suffix match must not be selected', async () => {
       '--project', 'chromium', '--project', 'chromium-alt',
       '--test', 'e2e/selected.spec.ts',
     ], { encoding: 'utf8', timeout: 120_000, env: { ...process.env, SERVE_FROZEN: '1' } });
-    assert.equal(multiFallbackRun.status, 1, `expected exit 1 for unconfirmed frozen fallback, got ${multiFallbackRun.status}\n${multiFallbackRun.stderr}`);
+    assert.equal(multiFallbackRun.status, 3, `expected exit 3 for unconfirmed frozen fallback, got ${multiFallbackRun.status}\n${multiFallbackRun.stderr}`);
     const multiFallback = JSON.parse(multiFallbackRun.stdout);
     assert.equal(multiFallback.operatorExecution, 'source-rewrite');
     assert.equal(multiFallback.baseline?.status, 'passed');
@@ -614,7 +614,7 @@ test('nested suffix match must not be selected', async () => {
 
     // 3. Warm session with same --project and --test uses the exact same project and file scope.
     const warmRun = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/badge.ts',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/badge.ts',
       '--runner', 'playwright', '--mutators', 'targeted',
       '--project', 'chromium',
       '--test', 'e2e/selected.spec.ts',
@@ -704,7 +704,7 @@ test('checks frozen clock badge', async ({ page }) => {
       '--runner', 'playwright', '--mutators', 'targeted',
       '--project', 'chromium', '--test', 'e2e/clock.spec.ts',
     ], { encoding: 'utf8', timeout: 120_000, env: { ...process.env, SERVE_FROZEN: '1' } });
-    assert.equal(frozenJsonRun.status, 1, `expected exit 1 for incomplete frozen bundle run, got ${frozenJsonRun.status}\n${frozenJsonRun.stderr}`);
+    assert.equal(frozenJsonRun.status, 3, `expected exit 3 for incomplete frozen bundle run, got ${frozenJsonRun.status}\n${frozenJsonRun.stderr}`);
     const frozenJson = JSON.parse(frozenJsonRun.stdout);
     assert.equal(frozenJson.operatorExecution, 'source-rewrite');
     assert.equal(frozenJson.sessionFallbackReason, 'no-runtime-switch-observations');
@@ -720,7 +720,7 @@ test('checks frozen clock badge', async ({ page }) => {
       '--project', 'chromium', '--test', 'e2e/clock.spec.ts',
       '--format', 'text',
     ], { encoding: 'utf8', timeout: 120_000, env: { ...process.env, SERVE_FROZEN: '1' } });
-    assert.equal(frozenTextRun.status, 1, frozenTextRun.stderr);
+    assert.equal(frozenTextRun.status, 3, frozenTextRun.stderr);
     const frozenText = frozenTextRun.stdout;
     assert.match(frozenText, /Warning: no runtime switch observations were recorded and source-rewrite edits may not have reached the app/);
     assert.match(frozenText, /external daemon or serves a prebuilt UI bundle/);
@@ -729,7 +729,7 @@ test('checks frozen clock badge', async ({ page }) => {
     // 2. Copied-source run: warm session reports kills with reaching test identities,
     //    while the unvisited branch (line 5) retains its existing `unreached` status.
     const sourceJson = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/clock.ts',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/clock.ts',
       '--runner', 'playwright', '--mutators', 'targeted',
       '--project', 'chromium', '--test', 'e2e/clock.spec.ts',
     ], { ...process.env, SERVE_FROZEN: '0' }));
@@ -865,7 +865,7 @@ test('checks rendered state', async ({ page }) => {
 
     // 2. Resume with the same checkpoint and verify cached outcomes are reused.
     const resumed = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/widget.ts',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/widget.ts',
       '--runner', 'playwright', '--mutators', 'full',
       '--project', 'chromium', '--test', 'e2e/widget.spec.ts',
       '--timeout', '30', '--checkpoint', ckptPath, '--format', 'json',
@@ -928,7 +928,7 @@ server.listen(Number(process.env.PORT), '127.0.0.1');
     for (const [name, source] of Object.entries<any>(specs)) writeFileSync(join(root, 'e2e', name), source);
 
     const report = JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/label.ts', '--runner', 'playwright', '--project', 'chromium',
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/label.ts', '--runner', 'playwright', '--project', 'chromium',
     ]));
     check(report);
   } finally {
@@ -1089,7 +1089,7 @@ test('free shipping starts at 5000 yen', async ({ page }) => {
 });
 `);
     const analyze = (...extra) => JSON.parse(exec(process.execPath, [
-      'bin/tmt.mjs', 'analyze', root, 'src/badge.ts', '--runner', 'playwright', ...extra,
+      'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/badge.ts', '--runner', 'playwright', ...extra,
     ]));
     check(analyze);
   } finally {
@@ -1162,7 +1162,7 @@ test('Playwright retries an unconfirmed timeout on checkpoint resume', () => {
         'bin/tmt.mjs', 'analyze', root, 'subject.mjs', '--runner', 'playwright',
         '--project', 'chromium', '--test', 'e2e/frozen.spec.mjs', '--checkpoint', join(root, 'resume.jsonl'), '--format', 'json',
       ], { encoding: 'utf8', timeout: 120_000 });
-      assert.equal(run.status, 1, run.stderr || run.stdout);
+      assert.equal(run.status, 3, run.stderr || run.stdout);
       const report = JSON.parse(run.stdout);
       assert.equal(report.sessionFallbackReason, 'no-runtime-switch-observations', run.stdout);
       assert.equal(report.evaluation, 'incomplete');
@@ -1312,7 +1312,7 @@ test('Playwright does not count state an earlier edit left outside the server as
     const analyze = (...flags) => {
       rmSync(state, { force: true });
       rmSync(runs, { force: true });
-      return JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/rules.ts', '--runner', 'playwright', '--mutators', 'targeted', ...flags],
+      return JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/rules.ts', '--runner', 'playwright', '--mutators', 'targeted', ...flags],
         { ...process.env, TMT_TEST_STATE: state, TMT_TEST_RUNS: runs }));
     };
     const boundary = (report, line) => report.mutants.find(m => m.location.line === line && m.rule === 'comparison-boundary/v1');
@@ -1352,7 +1352,7 @@ test.afterEach(({}, info) => {
     const waits = join(outside, 'waits');
     const analyze = env => {
       rmSync(waits, { force: true });
-      const report = JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/rules.ts', '--lines', 'src/rules.ts:2-2', '--runner', 'playwright', '--mutators', 'full'],
+      const report = JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/rules.ts', '--lines', 'src/rules.ts:2-2', '--runner', 'playwright', '--mutators', 'full'],
         { ...process.env, TMT_TEST_STATE: join(outside, 'state'), TMT_TEST_RUNS: join(outside, 'runs'), TMT_TEST_WAITS: waits, ...env }));
       return { report, waits: readFileSync(waits, 'utf8').trim().split('\n').map(Number) };
     };
@@ -1450,7 +1450,7 @@ test('shows the size', async ({ page }) => {
     });
     const before = snapshot();
     assert.ok(before.some(([path]) => String(path).includes('tiny-dep')), JSON.stringify(before.map(([path]) => path)));
-    const report = JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/rules.ts', '--runner', 'playwright']));
+    const report = JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/rules.ts', '--runner', 'playwright']));
     assert.equal(report.operatorExecution, 'session', JSON.stringify(report).slice(0, 2_000));
     assert.equal(report.mutants.find(m => m.rule === 'comparison-boundary/v1').status, 'killed');
     assert.deepEqual(snapshot(), before);

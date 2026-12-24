@@ -318,28 +318,24 @@ test('Dogfooding UX fixes: webServer.port + 127.0.0.1 baseURL, baseline stderr s
     const expanded = validateAndExpandInputs(join(dir, 'packages', 'sub'), ['src'], {});
     assert.deepEqual(expanded.files, ['src/item.ts']);
 
-    // 3. Config unknown-key warnings with typo suggestions + `projects` / `deterministic` / `displaceThresholds` merging.
-    const warnings = [];
+    // 3. Config unknown-key errors with typo suggestions + `projects` / `deterministic` / `displaceThresholds` merging.
     const merged = mergeProjectConfig(
       {
         runner: 'playwright',
         projects: ['chromium'],
         deterministic: true,
         displaceThresholds: true,
-        test: ['e2e/a.spec.ts'],
-        include: ['src'],
       },
       {},
       [],
-      { sourceName: 'targeted-mutation.config.json', onWarning: msg => warnings.push(msg) },
+      { sourceName: 'targeted-mutation.config.json' },
     );
     assert.equal(merged.values.runner, 'playwright');
     assert.deepEqual(merged.values.project, ['chromium']);
     assert.equal(merged.values.deterministic, true);
     assert.equal(merged.values['displace-thresholds'], true);
-    assert.equal(warnings.length, 2);
-    assert.match(warnings[0], /did you mean "tests"\?/);
-    assert.match(warnings[1], /did you mean "files"\?/);
+    assert.throws(() => mergeProjectConfig({ test: ['e2e/a.spec.ts'], include: ['src'] }, {}, []),
+      /unknown key "test" \(did you mean "tests"\?\)\n.*unknown key "include" \(did you mean "files"\?\)/);
 
     // 4. Baseline stderr output surfaced even when `baseline.errors` has `Process from config.webServer...`.
     const baselineText = renderText({

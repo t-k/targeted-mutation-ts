@@ -121,7 +121,7 @@ npx targeted-mutation explain <id-or-prefix> --from report.json    # inspect a s
 For apps with both Vitest unit tests and Playwright E2E tests, run Vitest first and feed its JSON report to Playwright so E2E only tests surviving/unreached edits:
 
 ```sh
-npx targeted-mutation analyze --json-out vitest-report.json . src
+npx targeted-mutation analyze --no-fail-on-gaps --json-out vitest-report.json . src
 npx targeted-mutation analyze --runner playwright --skip-killed-from vitest-report.json --progress --checkpoint .tmt-pw.jsonl --timeout 120 . src
 ```
 
@@ -132,12 +132,12 @@ npx targeted-mutation analyze --runner playwright --skip-killed-from vitest-repo
 The same flow works for two Vitest configurations, such as fast unit tests and integration tests that start emulators or servers. `--skip-killed-from` skips only the edits the first run killed, so the second run evaluates the edits that survived or were unreached there:
 
 ```sh
-npx targeted-mutation analyze --json-out unit.json . 'src/lib/**/*.ts'
+npx targeted-mutation analyze --no-fail-on-gaps --json-out unit.json . 'src/lib/**/*.ts'
 npx targeted-mutation analyze --config vitest.integration.config.ts --skip-killed-from unit.json \
   --concurrency 1 --json-out final.json . 'src/lib/**/*.ts'
 ```
 
-The second report is the verdict per edit across both runs: edits the first run killed are listed as `killed` with `"evidence": "prior-report"`, and where the second run reaches none of the edits at a place the first run reached without detecting them, the first run's survivors and test gaps are kept (`"evidence": "prior-report"`, `"priorSurvived"`), since neither suite detects them. `--fail-on-gaps` and `--write-baseline` on the second run therefore cover both suites. Survivors of the first run are run again on purpose: the integration tests often detect them, and they are usually far fewer than the unreached edits.
+The second report is the verdict per edit across both runs: edits the first run killed are listed as `killed` with `"evidence": "prior-report"`, and where the second run reaches none of the edits at a place the first run reached without detecting them, the first run's survivors and test gaps are kept (`"evidence": "prior-report"`, `"priorSurvived"`), since neither suite detects them. The exit code and `--write-baseline` of the second run therefore cover both suites, and `--no-fail-on-gaps` keeps the gaps of the first run alone from stopping a script or CI job. Survivors of the first run are run again on purpose: the integration tests often detect them, and they are usually far fewer than the unreached edits.
 
 For integer comparisons, the boundary edit records `integerBoundaryPinned: true` when the suite observed both adjacent outcomes. For example, inputs 9 and 10 pin `n >= 10`. An evaluated report with that evidence for the unchanged comparison retires an earlier threshold or margin input gap even if the boundary kill was reused. This does not add a kill or remove an assertion gap. Reports without the evidence keep the earlier finding. With `--audit`, only the current suite decides the results.
 
@@ -171,28 +171,37 @@ Write a collapsible Markdown summary for PRs and a machine-readable JSON report 
 
 ```sh
 # One-time: record existing gaps so CI only fails on newly introduced gaps
-npx targeted-mutation analyze --write-baseline tmt-baseline.json . src
+npx targeted-mutation analyze --no-fail-on-gaps --write-baseline tmt-baseline.json . src
 
-# In CI (e.g. GitHub Actions): emit Markdown summary + JSON, gate on new gaps.
+# In CI (e.g. GitHub Actions): emit Markdown summary + JSON, and exit with 2 on new gaps.
 # --since compares the revision with the working tree, so name the merge base: with a bare `origin/main`, changes
 # that landed on main after the branch was cut count as changed lines. The checkout needs the history for it
 # (`fetch-depth: 0` in actions/checkout).
 npx targeted-mutation analyze \
   --since "$(git merge-base origin/main HEAD)" \
   --baseline tmt-baseline.json \
-  --fail-on-gaps \
   --format markdown --markdown-summary \
   --json-out tmt-report.json \
   . src > "$GITHUB_STEP_SUMMARY"
 
 # For a dedicated regression-gate job that must never silently pass on an empty/unloaded scope,
 # add --require-exercised (exits 1 if 0 edits were exercised; omit on PRs that only touch docs/tests)
-npx targeted-mutation analyze --baseline tmt-baseline.json --fail-on-gaps --require-exercised . src
+npx targeted-mutation analyze --baseline tmt-baseline.json --require-exercised . src
 ```
 
 `tmts` is a short alias for the same command. `targeted-mutation --help` lists every option. Project defaults (`runner`, `files`, `exclude`, `tests`, `projects`, `mutators`, `timeout`, `baselineTimeout`, `copyExclude`, `copyInclude`, `copyExcludeGitignore`, `excludeRules`, `deterministic`, `displaceThresholds`, `failOnGaps`, etc.) can also be placed in `targeted-mutation.config.json`, `targeted-mutation.config.mjs`, or `package.json#targetedMutation`; see [Project configuration](docs/analysis.md#project-configuration).
 
-> **Exit codes:** `analyze` exits with `0` by default even when test gaps are reported (`1` on baseline/runner/parse/argument errors). Pass `--fail-on-gaps` (or set `"failOnGaps": true` in `targeted-mutation.config.json`) to exit with code `2` when one or more test gaps remain, and `--require-exercised` (or `"requireExercised": true`) to exit with code `1` when no edit sites are selected or zero edits are exercised in the current run (`killed`, `survived`, or `timeout` when reachability is recorded). When both gates are enabled, `--require-exercised` (`1`) takes precedence over `--fail-on-gaps` (`2`). Edits skipped via `--skip-killed-from` do not count as exercised in the current run (so an all-prior-killed scope exits `0` normally and `1` with `--require-exercised`). On `--runner node` without reachability instrumentation, only edits killed in the current run count as exercised: a reached but weakly asserted site with zero kills exits `1` under `--require-exercised` and `2` under `--fail-on-gaps` alone, while an unreached runner timeout with zero kills exits `1` under `--require-exercised` (and `0` under `--fail-on-gaps` alone when no gaps are reported).
+> **Exit codes of `analyze`:** the first that applies wins, from top to bottom.
+>
+> | Code | Meaning |
+> |------|---------|
+> | `130` / `143` | Interrupted by `SIGINT` / `SIGTERM`; the partial report is still written. |
+> | `1` | An error: wrong arguments or project configuration, a failing baseline, a source file that does not parse, or `--require-exercised` not met. |
+> | `3` | The run is `incomplete`: the trial of some edit broke down (`error`) or was never finished, so the report cannot say that there are no other gaps. `--write-baseline` writes nothing. `--no-fail-on-gaps` does not change this. An edit that no test reaches, or whose file no test loads (`unevaluated` with that reason), does not make a run incomplete. |
+> | `2` | One or more test gaps remain (after `--baseline`). This is the default; `--no-fail-on-gaps` or `"failOnGaps": false` in the project configuration turns it off. |
+> | `0` | None of the above. Also `--list`. |
+>
+> `--require-exercised` (or `"requireExercised": true`) exits with `1` when no edit sites are selected or zero edits are exercised in the current run (`killed`, `survived`, or `timeout` when reachability is recorded). Edits skipped via `--skip-killed-from` do not count as exercised in the current run (so an all-prior-killed scope exits `0` normally and `1` with `--require-exercised`). On `--runner node` without reachability instrumentation, only edits killed in the current run count as exercised: a reached but weakly asserted site with zero kills exits `1` under `--require-exercised` and `2` without it, while an unreached runner timeout with zero kills exits `1` under `--require-exercised` (and `0` without it when no gaps are reported).
 
 ### Reading the report
 

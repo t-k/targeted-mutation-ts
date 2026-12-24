@@ -1,6 +1,10 @@
+export type InterruptSignal = 'SIGINT' | 'SIGTERM';
+
+export const signalExitCode = (signal: InterruptSignal): number => signal === 'SIGINT' ? 130 : 143;
+
 export interface AnalyzeGateInput {
   list: boolean;
-  interruptedSignal: 'SIGINT' | 'SIGTERM' | null;
+  interruptedSignal: InterruptSignal | null;
   hasAnalysisError: boolean;
   evaluation?: string;
   failOnGaps: boolean;
@@ -31,43 +35,41 @@ export interface AnalyzeGateDecision {
   gate: AnalyzeGateSummary | null;
 }
 
+// Exit codes shared by the tools of the TMT family: 128+n for a signal, then 1 for an error, 3 for an incomplete run,
+// 2 for gaps and 0. The first that applies wins.
 export function evaluateAnalyzeGate(input: AnalyzeGateInput): AnalyzeGateDecision {
   const gateActive = !input.list && (input.failOnGaps || input.requireExercised || input.ignoreLikelyEquivalent);
+  const checksExercised = !input.list && input.requireExercised;
   let exitCode = 0;
   let gateReason: string | null = null;
   let requireExercisedError: string | null = null;
 
   if (input.interruptedSignal) {
-    exitCode = input.interruptedSignal === 'SIGINT' ? 130 : 143;
+    exitCode = signalExitCode(input.interruptedSignal);
     gateReason = `interrupted:${input.interruptedSignal}`;
   } else if (input.hasAnalysisError) {
     exitCode = 1;
-    gateReason = input.evaluation ?? 'error';
-  } else if (!input.list && input.requireExercised) {
-    if (input.evaluation === 'no_sites' || input.mutantCount === 0) {
-      gateReason = 'require-exercised:no-sites';
-      requireExercisedError = 'Error: --require-exercised failed: no edit sites in the selected scope.\n';
-      exitCode = 1;
-    } else if (input.exercisedCount === 0) {
-      const detail = !input.hasReachability
-        ? `this ${input.runner === 'node' ? '--runner node ' : ''}run did not record reachability and 0 of ${input.mutantCount} selected edit(s) were killed (${input.statusBreakdown})`
-        : `0 of ${input.mutantCount} selected edit(s) were exercised by tests (${input.statusBreakdown})`;
-      gateReason = 'require-exercised:none-exercised';
-      requireExercisedError = `Error: --require-exercised failed: ${detail}.\n`;
-      exitCode = 1;
-    } else if (input.failOnGaps && input.gateGapCount > 0) {
-      gateReason = 'fail-on-gaps';
-      exitCode = 2;
-    } else {
-      gateReason = 'passed';
-    }
-  } else if (input.failOnGaps) {
-    if (input.gateGapCount > 0) {
-      gateReason = 'fail-on-gaps';
-      exitCode = 2;
-    } else {
-      gateReason = 'passed';
-    }
+    // Not the evaluation: with a source that does not parse it can be `evaluated`, or `incomplete`, which is the reason for 3.
+    gateReason = input.evaluation === 'baseline_error' ? 'baseline_error' : 'analysis_error';
+  } else if (checksExercised && (input.evaluation === 'no_sites' || input.mutantCount === 0)) {
+    gateReason = 'require-exercised:no-sites';
+    requireExercisedError = 'Error: --require-exercised failed: no edit sites in the selected scope.\n';
+    exitCode = 1;
+  } else if (checksExercised && input.exercisedCount === 0) {
+    const detail = !input.hasReachability
+      ? `this ${input.runner === 'node' ? '--runner node ' : ''}run did not record reachability and 0 of ${input.mutantCount} selected edit(s) were killed (${input.statusBreakdown})`
+      : `0 of ${input.mutantCount} selected edit(s) were exercised by tests (${input.statusBreakdown})`;
+    gateReason = 'require-exercised:none-exercised';
+    requireExercisedError = `Error: --require-exercised failed: ${detail}.\n`;
+    exitCode = 1;
+  } else if (input.evaluation === 'incomplete') {
+    exitCode = 3;
+    gateReason = 'incomplete';
+  } else if (!input.list && input.failOnGaps && input.gateGapCount > 0) {
+    exitCode = 2;
+    gateReason = 'fail-on-gaps';
+  } else if (gateActive) {
+    gateReason = 'passed';
   }
 
   const gate: AnalyzeGateSummary | null = gateActive

@@ -199,13 +199,13 @@ describe('2026-11-29 dogfooding fixes', () => {
         '--progress',
       ];
       const run1 = runCli(args, dir);
-      assert.equal(run1.status, 0, run1.stderr);
+      assert.equal(run1.status, 2, run1.stderr);
       const r1 = JSON.parse(run1.stdout);
       assert.equal(r1.checkpoint.resumed, false);
       assert.ok(r1.checkpoint.recorded >= 1);
 
       const run2 = runCli(args, dir);
-      assert.equal(run2.status, 0, run2.stderr);
+      assert.equal(run2.status, 2, run2.stderr);
       const r2 = JSON.parse(run2.stdout);
       assert.equal(r2.checkpoint.resumed, true);
       assert.equal(r2.checkpoint.reused, r1.checkpoint.recorded);
@@ -215,7 +215,7 @@ describe('2026-11-29 dogfooding fixes', () => {
       // Modify a source file -> invalidationReason reports source/config files changed
       writeFileSync(resolve(dir, 'src/shipping.ts'), readFileSync(resolve(dir, 'src/shipping.ts'), 'utf8') + '\n// touch\n', 'utf8');
       const run3 = runCli(args, dir);
-      assert.equal(run3.status, 0, run3.stderr);
+      assert.equal(run3.status, 2, run3.stderr);
       const r3 = JSON.parse(run3.stdout);
       assert.equal(r3.checkpoint.resumed, false);
       assert.equal(r3.checkpoint.invalidationReason, 'source/config files changed');
@@ -224,7 +224,7 @@ describe('2026-11-29 dogfooding fixes', () => {
 
       // Change analysis option -> invalidationReason reports analysis options changed
       const run4 = runCli([...args, '--deterministic'], dir);
-      assert.equal(run4.status, 0, run4.stderr);
+      assert.equal(run4.status, 2, run4.stderr);
       const r4 = JSON.parse(run4.stdout);
       assert.equal(r4.checkpoint.resumed, false);
       assert.equal(r4.checkpoint.invalidationReason, 'analysis options changed');

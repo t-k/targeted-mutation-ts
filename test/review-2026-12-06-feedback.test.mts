@@ -169,7 +169,7 @@ test('config workerEnv: used without --worker-env, replaced by it', () => {
 test('serial concurrency e2e: --concurrency 1 never runs two suites at once (fixed port)', () => temporaryProject(root => {
   portProject(root, 47331);
   const run = tmt(['analyze', root, 'subject.ts', '--concurrency', '1', '--format', 'json', '--progress']);
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
   assert.equal(report.evaluation, 'evaluated', run.stderr);
   assert.ok(report.mutants.length > 0);
@@ -183,7 +183,7 @@ test('worker env e2e: every copy sees its own index, TMPDIR and templated variab
   portProject(root, 47341);
   const run = tmt(['analyze', root, 'subject.ts', '--concurrency', '2', '--format', 'json',
     '--worker-env', 'PORT={worker+47350}', '--worker-env', 'FIREBASE_PROJECT=demo-{worker}', '--worker-env', 'TMPDIR={tmpdir}']);
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 2, run.stderr);
   assert.equal(JSON.parse(run.stdout).evaluation, 'evaluated', run.stderr);
   const lines = seen(root);
   assert.ok(lines.length >= 2, JSON.stringify(lines));
@@ -230,7 +230,7 @@ it('checks', () => {
 test('worker env e2e: a copy never runs two Vitest instances at once when --worker-env is given', { timeout: 180_000 }, () => temporaryProject(root => {
   busyPortProject(root);
   const run = tmt(['analyze', root, 'subject.ts', '--concurrency', '4', '--format', 'json', '--worker-env', 'PORT={worker+48610}']);
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 2, run.stderr);
   assert.equal(JSON.parse(run.stdout).evaluation, 'evaluated', run.stderr);
   const lines = seen(root);
   assert.ok(lines.length >= 4, JSON.stringify(lines));
@@ -395,7 +395,7 @@ test('function summary e2e: --summary by-function adds functionSummary to JSON',
   writeFileSync(join(root, 'subject.ts'), 'export function positive(n: number) {\n  return n > 0;\n}\n');
   writeFileSync(join(root, 'subject.test.ts'), "import { expect, it } from 'vitest'; import { positive } from './subject'; it('p', () => expect(positive(5)).toBe(true));");
   const run = tmt(['analyze', root, 'subject.ts', '--summary', 'by-function', '--format', 'json']);
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
   assert.ok(report.functionSummary.length >= 1, run.stdout);
   assert.equal(report.functionSummary[0].function, 'positive');
@@ -502,7 +502,7 @@ test('stage two e2e: the second report is the final verdict per edit across both
   writeFileSync(join(root, 'vitest.integration.config.ts'), "export default { test: { include: ['integ/**/*.test.ts'] } };\n");
   const unitPath = join(root, 'unit.json');
   const first = tmt(['analyze', root, 'subject.ts', '--format', 'json', '--json-out', unitPath]);
-  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.status, 2, first.stderr);
   const second = tmt(['analyze', root, 'subject.ts', '--config', 'vitest.integration.config.ts', '--skip-killed-from', unitPath, '--format', 'json', '--fail-on-gaps']);
   const report = JSON.parse(second.stdout);
   const line = n => report.mutants.filter(mutant => mutant.location.line === n);
@@ -585,7 +585,7 @@ test('stage two e2e: survivors in a file the second stage never loads are carrie
   writeFileSync(join(root, 'vitest.integration.config.ts'), "export default { test: { include: ['integ/**/*.test.ts'] } };\n");
   const unitPath = join(root, 'unit.json');
   const first = tmt(['analyze', root, 'src', '--format', 'json', '--json-out', unitPath]);
-  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.status, 2, first.stderr);
   const unit = JSON.parse(first.stdout);
   assert.ok(unit.mutants.some(mutant => mutant.location.file === 'src/unit-only.ts' && mutant.status === 'survived'), first.stdout);
   const second = tmt(['analyze', root, 'src', '--config', 'vitest.integration.config.ts', '--skip-killed-from', unitPath, '--format', 'json', '--fail-on-gaps']);
@@ -636,7 +636,7 @@ test('Vitest --audit runs --after-failed-trial for a surviving edit only after i
   writeFileSync(join(root, 'subject.test.ts'), "import { expect, it } from 'vitest';\nimport { large } from './subject';\n" +
     "it('weak', () => { expect(typeof large(50)).toBe('boolean'); });\n");
   const run = tmt(['analyze', root, 'subject.ts', '--audit', '--format', 'json', '--copy-exclude', 'hook-seen.txt', '--after-failed-trial', hook]);
-  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(run.status, 2, run.stderr + run.stdout);
   const report = JSON.parse(run.stdout);
   assert.ok(report.mutants.every(mutant => mutant.status === 'survived'), run.stdout);
   // No trial failed. A generated witness that fails with the edit in place is a run that did not pass.

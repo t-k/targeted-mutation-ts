@@ -283,7 +283,7 @@ test('New 8 integration: Vitest session records leaking test name and triggering
       encoding: 'utf8',
       timeout: 60_000,
     });
-    assert.equal(res.status, 0, `stderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
+    assert.equal(res.status, 2, `stderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
     const report = JSON.parse(res.stdout);
     assert.equal(report.evaluation, 'evaluated');
     assert.ok(Array.isArray(report.trials?.workerStops) && report.trials.workerStops.length >= 1, JSON.stringify(report.trials));

@@ -168,13 +168,13 @@ registerHooks({ load(url, context, next) {
   install('vitest@4.1.12', '--legacy-peer-deps');
   // Built-in targeted and full profiles need no external instrumenter package.
   assert.equal(existsSync(join(cwd, 'node_modules/@stryker-mutator')), false);
-  const builtIn = JSON.parse(run(process.execPath, [entry, 'analyze', 'fixture', 'src/eligibility.ts', '--mutators', 'full', '--test', 'test/eligibility.test.ts']));
+  const builtIn = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', 'fixture', 'src/eligibility.ts', '--mutators', 'full', '--test', 'test/eligibility.test.ts']));
   assert.deepEqual([builtIn.evaluation, builtIn.operatorExecution], ['evaluated', 'session']);
   assert.ok(builtIn.mutants.some((mutant: { mutatorName?: string; status: string }) => mutant.mutatorName === 'ArrowFunction' && mutant.status === 'killed'));
   assert.ok(builtIn.mutants.some((mutant: { mutatorName?: string; replacement?: string; status: string }) => mutant.mutatorName === 'EqualityOperator' && mutant.replacement === 'age < 18' && mutant.status === 'killed'));
   assert.ok(builtIn.mutants.some((mutant: { rule?: string; status: string }) => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
   // The default targeted profile runs from the installed files too, with --suggest-assertions.
-  const targeted = JSON.parse(run(process.execPath, [entry, 'analyze', 'fixture', 'src/eligibility.ts', '--suggest-assertions',
+  const targeted = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', 'fixture', 'src/eligibility.ts', '--suggest-assertions',
     '--test', 'test/eligibility.test.ts']));
   assert.deepEqual([targeted.evaluation, targeted.operatorExecution, targeted.mutators], ['evaluated', 'session', 'targeted']);
   assert.ok(targeted.mutants.some((mutant: { rule?: string; status: string }) => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
@@ -197,7 +197,8 @@ registerHooks({ load(url, context, next) {
       assert.match(result.stderr, /Install Vitest/);
       continue;
     }
-    assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
+    // Every profile leaves a gap in its fixture, which fails the run unless --no-fail-on-gaps is given.
+    assert.equal(result.status, 2, result.error?.message ?? result.stdout + result.stderr);
     const report = JSON.parse(result.stdout);
     assert.equal(report.evaluation, 'evaluated');
     if (profile === 'Targeted') {
@@ -211,10 +212,10 @@ registerHooks({ load(url, context, next) {
       assert.ok(report.mutants.some((mutant: { mutatorName?: string; status: string }) => mutant.mutatorName === 'ArrowFunction' && mutant.status === 'killed'));
     }
   }
-  const ordered = JSON.parse(run(process.execPath, [entry, 'analyze', 'witnesses', 'src/text-order.ts',
+  const ordered = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', 'witnesses', 'src/text-order.ts',
     '--witnesses', '--test', 'test/text-order.test.ts', '--spec', 'order-spec.json']));
   assert.ok(ordered.diagnostics.some((gap: { rule?: string; verification?: { status: string } }) => gap.rule === 'substitute-sort-key/v1' && gap.verification?.status === 'confirmed'));
-  const discovered = JSON.parse(run(process.execPath, [entry, 'analyze', 'witnesses', 'src/contracts.ts',
+  const discovered = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', 'witnesses', 'src/contracts.ts',
     '--witnesses', '--test', 'test/contracts.test.ts']));
   assert.ok(discovered.diagnostics.some((gap: { rule?: string; verification?: { status: string } }) => gap.rule === 'paired-source/v1' && gap.verification?.status === 'confirmed'));
   assert.ok(discovered.diagnostics.some((gap: { borrowedFrom?: { method: string }; verification?: { status: string } }) => gap.borrowedFrom?.method === 'get' && gap.verification?.status === 'confirmed'));
@@ -235,7 +236,7 @@ registerHooks({ load(url, context, next) {
       assert.equal(portableExtract.path, 'fallback');
       assert.equal(portableExtract.reason, 'native-unavailable');
       assert.deepEqual(portableExtract.candidates.map((candidate: { operator: string }) => candidate.operator), ['<']);
-      const portableAnalyze = JSON.parse(run(process.execPath, [entry, 'analyze', ...profiles.Targeted]));
+      const portableAnalyze = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', ...profiles.Targeted]));
       assert.equal(portableAnalyze.evaluation, 'evaluated');
       assert.equal(portableAnalyze.extraction[0].path, 'fallback');
     } finally {
@@ -259,17 +260,17 @@ registerHooks({ load(url, context, next) {
     const older = JSON.parse(run(process.execPath, [entry, 'extract', 'broad.ts']));
     assert.equal(older.fallback, 'typescript');
     assert.deepEqual(older.candidates.map((candidate: { operator: string }) => candidate.operator), ['<']);
-    const olderAnalysis = JSON.parse(run(process.execPath, [entry, 'analyze', ...profiles.Targeted]));
+    const olderAnalysis = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', ...profiles.Targeted]));
     assert.equal(olderAnalysis.mutants[0].evidence, portable ? 'reexecuted' : 'predicted');
     assert.equal(olderAnalysis.mutants[0].audit.status, 'agreed');
   });
   // Verify the packed runtime also works end-to-end with Vitest 5.
   install('vitest@5.1.2');
-  const vitest5BuiltIn = JSON.parse(run(process.execPath, [entry, 'analyze', 'fixture', 'src/eligibility.ts', '--mutators', 'full', '--test', 'test/eligibility.test.ts']));
+  const vitest5BuiltIn = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', 'fixture', 'src/eligibility.ts', '--mutators', 'full', '--test', 'test/eligibility.test.ts']));
   assert.deepEqual([vitest5BuiltIn.evaluation, vitest5BuiltIn.operatorExecution], ['evaluated', 'session']);
-  const vitest5Targeted = JSON.parse(run(process.execPath, [entry, 'analyze', 'fixture', 'src/eligibility.ts', '--suggest-assertions', '--test', 'test/eligibility.test.ts']));
+  const vitest5Targeted = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', 'fixture', 'src/eligibility.ts', '--suggest-assertions', '--test', 'test/eligibility.test.ts']));
   assert.deepEqual([vitest5Targeted.evaluation, vitest5Targeted.operatorExecution, vitest5Targeted.mutators], ['evaluated', 'session', 'targeted']);
-  const vitest5Audit = JSON.parse(run(process.execPath, [entry, 'analyze', ...profiles.Targeted]));
+  const vitest5Audit = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', ...profiles.Targeted]));
   assert.equal(vitest5Audit.mutants[0].evidence, portable ? 'reexecuted' : 'predicted');
   assert.equal(vitest5Audit.mutants[0].audit.status, 'agreed');
 
@@ -352,7 +353,7 @@ registerHooks({ load(url, context, next) {
     "import { pick } from './src/target.ts';",
     "test('pick', () => { assert.equal(pick(null), 'empty'); assert.equal(pick('ok'), 'ok'); });",
   ].join('\n'));
-  const trial = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/target.ts', '--runner', 'node', '--test', 'target.test.mjs']));
+  const trial = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', 'typed', 'src/target.ts', '--runner', 'node', '--test', 'target.test.mjs']));
   assert.equal(trial.evaluation, 'evaluated');
   assert.ok(trial.mutants.some((m: { rule?: string; status: string }) => m.rule === 'equality-constant/v1' && m.status === 'killed'));
   assert.ok(trial.mutants.every((m: { rule?: string }) => m.rule !== 'nullish-equality/v1'));
@@ -374,7 +375,7 @@ registerHooks({ load(url, context, next) {
       "  assert.equal(empty('ok'), false);",
       '});',
     ].join('\n'));
-    const imports = JSON.parse(run(process.execPath, [entry, 'analyze', 'typed', 'src/source.ts', '--runner', 'node', '--test', 'source.test.mjs']));
+    const imports = JSON.parse(run(process.execPath, [entry, 'analyze', '--no-fail-on-gaps', 'typed', 'src/source.ts', '--runner', 'node', '--test', 'source.test.mjs']));
     assert.equal(imports.evaluation, 'evaluated');
     assert.ok(imports.mutants.some((m: { rule?: string; status: string }) => m.rule === 'comparison-boundary/v1' && m.status === 'killed'));
   }

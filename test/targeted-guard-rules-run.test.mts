@@ -9,7 +9,7 @@ function analyzeProject(runner: string, files: Record<string, string>, ...args: 
   const root = mkdtempSync(join(tmpdir(), 'tmt-guard-rules-'));
   try {
     for (const [name, content] of Object.entries(files)) writeFileSync(join(root, name), content);
-    const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.mjs', '--runner', runner, '--format', 'json', ...args],
+    const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.mjs', '--runner', runner, '--format', 'json', '--no-fail-on-gaps', ...args],
       { encoding: 'utf8', timeout: 120_000 });
     assert.equal(run.status, 0, run.stderr);
     const report = JSON.parse(run.stdout);

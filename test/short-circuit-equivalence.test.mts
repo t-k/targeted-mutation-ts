@@ -24,7 +24,7 @@ function runVitestAnalysis(files, extraArgs = []) {
       writeFileSync(join(dir, relPath), content as any);
     }
     const run = spawnSync(process.execPath, [
-      cli, 'analyze', dir, 'src/util/databaseId.ts', '--no-type-check', '--concurrency', '1', '--format', 'json', ...extraArgs,
+      cli, 'analyze', dir, 'src/util/databaseId.ts', '--no-type-check', '--concurrency', '1', '--format', 'json', '--no-fail-on-gaps', ...extraArgs,
     ], { encoding: 'utf8', timeout: 60_000 });
     assert.equal(run.status, 0, `STDERR:\n${run.stderr}\nSTDOUT:\n${run.stdout}`);
     return JSON.parse(run.stdout);

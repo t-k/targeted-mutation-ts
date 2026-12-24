@@ -232,7 +232,7 @@ describe('weakened-test detection (--since REV)', () => {
         encoding: 'utf8',
         timeout: 60_000,
       });
-      assert.equal(cli.status, 0, cli.stderr);
+      assert.equal(cli.status, 2, cli.stderr);
       const parsed = JSON.parse(cli.stdout);
       assert.ok(parsed.weakened, 'expected weakened summary in CLI JSON');
       assert.equal(parsed.weakened.checked, MAX_WEAKENED_TRIALS);

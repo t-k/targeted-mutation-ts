@@ -29,7 +29,7 @@ export const hidden = (count: number) => count < 10;
   writeFileSync(join(root, 'a.spec.ts'), "import { expect, it } from 'vitest'; import { active } from './subject'; it('active', () => expect(active(2)).toBe('yes'));");
   writeFileSync(join(root, 'b.spec.ts'), "import { expect, it } from 'vitest'; import { active } from './subject'; it('active', () => expect(active(0)).toBe('no'));");
   const { status, stderr, report } = analyze(root, '--config', 'tmt.config.mjs', '--test', 'a.spec.ts', '--lines', 'subject.ts:1-1');
-  assert.equal(status, 0, stderr);
+  assert.equal(status, 2, stderr);
   assert.equal(report.baseline.tests, 1);
   assert.equal(report.evaluation, 'evaluated');
   const lower = report.mutants.find(mutant => mutant.rule === 'comparison-boundary/v1' && mutant.replacement === '>=');
@@ -56,7 +56,7 @@ test('captures mutation coverage in user teardown hooks', () => temporaryProject
   writeFileSync(join(root, 'vitest.config.mjs'), "export default { test: { sequence: { hooks: 'list' } } };");
   writeFileSync(join(root, 'subject.test.ts'), "import { afterAll, expect, it } from 'vitest'; import { check } from './subject'; it('passes', () => {}); afterAll(() => expect(check(2)).toBe(true));");
   const { status, stderr, report } = analyze(root);
-  assert.equal(status, 0, stderr);
+  assert.equal(status, 2, stderr);
   const mutant = report.mutants.find(mutant => mutant.replacement === 'n <= 0');
   assert.equal(mutant.status, 'killed');
   assert.equal(mutant.killedBy, 'unhandled-error');
@@ -74,7 +74,7 @@ test('executes workspace-package imports from the disposable copy', () => tempor
   writeFileSync(join(module, 'subject.ts'), 'export const check = (n: number) => n > 0;');
   writeFileSync(join(root, 'subject.test.ts'), "import { expect, it } from 'vitest'; import { check } from 'local-library'; it('checks package', () => expect(check(2)).toBe(true));");
   const { status, stderr, report } = analyze(root);
-  assert.equal(status, 0, stderr);
+  assert.equal(status, 2, stderr);
   assert.equal(report.mutants.find(mutant => mutant.replacement === 'n <= 0').status, 'killed');
 }));
 

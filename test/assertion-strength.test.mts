@@ -138,7 +138,7 @@ it('sizes', () => { expect(size([1, 2, 3])).toBe('big'); expect(size([])).toBe('
 test('a survivor whose test makes the telling call gets the value to compare with', () => project({ 'subject.ts': subject, 'subject.test.ts': suite }, root => {
   const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--mutators', 'targeted', '--suggest-assertions', '--format', 'json'],
     { encoding: 'utf8', timeout: 120_000 });
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
   const gap = report.diagnostics.find(entry => entry.mutations[0].replacement === '(cents + rate)');
   assert.equal(gap.kind, 'ASSERTION GAP');
@@ -336,7 +336,7 @@ it('namespace quotes', async () => { expect(await subject.namedQuote(100, 4)).to
 }, root => {
   const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--suggest-assertions', '--format', 'json'],
     { encoding: 'utf8', timeout: 120_000 });
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
   const defaultGap = report.diagnostics.find(entry => entry.location.line === 1 && entry.mutations[0].replacement === '(cents + rate)');
   const nsGap = report.diagnostics.find(entry => entry.location.line === 2 && entry.mutations[0].replacement === '(cents + rate)');
@@ -401,7 +401,7 @@ it('barrel calls', () => {
   assert.deepEqual(weakCalls(missingImportTest, 'test/pricing.test.ts', 'src/pricing.ts', ['t'], loadTypeScript(), { root }), []);
   const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/pricing.ts', '--suggest-assertions', '--format', 'json'],
     { encoding: 'utf8', timeout: 120_000 });
-  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(run.status, 2, run.stderr + run.stdout);
   const report = JSON.parse(run.stdout);
   const feeGap = report.diagnostics.find(entry => entry.location.line === 1 && entry.mutations[0].replacement === '(cents + rate)');
   const discGap = report.diagnostics.find(entry => entry.location.line === 2 && entry.mutations[0].replacement === '(cents + off)');
@@ -492,7 +492,7 @@ it('awaited without space', async () => {
   // End-to-end Vitest run with real bound object call checking only `res.ok`.
   const e2e = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--test', 'subject.test.ts', '--suggest-assertions', '--format', 'json'],
     { encoding: 'utf8', timeout: 120_000 });
-  assert.equal(e2e.status, 0, e2e.stderr);
+  assert.equal(e2e.status, 2, e2e.stderr);
   const e2eReport = JSON.parse(e2e.stdout);
   const feeGap = e2eReport.diagnostics.find(entry => entry.location.line === 2 && entry.mutations[0].replacement === '(cents + rate)');
   assert.equal(feeGap?.suggestedTest, 'expect(res.fee).toBe(600)');

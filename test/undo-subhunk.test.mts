@@ -113,7 +113,7 @@ export const make = (a: number) => ({ a, b: 2, c: 3 });
 `);
   const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--since', 'HEAD', '--undo-changes', '--format', 'json'],
     { encoding: 'utf8', timeout: 60_000 });
-  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
   const undoMutants = report.mutants.filter(m => m.rule === 'change-undone/v1');
   // The whole-hunk undo is killed (because b is tested), while sub-hunk undos for `&& c` and `c: 3` survive!

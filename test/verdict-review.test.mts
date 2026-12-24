@@ -51,7 +51,7 @@ function analyzeNode(t, body, child = false) {
   writeFileSync(join(root, 'subject.test.mjs'), "import test from 'node:test'; import assert from 'node:assert/strict';\n" + body);
   const cli = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
   const result = spawnSync(process.execPath, [cli, 'analyze', root, 'subject.mjs',
-    '--runner', 'node', '--test', 'subject.test.mjs', '--format', 'json'], { encoding: 'utf8', timeout: 30000 });
+    '--runner', 'node', '--test', 'subject.test.mjs', '--no-fail-on-gaps', '--format', 'json'], { encoding: 'utf8', timeout: 30000 });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const report = JSON.parse(result.stdout);
   assert.equal(report.mutants.find(m => m.rule === 'comparison-boundary/v1')?.status, 'killed');

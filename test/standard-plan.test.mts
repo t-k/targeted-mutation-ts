@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { cheapestFirst, fastestFirst, laneCount, laneLimits, openReasons, sampleSettled, indexCoverage, assessTrial, planInThread, settleInThread, sharePlans, staffLanes, timedRound, unanswered, withoutMutations, workerStarts } from '../src/standard-plan.mjs';
 
+type Entry = { id: string; cost: number };
+
 const rows = readFileSync(new URL('../verification/pict/session-plan.tsv', import.meta.url), 'utf8')
   .trim().split('\n').slice(1).map(line => line.trim().split('\t'));
 
@@ -306,7 +308,7 @@ test('property: the lanes of a round never start more workers together than --co
         const loads = Object.values(plans).map(list => ({ work: list.reduce((sum, { cost }) => sum + 2 * (cost + 1), 0), entries: list.length, startMs: starts }));
         const shares = sharePlans(plans, laneCount(loads, { maxLanes: concurrency, workers: concurrency }));
         const workers = staffLanes(shares.map(share => ({ files: Object.keys(share).length,
-          load: Object.values(share).reduce((sum, list) => sum + starts + list.reduce((part, { cost }) => part + 2 * (cost + 1), 0), 0) })), concurrency);
+          load: Object.values<Entry[]>(share).reduce((sum, list) => sum + starts + list.reduce((part, { cost }) => part + 2 * (cost + 1), 0), 0) })), concurrency);
         const context = JSON.stringify({ concurrency, shape, files, workers });
         assert.equal(workers.length, shares.length, context);
         assert.ok(workers.reduce((sum, count) => sum + count, 0) <= concurrency, context);
@@ -326,7 +328,7 @@ test('property: the lanes of a round never start more workers together than --co
 test('short test files are not cut: each cut would start another worker for them', () => {
   const entries = (count: number, cost: number) => Array.from({ length: count }, (_, id) => ({ id: `${cost}:${id}`, cost }));
   const shares = sharePlans({ short: entries(4, 9), long: entries(30, 99), half: entries(15, 99) }, 3);
-  assert.deepEqual(shares.map(share => Object.fromEntries(Object.entries(share).map(([module, list]) => [module, list.length]))),
+  assert.deepEqual(shares.map(share => Object.fromEntries(Object.entries<Entry[]>(share).map(([module, list]) => [module, list.length]))),
     [{ short: 4, long: 10, half: 7 }, { long: 10, half: 8 }, { long: 10 }]);
   // A file just longer than one part of the longest is cut too, or its lane would be the last to finish.
   assert.deepEqual(sharePlans({ long: entries(30, 99), some: entries(11, 99) }, 3).map(share => share.some?.length ?? 0), [5, 6, 0]);

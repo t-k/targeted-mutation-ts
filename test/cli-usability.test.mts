@@ -54,7 +54,7 @@ test('an unknown report format fails before any test run', () => {
 test('a single line selects the same site as a one-line range', () => {
   const [single, range] = ['1', '1-1'].map(lines => {
     const run = cli('analyze', 'fixtures/eligibility', '--lines', `src/eligibility.ts:${lines}`);
-    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.status, 2, run.stderr);
     return JSON.parse(run.stdout);
   });
   assert.ok(single.mutants.length > 0);
@@ -68,11 +68,11 @@ test('a single line selects the same site as a one-line range', () => {
 
 test('a piped analysis prints JSON and --format text prints the readable report', () => {
   const piped = cli('analyze', 'fixtures/eligibility', 'src/eligibility.ts');
-  assert.equal(piped.status, 0, piped.stderr);
+  assert.equal(piped.status, 2, piped.stderr);
   const report = JSON.parse(piped.stdout);
   assert.equal(report.evaluation, 'evaluated');
   const text = cli('analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--format', 'text');
-  assert.equal(text.status, 0, text.stderr);
+  assert.equal(text.status, 2, text.stderr);
   assert.match(text.stdout, /INPUT GAP.*comparison-boundary\/v1/m);
   assert.match(text.stdout, /^\s+suggested test: expect\(eligible\(18\)\)\.toBe\(true\)$/m);
   const editWord = report.mutants.length === 1 ? 'edit' : 'edits';
@@ -141,10 +141,10 @@ it('adult', () => { if (!adult(18)) process.kill(process.pid, 'SIGKILL'); expect
   const report = JSON.parse(run.stdout);
   assert.equal(report.mutants.find(mutant => mutant.replacement === '>').status, 'error');
   assert.equal(report.evaluation, 'incomplete');
-  assert.equal(run.status, 1);
+  assert.equal(run.status, 3);
   const text = cli('analyze', project, 'subject.ts', '--format', 'text');
   assert.match(text.stdout, /evaluation incomplete/);
-  assert.equal(text.status, 1);
+  assert.equal(text.status, 3);
 }));
 
 test('--timeout bounds one run of the suite and is checked before anything runs', () => scratchProject({

@@ -221,7 +221,7 @@ test('Issue 2: end-to-end multiline logical candidates stay distinct in --list, 
     const analyzed = spawnSync(process.execPath, [
       cli, 'analyze', dir, 'src/util/databaseId.ts', '--concurrency', '1', '--format', 'text', '--verbose', '--json-out', jsonOut,
     ], { encoding: 'utf8' });
-    assert.equal(analyzed.status, 0, analyzed.stderr);
+    assert.equal(analyzed.status, 2, analyzed.stderr);
     assert.ok(
       analyzed.stdout.includes('survived  ignored-operand/v1: ..."Firestore" in value && "database" in value -> (..."Firestore" in value && ("database" in value, true))'),
       analyzed.stdout,

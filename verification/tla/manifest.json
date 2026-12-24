@@ -192,6 +192,40 @@
       "reason": "Config sets CHECK_DEADLOCK FALSE for finite terminal model."
     },
     {
+      "cfg": "InterruptedOutput.cfg",
+      "module": "InterruptedOutput.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "InterruptedOutputEarlyBaselineBefore.cfg",
+      "module": "InterruptedOutput.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SignalKeepsBaseline"
+    },
+    {
+      "cfg": "InterruptedOutputEarlyDecisionBefore.cfg",
+      "module": "InterruptedOutput.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "ReportMatchesExit"
+    },
+    {
+      "cfg": "InterruptedOutputEarlyReportBefore.cfg",
+      "module": "InterruptedOutput.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "ReportMatchesExit"
+    },
+    {
+      "cfg": "InterruptedOutputLastSignalBefore.cfg",
+      "module": "InterruptedOutput.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "FirstSignalWins"
+    },
+    {
       "cfg": "LocalExportNames.cfg",
       "module": "LocalExportNames.tla",
       "expect": "pass",

@@ -51,7 +51,7 @@ for (const row of rows) {
       ...(assets === 'Exclude' ? ['--copy-exclude', 'asset'] : []),
     ];
     const result = run(root, flags);
-    assert.equal(result.status, 0, result.stderr + result.stdout);
+    assert.equal(result.status, 2, result.stderr + result.stdout);
     const report = JSON.parse(result.stdout);
     assert.equal(report.baseline.tests, { All: 4, One: 1, Two: 3 }[tests]);
     assert.equal(report.instrumented.status, 'passed');
@@ -77,7 +77,7 @@ test('audits a generated witness in the selected test file only', () => fixture(
   const selected = 'test/custom-1.test.ts';
   writeFileSync(join(root, selected), "import {expect,it} from 'vitest'; import {yes} from '../subject'; it('checks above the boundary', () => expect(yes(20)).toBe(true));");
   const result = run(root, ['--config', 'vitest.scope.config.mjs', '--test', selected, '--audit']);
-  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(result.status, 2, result.stderr + result.stdout);
   const report = JSON.parse(result.stdout);
   assert.equal(report.baseline.tests, 1);
   assert.equal(report.mutants[0].status, 'survived');
@@ -88,7 +88,7 @@ test('audits a generated witness in the selected test file only', () => fixture(
 test('applies copy exclusions to auto-discovery and rejects explicit overlap', () => fixture('Default', 'Exclude', root => {
   writeFileSync(join(root, 'asset/sample.ts'), source);
   const result = run(root, ['--copy-exclude', 'asset'], []);
-  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(result.status, 2, result.stderr + result.stdout);
   assert.deepEqual(JSON.parse(result.stdout).extraction.map(entry => entry.file), [file]);
   const explicit = run(root, ['--copy-exclude', 'asset'], ['asset/sample.ts']);
   assert.equal(explicit.status, 1);
@@ -116,7 +116,7 @@ test('detects an extra collected module even when it registers no tests', () => 
 
 test('warns once and continues when --copy-exclude names a missing path', () => fixture('Default', 'Exclude', root => {
   const result = run(root, ['--copy-exclude', 'dist', '--copy-exclude', './dist', '--copy-exclude', 'asset', '--test', 'test/default-1.test.ts']);
-  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(result.status, 2, result.stderr + result.stdout);
   const report = JSON.parse(result.stdout);
   assert.equal(report.baseline.tests, 1);
   assert.equal(report.mutants[0].status, 'killed');

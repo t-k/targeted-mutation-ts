@@ -146,7 +146,7 @@ test('Vitest live checkpoint persists settled warm kills before isolated fallbac
       env: { ...process.env, TMT_FIXTURE_DELAY_MS: '50' },
     });
 
-    assert.equal(resumeRes.status, 0, `expected exit 0 on resume, got ${resumeRes.status}\nstderr:\n${resumeRes.stderr}`);
+    assert.equal(resumeRes.status, 2, `expected exit 2 on resume, got ${resumeRes.status}\nstderr:\n${resumeRes.stderr}`);
     const resumed = JSON.parse(resumeRes.stdout);
     assert.equal(resumed.evaluation, 'evaluated');
     assert.equal(resumed.checkpoint?.resumed, true);
@@ -281,7 +281,7 @@ export default defineConfig({
       '--format', 'json',
     ], { encoding: 'utf8', timeout: 120_000 });
 
-    assert.equal(res.status, 0, `expected exit 0, got ${res.status}\nstderr:\n${res.stderr}`);
+    assert.equal(res.status, 2, `expected exit 2, got ${res.status}\nstderr:\n${res.stderr}`);
     const report = JSON.parse(res.stdout);
     assert.equal(report.evaluation, 'evaluated');
     assert.ok(report.mutants.some(m => m.status === 'timeout'));
@@ -304,7 +304,7 @@ export default defineConfig({
       '--checkpoint', ckptPath,
       '--format', 'json',
     ], { encoding: 'utf8', timeout: 120_000 });
-    assert.equal(verifyRes.status, 0, verifyRes.stderr);
+    assert.equal(verifyRes.status, 2, verifyRes.stderr);
     const verifiedReport = JSON.parse(verifyRes.stdout);
     assert.equal(verifiedReport.checkpoint?.resumed, false);
     assert.equal(verifiedReport.checkpoint?.reused, 0);

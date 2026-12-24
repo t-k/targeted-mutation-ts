@@ -4,11 +4,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { pathToFileURL } from 'node:url';
 import { filterExcludedFiles, listSource, normalizeExcludePattern, withoutTestFiles } from './scope.mjs';
 import { canonicalPath, inside, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
+import { assertValidConfig, isPlainObject, RUNNER_SECTION_KEYS, sanitizeText, typeName } from './config-schema.mjs';
 import { workerEnvFromConfig } from './worker-env.mjs';
 
 const GLOB_CHARS = /[*?[\]{]/;
 const CONFIG_JSON = 'targeted-mutation.config.json';
 const CONFIG_MJS = 'targeted-mutation.config.mjs';
+const CONFIG_PACKAGE = 'package.json#targetedMutation';
 
 interface BaselineLike {
   fileErrors?: Array<{ message?: unknown }>;
@@ -52,7 +54,6 @@ export function expandProjectGlob(root: string, pattern: string): string[] {
 const SOURCE_FILE_EXT = /\.(?:[cm]?[jt]sx?)$/i;
 const SHELL_SPECIAL = /[\s*?[\]{}"'`$\\|&;<>()!#~]/;
 
-const sanitizeText = (value: unknown): string => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 const formatCliArg = (value: unknown): string => {
   const clean = sanitizeText(value);
   if (!clean) return process.platform === 'win32' ? '""' : "''";
@@ -596,6 +597,18 @@ export function gitignoredCopyExclusions(root: string): string[] {
   }
 }
 
+// The message of `JSON.parse` quotes the text around the error, which may be a secret in `workerEnv`. Only the position
+// at its end, which some of the messages have, is used.
+function parseConfigJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    const position = / in JSON at position \d+ \(line (\d+) column (\d+)\)$/.exec(error instanceof Error ? error.message : '');
+    const where = position ? ` (line ${position[1]}, column ${position[2]})` : '';
+    throw new Error(`Invalid configuration in ${CONFIG_JSON}: the file is not valid JSON${where}`);
+  }
+}
+
 // Load project defaults from `targeted-mutation.config.json`, `targeted-mutation.config.mjs`,
 // or `package.json`'s `targetedMutation` field.
 // When `allowCodeConfig` is false (e.g. `--list`), only data-only JSON configs are loaded.
@@ -605,8 +618,8 @@ export async function loadProjectConfig(project: string, { allowCodeConfig = tru
   const root = canonicalPath(project);
   const jsonPath = resolve(root, CONFIG_JSON);
   if (existsSync(jsonPath)) {
-    const data = JSON.parse(readFileSync(jsonPath, 'utf8'));
-    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    const data = parseConfigJson(readFileSync(jsonPath, 'utf8'));
+    if (!isPlainObject(data)) {
       throw new Error(`Invalid configuration in ${CONFIG_JSON}: expected a JSON object`);
     }
     return { source: CONFIG_JSON, config: data };
@@ -616,55 +629,37 @@ export async function loadProjectConfig(project: string, { allowCodeConfig = tru
   if (allowCodeConfig && mjsExists) {
     const mod = await import(pathToFileURL(mjsPath).href);
     const data = mod.default;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) {
-      throw new Error(`Invalid configuration in ${CONFIG_MJS}: expected default export object`);
+    if (!isPlainObject(data)) {
+      const type = typeName(data);
+      const hint = type === 'Promise' ? ' (use `export default await ...`)' : '';
+      throw new Error(`Invalid configuration in ${CONFIG_MJS}: expected default export object, got ${type}${hint}`);
     }
     return { source: CONFIG_MJS, config: data };
   }
   const skippedCodeConfig = (!allowCodeConfig && mjsExists) ? CONFIG_MJS : null;
   const pkgPath = resolve(root, 'package.json');
   if (existsSync(pkgPath)) {
+    let pkgConfig: unknown;
     try {
-      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
-      if (pkg?.targetedMutation && typeof pkg.targetedMutation === 'object' && !Array.isArray(pkg.targetedMutation)) {
-        return {
-          source: 'package.json#targetedMutation',
-          config: pkg.targetedMutation,
-          ...(skippedCodeConfig ? { skippedCodeConfig } : {}),
-        };
-      }
+      pkgConfig = JSON.parse(readFileSync(pkgPath, 'utf8'))?.targetedMutation;
     } catch {
       // Ignore invalid package.json here; downstream runner will report if needed.
+    }
+    if (pkgConfig !== undefined) {
+      if (!isPlainObject(pkgConfig)) {
+        throw new Error(`Invalid configuration in ${CONFIG_PACKAGE}: expected an object`);
+      }
+      return {
+        source: CONFIG_PACKAGE,
+        config: pkgConfig as ProjectConfigRecord,
+        ...(skippedCodeConfig ? { skippedCodeConfig } : {}),
+      };
     }
   }
   return skippedCodeConfig ? { source: null, config: null, skippedCodeConfig } : null;
 }
 
-const RUNNER_SECTION_KEYS = new Set(['vitest', 'playwright', 'node']);
 const RUNNER_SCOPED_TOP_LEVEL_KEYS = new Set(['config', 'projects', 'tests', 'related', 'concurrency']);
-
-const SHARED_CONFIG_KEYS = new Set([
-  'files', 'exclude', 'tests', 'projects', 'mutators', 'timeout', 'baselineTimeout', 'baselineWorkers',
-  'concurrency', 'config', 'tsconfig', 'spec', 'baseline', 'related', 'copyExclude', 'copyInclude', 'copyExcludeGitignore',
-  'excludeRules', 'typeCheck', 'deterministic', 'displaceThresholds', 'isolatedTrials', 'verifyTrials',
-  'progress', 'failOnGaps', 'requireExercised', 'verbose', 'onlyGaps',
-  'afterFailedTrial', 'auditIgnores', 'skipKilledFrom', 'checkpointFiles', 'checkpointEnv', 'workerEnv',
-]);
-
-const KNOWN_CONFIG_KEYS = new Set([
-  'runner',
-  ...RUNNER_SECTION_KEYS,
-  ...SHARED_CONFIG_KEYS,
-]);
-
-const CONFIG_KEY_HINTS: Record<string, string> = {
-  test: 'did you mean "tests"?',
-  include: 'did you mean "files"?',
-  excludes: 'did you mean "exclude"?',
-  project: 'did you mean "projects"?',
-  excludeRule: 'did you mean "excludeRules"?',
-  copyIncludes: 'did you mean "copyInclude"?',
-};
 
 let cachedToolVersion: string | undefined;
 function toolVersion(): string {
@@ -686,32 +681,7 @@ export interface MergeProjectConfigOptions {
 
 export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undefined, cliValues: CliValuesRecord, cliFiles: string[], { sourceName = CONFIG_JSON, onWarning, version = toolVersion() }: MergeProjectConfigOptions = {}): { files: string[]; values: CliValuesRecord; configSourcedKeys: Set<string>; sourceName: string | null } {
   if (!configObj) return { files: cliFiles, values: cliValues, configSourcedKeys: new Set(), sourceName };
-  const versionNote = version ? ` (targeted-mutation ${sanitizeText(version)})` : '';
-  if (onWarning) {
-    for (const key of Object.keys(configObj)) {
-      if (!KNOWN_CONFIG_KEYS.has(key)) {
-        const cleanKey = sanitizeText(key);
-        const hint = Object.hasOwn(CONFIG_KEY_HINTS, key) ? ` (${CONFIG_KEY_HINTS[key]})` : '';
-        onWarning(`Unknown key "${cleanKey}" in ${sourceName} is ignored${versionNote}${hint}`);
-      }
-    }
-  }
-  for (const runnerSection of RUNNER_SECTION_KEYS) {
-    if (configObj[runnerSection] === undefined) continue;
-    const section = configObj[runnerSection];
-    if (!section || typeof section !== 'object' || Array.isArray(section)) {
-      throw new Error(`Invalid "${runnerSection}" section in ${sourceName}: expected an object`);
-    }
-    if (onWarning) {
-      for (const key of Object.keys(section)) {
-        if (!SHARED_CONFIG_KEYS.has(key)) {
-          const cleanKey = sanitizeText(key);
-          const hint = Object.hasOwn(CONFIG_KEY_HINTS, key) ? ` (${CONFIG_KEY_HINTS[key]})` : '';
-          onWarning(`Unknown key "${runnerSection}.${cleanKey}" in ${sourceName} is ignored${versionNote}${hint}`);
-        }
-      }
-    }
-  }
+  assertValidConfig(configObj, sourceName ?? CONFIG_JSON, version);
 
   const effectiveRunner = typeof cliValues.runner === 'string'
     ? cliValues.runner
@@ -724,7 +694,7 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
 
   const effectiveConfig: ProjectConfigRecord = Object.create(null);
   for (const [key, val] of Object.entries(configObj)) {
-    if (RUNNER_SECTION_KEYS.has(key) || !KNOWN_CONFIG_KEYS.has(key)) continue;
+    if (RUNNER_SECTION_KEYS.has(key) || val === undefined) continue;
     if (runnerOverridden && RUNNER_SCOPED_TOP_LEVEL_KEYS.has(key) && activeSection?.[key] === undefined) {
       const cliAlreadySet = (key === 'config' && cliValues.config !== undefined) ||
         (key === 'projects' && Array.isArray(cliValues.project) && cliValues.project.length > 0) ||
@@ -748,7 +718,7 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
       delete effectiveConfig.related;
     }
     for (const [key, val] of Object.entries(activeSection)) {
-      if (SHARED_CONFIG_KEYS.has(key)) effectiveConfig[key] = val;
+      if (val !== undefined) effectiveConfig[key] = val;
     }
   }
 
@@ -804,7 +774,10 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
   if (values['isolated-trials'] === undefined && effectiveConfig.isolatedTrials === true) assignFromConfig('isolated-trials', true);
   if (values['verify-trials'] === undefined && effectiveConfig.verifyTrials !== undefined) assignFromConfig('verify-trials', String(effectiveConfig.verifyTrials));
   if (values.progress === undefined && effectiveConfig.progress === true) assignFromConfig('progress', true);
-  if (values['fail-on-gaps'] === undefined && effectiveConfig.failOnGaps === true) assignFromConfig('fail-on-gaps', true);
+  // Gaps fail the run unless something says otherwise, so `false` carries a decision here.
+  if (values['fail-on-gaps'] === undefined && values['no-fail-on-gaps'] !== true && typeof effectiveConfig.failOnGaps === 'boolean') {
+    assignFromConfig('fail-on-gaps', effectiveConfig.failOnGaps);
+  }
   if (values['require-exercised'] === undefined && effectiveConfig.requireExercised === true) assignFromConfig('require-exercised', true);
   if (values.verbose === undefined && values['only-gaps'] !== true && effectiveConfig.verbose === true) assignFromConfig('verbose', true);
   if (values['only-gaps'] === undefined && values.verbose !== true && effectiveConfig.onlyGaps === true) assignFromConfig('only-gaps', true);

@@ -24,7 +24,7 @@ function project(files) {
 }
 
 function analyze(root, testFile) {
-  const run = spawnSync(process.execPath, [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', testFile, '--format', 'json'],
+  const run = spawnSync(process.execPath, [cli, 'analyze', '.', 'src/limit.mjs', '--runner', 'node', '--test', testFile, '--format', 'json', '--no-fail-on-gaps'],
     { cwd: root, encoding: 'utf8', timeout: 120_000 });
   assert.equal(run.status, 0, run.stderr + run.stdout);
   return JSON.parse(run.stdout);

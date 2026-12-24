@@ -38,7 +38,7 @@ function analyze(...args) {
 
 test('the default profile is targeted and reports both comparison gaps and targeted rules in one session', () => {
   const run = analyze();
-  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(run.status, 2, run.stderr + run.stdout);
   const report = JSON.parse(run.stdout);
   assert.deepEqual([report.mutators, report.operatorExecution, report.evaluation], ['targeted', 'session', 'evaluated']);
   assert.ok(report.mutants.some(mutant => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
@@ -94,7 +94,7 @@ test('removed profiles and empty flags are rejected and PICT profile-dispatch ma
 
 test('the full profile runs the complete built-in mutation set without an extra package', () => {
   const run = analyze('--mutators', 'full');
-  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(run.status, 2, run.stderr + run.stdout);
   const report = JSON.parse(run.stdout);
   assert.deepEqual([report.mutators, report.operatorExecution, report.evaluation], ['full', 'session', 'evaluated']);
   const byName = {};

@@ -183,7 +183,7 @@ test('Vitest runner emits initial ETA on stderr when --progress is enabled and u
   const parallel = spawnSync(process.execPath, [
     cli, 'analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--mutators', 'full', '--concurrency', '2', '--progress', '--format', 'json',
   ], { encoding: 'utf8' });
-  assert.equal(parallel.status, 0, parallel.stderr);
+  assert.equal(parallel.status, 2, parallel.stderr);
   const parallelReport = JSON.parse(parallel.stdout);
   assert.equal(Object.hasOwn(parallelReport.baseline ?? {}, 'elapsedMs'), false);
   assert.match(parallel.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running \d+ mutant\(s\) \(est\. (?:<1s|~\d+[smh]).*with 2 workers\)/);
@@ -191,7 +191,7 @@ test('Vitest runner emits initial ETA on stderr when --progress is enabled and u
   const isolated = spawnSync(process.execPath, [
     cli, 'analyze', 'fixtures/eligibility', 'src/eligibility.ts', '--mutators', 'full', '--isolated-trials', '--concurrency', '4', '--progress', '--format', 'json',
   ], { encoding: 'utf8' });
-  assert.equal(isolated.status, 0, isolated.stderr);
+  assert.equal(isolated.status, 2, isolated.stderr);
   assert.match(isolated.stderr, /\[tmt\] Baseline passed \(\d+ tests, \d+\.\ds\)\. Running \d+ mutant\(s\) \(est\. (?:<1s|~\d+[smh])[^)]*\)\.\.\./);
   assert.doesNotMatch(isolated.stderr, /with \d+ workers/);
 });
