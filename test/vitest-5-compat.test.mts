@@ -217,7 +217,7 @@ for (const { label, modulesDir } of activeModulesList()) {
         const run = spawnSync(process.execPath, [
           cli, 'analyze', root, 'src/init.ts', '--mutators', 'full', '--format', 'json',
         ], { encoding: 'utf8', timeout: 60_000 });
-        assert.equal(run.status, 0, run.stderr + run.stdout);
+        assert.equal(run.status, 2, run.stderr + run.stdout);
         const report = JSON.parse(run.stdout);
         assert.equal(report.evaluation, 'evaluated');
         assert.equal(report.operatorExecution, 'source-rewrite');
@@ -278,7 +278,7 @@ for (const { label, modulesDir } of activeModulesList()) {
       }, root => {
         for (const extraFlags of [[], ['--isolated-trials']]) {
           const run = spawnSync(process.execPath, [
-            cli, 'analyze', root, 'src/gate.ts', '--test', 'test/gate.test.ts', '--mutators', 'full', '--timeout', '5', '--format', 'json', ...extraFlags,
+            cli, 'analyze', root, 'src/gate.ts', '--test', 'test/gate.test.ts', '--mutators', 'full', '--timeout', '5', '--no-fail-on-gaps', '--format', 'json', ...extraFlags,
           ], { encoding: 'utf8', timeout: 60_000 });
           assert.equal(run.status, 0, run.stderr + run.stdout);
           const report = JSON.parse(run.stdout);
@@ -296,7 +296,7 @@ for (const { label, modulesDir } of activeModulesList()) {
         const trapRun = spawnSync(process.execPath, [
           cli, 'analyze', root, 'src/control-trap.ts', '--test', 'test/control-trap.test.ts', '--mutators', 'full', '--timeout', '5', '--format', 'json',
         ], { encoding: 'utf8', timeout: 60_000 });
-        assert.equal(trapRun.status, 0, trapRun.stderr + trapRun.stdout);
+        assert.equal(trapRun.status, 2, trapRun.stderr + trapRun.stdout);
         const trapReport = JSON.parse(trapRun.stdout);
         assert.equal(trapReport.evaluation, 'evaluated');
         const trapMutant = trapReport.mutants.find(m => m.original === 'n > 5' && m.replacement === 'true');
