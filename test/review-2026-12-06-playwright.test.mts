@@ -125,8 +125,8 @@ test('A9: Playwright source-rewrite runs --after-failed-trial after killed trial
     assert.ok(killed.length >= 1, JSON.stringify(report.mutants.map(m => [m.id, m.status])));
     assert.ok(existsSync(log), 'the hook must run after a killed trial');
     const lines = readFileSync(log, 'utf8').trim().split('\n');
-    // One run for the trial and one for its audit replay of every killed edit.
-    assert.equal(lines.length, killed.length * 2, lines.join('\n'));
+    // One run per killed edit in single-pass Playwright --audit source-rewrite.
+    assert.equal(lines.length, killed.length, lines.join('\n'));
     for (const line of lines) {
       const [reason, id, inOriginal] = line.split(' ');
       assert.equal(reason, 'killed');

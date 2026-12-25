@@ -2424,7 +2424,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
   const skips = leanSkips(trials, baseline, !!options.deterministic, coverage);
   // Each observation already accounts for load markers and hits at sibling sites in the file.
   const unloadedFiles = new Set<string>();
-  if (trace) {
+  if (trace || (report.instrumented?.status === 'passed' && report.instrumented.stable !== false)) {
     for (const trial of rawTrials) {
       if (!trial.observation.loaded) unloadedFiles.add(trial.site.location.file);
     }
@@ -2730,7 +2730,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
       }
       if (result.status === 'unreached') delete result.reachedTests;
       else if (result.status === 'unevaluated') {
-        if (trace && unloadedFiles?.has(site.location.file)) result.baselineUnloaded = true;
+        if (unloadedFiles?.has(site.location.file)) result.baselineUnloaded = true;
         result.statusReason ??= result.baselineUnloaded ? unloadedReason : survivorReason;
       }
     }

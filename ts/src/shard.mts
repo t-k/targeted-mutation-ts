@@ -142,7 +142,12 @@ export function noSitesHint(project: string, files: string[] | undefined, option
     if (!match) continue;
     const file = match[1];
     const from = Number(match[2]), to = Number(match[3] ?? from);
-    const listing = listCandidates(root, [file], { ...options, lines: undefined, shard: undefined });
+    let listing: CandidateListing;
+    try {
+      listing = listCandidates(root, [file], { ...options, lines: undefined, shard: undefined });
+    } catch {
+      continue;
+    }
     const lines = [...new Set(listing.mutants.filter(m => m.status === 'listed').map(m => m.location.line))];
     const distance = (line: number) => Math.max(from - line, line - to, 0);
     lines.sort((a, b) => distance(a) - distance(b) || a - b);

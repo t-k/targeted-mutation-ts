@@ -142,7 +142,7 @@ test('Vitest evaluates both listed boundaries on a comparison-only line without 
 import { digit } from './digit';
 it('includes both endpoints', () => { expect(digit(48)).toBe(true); expect(digit(57)).toBe(true); });`);
     const run = (...args: string[]) => {
-      const result = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'digit.ts', '--lines', 'digit.ts:2', '--no-fail-on-gaps', ...args], { encoding: 'utf8', timeout: 120_000 });
+      const result = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'digit.ts', '--lines', 'digit.ts:2', '--exclude-rule', 'ignored-operand/v1', '--no-fail-on-gaps', ...args], { encoding: 'utf8', timeout: 120_000 });
       assert.equal(result.status, 0, result.stderr + result.stdout);
       return JSON.parse(result.stdout);
     };

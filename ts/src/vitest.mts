@@ -200,8 +200,9 @@ export function runnerPackage(root: string, runner: string, configPath?: string)
 
 // A copy of a dependency-free project gets Vitest from the tool installation via toolLinks.
 export function checkRunnerBeforeCopy(root: string, runner: string, config?: string): void {
-  if (runner === 'vitest' && !existsSync(resolve(root, 'node_modules')) && !findAncestorModulesList(root).length &&
-      resolveOptional(toolRequire, 'vitest/package.json')) return;
+  const pkg = runner === 'vitest' ? 'vitest/package.json' : runner === 'playwright' ? '@playwright/test/package.json' : null;
+  if (pkg && !existsSync(resolve(root, 'node_modules')) && !findAncestorModulesList(root).length &&
+      resolveOptional(toolRequire, pkg)) return;
   runnerPackage(root, runner, config);
 }
 
