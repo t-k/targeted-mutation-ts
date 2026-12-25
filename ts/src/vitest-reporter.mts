@@ -20,6 +20,7 @@ export function workspaceName(value: string, root: string, canonicalRoot: string
 }
 
 interface ReportedError {
+  code?: string;
   name?: string;
   message: string;
   actual?: unknown;
@@ -73,6 +74,8 @@ function safeCanonicalPath(path: string): string {
 export function snapshotVitestRun(root: string, modules: Iterable<unknown>, unhandled: Iterable<unknown>, reason?: string) {
   const canonicalRoot = safeCanonicalPath(root);
   const errors = [...unhandled as Iterable<ReportedError>];
+  // Keep unhandled errors distinct from collection and suite hook errors.
+  const unhandledDetails = errors.map(({ name, code }) => ({ name: name ?? 'Error', code }));
   const moduleErrors = [];
   const fileErrors = [];
   const tests = [];
@@ -110,7 +113,7 @@ export function snapshotVitestRun(root: string, modules: Iterable<unknown>, unha
     }
   }
   const timeout = tests.some(test => test.timeout) || errors.some(error => vitestTimeoutMessage.test(error.message ?? ''));
-  return { tests, modules: files, errors: errors.map(error => error.message), moduleErrors: moduleErrors.map(error => error.message), fileErrors, timeout, reason };
+  return { tests, modules: files, ...(unhandledDetails.length ? { unhandledDetails } : {}), errors: errors.map(error => error.message), moduleErrors: moduleErrors.map(error => error.message), fileErrors, timeout, reason };
 }
 
 // How long each test and each test file's collection took, for ordering later work by cost.

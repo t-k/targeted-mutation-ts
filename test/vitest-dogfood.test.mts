@@ -112,3 +112,40 @@ test('a warm Vitest process that aborts before baseline explains how to recover'
   assert.equal(report.evaluation, 'baseline_error');
   assert.match(JSON.stringify(report.baseline), /OOM.*--concurrency.*NODE_OPTIONS/);
 });
+
+test('mutation-only unhandled runtime errors fail a completed Vitest trial', t => {
+  const root = fixture(t, '4.1.12', `
+    const { default: Reporter } = await import(process.argv[process.argv.indexOf('--reporter') + 1]);
+    const test = { id: 'a', fullName: 'a', project: {}, options: {}, result: () => ({ state: 'passed' }) };
+    const file = { moduleId: process.cwd() + '/a.ts', children: { allTests: () => [test], allSuites: () => [] }, errors: () => [] };
+    const [name, message, code] = JSON.parse(process.env.TMT_ACTIVE_SITE);
+    new Reporter().onTestRunEnd([file], [{ name, message, code }], 'failed');
+    process.exitCode = 1;
+  `);
+  const run = (name, message, trial = true, code = undefined) => runVitest(root, root, { product: true, trial, active: JSON.stringify([name, message, code]) }).status;
+  assert.equal(run('TypeError', 'head.sub.onTrigger is not a function', false), 'error');
+  assert.equal(run('TypeError', 'head.sub.onTrigger is not a function'), 'failed');
+  assert.equal(run('Error', 'connection refused', true, 'ECONNREFUSED'), 'error');
+  assert.equal(run('Error', 'Maximum recursive updates exceeded'), 'failed');
+  for (const [name, message] of [['SyntaxError', 'Unexpected token'], ['Error', 'Cannot find module foo'], ['Error', 'Invalid config'], ['Error', 'ERR_WORKER_OUT_OF_MEMORY']]) {
+    assert.equal(run(name, message), 'error', message);
+  }
+});
+
+test('audit agrees on a mutation-only unhandled rejection even when the test itself passes', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-audit-rejection-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'x.js'), 'export function f(x) { return x >= 1 }');
+  writeFileSync(join(root, 'x.test.js'), `
+    import {it} from 'vitest';
+    import {f} from './x';
+    it('boundary', () => { if (!f(1)) void Promise.reject('Maximum recursive updates exceeded') });
+  `);
+  const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'x.js', '--audit', '--format', 'json'], { encoding: 'utf8', timeout: 60000 });
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.evaluation, 'evaluated', run.stderr);
+  const killed = report.mutants.find(m => m.audit?.source === 'killed');
+  assert.equal(killed?.status, 'killed');
+  assert.equal(killed.audit.probe, 'killed');
+});

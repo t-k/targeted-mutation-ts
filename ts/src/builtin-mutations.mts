@@ -1297,6 +1297,11 @@ export function collectMutations(
       if (alwaysTruthy && operator !== '&&') return;
       edit(targetedRules.ignored, 'right', `(${left} ${operator} (${right}, ${ignoredValue[operator]}))`, {
         ...more,
+        ...(isPureRight && (source(strip(node.right)) === ignoredValue[operator] ||
+          (boolean && (operator === '&&' ? !writtenFalsy(node.right) : writtenFalsy(node.right)))) ? {
+          equivalenceHint: 'likely-equivalent',
+          equivalenceReason: 'The literal right operand already has the replacement value in this context.',
+        } : {}),
         ...(!boolean && operator !== '&&' && writtenFalsy(node.right) && source(strip(node.right)) !== ignoredValue[operator] ? { unfit: true } : {}),
         reportOffset: begin(node.right),
         selectionSpan: [begin(node.right), node.right.end],

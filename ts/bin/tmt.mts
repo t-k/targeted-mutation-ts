@@ -359,6 +359,9 @@ try {
       runValues['type-check'] = 'auto';
     }
     if (runValues.runner !== undefined && !['vitest', 'playwright', 'node'].includes(runValues.runner)) throw new Error('Expected --runner vitest|playwright|node');
+    if (runValues.project?.length && runValues.runner !== 'playwright') {
+      warnOrThrowConfigOption('project', '--project is only supported with Playwright');
+    }
     if (runValues.runner === 'node' && runValues.config !== undefined) {
       warnOrThrowConfigOption('config', '--config does not apply to --runner node');
     }
@@ -602,7 +605,9 @@ try {
     };
     runValues.onTypeCheckWarning = onTypeCheckWarning;
     const changedLines = new Map<string, (line: number) => boolean>();
+    let sawChangedScope = false;
     if (runValues.since !== undefined) runValues.onChangedScope = (scope: Array<{ file: string; selected: (line: number) => boolean }>) => {
+      sawChangedScope = true;
       for (const { file, selected } of scope) changedLines.set(file, selected);
     };
     if (runValues.progress) runValues.onProgress = logProgress;
@@ -780,10 +785,19 @@ try {
       interrupted: true,
       unevaluatedCount: (report.mutants ?? []).filter((m) => m.status === 'unevaluated').length,
     });
+    if (runValues.since !== undefined && sawChangedScope && result.noSitesReason === 'no-source-files' && !changedLines.size) {
+      result.noSitesReason = 'no-changed-lines';
+    }
     if (interruption.signal && result) result = asInterrupted(result);
     if (!runValues.witnesses && !runValues.list) {
       const { strengthenAssertions, withoutSourceEdits } = await import('../src/assertion-strength.mjs');
-      if (runValues['suggest-assertions'] && result.evaluation === 'evaluated') result = await strengthenAssertions(realpathSync(project), result, runValues);
+      if (runValues['suggest-assertions'] && result.evaluation === 'evaluated') {
+        const started = Date.now();
+        result = await strengthenAssertions(realpathSync(project), result, runValues);
+        const suggestAssertionsMs = Date.now() - started;
+        const timings = result.timings as Record<string, number> | undefined;
+        result.timings = { ...timings, suggestAssertionsMs, totalMs: (timings?.totalMs ?? 0) + suggestAssertionsMs };
+      }
       withoutSourceEdits(result);
     }
     if (runValues['undo-changes'] && !runValues.list && !interruption.signal) {

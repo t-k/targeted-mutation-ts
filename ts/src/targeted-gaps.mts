@@ -342,6 +342,9 @@ export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDi
       ...(mutant.mutatorName === rules.optionDrop ? { advice: withoutOption(mutant.targeted, seen.differing) } : {}),
       ...(seen.differ ? { example: { operands: seen.differ } } : {}) };
   }
+  if (useEquivalenceHint && mutant.mutatorName === 'ignored-operand/v1' && mutant.targeted.form === 'right') {
+    return { kind: 'INPUT GAP', ...common, reachedBy: seen.agreeing };
+  }
   const baseMissing = missingInput(mutant.targeted, mutant.original, mutant.mutatorName, mutant.replacement);
   const missing = seen.absorbed && mutant.targeted.guardExpression
     ? `${baseMissing} and decides \`${clip(mutant.targeted.guardExpression)}\``
