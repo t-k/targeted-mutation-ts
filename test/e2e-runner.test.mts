@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -137,8 +137,9 @@ test('doctor and source rewrite CLI', t => {
   assert.equal(report.mutators, 'targeted');
   for (const status of ['killed', 'survived']) assert.ok(report.mutants.some((m: { status: string }) => m.status === status));
   put('missing.e2e.ts', '');
-  assert.match(run(1, '--test', 'missing.e2e.ts').baseline.errors.join(), /--test.*missing.e2e.ts/);
+  assert.match(run(1, '--test', 'missing.e2e.ts').baseline.errors.join(), /--test.*missing.e2e.ts.*or all its tests were skipped/);
   mkdirSync(join(root, 'nested'));
+  renameSync(join(root, 'node_modules'), join(root, 'nested/node_modules'));
   put('nested/e2e.config.ts', 'export default {};');
   put('nested/age.e2e.ts', '');
   selection = ['--config', 'nested/e2e.config.ts', '--test', 'nested/age.e2e.ts'];
@@ -146,7 +147,7 @@ test('doctor and source rewrite CLI', t => {
   run(2, '--write-baseline', 'known.json');
   run(0, '--baseline', 'known.json');
   assert.equal(run(2, '--mutators', 'full').mutators, 'full');
-  put('node_modules/e2e/cli.mjs', `
+  put('nested/node_modules/e2e/cli.mjs', `
     console.log(JSON.stringify({ schemaVersion: 'report-1', run: { errors: [], serialGroups: [], status: 'failed', exitCode: 1, results: [{ ...${JSON.stringify(row)}, status: 'failed', attempts: [{ error: { code: 'REPLAY_STALE' } }] }] } }));
     process.exitCode = 1;
   `);

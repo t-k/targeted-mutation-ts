@@ -182,18 +182,27 @@ export function canonicalPath(path: string): string {
   }
 }
 
-export function runnerPackage(root: string, runner: string): string {
+export function runnerPackage(root: string, runner: string, configPath?: string): string {
   const name = runner === 'e2e' ? 'e2e' : runner === 'vitest' ? 'vitest' : '@playwright/test';
-  const require = createRequire(resolve(root, 'package.json'));
-  // A CLI-only package may expose neither its manifest nor an importable entry point.
-  const manifest = runner === 'e2e'
-    ? require.resolve.paths(name)?.map(dir => join(dir, name, 'package.json')).find(path => existsSync(path))
-    : resolveOptional(require, name + '/package.json');
-  if (!manifest) {
-    const label = runner === 'e2e' ? 'e2e' : runner === 'vitest' ? 'Vitest' : 'Playwright';
-    throw new Error(`Install ${label} in the project or its workspace: npm install -D ${name}`);
+  const config = configPath && resolve(root, configPath);
+  const bases = config ? [dirname(existsSync(config) ? canonicalPath(config) : config), root] : [root];
+  for (const base of new Set(bases)) {
+    const require = createRequire(resolve(base, 'package.json'));
+    // A CLI-only package may expose neither its manifest nor an importable entry point.
+    const manifest = runner === 'e2e'
+      ? require.resolve.paths(name)?.map(dir => join(dir, name, 'package.json')).find(path => existsSync(path))
+      : resolveOptional(require, name + '/package.json');
+    if (manifest) return canonicalPath(manifest);
   }
-  return canonicalPath(manifest);
+  const label = runner === 'e2e' ? 'e2e' : runner === 'vitest' ? 'Vitest' : 'Playwright';
+  throw new Error(`Install ${label} in the project or its workspace: npm install -D ${name}`);
+}
+
+// A copy of a dependency-free project gets Vitest from the tool installation via toolLinks.
+export function checkRunnerBeforeCopy(root: string, runner: string, config?: string): void {
+  if (runner === 'vitest' && !existsSync(resolve(root, 'node_modules')) && !findAncestorModulesList(root).length &&
+      resolveOptional(toolRequire, 'vitest/package.json')) return;
+  runnerPackage(root, runner, config);
 }
 
 export function inside(root: string, path: string): string {
@@ -1093,7 +1102,7 @@ export function selectVitestSpecs<T>(workspace: string, specs: T[], selected?: r
 
 // How one Vitest run is started, shared by the blocking and the concurrent form.
 function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, trial = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1, concurrency = 1, bail = false }: VitestRunSettings = {}) {
-  const manifestPath = runnerPackage(root, 'vitest');
+  const manifestPath = runnerPackage(root, 'vitest', config);
   const vitest = resolve(dirname(manifestPath), 'vitest.mjs');
   const vitestVersion = vitestVersionString(manifestPath);
   const testsToRun = [...new Set<string>(testFiles.map(file => inside(root, file)))];
@@ -1128,7 +1137,7 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
     env: {
       ...process.env, ...copyEnvironment(temp), CI: 'true', VITE_CACHE_DIR: cache,
       VITEST_FS_MODULE_CACHE: 'false', VITEST_FS_MODULE_CACHE_PATH: fsModuleCacheDir,
-      TMT_WORKSPACE: root, TMT_REPORT: report,
+      TMT_WORKSPACE: root, TMT_REPORT: report, TMT_VITEST_MANIFEST: manifestPath,
       TMT_TRACE: trace ?? '', TMT_ACTIVE_SITE: active ?? '', TMT_TRACE_SYNC: synchronousTrace ? '1' : '',
       NODE_OPTIONS: trialNodeOptions([copyEnvironment(temp).NODE_OPTIONS ?? process.env.NODE_OPTIONS,
         probePreload && '--require=' + JSON.stringify(probePreload)].filter(Boolean).join(' '), workers * concurrency),
@@ -1243,7 +1252,7 @@ export async function resolveRelatedVitestSpecs(project: string, targetFiles: st
   const relTargets = [...new Set(targetFiles.map(file => relative(root, inside(root, file))))];
   if (!relTargets.length) return { tests: [], specs: [] };
   // Validate Vitest availability up front before copying.
-  runnerPackage(root, 'vitest');
+  runnerPackage(root, 'vitest', config);
   const resolveInWorkspace = async (workspace: string, temp: string) => {
     onProgress?.('Resolving related Vitest test files...');
     const cache = resolve(temp, 'vite-cache');

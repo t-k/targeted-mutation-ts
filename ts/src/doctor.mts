@@ -131,7 +131,7 @@ function readManifest(root: string): PackageManifest {
 
 const withoutComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(?<![:'"`])\/\/[^\n]*/g, '');
 
-function detectRunner(root: string, manifest: PackageManifest, requested: string | undefined): DoctorReport['runner'] {
+function detectRunner(root: string, manifest: PackageManifest, requested: string | undefined, config?: string): DoctorReport['runner'] {
   const names = readdirSync(root);
   const configs = { e2e: names.filter(name => /^e2e\.config\.m?[jt]s$/.test(name)).sort(), vitest: names.filter(name => VITEST_CONFIG.test(name)).sort(), playwright: names.filter(name => PLAYWRIGHT_CONFIG.test(name)).sort() };
   const depends = (name: string): boolean => Boolean(manifest.dependencies?.[name] ?? manifest.devDependencies?.[name]);
@@ -168,7 +168,10 @@ function detectRunner(root: string, manifest: PackageManifest, requested: string
   }
   const supported: SupportedRunner[] = ['vitest', 'node', 'playwright', 'e2e'];
   const found = supported.filter(name => evidence[name].length).sort((a, b) => strength[b] - strength[a]);
-  const chosen = supported.find(name => name === requested) ?? found[0];
+  const file = basename(config ?? '');
+  const configured = PLAYWRIGHT_CONFIG.test(file) || /^pw\.config\./i.test(file) ? 'playwright'
+    : /^vitest\./i.test(file) ? 'vitest' : /^e2e\.config\./i.test(file) ? 'e2e' : undefined;
+  const chosen = supported.find(name => name === requested) ?? configured ?? found[0];
   if (!chosen) return { name: 'unknown', configFiles: [], evidence: [], others: [] };
   const runner: DoctorReport['runner'] = {
     name: chosen,
@@ -178,7 +181,7 @@ function detectRunner(root: string, manifest: PackageManifest, requested: string
   };
   if (chosen === 'node') return { ...runner, version: process.versions.node, installed: true };
   try {
-    return { ...runner, version: vitestVersionString(runnerPackage(root, chosen)), installed: true };
+    return { ...runner, version: vitestVersionString(runnerPackage(root, chosen, config)), installed: true };
   } catch {
     return { ...runner, installed: false };
   }
@@ -505,7 +508,7 @@ function recommend({ project, runner, tests, requested, estimate, copyFlags, sel
 export function diagnoseProject(project: string, files: string[] = [], options: DoctorOptions = {}): DoctorReport {
   const root = canonicalPath(project);
   const manifest = readManifest(root);
-  const runner = detectRunner(root, manifest, options.runner);
+  const runner = detectRunner(root, manifest, options.runner, options.config);
   const git = gitBase(root);
   const ignored = git.repository ? gitignoredCopyExclusions(root) : [];
   const appliedGitignore = options['copy-exclude-gitignore'] ? ignored : [];

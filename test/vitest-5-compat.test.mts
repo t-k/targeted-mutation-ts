@@ -680,3 +680,43 @@ test('standard-runner resolves legacy Vitest 4 runners as a file:// URL compatib
   }
 });
 
+
+test('copied probe resolves Vitest from the selected manifest or the workspace by default', t => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-probe-manifest-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, '.tmt-probe'));
+  const probe = join(root, '.tmt-probe/probe-runtime.mjs');
+  writeFileSync(probe, readFileSync(new URL('../src/probe-runtime.mjs', import.meta.url)));
+  for (const [base, version] of [['app', '4.1.12'], ['app', '5.0.0'], ['', '4.1.12']]) {
+    const dir = join(root, base, 'node_modules/vitest');
+    mkdirSync(dir, { recursive: true });
+    const manifest = join(dir, 'package.json');
+    writeFileSync(manifest, JSON.stringify({ name: 'vitest', version, exports: { '.': './index.mjs', './suite': './suite.mjs', './package.json': './package.json' } }));
+    const unexpected = 'throw Error("wrong Vitest entry")';
+    writeFileSync(join(dir, 'index.mjs'), version.startsWith('5') ? 'export const TestRunner = { getCurrentTest() {} }; console.log("runner");' : 'export {};');
+    writeFileSync(join(dir, 'suite.mjs'), version.startsWith('4') ? 'export function getCurrentTest() {} console.log("suite");' : unexpected);
+    const result = spawnSync(process.execPath, [probe], {
+      encoding: 'utf8', env: { ...process.env, TMT_WORKSPACE: root, TMT_VITEST_MANIFEST: base ? manifest : undefined, TMT_TRACE: '' },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), version.startsWith('4') ? 'suite' : 'runner');
+  }
+});
+
+test('runVitest passes the subproject manifest to a workspace-level probe', async t => {
+  const { runVitest } = await import('../src/vitest.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-subproject-probe-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'app/node_modules'), { recursive: true });
+  symlinkSync(dirname(installedVitestPkg), join(root, 'app/node_modules/vitest'), 'dir');
+  mkdirSync(join(root, '.tmt-probe'));
+  writeFileSync(join(root, '.tmt-probe/probe-runtime.mjs'), readFileSync(new URL('../src/probe-runtime.mjs', import.meta.url)));
+  writeFileSync(join(root, 'app/vitest.config.mjs'), 'export default {};');
+  writeFileSync(join(root, 'app/example.test.mjs'), [
+    "import { it, expect } from 'vitest';",
+    "import '../.tmt-probe/probe-runtime.mjs';",
+    `it('uses the selected installation', () => expect(process.env.TMT_VITEST_MANIFEST).toBe(${JSON.stringify(realpathSync(installedVitestPkg))}));`,
+  ].join('\n'));
+  const result = runVitest(root, join(root, 'tmp'), { config: 'app/vitest.config.mjs' });
+  assert.equal(result.status, 'passed', result.output);
+});

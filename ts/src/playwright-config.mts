@@ -17,8 +17,8 @@ export function resolvePlaywrightConfig(root: string, name?: string): string {
 
 // Playwright's own runner class, from the version the project installed. It is not part of the public API, so a version
 // without it gives null and the caller goes on without it.
-export function loadPlaywrightRunner(workspace: string): { TestRunner: unknown; library: unknown } {
-  const manifest = runnerPackage(workspace, 'playwright');
+export function loadPlaywrightRunner(workspace: string, config?: string): { TestRunner: unknown; library: unknown } {
+  const manifest = runnerPackage(workspace, 'playwright', config);
   const requireFromProject = createRequire(manifest);
   try {
     const runner = requireFromProject(resolve(dirname(requireFromProject.resolve('playwright/package.json')), 'lib/runner/index.js'));

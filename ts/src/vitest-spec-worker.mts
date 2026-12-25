@@ -9,7 +9,7 @@ import {
 
 // A fresh process runs the project's configured pool and setup. Only the exact --related pairs start tests.
 const { workspace, config, testSpecs, workers, bail } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const manifest = runnerPackage(workspace, 'vitest');
+const manifest = runnerPackage(workspace, 'vitest', config);
 const version = vitestVersionString(manifest);
 const cache = process.env.VITEST_FS_MODULE_CACHE_PATH;
 const { createVitest } = await import(pathToFileURL(createRequire(manifest).resolve('vitest/node')).href);

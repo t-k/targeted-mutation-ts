@@ -6,7 +6,7 @@ import { sep } from 'node:path';
 import type ts from 'typescript';
 import type { AnalysisReport, ByteSpan, DiagnosticRecord, MutantRecord, ScopeSubject, TestCaseResult, TrialRunResult } from './types.mjs';
 import { hookAfterFailedRuns, hookAfterFailedRunsAsync, sourceTrials, sourceTrialsAsync, verdict } from './analysis.mjs';
-import { formatInitialEta } from './cli-output.mjs';
+import { formatInitialEta, runnerFailureReason } from './cli-output.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { applyAfterFailedTrialTotals, mergeHookTrials } from './standard-plan.mjs';
 import { failedTests } from './vitest-reporter.mjs';
@@ -630,7 +630,11 @@ function classifyUndoOutcome(
     : ((runResult.errors?.length ?? 0) > 0 && Array.isArray(runResult.tests) && runResult.tests.length < (baseline.tests?.length ?? 0) ? runResult.errors ?? [] : []);
   const unloadable = options.runner !== 'playwright' && options.runner !== 'e2e' && runResult.status === 'error' && loadErrors.length > 0 && Array.isArray(runResult.tests);
   const status = unloadable ? 'load_error' : verdict(runResult, baseline);
+  const failure = status === 'error' || status === 'timeout'
+    ? runnerFailureReason(runResult)
+    : undefined;
   const entry: MutantRecord = { ...mutant, status, evidence: 'reexecuted',
+    ...(failure ? { statusReason: failure.slice(0, 300) } : {}),
     ...(unloadable ? { statusReason: 'The suite did not load: ' + String(loadErrors[0]).split('\n')[0] } : {}),
     ...(status === 'killed' ? { tests: (runResult.tests ?? []).filter(test => test.status === 'failed').map(({ id, project, file, name }) => ({ id, project, file, name })) } : {}) };
   const diagnostic: DiagnosticRecord | null = status === 'survived'
@@ -695,7 +699,7 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
   const reused = reusableBaseline(options);
   if (!reused) options.onProgress?.(baselineProgress);
   const baselineStarted = Date.now();
-  const baseline: UndoRunResult = reused ?? (attempt() as UndoRunResult);
+  const baseline: UndoRunResult = reused ?? (attempt({ isBaseline: true }) as UndoRunResult);
   const baselineMs = reused ? undefined : Date.now() - baselineStarted;
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: {
@@ -743,7 +747,7 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
   const reused = reusableBaseline(options);
   if (!reused) options.onProgress?.(baselineProgress);
   const baselineStarted = Date.now();
-  const baseline: UndoRunResult = reused ?? (await attempt() as UndoRunResult);
+  const baseline: UndoRunResult = reused ?? (await attempt({ isBaseline: true }) as UndoRunResult);
   const baselineMs = reused ? undefined : Date.now() - baselineStarted;
   // A baseline or trial the signal stopped is an interruption: its changes are left unevaluated.
   const interrupted = (result: UndoRunResult | null) => options.signal?.aborted && !['passed', 'failed'].includes(result?.status ?? '');

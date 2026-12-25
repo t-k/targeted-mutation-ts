@@ -663,7 +663,7 @@ try {
         if (relatedTargets.length) {
           const { createCopy, inside, resolveRelatedVitestSpecs, runnerPackage } = await import('../src/vitest.mjs');
           const relatedTimeoutSeconds = runValues['baseline-timeout'] ?? runValues.timeout;
-          runnerPackage(validated.root, 'vitest');
+          runnerPackage(validated.root, 'vitest', runValues.config);
           relatedCopy = createCopy(validated.root, {
             exclude: runValues['copy-exclude'],
             include: runValues['copy-include'],
@@ -721,7 +721,7 @@ try {
         const { createCopy, resolveRelatedVitestSpecs, runnerPackage } = await import('../src/vitest.mjs');
         let installed = true;
         // The analysis says what is missing.
-        try { runnerPackage(validated.root, 'vitest'); } catch { installed = false; }
+        try { runnerPackage(validated.root, 'vitest', runValues.config); } catch { installed = false; }
         if (installed && changedSources.length) {
           const discoveryTimeoutSeconds = runValues['baseline-timeout'] ?? runValues.timeout;
           relatedCopy = createCopy(validated.root, { exclude: runValues['copy-exclude'], include: runValues['copy-include'], onProgress: runValues.onProgress });

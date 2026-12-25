@@ -283,7 +283,7 @@ function buildBrowserInitScript(bindingName: string, spec: TrialSpec, testId?: s
 }
 
 if (isPlaywrightWorker && workspace && recordsFile && token) {
-  const pkgPath = runnerPackage(workspace, 'playwright');
+  const pkgPath = runnerPackage(workspace, 'playwright', process.env.TMT_PW_CONFIG);
   const req = createRequire(pkgPath);
   const pw = req(resolve(dirname(pkgPath), 'index.js'));
   const testTypeSym = Object.getOwnPropertySymbols(pw.test).find(sym => String(sym).includes('testType'));

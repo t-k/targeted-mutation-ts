@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { openSync, closeSync, ftruncateSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -425,4 +425,39 @@ test('copy exclusion suggestions escape terminal controls', t => {
   const fd = openSync(join(root, 'bad\x1b.zip'), 'w');
   try { ftruncateSync(fd, 12 * 1024 ** 2); } finally { closeSync(fd); }
   assert.match(diagnoseProject(root).warnings.find(w => w.code === 'copy-exclusions')?.suggestion ?? '', /bad\?\.zip/);
+});
+
+for (const [runner, pkg, config] of [
+  ['playwright', '@playwright/test', 'app/pw.config.ts'],
+  ['vitest', 'vitest', 'app/vitest.config.ts'],
+  ['e2e', 'e2e', 'app/e2e.config.ts'],
+]) {
+  test('subproject config resolves local ' + runner + ' before the root package', async t => {
+    const { runnerPackage, canonicalPath } = await import('../src/vitest.mjs');
+    const path = 'node_modules/' + pkg + '/package.json';
+    const root = makeProject(t, { [config]: '', ['app/' + path]: '{"version":"1.2.3"}' }, {}, { modules: false });
+    assert.equal(runnerPackage(root, runner, config), canonicalPath(join(root, 'app', path)));
+    const report = JSON.parse(execFileSync(process.execPath, [cli, 'doctor', '--config', config, '--format', 'json', '.'], { cwd: root, encoding: 'utf8' }));
+    assert.equal(report.runner.name, runner);
+    assert.equal(report.runner.version, '1.2.3');
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), '{"version":"2.0.0"}');
+    assert.equal(diagnoseProject(root, [], { runner, config }).runner.version, '1.2.3');
+    const link = config.slice(4);
+    symlinkSync(config, join(root, link));
+    assert.equal(runnerPackage(root, runner, link), canonicalPath(join(root, 'app', path)));
+    assert.equal(diagnoseProject(root, [], { runner, config: link }).runner.version, '1.2.3');
+    assert.equal(runnerPackage(root, runner, 'other/config.ts'), canonicalPath(join(root, path)));
+  });
+}
+
+test('missing runners fail before the copy directory is used', t => {
+  for (const runner of ['playwright', 'vitest', 'e2e']) {
+    const config = 'app/' + runner + '.config.ts';
+    const root = makeProject(t, { [config]: 'export default {};', 'subject.ts': source, 'node_modules/.keep': '' }, {}, { modules: false });
+    // A copy inside the project would fail with a different diagnostic.
+    const result = spawnSync(process.execPath, [cli, 'analyze', '--runner', runner, '--config', config, '--temp-dir', root, '.', 'subject.ts'], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Install .* in the project or its workspace/);
+  }
 });

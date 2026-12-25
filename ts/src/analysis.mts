@@ -15,7 +15,7 @@ import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
 import { failedTests } from './vitest-reporter.mjs';
-import { canonicalPath, inside, runVitest, runVitestAsync, hookEnvironment, lastCopyEnvironment, withCopy } from './vitest.mjs';
+import { canonicalPath, inside, checkRunnerBeforeCopy, runVitest, runVitestAsync, hookEnvironment, lastCopyEnvironment, withCopy } from './vitest.mjs';
 import { createProbePreloadCheck, freshProbeBinding, instrument, installProbe, rewrite } from './probe.mjs';
 import { createE2eRunner } from './e2e.mjs';
 import { runPlaywright, runPlaywrightAsync } from './playwright.mjs';
@@ -770,7 +770,7 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
 
 // Runs of the suite against plain source edits, each in a fresh copy of the project.
 function plainTrials(root: string, subjects: AnalysisSubject[], options: AnalysisOptions, asynchronous: boolean) {
-  const e2e = options.runner === 'e2e' ? createE2eRunner(root, asynchronous) : undefined;
+  const e2e = options.runner === 'e2e' ? createE2eRunner(root, asynchronous, options.config) : undefined;
   const playwright = asynchronous ? runPlaywrightAsync : runPlaywright;
   const node = asynchronous ? runNodeTestAsync : runNodeTest;
   const vitest = asynchronous ? runVitestAsync : runVitest;
@@ -797,8 +797,15 @@ function plainTrials(root: string, subjects: AnalysisSubject[], options: Analysi
       ...settings, concurrency: isBaseline ? 1 : options.concurrency, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs, timeout,
     });
   };
-  return (settings: AttemptSettings = {}) => makeAttempt(root, subjects, runnerFor(settings), options['copy-exclude'], new Map(),
-    { ...settings, signal: options.signal, testFiles: options.test }, options['copy-include']);
+  let checked = false;
+  return (settings: AttemptSettings = {}) => {
+    if (!checked && !e2e && options.runner !== 'node' && !options.signal?.aborted) {
+      checkRunnerBeforeCopy(root, options.runner ?? 'vitest', options.config);
+      checked = true;
+    }
+    return makeAttempt(root, subjects, runnerFor(settings), options['copy-exclude'], new Map(),
+      { ...settings, signal: options.signal, testFiles: options.test }, options['copy-include']);
+  };
 }
 
 export function sourceTrials(root: string, subjects: AnalysisSubject[], options: AnalysisOptions) {
@@ -2209,6 +2216,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   // Keep single-worker trace ordering when --deterministic or --audit compares trace replay order index-by-index.
   const baselineWorkers = (options.deterministic || options.audit) ? 1 : (options['baseline-workers'] ?? 1);
+  checkRunnerBeforeCopy(root, 'vitest', options.config);
   const runner = (workspace: string, temp: string, settings: RunnerSettings) => runVitestAsync(workspace, temp, {
     ...settings,
     concurrency: settings.isBaseline ? 1 : options.concurrency,

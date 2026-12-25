@@ -295,6 +295,7 @@ async function runSession() {
 
   process.env.CI = 'true';
   process.env.TMT_WORKSPACE = workspace;
+  process.env.TMT_PW_CONFIG = config ?? '';
   process.env.TMT_ORIGINAL = originalRoot ?? '';
   process.env.TMT_PW_TRIAL_FILE = trialFile;
   process.env.TMT_PW_STATE_FILE = stateFile;
@@ -331,7 +332,7 @@ async function runSession() {
     return;
   }
 
-  const { TestRunner: RunnerClass, library } = loadPlaywrightRunner(workspace);
+  const { TestRunner: RunnerClass, library } = loadPlaywrightRunner(workspace, config);
   const TestRunner = RunnerClass as (new (config: Record<string, unknown>, opts: Record<string, unknown>) => PlaywrightRunnerInstance) | null;
   const playwrightLib = library as Record<string, { launchServer?: (opts: { headless: boolean }) => Promise<PlaywrightBrowserServer> }> | null;
   if (!TestRunner) {

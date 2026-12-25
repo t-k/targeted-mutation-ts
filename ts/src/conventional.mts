@@ -18,7 +18,7 @@ import { returnFinding } from './return-effects.mjs';
 import { selectScope, type ScopeEntry } from './scope.mjs';
 import { warnAfterFailedTrialFailureOnce } from './standard-plan.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
-import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy, workerEnvGiven } from './vitest.mjs';
+import { canonicalPath, copyEnvironment, inside, checkRunnerBeforeCopy, withCopy, workerEnvGiven } from './vitest.mjs';
 
 // Keep the uncapped count for progress messages only.
 export const failedTestCountSymbol = Symbol('failedTestCount');
@@ -324,9 +324,9 @@ export async function analyzeConventional(project: string, files: string[], opti
   };
 
   const copyStarted = Date.now();
+  checkRunnerBeforeCopy(root, 'vitest', options.config);
   return withCopy(root, async (workspace: string, temp: string) => {
     const copyMs = Date.now() - copyStarted;
-    runnerPackage(workspace, 'vitest');
     for (const { file, output } of sources) {
       const path = inside(workspace, file);
       if (!readFileSync(path).equals(originals.get(file)!)) throw new Error(`Source changed during analysis: ${file}`);

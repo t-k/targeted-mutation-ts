@@ -36,6 +36,8 @@ export interface ReportedMutant {
   location?: Partial<SourceLocation>;
   status?: string;
   statusReason?: string;
+  errors?: unknown[];
+  output?: string;
   evidence?: string;
   coveredBy?: { rule?: unknown; findingId?: unknown; site?: unknown };
   priorKilled?: unknown;
@@ -379,6 +381,13 @@ const printable = (value: unknown): string => String(value).replace(/[\u0000-\u0
 const noEditableLines = (profile = 'targeted') =>
   `The changed lines contain no editable expressions for --mutators ${profile}.` +
   (profile === 'full' ? '' : ' Try --mutators full to include more expression types.');
+export function runnerFailureReason({ statusReason, errors, output }: { statusReason?: unknown; errors?: readonly unknown[]; output?: unknown }): string {
+  const detail = String(statusReason ?? '').trim() || String(errors?.[0] ?? '').trim();
+  if (detail) return detail.split(/\r?\n/, 1)[0].trim();
+  const log = String(output ?? '').trim();
+  return log.slice(log.lastIndexOf('\n') + 1).trim();
+}
+
 const firstLine = (value: unknown): string => printable(value).split('\n').find(line => line.trim())?.trim() ?? '';
 const compactSnippet = (value: unknown, maxLength = 48): string => {
   const flat = printable(value).replace(/\s+/g, ' ').trim();
@@ -1049,8 +1058,9 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
         Boolean(mutant.coveredBy);
       if (!verbose && !isListed && mutant.status === 'survived' && hasRicherGap) continue;
       const shownStatus = isBaselineSuppressed ? 'suppressed' : mutant.status;
-      const reason = mutant.statusReason && ['timeout', 'error', 'unstable', 'ignored', 'load_error', 'unsupported', 'unevaluated'].includes(mutant.status!)
-        ? `  (${firstLine(mutant.statusReason)})`
+      const detail = mutant.status === 'error' ? runnerFailureReason(mutant) : mutant.statusReason;
+      const reason = detail && ['timeout', 'error', 'unstable', 'ignored', 'load_error', 'unsupported', 'unevaluated'].includes(mutant.status!)
+        ? `  (${firstLine(detail)})`
         : '';
       const coveredNote = verbose && mutant.coveredBy
         ? `  (covered by ${printable(mutant.coveredBy.rule)})`

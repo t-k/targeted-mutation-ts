@@ -1,7 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { relative, resolve } from 'node:path';
-import * as vitestApi from 'vitest';
+import { dirname, relative, resolve } from 'node:path';
 
 interface ProbeTest {
   id: unknown;
@@ -32,8 +31,13 @@ const writer = trace && createRequire(import.meta.url)('./trace-buffer.mjs').wor
   trace, (test: ProbeTest, finish: () => void) => test.context.onTestFinished(finish), process.env.TMT_TRACE_SYNC === '1');
 const active = process.env.TMT_ACTIVE_SITE;
 const workspace = safeCanonicalPath(process.env.TMT_WORKSPACE) ?? '';
-const getCurrentTest: CurrentTest = ((vitestApi as Record<string, unknown>).TestRunner as { getCurrentTest?: CurrentTest } | undefined)?.getCurrentTest ??
-  createRequire(workspace ? resolve(workspace, 'package.json') : import.meta.url)('vitest/suite').getCurrentTest;
+const vitestRequire = createRequire(process.env.TMT_VITEST_MANIFEST || (workspace ? resolve(workspace, 'package.json') : import.meta.url));
+// Vitest 4's CommonJS entry throws. Load its ESM entry synchronously so CommonJS subjects can require the probe.
+const manifest = process.env.TMT_VITEST_MANIFEST || vitestRequire.resolve('vitest/package.json');
+const vitestPackage = vitestRequire(manifest);
+const { TestRunner }: { TestRunner?: { getCurrentTest?: CurrentTest } } = vitestRequire(
+  vitestPackage.module ? resolve(dirname(manifest), vitestPackage.module) : 'vitest');
+const getCurrentTest: CurrentTest = TestRunner?.getCurrentTest ?? vitestRequire('vitest/suite').getCurrentTest;
 const isSafeInteger = Number.isSafeInteger;
 const timeOf = Date.prototype.getTime;
 

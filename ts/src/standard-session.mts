@@ -10,7 +10,7 @@ import { createHitLedger, withoutExplainedStops } from './trial-control.mjs';
 import type { KnownHits } from './trial-control.mjs';
 import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import type { AgreementEntry, CoveragePlan, ReachedRun, StartedModule, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
-import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
+import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, runnerPackage, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 import type { ThresholdShift } from './value-threshold.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
@@ -512,9 +512,10 @@ function chooseTests(specs: VitestSpec[], tests: Map<string, TestIdentity>, plan
 
 let exitStatus = 1;
 try {
-  const require = createRequire(resolve(workspace, 'package.json'));
+  const vitestPkgPath = runnerPackage(workspace, 'vitest', config);
+  process.env.TMT_VITEST_MANIFEST = vitestPkgPath;
+  const require = createRequire(vitestPkgPath);
   const { createVitest } = await import(pathToFileURL(require.resolve('vitest/node')).href);
-  const vitestPkgPath = require.resolve('vitest/package.json');
   const version = require('vitest/package.json').version;
   const versionSupport = classifyVitestSessionSupport(version);
   if (!versionSupport.supported) throw new Error(versionSupport.reason ?? 'Unsupported Vitest version');

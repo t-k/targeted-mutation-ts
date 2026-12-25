@@ -274,3 +274,11 @@ test('renderText shows compact reached-by hint only for survivors without a rich
   assert.match(unconfirmedBundleText, /external daemon or serves a prebuilt UI bundle/);
   assert.doesNotMatch(unconfirmedBundleText, /Test gaps:/);
 });
+
+test('error edits show one line of the reason or runner failure', () => {
+  for (const detail of [{ statusReason: '\n  runner timed out\nstack', errors: ['secondary'] }, { errors: ['\n  runner timed out\nstack'] }, { errors: [], output: 'banner\nrunner timed out\n\n' }]) {
+    const text = renderText({ ...reports.Clean, mutants: [{ ...killed, status: 'error', ...detail }] });
+    assert.match(text, /  error  .*\(runner timed out\)/);
+    assert.doesNotMatch(text, /stack|secondary|banner/);
+  }
+});

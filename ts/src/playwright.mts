@@ -460,7 +460,7 @@ export interface PlaywrightRunSettings {
 }
 
 function playwrightCommand(root: string, temp: string, { config, projects = [], tests = [], timeout = 60_000, original, bail, wrapperOptions, extraEnv }: PlaywrightRunSettings = {}) {
-  const bin = resolve(dirname(runnerPackage(root, 'playwright')), 'cli.js');
+  const bin = resolve(dirname(runnerPackage(root, 'playwright', config)), 'cli.js');
   const pidsFile = resolve(temp, 'playwright-rewrite-pids.jsonl');
   const effectiveWrapperOptions = {
     ...(wrapperOptions ?? {}),
@@ -863,9 +863,9 @@ export async function analyzePlaywrightSession(project: string, files: string[],
   };
 
   const copyStartedAt = Date.now();
+  runnerPackage(root, 'playwright', options.config);
   return withCopy(root, async (workspace: string, temp: string) => {
     timings.copyMs = Date.now() - copyStartedAt;
-    runnerPackage(workspace, 'playwright');
     for (const { file, output } of sources) {
       const path = inside(workspace, file);
       if (!readFileSync(path).equals(originals.get(file)!)) throw new Error(`Source changed during analysis: ${file}`);

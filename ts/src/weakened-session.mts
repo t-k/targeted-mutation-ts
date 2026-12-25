@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { relative, resolve } from 'node:path';
+import { relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { TestCaseResult } from './types.mjs';
 import { snapshotVitestRun } from './vitest-reporter.mjs';
@@ -10,6 +10,7 @@ import {
   disableProjectFsModuleCache,
   inside,
   invalidateVitestSessionModules,
+  runnerPackage,
   selectVitestSpecs,
   vitestDisableFsCachePlugin,
   vitestServerCacheOptions,
@@ -137,7 +138,7 @@ let vitest: VitestInstanceLike | undefined;
 try {
   const workspace = canonicalPath(rawWorkspace);
   const config = configArg ? inside(workspace, configArg) : undefined;
-  const req = createRequire(resolve(workspace, 'package.json'));
+  const req = createRequire(runnerPackage(workspace, 'vitest', config));
   const version: string = req('vitest/package.json').version;
   const versionSupport = classifyVitestSessionSupport(version);
   if (!versionSupport.supported) {

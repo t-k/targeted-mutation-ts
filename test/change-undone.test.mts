@@ -163,7 +163,7 @@ test('without changes of code nothing runs, a failing suite is a baseline error,
   git('commit', '-qm', 'first');
   writeFileSync(join(root, 'subject.ts'), subject.replace('export const total', '// sums\nexport const total'));
   let runs = 0;
-  const counting = { sourceTrials: () => () => { runs++; return { status: 'failed', tests: [{ file: 'subject.test.ts', name: 'total', status: 'failed', failures: ['expected 3'] }] }; } };
+  const counting = { sourceTrials: () => settings => { assert.equal(settings.isBaseline, true); runs++; return { status: 'failed', tests: [{ file: 'subject.test.ts', name: 'total', status: 'failed', failures: ['expected 3'] }] }; } };
   assert.equal(analyzeUndoneChanges(root, [], { since: 'HEAD' }, counting).evaluation, 'no_sites');
   assert.equal(runs, 0);
   writeFileSync(join(root, 'subject.ts'), subject.replace('a + b', 'a - b'));
@@ -195,7 +195,7 @@ test('a change that does not parse alone is listed as unsupported without a run,
   git('commit', '-qm', 'first');
   writeFileSync(join(root, 'subject.js'), 'export function f(a) {\n  if (a)\n    note(a);\n    note(1);\n  return 2;\n}\n');
   const edits = [];
-  const passing = { sourceTrials: () => settings => { if (settings) edits.push(settings.trial.replacement); return { status: 'passed', tests: [] }; } };
+  const passing = { sourceTrials: () => settings => { if (settings.trial) edits.push(settings.trial.replacement); return { status: 'passed', tests: [] }; } };
   const report = analyzeUndoneChanges(root, ['subject.js'], { since: 'HEAD' }, passing);
   assert.deepEqual(report.mutants.map(mutant => [mutant.status, mutant.together === true]), [['unsupported', false], ['unsupported', false], ['survived', true]]);
   assert.deepEqual(edits, [old]);
@@ -236,7 +236,7 @@ test('the old lines come back with the line ends of the checkout, a test file is
   const edits = [];
   const loaded = [{ file: 'checks.js', name: 'checks', status: 'passed' }];
   const run = { sourceTrials: () => settings => {
-    if (!settings) return { status: 'passed', tests: loaded };
+    if (settings.isBaseline) return { status: 'passed', tests: loaded };
     edits.push([settings.trial.site.location.file, settings.trial.replacement]);
     return { status: 'error', tests: [], errors: ['ReferenceError: defaults is not defined\n    at subject.js:1'] };
   } };
@@ -249,31 +249,33 @@ test('the old lines come back with the line ends of the checkout, a test file is
   let baselineRuns = 0;
   const reused = analyzeUndoneChanges(root, [], { since: 'HEAD', existingBaseline: { status: 'passed', tests: loaded, plain: true } },
     { sourceTrials: () => settings => {
-      if (!settings) { baselineRuns++; return { status: 'passed', tests: loaded }; }
+      if (settings.isBaseline) { baselineRuns++; return { status: 'passed', tests: loaded }; }
       return { status: 'passed', tests: loaded };
     } });
   assert.equal(baselineRuns, 0);
   assert.equal(reused.mutants[0].status, 'survived');
   const unplain = analyzeUndoneChanges(root, [], { since: 'HEAD', existingBaseline: { status: 'passed', tests: loaded } },
     { sourceTrials: () => settings => {
-      if (!settings) { baselineRuns++; return { status: 'failed', tests: [{ ...loaded[0], status: 'failed' }] }; }
+      if (settings.isBaseline) { baselineRuns++; return { status: 'failed', tests: [{ ...loaded[0], status: 'failed' }] }; }
       return { status: 'passed', tests: loaded };
     } });
   assert.equal(baselineRuns, 1);
   assert.equal(unplain.evaluation, 'baseline_error');
   // A post-load unhandled error (no `moduleErrors`) is reported as `error` / `incomplete`, not `load_error`.
   const postLoad = analyzeUndoneChanges(root, ['subject.js'], { since: 'HEAD' },
-    { sourceTrials: () => settings => (settings
-      ? { status: 'error', tests: loaded, errors: ['Unhandled Rejection: boom'], moduleErrors: [] }
+    { sourceTrials: () => settings => (settings.trial
+      ? { status: 'error', tests: loaded, errors: ['\n  Unhandled Rejection: boom\nstack'], moduleErrors: [] }
       : { status: 'passed', tests: loaded }) });
   assert.deepEqual([postLoad.mutants[0].status, postLoad.evaluation], ['error', 'incomplete']);
+  assert.equal(postLoad.mutants[0].statusReason, 'Unhandled Rejection: boom');
   // A runner that broke down names no error of the suite.
   const broken = analyzeUndoneChanges(root, ['subject.js'], { since: 'HEAD' },
-    { sourceTrials: () => settings => (settings ? { status: 'error', output: 'spawn failed' } : { status: 'passed', tests: loaded }) });
+    { sourceTrials: () => settings => (settings.trial ? { status: 'error', errors: [], output: 'RUN v4\nVitest 4 (exit code 1): spawn failed\n\n' } : { status: 'passed', tests: loaded }) });
   assert.deepEqual([broken.mutants[0].status, broken.evaluation], ['error', 'incomplete']);
+  assert.match(renderText(broken), /  error  .*\(Vitest 4 \(exit code 1\): spawn failed\)/);
   // Playwright reports a server that could not start the same way, and then the old code never ran.
   const browser = analyzeUndoneChanges(root, ['subject.js'], { since: 'HEAD', runner: 'playwright' },
-    { sourceTrials: () => settings => (settings ? { status: 'error', tests: [], errors: ['port is already used'], moduleErrors: ['port is already used'] } : { status: 'passed', tests: loaded }) });
+    { sourceTrials: () => settings => (settings.trial ? { status: 'error', tests: [], errors: ['port is already used'], moduleErrors: ['port is already used'] } : { status: 'passed', tests: loaded }) });
   assert.deepEqual([browser.mutants[0].status, browser.evaluation], ['error', 'incomplete']);
 }));
 
@@ -287,7 +289,7 @@ test('a multi-hunk file where one hunk fails to load alone falls back to reverti
   const loaded = [{ file: 'subject.test.js', name: 'runs', status: 'passed' }];
   const seen = [];
   const run = { sourceTrials: () => settings => {
-    if (!settings) return { status: 'passed', tests: loaded };
+    if (settings.isBaseline) return { status: 'passed', tests: loaded };
     seen.push([settings.trial.together === true, settings.trial.replacement]);
     if (!settings.trial.together && settings.trial.replacement === '') {
       return { status: 'error', tests: [], errors: ['ReferenceError: helper is not defined'], moduleErrors: ['ReferenceError: helper is not defined'] };
@@ -334,7 +336,7 @@ test('analyzeUndoneChangesAsync runs hunks concurrently in deterministic order w
     let baselineCalls = 0;
     const run = {
       sourceTrialsAsync: () => async settings => {
-        if (!settings) { baselineCalls++; return { status: 'passed', tests: loaded }; }
+        if (settings.isBaseline) { baselineCalls++; return { status: 'passed', tests: loaded }; }
         // Delay earlier hunks longer so async completion order is reversed.
         const delay = settings.trial.replacement.includes('a = 1') ? 40 : settings.trial.replacement.includes('b = 2') ? 20 : 5;
         await new Promise(r => setTimeout(r, delay));
@@ -353,6 +355,8 @@ test('analyzeUndoneChangesAsync runs hunks concurrently in deterministic order w
       [5, 'survived', false],
       [1, 'survived', true],
     ]);
+    await analyzeUndoneChangesAsync(root, ['subject.js'], { since: 'HEAD', concurrency: 3, 'after-failed-trial': 'true' }, run);
+    assert.equal(baselineCalls, 1);
     // With `--runner playwright` and default runner, `analyzeUndoneChangesAsync` must route to Playwright (not Vitest).
     await assert.rejects(
       () => analyzeUndoneChangesAsync(root, ['subject.js'], { since: 'HEAD', runner: 'playwright' }),

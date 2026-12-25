@@ -7,7 +7,7 @@ import type { AnalysisReport, ByteSpan, DiagnosticRecord, MutantRecord, TestCase
 import { verdict } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { rewrite } from './probe.mjs';
-import { canonicalPath, copyEnvironment, copyPathIsExcluded, inside, resolveCopyExclusions, resolveCopyInclusions, runVitestAsync, withCopy } from './vitest.mjs';
+import { canonicalPath, checkRunnerBeforeCopy, copyEnvironment, copyPathIsExcluded, inside, resolveCopyExclusions, resolveCopyInclusions, runVitestAsync, withCopy } from './vitest.mjs';
 
 interface SourceEditPayload {
   edit?: ByteSpan;
@@ -193,6 +193,7 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
   let activeTestFiles: string[] | undefined = candidateTestFiles;
   // One project selection for the old-test baseline, each replay and the current-test control, warm or fresh: a
   // spec that two Vitest projects include would otherwise run under both in one of them and not in the other.
+  checkRunnerBeforeCopy(root, 'vitest', options.config);
   const testProjects = weakenedTestProjects(options);
   const specsFor = (files?: string[]) => {
     if (!selected) return undefined;

@@ -11,7 +11,7 @@ import { failedTests } from './vitest-reporter.mjs';
 import { availableParallelism } from 'node:os';
 import { inParallel } from './in-parallel.mjs';
 import { applyAfterFailedTrialTotals, recordAfterFailedTrialResult, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
-import { canonicalPath, hookEnvironment, inside, runVitestAsync, withCopy } from './vitest.mjs';
+import { canonicalPath, checkRunnerBeforeCopy, hookEnvironment, inside, runVitestAsync, withCopy } from './vitest.mjs';
 import { parseSource, discoverWitnessRules } from './witness-rules.mjs';
 import { fixtureCalls, witnessProposals } from './witness-fixtures.mjs';
 import { prepareContracts, evaluateContracts, unevaluatedContract } from './witness-contracts.mjs';
@@ -202,6 +202,7 @@ export function runAttempt(root: string, options: WitnessOptions, snapshots: Map
 }
 
 function attemptInCopy(root: string, options: WitnessOptions, snapshots: Map<string, string>, edits: TextEdit[], append?: AppendSnippet, capture?: boolean): Promise<WitnessRunResult> {
+  checkRunnerBeforeCopy(root, 'vitest', options.config);
   return withCopy(root, async (workspace: string, temp: string) => {
     for (const [file, expected] of snapshots) {
       const current = readFileSync(inside(workspace, file));

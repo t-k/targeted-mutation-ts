@@ -12,7 +12,7 @@ import { hookAfterFailedRunsAsync, sourceTrialsAsync } from './analysis.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
-import { canonicalPath, copyEnvironment, inside, withCopy } from './vitest.mjs';
+import { canonicalPath, checkRunnerBeforeCopy, copyEnvironment, inside, withCopy } from './vitest.mjs';
 
 type TsModule = typeof ts;
 
@@ -1438,6 +1438,7 @@ async function withWarmAssertionSession<T>(
   options: AssertionOptions,
   action: (runInSession: (req: SessionRequest) => Promise<SessionOutcome | null>) => Promise<T>,
 ): Promise<T | null> {
+  checkRunnerBeforeCopy(root, 'vitest', options.config);
   return withCopy(root, async (workspace: string, temp: string) => {
     const configArg = options.config ?? '';
     const child = spawn(process.execPath, [sessionWorker, workspace, configArg], {

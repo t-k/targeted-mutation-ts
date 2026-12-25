@@ -7,7 +7,7 @@ import { disableProjectFsModuleCache, inside, runnerPackage, vitestDisableFsCach
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const { workspace, config, targets, output } = input;
 
-const manifest = runnerPackage(workspace, 'vitest');
+const manifest = runnerPackage(workspace, 'vitest', config);
 const vitestVersion = vitestVersionString(manifest);
 const fsModuleCacheDir = process.env.VITEST_FS_MODULE_CACHE_PATH;
 const vitestNode = createRequire(manifest).resolve('vitest/node');

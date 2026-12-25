@@ -89,8 +89,8 @@ export function parseE2eReport(json?: string, stdout = '', bail = false, workspa
   return finish('error');
 }
 
-export function createE2eRunner(root: string, asynchronous: boolean) {
-  const manifest = runnerPackage(root, 'e2e');
+export function createE2eRunner(root: string, asynchronous: boolean, config?: string) {
+  const manifest = runnerPackage(root, 'e2e', config);
   const { bin } = JSON.parse(readFileSync(manifest, 'utf8'));
   const entry = typeof bin === 'string' ? bin : bin?.e2e;
   if (typeof entry !== 'string' || !entry) throw new Error('Missing e2e binary in e2e/package.json');
@@ -124,7 +124,7 @@ export function runE2eTrial(workspace: string, temp: string, binary: string, set
       const selected = new Set(result.tests.filter(t => t.status === 'passed').map(t => resolve(workspace, t.file)));
       const missing = files.filter(file => !selected.has(file)).map(file => relative(workspace, file));
       if (missing.length) {
-        const statusReason = `e2e baseline did not run --test files: ${missing.join(', ')}. Check the tests glob in your e2e config.`;
+        const statusReason = `e2e baseline did not run --test files: ${missing.join(', ')}. Check whether each file matched the tests glob in your e2e config or all its tests were skipped.`;
         return { ...result, status: 'error', statusReason, errors: [statusReason] };
       }
     }
