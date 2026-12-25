@@ -58,6 +58,7 @@ interface EffectEntry {
 
 interface ConventionalMutant extends MutantRecord {
   parametric?: boolean;
+  operatorSwap?: [number, string];
   sharedWith?: string;
   auditIgnoreReason?: string;
   targeted?: { operator?: string; evidence?: boolean; [key: string]: unknown };
@@ -83,6 +84,8 @@ interface ConventionalOptions {
   'copy-include'?: string[];
   exclude?: string[];
   shardKeys?: Set<string>;
+  shardBoundaryKeys?: Set<string>;
+  derivedShardKeys?: Set<string>;
   checkpointStore?: {
     get: (key: string) => (Record<string, unknown> & { evidence?: string; diagnostic?: DiagnosticRecord }) | undefined;
     record: (key: string, outcome: Record<string, unknown>, diagnostic?: DiagnosticRecord) => boolean;
@@ -187,11 +190,14 @@ export async function analyzeConventional(project: string, files: string[], opti
   };
   // Shift switches belong to the session and not to the report.
   const shardKeys = options.shardKeys;
-  const inShard = (mutant: ConventionalMutant) => !shardKeys || mutant.parametric || shardKeys.has(candidateKey({
-    location: mutant.location,
-    rule: profile === 'full' ? mutant.mutatorName : mutant.mutatorName,
-    replacement: mutant.replacement,
-  }));
+  const shardBoundaryKeys = options.shardBoundaryKeys;
+  const inShard = (mutant: ConventionalMutant) => !shardKeys || mutant.parametric ||
+    shardKeys.has(candidateKey({
+      location: mutant.location,
+      rule: mutant.mutatorName,
+      replacement: mutant.replacement,
+    })) ||
+    Boolean(mutant.operatorSwap && shardBoundaryKeys?.has(`${mutant.location.file}:${mutant.operatorSwap.join(':')}`));
   const mutants = prepared.filter(mutant => !mutant.parametric && inShard(mutant));
   const ckpt = options.checkpointStore;
   const priorMatches = [];
@@ -230,13 +236,14 @@ export async function analyzeConventional(project: string, files: string[], opti
   const runnable = prepared.filter(mutant => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id) && !priorKilledById.has(mutant.id));
   const runnableIds = new Set(runnable.map(mutant => mutant.id));
   const sessionRunnable = runnable.filter(mutant => !(mutant.sharedWith && runnableIds.has(mutant.sharedWith)));
-  if (!mutants.length) {
+  const hasDerivedExtras = Boolean(awaitsExtras && options.derivedShardKeys?.size && prepared.some(mutant => mutant.parametric));
+  if (!mutants.length && !hasDerivedExtras) {
     return {
       ...report,
       ...(targets.length > 0 ? { scannedFiles: targets.length } : {}),
     };
   }
-  if (!sessionRunnable.length) {
+  if (!sessionRunnable.length && !hasDerivedExtras) {
     const cachedDiagnostics: DiagnosticRecord[] = [];
     const mapped = mutants.map(({ targeted: _rule, fullDiagnostic: _fd, auditIgnoreReason: _air, ...mutant }) => {
       const prior = priorKilledById.get(mutant.id);

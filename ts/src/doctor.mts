@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, matchesGlob, relative, resolve, sep } from 'node:path';
 import { gitignoredCopyExclusions, nodeTestScript } from './project-config.mjs';
-import { defaultVitestConfig, filterExcludedFiles, isPackageOutputDirectory, listSource, vitestIncludes, withoutTestFiles } from './scope.mjs';
+import { defaultVitestConfig, filterExcludedFiles, workspaceVitestCoversPackage, isPackageOutputDirectory, listSource, vitestIncludes, withoutTestFiles } from './scope.mjs';
 import { listCandidates } from './shard.mjs';
 import {
   canonicalPath, copyPathIsExcluded, DEFAULT_LARGE_COPY_BYTES, DEFAULT_LARGE_COPY_FILES, formatBytes, isLinkedWorktree,
@@ -401,7 +401,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   const scripts = new Set<string>();
   const nestedConfigs: string[] = [];
   const activeConfig = options.config ?? defaultVitestConfig(runner.configFiles);
-  const workspaceConfigs = !options.config ? runner.configFiles.filter(file => /^vitest\.workspace\.[cm]?[jt]s$/i.test(file)) : [];
+  const workspaceConfigs = !options.config ? runner.configFiles.filter(file => /^vitest\.workspace\.(?:[cm]?[jt]s|json)$/i.test(file)) : [];
   const configs = [...(activeConfig ? [activeConfig] : []), ...workspaceConfigs];
   let missingWebServer: string | undefined;
   let ciChannel = false;
@@ -952,9 +952,15 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   if (!git.repository) warnings.push({ code: 'no-git', level: 'info', message: 'This is not a Git work tree, so --since is not available.' });
 
   const projectArg = pkgRel ? '.' : argument;
-  if (pkgRel && runner.name !== 'node') {
-    selectedConfig ??= options.config ?? (runner.name === 'vitest' ? defaultVitestConfig(runner.configFiles)
-      : runner.name === 'e2e' ? runner.configFiles[0] : runner.configFiles.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)));
+  if (pkgRel && workspaceRoot && runner.name !== 'node') {
+    if (runner.name === 'vitest' && !options.config) {
+      const version = runner.version ?? manifest.devDependencies?.vitest ?? manifest.dependencies?.vitest;
+      const major = Number(String(version).match(/^[~^]?(\d+)\./)?.[1]);
+      if (!workspaceVitestCoversPackage(workspaceRoot, root, major)) selectedConfig = defaultVitestConfig(runner.configFiles);
+    } else {
+      selectedConfig ??= options.config ?? (runner.name === 'e2e' ? runner.configFiles[0]
+        : runner.configFiles.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)));
+    }
   }
   const workspaceSuite = emptyBrowser && pkgRel;
   if (!scope.length) warnings.push({ code: 'no-sources', level: 'warning', message: 'No source file was found.',

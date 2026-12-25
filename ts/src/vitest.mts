@@ -1158,6 +1158,41 @@ export function selectVitestSpecs<T>(workspace: string, specs: T[], selected?: r
   return chosen;
 }
 
+// Vitest's CLI and `globTestSpecifications` match filters by case-insensitive substring, which can pull in
+// sibling files whose paths contain the requested path (e.g. `intlFormatDistance/test.ts` for `formatDistance/test.ts`).
+// Filter specifications by exact canonical path instead.
+export function selectExactVitestFiles<T>(
+  workspace: string,
+  specs: T[],
+  testFiles?: readonly string[],
+  testProjects?: readonly string[],
+): T[] {
+  if (!testFiles?.length) return specs;
+  const expected = new Set(testFiles.map(file => inside(workspace, file)));
+  const allowedProjects = testProjects?.length ? new Set(testProjects.filter(Boolean)) : null;
+  const matched = new Set<string>();
+  const chosen = specs.filter(spec => {
+    const typed = spec as VitestSpecification;
+    let resolved: string;
+    try {
+      resolved = inside(workspace, typed.moduleId);
+    } catch {
+      return false;
+    }
+    if (!expected.has(resolved)) return false;
+    if (allowedProjects && !allowedProjects.has(typed.project.name ?? '')) return false;
+    matched.add(resolved);
+    return true;
+  });
+  const missing = [...expected]
+    .filter(file => !matched.has(file))
+    .map(file => relative(workspace, file).replaceAll('\\', '/'));
+  if (missing.length) {
+    throw new Error(`Vitest test selection mismatch (missing: ${missing.join(', ')}; unexpected: none)`);
+  }
+  return chosen;
+}
+
 // How one Vitest run is started, shared by the blocking and the concurrent form.
 function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, trial = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1, concurrency = 1, bail = false }: VitestRunSettings = {}) {
   const manifestPath = runnerPackage(root, 'vitest', config);
@@ -1176,13 +1211,22 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
     ? [`--maxWorkers=${workers}`, '--maxConcurrency=1']
     : ['--maxWorkers=1', '--maxConcurrency=1', '--no-file-parallelism'];
   const cacheArgs = vitestCacheCliArgs(vitestVersion, fsModuleCacheDir);
+  const useExactSpecWorker = product && (Boolean(testSpecs?.length) || (testsToRun.length > 0 && parseVitestVersion(vitestVersion).major >= 3));
   // Vite-node in Vitest 3 can reject a reporter outside the workspace's filesystem allowlist.
-  const localReporter = product && !testSpecs?.length && vitestVersion.startsWith('3.')
+  const localReporter = product && !useExactSpecWorker && vitestVersion.startsWith('3.')
     ? resolve(root, `.tmt-reporter-${randomUUID()}.mjs`) : undefined;
   let runner;
-  if (product && testSpecs?.length) {
+  if (useExactSpecWorker) {
     const input = resolve(temp, 'vitest-specs.json');
-    writeFileSync(input, JSON.stringify({ workspace: root, config, testSpecs, workers, bail }));
+    writeFileSync(input, JSON.stringify({
+      workspace: root,
+      config,
+      testSpecs,
+      testFiles: cliTestsToRun,
+      testProjects: [...new Set<string>(testProjects.filter(Boolean))],
+      workers,
+      bail,
+    }));
     runner = [specWorker, input];
   } else {
     // A project's coverage thresholds would fail a run whose tests all pass, and its provider costs time in every run.
@@ -1193,7 +1237,9 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
   return { report, testsToRun, product, trial, timeout, bail, vitestVersion, localReporter, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
     cwd: root,
     env: {
-      ...process.env, ...copyEnvironment(temp), CI: 'true', VITE_CACHE_DIR: cache,
+      ...process.env,
+      ...(useExactSpecWorker ? { TEST: 'true', VITEST: 'true', NODE_ENV: process.env.NODE_ENV ?? 'test' } : {}),
+      ...copyEnvironment(temp), CI: 'true', VITE_CACHE_DIR: cache,
       VITEST_FS_MODULE_CACHE: 'false', VITEST_FS_MODULE_CACHE_PATH: fsModuleCacheDir,
       TMT_WORKSPACE: root, TMT_REPORT: report, TMT_VITEST_MANIFEST: manifestPath,
       TMT_TRACE: trace ?? '', TMT_ACTIVE_SITE: active ?? '', TMT_TRACE_SYNC: synchronousTrace ? '1' : '',
@@ -1220,6 +1266,10 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
     return oom ? { status: 'error', statusReason: oom, output: diagnostic(oom) } : { status: 'error', output: diagnostic(reason) };
   };
   if (result.error || !existsSync(report)) {
+    const selectionMismatch = /^(?:Error: )?(Vitest test selection mismatch \(missing: [^\r\n]*\))$/m.exec(`${result.stderr}\n${result.stdout}`)?.[1];
+    if (selectionMismatch) {
+      return { status: 'error', statusReason: selectionMismatch, output: diagnostic('test selection mismatch') };
+    }
     const missingWithoutCrash = !result.error && !existsSync(report);
     const hint = product && missingWithoutCrash && parseVitestVersion(vitestVersion).major < 3
       ? ' The TMT reporter requires onTestRunEnd (Vitest 3 or later); upgrading Vitest may resolve a missing report.' : '';
@@ -1246,9 +1296,14 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
       const partialFailure = trial && result.status !== 0 && hasWorkerError &&
         failed.length > 0 && failed.every(test => test.file !== undefined && actual.has(test.file));
       if (unexpected.length || (missing.length && !partialFailure)) {
+        const mismatchSummary = `Vitest test selection mismatch (missing: ${missing.join(', ') || 'none'}; unexpected: ${unexpected.join(', ') || 'none'})`;
         const detail = diagnostic('test selection mismatch');
-        return { status: 'error', output: `Vitest test selection mismatch (missing: ${missing.join(', ') || 'none'}; unexpected: ${unexpected.join(', ') || 'none'})${detail ? '\n' + detail : ''}`,
-          files: data.modules ?? [], errors: data.errors, fileErrors: data.fileErrors ?? [] };
+        return {
+          status: 'error',
+          statusReason: mismatchSummary,
+          output: `${mismatchSummary}${detail ? '\n' + detail : ''}`,
+          files: data.modules ?? [], errors: data.errors, fileErrors: data.fileErrors ?? [],
+        };
       }
     }
     const passedCount = (data.tests as TestCaseResult[]).filter(test => test.status === 'passed').length;
@@ -1373,11 +1428,17 @@ export async function resolveRelatedVitestSpecs(project: string, targetFiles: st
       rmSync(pidPath, { force: true });
     }
     if (run.status === 124 || run.error?.code === 'ETIMEDOUT') {
-      throw new Error(`Vitest related test discovery timed out after ${Math.round(timeout / 1000)}s. Try increasing --timeout or specifying --test <FILE>.`);
+      throw Object.assign(
+        new Error(`Vitest related test discovery timed out after ${Math.round(timeout / 1000)}s. Try increasing --timeout or specifying --test <FILE>.`),
+        { relatedResolutionFailure: true, isTimeout: true },
+      );
     }
     if (run.status !== 0 || !existsSync(outputPath)) {
       const detail = (run.stderr || run.stdout || run.error?.message || '').trim();
-      throw new Error(detail || 'Failed to resolve related Vitest tests');
+      throw Object.assign(
+        new Error(detail || 'Failed to resolve related Vitest tests'),
+        { relatedResolutionFailure: true },
+      );
     }
     const { specs = [], total } = JSON.parse(readFileSync(outputPath, 'utf8')) as { specs?: TestSpecSelection[]; total?: number };
     const tests = [...new Set<string>(specs.map(spec => spec.file))].sort();

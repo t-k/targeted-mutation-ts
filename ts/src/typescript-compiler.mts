@@ -48,7 +48,8 @@ function requireCompilerApi() {
   const location = dirname(require.resolve(compilerManifest));
   throw new Error(`targeted-mutation needs the JavaScript API of TypeScript 5.9 or 6, but its \`typescript\` dependency ` +
     `resolved to typescript@${version} at ${location}, which does not provide that API. Your project can keep ` +
-    'TypeScript 7. Reinstall the npm package to restore the bundled TypeScript 6 compiler.');
+    'TypeScript 7. Reinstall the npm package to restore the bundled TypeScript 6 compiler. ' +
+    'Alternatively, install typescript@6 in the tool environment without changing your project.');
 }
 
 export function loadTypeScript() {

@@ -10,7 +10,7 @@ import { createHitLedger, withoutExplainedStops } from './trial-control.mjs';
 import type { KnownHits } from './trial-control.mjs';
 import { combinedTrialMs, createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import type { AgreementEntry, CoveragePlan, ReachedRun, StartedModule, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
-import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, runnerPackage, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
+import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, runnerPackage, selectExactVitestFiles, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 import type { ThresholdShift } from './value-threshold.mjs';
 
 // Vitest and Vite are loaded on every run. Node keeps their compiled code between runs when it can.
@@ -277,7 +277,9 @@ function follow(path: string): () => WorkerEvent[] {
 }
 
 function filterSelectedSpecs(allSpecs: VitestSpec[]): VitestSpec[] {
-  return selectVitestSpecs(workspace, allSpecs, selectedSpecs);
+  if (selectedSpecs?.length) return selectVitestSpecs(workspace, allSpecs, selectedSpecs);
+  if (files.length) return selectExactVitestFiles(workspace, allSpecs, files);
+  return allSpecs;
 }
 
 // A lane is one Vitest instance with its own worker. The first lane also runs the baseline and the isolated trials.

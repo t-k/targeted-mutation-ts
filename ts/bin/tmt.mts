@@ -663,6 +663,7 @@ try {
       process.on('SIGTERM', onCliSigterm);
       restoreGracefulSignal = setGracefulSignalHandler(signal => signalCount <= 1 || signalExitCode(interruption.signal ?? (signal as InterruptSignal)));
     }
+    let relatedBaselineError: CliReport | null = null;
     try {
       if (runValues.related && !runValues.list) {
         const { selectScope } = await import('../src/scope.mjs');
@@ -678,45 +679,64 @@ try {
             include: runValues['copy-include'],
             onProgress: runValues.onProgress,
           });
-          const resolved = await resolveRelatedVitestSpecs(validated.root, relatedTargets, {
-            config: runValues.config,
-            copyExclude: runValues['copy-exclude'],
-            copyInclude: runValues['copy-include'],
-            onProgress: runValues.onProgress,
-            copy: relatedCopy,
-            ...(relatedTimeoutSeconds ? { timeout: relatedTimeoutSeconds * 1000 } : {}),
-          });
-          let selectedTests = resolved.tests;
-          let selectedSpecs: RelatedSpec[] = resolved.specs;
-          if (validated.testExclude) {
-            const { filterExcludedFiles } = await import('../src/scope.mjs');
-            const kept = new Set(filterExcludedFiles(validated.root, selectedTests, validated.testExclude));
-            if (!kept.size) throw new Error(`--test exclusions leave none of the ${selectedTests.length} test files selected by --related.`);
-            selectedTests = selectedTests.filter((file: string) => kept.has(file));
-            selectedSpecs = selectedSpecs.filter((spec: RelatedSpec) => kept.has(spec.file));
-          }
-          if (runValues.test?.length) {
-            const allowedTests = new Set(runValues.test.map((file: string) => relative(validated.root, inside(validated.root, file))));
-            selectedTests = resolved.tests.filter((file: string) => allowedTests.has(file));
-            selectedSpecs = resolved.specs.filter((spec: RelatedSpec) => allowedTests.has(spec.file));
-            if (!selectedTests.length) {
-              throw new Error(`No Vitest test files matched both --related (${resolved.tests.length} related) and --test. Widen --test <file|glob> or omit --related.`);
+          let resolved: Awaited<ReturnType<typeof resolveRelatedVitestSpecs>> | null = null;
+          try {
+            resolved = await resolveRelatedVitestSpecs(validated.root, relatedTargets, {
+              config: runValues.config,
+              copyExclude: runValues['copy-exclude'],
+              copyInclude: runValues['copy-include'],
+              onProgress: runValues.onProgress,
+              copy: relatedCopy,
+              ...(relatedTimeoutSeconds ? { timeout: relatedTimeoutSeconds * 1000 } : {}),
+            });
+          } catch (relatedErr: unknown) {
+            if ((relatedErr as { relatedResolutionFailure?: boolean } | null)?.relatedResolutionFailure) {
+              const { relatedResolutionBaselineError } = await import('../src/since-related.mjs');
+              relatedBaselineError = relatedResolutionBaselineError(relatedErr, {
+                mutators: runValues.mutators ?? 'targeted',
+                config: runValues.config,
+                test: runValues.test,
+                copyExclude: runValues['copy-exclude'],
+                copyInclude: runValues['copy-include'],
+                exclude: runValues.exclude,
+              }) as CliReport;
+            } else {
+              throw relatedErr;
             }
           }
-          runValues.test = selectedTests;
-          runValues.testSpecs = selectedSpecs;
-          const allNamedProjects = selectedSpecs.length > 0 && selectedSpecs.every((spec: RelatedSpec) => Boolean(spec.project));
-          if (allNamedProjects) {
-            runValues.testProjects = [...new Set(selectedSpecs.map((spec: RelatedSpec) => spec.project).filter((p): p is string => Boolean(p)))];
-          }
-          logProgress(`Selected ${selectedTests.length} related test ${selectedTests.length === 1 ? 'file' : 'files'}.`);
-          if (selectedTests.length > 20) {
-            const tuningHint = runValues.witnesses
-              ? 'or tuning --timeout <seconds>'
-              : runValues.audit
-                ? 'or tuning --baseline-timeout <seconds>'
-                : 'or tuning --baseline-timeout <seconds> and --baseline-workers <N>';
-            process.stderr.write(`Warning: --related selected ${selectedTests.length} test files. Consider narrowing with --test <glob>, ${tuningHint}.\n`);
+          if (resolved) {
+            let selectedTests = resolved.tests;
+            let selectedSpecs: RelatedSpec[] = resolved.specs;
+            if (validated.testExclude) {
+              const { filterExcludedFiles } = await import('../src/scope.mjs');
+              const kept = new Set(filterExcludedFiles(validated.root, selectedTests, validated.testExclude));
+              if (!kept.size) throw new Error(`--test exclusions leave none of the ${selectedTests.length} test files selected by --related.`);
+              selectedTests = selectedTests.filter((file: string) => kept.has(file));
+              selectedSpecs = selectedSpecs.filter((spec: RelatedSpec) => kept.has(spec.file));
+            }
+            if (runValues.test?.length) {
+              const allowedTests = new Set(runValues.test.map((file: string) => relative(validated.root, inside(validated.root, file))));
+              selectedTests = resolved.tests.filter((file: string) => allowedTests.has(file));
+              selectedSpecs = resolved.specs.filter((spec: RelatedSpec) => allowedTests.has(spec.file));
+              if (!selectedTests.length) {
+                throw new Error(`No Vitest test files matched both --related (${resolved.tests.length} related) and --test. Widen --test <file|glob> or omit --related.`);
+              }
+            }
+            runValues.test = selectedTests;
+            runValues.testSpecs = selectedSpecs;
+            const allNamedProjects = selectedSpecs.length > 0 && selectedSpecs.every((spec: RelatedSpec) => Boolean(spec.project));
+            if (allNamedProjects) {
+              runValues.testProjects = [...new Set(selectedSpecs.map((spec: RelatedSpec) => spec.project).filter((p): p is string => Boolean(p)))];
+            }
+            logProgress(`Selected ${selectedTests.length} related test ${selectedTests.length === 1 ? 'file' : 'files'}.`);
+            if (selectedTests.length > 20) {
+              const tuningHint = runValues.witnesses
+                ? 'or tuning --timeout <seconds>'
+                : runValues.audit
+                  ? 'or tuning --baseline-timeout <seconds>'
+                  : 'or tuning --baseline-timeout <seconds> and --baseline-workers <N>';
+              process.stderr.write(`Warning: --related selected ${selectedTests.length} test files. Consider narrowing with --test <glob>, ${tuningHint}.\n`);
+            }
           }
         }
       }
@@ -724,7 +744,7 @@ try {
       const { narrowsToRelated, relatedSelection, wholeSuiteReason } = await import('../src/since-related.mjs');
       let sinceRelated: ReturnType<typeof relatedSelection> = null;
       let suiteFiles: number | undefined;
-      if (narrowsToRelated(runValues)) {
+      if (!relatedBaselineError && narrowsToRelated(runValues)) {
         const { selectScope } = await import('../src/scope.mjs');
         const changedSources = selectScope(validated.root, files, runValues).map(subject => subject.file);
         const { createCopy, resolveRelatedVitestSpecs, runnerPackage } = await import('../src/vitest.mjs');
@@ -752,7 +772,9 @@ try {
         }
       }
       enablePreparedTypeScript();
-      if (runValues.list) {
+      if (relatedBaselineError) {
+        result = relatedBaselineError;
+      } else if (runValues.list) {
         result = listCandidates(project, files, { ...runValues, mutators: runValues.mutators ?? 'targeted', shard: runValues.shard, sharding });
       } else if (runValues.witnesses) {
         if (runValues.runner === 'playwright' || runValues.runner === 'node' || runValues.runner === 'e2e' || runValues.mutators !== undefined ||
@@ -848,7 +870,15 @@ try {
       result = carryPriorSurvivors(result, priorSurvivors, { excludeRules: runValues['exclude-rule'] ?? [], killedKeys: runValues.skipKilledMap ?? null });
     }
     if (result.evaluation === 'baseline_error') {
+      const { detectExternalTsconfigErrorHint } = await import('../src/since-related.mjs');
+      const baselineText = [
+        result.baseline?.statusReason,
+        ...(result.baseline?.errors ?? []),
+        result.baseline?.output,
+      ].filter(Boolean).map(String).join('\n');
+      const tsconfigHint = detectExternalTsconfigErrorHint(baselineText);
       const hints = [
+        ...(tsconfigHint ? [tsconfigHint] : []),
         ...(gitignoredExclusions.length
           ? detectGitignoreBaselineHints(result.baseline, gitignoredExclusions, runValues['copy-include'] ?? [])
           : []),

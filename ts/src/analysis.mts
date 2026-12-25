@@ -2538,6 +2538,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     const timeoutSeconds = baselineTimeoutSeconds;
     return { report: { ...report, evaluation: 'baseline_error', baseline: {
       status: baseline.status,
+      ...(baseline.statusReason ? { statusReason: baseline.statusReason } : {}),
       ...(baseline.status === 'timeout' ? { timeoutSeconds } : {}),
       ...(baseline.files?.length ? { files: baseline.files } : {}),
       ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),

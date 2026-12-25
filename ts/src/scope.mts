@@ -1,7 +1,7 @@
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { canonicalPath, copyPathIsExcluded, inside, isLinkedWorktree, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
@@ -89,21 +89,228 @@ function mergeConfig(base: StaticValue, next: StaticValue): StaticValue {
 
 type TestMatcher = (path: string) => boolean;
 
-export function vitestIncludes(file: string, root: string, onProject?: (pattern: string) => void): TestMatcher[] {
+const MAX_PROJECT_CONFIGS = 128;
+const MAX_PROJECT_WALK_ENTRIES = 4096;
+const VITEST_WORKSPACE_FILE = /^vitest\.workspace\.(?:[cm]?[jt]s|json)$/i;
+
+function isWithinRoot(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep));
+}
+
+function canonicalConfigKey(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    return resolve(file);
+  }
+}
+
+const PROJECT_GLOB_CHARS = /[*?[\]{()]/;
+type ProjectCoverage = { configs: Set<string>; incomplete: boolean };
+
+function projectTarget(canonicalRoot: string, file: string) {
+  try {
+    const real = realpathSync(file);
+    return isWithinRoot(canonicalRoot, real) ? statSync(real) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function expandProjectPattern(
+  root: string,
+  projectRoot: string,
+  rawPattern: string,
+  negatedPatterns: string[],
+  maxResults: number,
+  coverage?: ProjectCoverage,
+): string[] {
+  if (maxResults <= 0) return [];
+  const norm = rawPattern.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  if (!norm || norm === '.' || norm.includes('\0')) return [];
+  const canonicalRoot = canonicalConfigKey(root);
+  const isNegated = (relPosix: string): boolean => negatedPatterns.some(neg =>
+    relPosix === neg || relPosix.startsWith(neg + '/') || (PROJECT_GLOB_CHARS.test(neg) && posix.matchesGlob(relPosix, neg)));
+  const configFromTarget = (targetPath: string): string | undefined => {
+    if (!isWithinRoot(root, targetPath)) return undefined;
+    const st = projectTarget(canonicalRoot, targetPath);
+    if (!st) return undefined;
+    if (st.isFile()) {
+      const name = basename(targetPath);
+      return /^(?:vite|vitest)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i.test(name) || VITEST_WORKSPACE_FILE.test(name)
+        ? targetPath : undefined;
+    }
+    if (st.isDirectory()) {
+      try {
+        const cfg = defaultVitestConfig(readdirSync(targetPath));
+        const file = cfg && resolve(targetPath, cfg);
+        if (!file || isNegated(relative(projectRoot, file).split(sep).join('/'))) return undefined;
+        return projectTarget(canonicalRoot, file)?.isFile() ? file : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  };
+  if (!PROJECT_GLOB_CHARS.test(norm)) {
+    if (isNegated(norm)) return [];
+    const cfg = configFromTarget(resolve(projectRoot, norm));
+    return cfg ? [cfg] : [];
+  }
+  const segments = norm.split('/');
+  const staticPrefix: string[] = [];
+  for (const seg of segments) {
+    if (PROJECT_GLOB_CHARS.test(seg)) break;
+    staticPrefix.push(seg);
+  }
+  const startDir = staticPrefix.length ? resolve(projectRoot, ...staticPrefix) : projectRoot;
+  if (!isWithinRoot(root, startDir) || !projectTarget(canonicalRoot, startDir)?.isDirectory()) return [];
+  const hasGlobstar = segments.some(seg => seg.includes('**'));
+  const maxDepth = hasGlobstar ? 16 : segments.length;
+  const allowDotSegment = segments.some(seg => seg.startsWith('.'));
+  const configs: string[] = [];
+  let walked = 0;
+  const queue = [{ dir: startDir, depth: staticPrefix.length + 1 }];
+  for (const { dir, depth } of queue) {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    } catch {
+      if (coverage) coverage.incomplete = true;
+      continue;
+    }
+    for (const entry of entries) {
+      if (configs.length >= maxResults || walked >= MAX_PROJECT_WALK_ENTRIES) {
+        if (coverage) coverage.incomplete = true;
+        return configs;
+      }
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      if (!allowDotSegment && entry.name.startsWith('.')) continue;
+      walked++;
+      const entryPath = resolve(dir, entry.name);
+      const relPosix = relative(projectRoot, entryPath).split(sep).join('/');
+      if (isNegated(relPosix)) continue;
+      if (posix.matchesGlob(relPosix, norm)) {
+        const cfg = configFromTarget(entryPath);
+        if (cfg) configs.push(cfg);
+      }
+      if (entry.isDirectory() && depth < maxDepth) {
+        queue.push({ dir: entryPath, depth: depth + 1 });
+      } else if (entry.isDirectory() && hasGlobstar && coverage) {
+        coverage.incomplete = true;
+      }
+    }
+  }
+  return configs;
+}
+
+function collectVitestConfig(
+  file: string,
+  root: string,
+  baseDir: string,
+  onProject: ((pattern: string) => void) | undefined,
+  visited: Set<string>,
+  state: { count: number; hasProjects: boolean; expandChildren: boolean; coverage?: ProjectCoverage },
+  matchers: TestMatcher[],
+): void {
+  if (!projectTarget(canonicalConfigKey(root), file)?.isFile()) return;
+  const key = canonicalConfigKey(file);
+  if (visited.has(key) || state.count >= MAX_PROJECT_CONFIGS) return;
+  visited.add(key);
+  state.count++;
+
   let text: string;
   try {
-    text = readFileSync(file, 'utf8');
+    text = readFileSync(key, 'utf8');
   } catch {
-    return [];
+    return;
   }
-  if (text.length > 256 * 1024) return [];
+  if (text.length > 256 * 1024) return;
+  const configDir = dirname(file);
+  const VITEST_DEFAULT_EXCLUDES = ['**/node_modules/**', '**/.git/**'];
+  const UNKNOWN_COMPUTED = Symbol('unknownComputed');
+
+  function collectProjects(projects: StaticValue[], projectRoot: string, parentSuite?: StaticConfig): void {
+    const coverage = state.coverage;
+    if (coverage && projects.some(item => typeof item !== 'string' || item.includes('\0'))) coverage.incomplete = true;
+    const negatedPatterns = projects
+      .filter((item): item is string => typeof item === 'string' && item.startsWith('!') && !item.startsWith('!('))
+      .map(item => item.slice(1).replaceAll('\\', '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, ''))
+      .filter(Boolean);
+    for (const project of projects) {
+      if (typeof project === 'string') {
+        if (project.startsWith('!') && !project.startsWith('!(')) continue;
+        onProject?.(resolve(projectRoot, project));
+        if (state.expandChildren && state.count < MAX_PROJECT_CONFIGS) {
+          const children = expandProjectPattern(root, projectRoot, project, negatedPatterns, MAX_PROJECT_CONFIGS - state.count, coverage);
+          for (const childConfig of children) {
+            if (coverage) {
+              coverage.configs.add(canonicalConfigKey(childConfig));
+              if (++state.count >= MAX_PROJECT_CONFIGS) coverage.incomplete = true;
+              continue;
+            }
+            collectVitestConfig(childConfig, root, dirname(childConfig), onProject, visited, state, matchers);
+          }
+        }
+      } else {
+        collect(project, projectRoot, true, parentSuite);
+      }
+    }
+  }
+
+  function collect(value: StaticValue, parent: string, projectEntry = false, inheritedSuite?: StaticConfig): void {
+    if (Array.isArray(value)) {
+      state.hasProjects = true;
+      collectProjects(value, parent, inheritedSuite);
+      return;
+    }
+    if (!isConfig(value)) return;
+    if ((value as StaticConfig & { [UNKNOWN_COMPUTED]?: boolean })[UNKNOWN_COMPUTED]) return;
+    if (!projectEntry && !isConfig(value.test)) return;
+    const rawSuite = isConfig(value.test) ? value.test : value;
+    if ((rawSuite as StaticConfig & { [UNKNOWN_COMPUTED]?: boolean })[UNKNOWN_COMPUTED]) return;
+    const suite: StaticConfig = projectEntry && value.extends === true && inheritedSuite
+      ? { ...inheritedSuite, ...rawSuite }
+      : rawSuite;
+    const base = 'root' in suite ? suite.root : 'root' in value ? value.root : '.';
+    const dir = 'dir' in suite ? suite.dir : 'dir' in value ? value.dir : '.';
+    if (typeof base !== 'string' || typeof dir !== 'string') return;
+    const projectRoot = resolve(parent, base);
+    if ('projects' in suite) {
+      state.hasProjects = true;
+      if (Array.isArray(suite.projects)) {
+        const parentSuite: StaticConfig = { ...suite };
+        delete parentSuite.projects;
+        collectProjects(suite.projects, projectRoot, parentSuite);
+      }
+      return;
+    }
+    if (!Array.isArray(suite.include)) return;
+    const include = suite.include.filter((item): item is string => typeof item === 'string');
+    const exclude = 'exclude' in suite ? suite.exclude : [];
+    if (!Array.isArray(exclude) || !exclude.every(item => typeof item === 'string')) return;
+    const directory = resolve(projectRoot, dir);
+    matchers.push(path => {
+      const name = relative(directory, path).split(sep).join('/');
+      const matches = (pattern: string) => posix.matchesGlob(name, pattern.replace(/^\.\//, ''));
+      return !name.startsWith('../') && name !== '..' && !isAbsolute(name) && include.some(matches) && !exclude.some(matches);
+    });
+  }
+
+  if (/\.json$/i.test(file)) {
+    try {
+      collect(JSON.parse(text) as StaticValue, baseDir);
+    } catch {
+      // Ignore invalid JSON workspace config.
+    }
+    return;
+  }
+
   const ts: typeof import('typescript') = loadTypeScript();
   const config = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   const constants = new Map<string, import('typescript').Expression>();
   const resolved = new Map<string, StaticValue>();
-  const configDir = dirname(file);
-  const VITEST_DEFAULT_EXCLUDES = ['**/node_modules/**', '**/.git/**'];
-  const UNKNOWN_COMPUTED = Symbol('unknownComputed');
   function readFunctionBody(fn: import('typescript').ArrowFunction | import('typescript').FunctionExpression): StaticValue {
     if (!ts.isBlock(fn.body)) return read(fn.body);
     const returns = fn.body.statements.filter(ts.isReturnStatement);
@@ -137,7 +344,7 @@ export function vitestIncludes(file: string, root: string, onProject?: (pattern:
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const [first, second] = node.arguments;
-      if (node.expression.text === 'defineConfig' && first) return read(first);
+      if ((node.expression.text === 'defineConfig' || node.expression.text === 'defineWorkspace' || node.expression.text === 'defineProject') && first) return read(first);
       if (node.expression.text === 'mergeConfig' && first && second) return mergeConfig(read(first), read(second));
     }
     if (ts.isArrayLiteralExpression(node)) {
@@ -178,40 +385,6 @@ export function vitestIncludes(file: string, root: string, onProject?: (pattern:
     return result;
   }
 
-  const matchers: TestMatcher[] = [];
-  function collect(value: StaticValue, parent: string, projectEntry = false, inheritedSuite?: StaticConfig): void {
-    if (!isConfig(value)) return;
-    if ((value as StaticConfig & { [UNKNOWN_COMPUTED]?: boolean })[UNKNOWN_COMPUTED]) return;
-    if (!projectEntry && !isConfig(value.test)) return;
-    const rawSuite = isConfig(value.test) ? value.test : value;
-    if ((rawSuite as StaticConfig & { [UNKNOWN_COMPUTED]?: boolean })[UNKNOWN_COMPUTED]) return;
-    const suite: StaticConfig = projectEntry && value.extends === true && inheritedSuite
-      ? { ...inheritedSuite, ...rawSuite }
-      : rawSuite;
-    const base = 'root' in suite ? suite.root : 'root' in value ? value.root : '.';
-    const dir = 'dir' in suite ? suite.dir : 'dir' in value ? value.dir : '.';
-    if (typeof base !== 'string' || typeof dir !== 'string') return;
-    const projectRoot = resolve(parent, base);
-    if (Array.isArray(suite.projects)) {
-      const parentSuite: StaticConfig = { ...suite };
-      delete parentSuite.projects;
-      for (const project of suite.projects) {
-        if (typeof project === 'string') onProject?.(resolve(projectRoot, project));
-        else collect(project, projectRoot, true, parentSuite);
-      }
-      return;
-    }
-    if (!Array.isArray(suite.include)) return;
-    const include = suite.include.filter((item): item is string => typeof item === 'string');
-    const exclude = 'exclude' in suite ? suite.exclude : [];
-    if (!Array.isArray(exclude) || !exclude.every(item => typeof item === 'string')) return;
-    const directory = resolve(projectRoot, dir);
-    matchers.push(path => {
-      const name = relative(directory, path).split(sep).join('/');
-      const matches = (pattern: string) => posix.matchesGlob(name, pattern.replace(/^\.\//, ''));
-      return !name.startsWith('../') && !isAbsolute(name) && include.some(matches) && !exclude.some(matches);
-    });
-  }
   for (const statement of config.statements) {
     if (ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.Const)) {
       for (const decl of statement.declarationList.declarations) {
@@ -221,10 +394,10 @@ export function vitestIncludes(file: string, root: string, onProject?: (pattern:
   }
   for (const statement of config.statements) {
     if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
-      collect(read(statement.expression), root);
+      collect(read(statement.expression), baseDir);
     } else if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
       for (const spec of statement.exportClause.elements) {
-        if (spec.name.text === 'default') collect(read(spec.propertyName ?? spec.name), root);
+        if (spec.name.text === 'default') collect(read(spec.propertyName ?? spec.name), baseDir);
       }
     } else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
         statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
@@ -232,10 +405,39 @@ export function vitestIncludes(file: string, root: string, onProject?: (pattern:
         ts.isIdentifier(statement.expression.left.expression) &&
         statement.expression.left.expression.text === 'module' &&
         statement.expression.left.name.text === 'exports') {
-      collect(read(statement.expression.right), root);
+      collect(read(statement.expression.right), baseDir);
     }
   }
+}
+
+export function vitestIncludes(file: string, root: string, onProject?: (pattern: string) => void): TestMatcher[] {
+  const matchers: TestMatcher[] = [];
+  const state = { count: 0, hasProjects: false, expandChildren: true };
+  collectVitestConfig(file, root, root, onProject, new Set<string>(), state, matchers);
   return matchers;
+}
+
+export function workspaceVitestCoversPackage(root: string, pkgDir: string, major: number): boolean {
+  try {
+    const names = readdirSync(root);
+    const workspace = major < 4 ? names.find(name => VITEST_WORKSPACE_FILE.test(name)) : undefined;
+    const parent = workspace ?? defaultVitestConfig(names);
+    const child = defaultVitestConfig(readdirSync(pkgDir));
+    if (!parent || !child) return false;
+    const coverage: ProjectCoverage = { configs: new Set(), incomplete: false };
+    collectVitestConfig(resolve(root, parent), root, root, undefined, new Set(),
+      { count: 0, hasProjects: false, expandChildren: true, coverage }, []);
+    return !coverage.incomplete && coverage.configs.has(canonicalConfigKey(resolve(pkgDir, child)));
+  } catch {
+    return false;
+  }
+}
+
+export function hasVitestProjects(file: string, root: string): boolean {
+  if (VITEST_WORKSPACE_FILE.test(basename(file))) return Boolean(projectTarget(canonicalConfigKey(root), file)?.isFile());
+  const state = { count: 0, hasProjects: false, expandChildren: false };
+  collectVitestConfig(file, root, root, undefined, new Set<string>(), state, []);
+  return state.hasProjects;
 }
 
 export function defaultVitestConfig(names: string[]): string | undefined {
@@ -248,8 +450,11 @@ export function defaultVitestConfig(names: string[]): string | undefined {
 export function withoutTestFiles(root: string, files: string[], tests: string[] = [], { runner, config }: { runner?: unknown; config?: string } = {}): string[] {
   let patterns: TestMatcher[] = [];
   if (!runner || runner === 'vitest') {
-    const active = config ?? defaultVitestConfig(readdirSync(root));
-    if (active) patterns = vitestIncludes(resolve(root, active), root);
+    const names = readdirSync(root);
+    const active = config ?? defaultVitestConfig(names);
+    const workspaceConfigs = !config ? names.filter(name => VITEST_WORKSPACE_FILE.test(name)) : [];
+    const configFiles = [...(active ? [active] : []), ...workspaceConfigs];
+    patterns = configFiles.flatMap(file => vitestIncludes(resolve(root, file), root));
   }
   const selected = new Set(tests.map(file => resolve(root, file)));
   return files.filter(file => {

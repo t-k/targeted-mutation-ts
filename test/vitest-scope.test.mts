@@ -106,13 +106,42 @@ test('rejects exclusions under a symlink and exclusions of the dependency projec
   assert.match(dependency.stderr, /Copy exclusion cannot target node_modules/);
 }));
 
-test('detects an extra collected module even when it registers no tests', () => fixture('Default', 'Keep', root => {
-  writeFileSync(join(root, 'test/default-1.test.ts.extra.test.ts'), 'export {};');
-  writeFileSync(join(root, 'vitest.config.mjs'), 'export default { test: { include: ["test/default-*.test.ts"], passWithNoTests: true } };');
-  const result = run(root, ['--test', 'test/default-1.test.ts']);
-  assert.equal(result.status, 1);
-  assert.match(result.stdout, /Vitest test selection mismatch.*unexpected: test\/default-1\.test\.ts\.extra\.test\.ts/);
-}));
+test('selects only the exact --test file even when another file shares its prefix, and vitestOutcome still flags unexpected modules', async () => {
+  const { vitestOutcome } = await import('../src/vitest.mjs');
+  fixture('Default', 'Keep', root => {
+    writeFileSync(join(root, 'test/default-1.test.ts.extra.test.ts'), 'export {};');
+    writeFileSync(join(root, 'vitest.config.mjs'), 'export default { test: { include: ["test/default-*.test.ts"], passWithNoTests: true } };');
+    const result = run(root, ['--test', 'test/default-1.test.ts']);
+    assert.equal(result.status, 2, result.stderr + result.stdout);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.baseline.tests, 1);
+
+    // Verify vitestOutcome still reports a test selection mismatch if an unexpected module is ever collected.
+    const fakeReport = join(root, 'fake-vitest.json');
+    writeFileSync(fakeReport, JSON.stringify({
+      reason: 'passed',
+      modules: ['test/default-1.test.ts', 'test/default-1.test.ts.extra.test.ts'],
+      tests: [{ file: 'test/default-1.test.ts', id: '1', name: '1-0', status: 'passed', failures: [] }],
+      errors: [],
+      fileErrors: [],
+    }));
+    const outcome = vitestOutcome(root, {
+      report: fakeReport,
+      testsToRun: [join(root, 'test/default-1.test.ts')],
+      product: true,
+      trial: false,
+      timeout: 10_000,
+      bail: false,
+      vitestVersion: '4.1.0',
+      localReporter: undefined,
+      args: [],
+      options: { cwd: root, env: {}, encoding: 'utf8', timeout: 15_000, maxBuffer: 1024 },
+    } as Parameters<typeof vitestOutcome>[1], { status: 0, stdout: '', stderr: '' });
+    assert.equal(outcome.status, 'error');
+    assert.match(outcome.statusReason ?? '', /Vitest test selection mismatch.*unexpected: test\/default-1\.test\.ts\.extra\.test\.ts/);
+    assert.match(outcome.output ?? '', /Vitest test selection mismatch.*unexpected: test\/default-1\.test\.ts\.extra\.test\.ts/);
+  });
+});
 
 test('warns once and continues when --copy-exclude names a missing path', () => fixture('Default', 'Exclude', root => {
   const result = run(root, ['--copy-exclude', 'dist', '--copy-exclude', './dist', '--copy-exclude', 'asset', '--test', 'test/default-1.test.ts']);

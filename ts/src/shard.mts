@@ -284,14 +284,20 @@ export function listCandidates(project: string, files: string[] | undefined, opt
 
 const derivedShardKeysSymbol = Symbol.for('targeted-mutation-ts/derived-shard-keys');
 
-export function computeShardSelection(project: string, files: string[] | undefined, options: ListOptions = {}): { keys: Set<string>; meta: ShardMeta | undefined; derivedKeys?: Set<string> } | null {
+export function computeShardSelection(project: string, files: string[] | undefined, options: ListOptions = {}): { keys: Set<string>; meta: ShardMeta | undefined; boundarySwapKeys?: Set<string>; derivedKeys?: Set<string> } | null {
   const shard = typeof options.shard === 'string' ? parseShard(options.shard) : options.shard as ShardSpec | undefined;
   if (!shard) return null;
   const listed = listCandidates(project, files, { ...options, shard: `${shard.index}/${shard.total}` });
   const derivedKeys = listed[derivedShardKeysSymbol];
+  const boundarySwapKeys = new Set(
+    listed.mutants
+      .filter(m => m.rule === 'comparison-boundary/v1')
+      .map(m => `${m.location.file}:${m.edit![0]}:${m.replacement}`),
+  );
   return {
     keys: new Set(listed.mutants.map(candidateKey)),
     meta: listed.shard,
+    ...(boundarySwapKeys.size ? { boundarySwapKeys } : {}),
     ...(derivedKeys?.size ? { derivedKeys } : {}),
   };
 }

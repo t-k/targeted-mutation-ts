@@ -360,7 +360,7 @@ function carryBaseline<T extends object>(target: T, source: object | null | unde
 // Options the session takes over from the campaign as they are. An option is passed only when it is set, by the
 // test its kind calls for, so that the session sees its own defaults for the rest.
 const SESSION_OPTIONS_WHEN_TRUTHY = [
-  'after-failed-trial', 'onHookWarning', 'audit-ignores', 'skipKilledMap', 'emptyScope', 'shardKeys', 'checkpointStore', 'exclude-rule',
+  'after-failed-trial', 'onHookWarning', 'audit-ignores', 'skipKilledMap', 'emptyScope', 'shardKeys', 'shardBoundaryKeys', 'derivedShardKeys', 'checkpointStore', 'exclude-rule',
   'type-check', 'tsconfig', 'onTypeCheckWarning', 'onProgress', 'reusableCopy',
 ];
 const SESSION_OPTIONS_WHEN_DEFINED = ['sample-prior-killed', 'baseline-timeout', 'baseline-workers', 'progressIntervalMs'];
@@ -1000,11 +1000,17 @@ export async function analyzeOperators(
   const runOptions: AnyRecord = {
     ...options,
     ...(shardSelection ? { shardKeys: shardSelection.keys } : {}),
+    ...(shardSelection?.boundarySwapKeys ? { shardBoundaryKeys: shardSelection.boundarySwapKeys } : {}),
     ...(shardSelection?.derivedKeys ? { derivedShardKeys: shardSelection.derivedKeys } : {}),
     ...(checkpointStore ? { checkpointStore } : {}),
   };
   ensureAfterFailedTrialTracker(runOptions);
   const signal = runOptions.signal as AbortSignal | undefined;
+  if (runOptions.audit && checkpointStore) {
+    process.stderr.write(
+      'Warning: --audit re-executes every eligible edit with source-rewrite and does not skip trials using saved --checkpoint outcomes; new outcomes are still recorded to the checkpoint.\n',
+    );
+  }
   if (runOptions.audit) (options.onProgress as ((message: string) => void) | undefined)?.('Audit: rerunning every eligible edit with source-rewrite. This can take a long time.');
   const finalize = (report: SessionReport): SessionReport => {
     let out: SessionReport = shardSelection?.meta ? { ...report, shard: shardSelection.meta } : report;
@@ -1026,9 +1032,10 @@ export async function analyzeOperators(
         ...out,
         checkpoint: {
           ...raw,
+          ...(runOptions.audit ? { resumed: false, reused: 0 } : {}),
           applied: publicApplied,
           records: {
-            reused: raw.reused,
+            reused: runOptions.audit ? 0 : raw.reused,
             applied: raw.applied,
             recorded: raw.recorded,
           },

@@ -159,6 +159,7 @@ interface PlaywrightSessionOptions {
   'copy-include'?: string[];
   exclude?: string[];
   shardKeys?: Set<string>;
+  shardBoundaryKeys?: Set<string>;
   checkpointStore?: {
     get: (key: string) => (Record<string, unknown> & { evidence?: string; diagnostic?: DiagnosticRecord }) | undefined;
     record: (key: string, outcome: Record<string, unknown>, diagnostic?: DiagnosticRecord) => boolean;
@@ -848,11 +849,15 @@ export async function analyzePlaywrightSession(project: string, files: string[],
   };
 
   const shardKeys = options.shardKeys;
-  const inShard = (mutant: PlaywrightMutant) => !shardKeys || Boolean(mutant.parametric) || shardKeys.has(candidateKey({
-    location: mutant.location,
-    rule: mutant.mutatorName,
-    replacement: mutant.replacement,
-  }));
+  const shardBoundaryKeys = options.shardBoundaryKeys;
+  const inShard = (mutant: PlaywrightMutant) => !shardKeys || Boolean(mutant.parametric) ||
+    shardKeys.has(candidateKey({
+      location: mutant.location,
+      rule: mutant.mutatorName,
+      replacement: mutant.replacement,
+    })) ||
+    Boolean((mutant as { operatorSwap?: [number, string] }).operatorSwap &&
+      shardBoundaryKeys?.has(`${mutant.location.file}:${(mutant as { operatorSwap?: [number, string] }).operatorSwap!.join(':')}`));
   const mutants = prepared.filter((mutant) => !mutant.parametric && inShard(mutant));
   const ckpt = options.checkpointStore;
   const priorMatches: Array<{ id: string; sortKey: string; hit: PlaywrightPriorHit }> = [];

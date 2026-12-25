@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from 'node:util';
+
 // `--since` on Vitest starts with the test files that import the changed sources. Vitest finds them by following the
 // static imports, so a test that reaches a source another way (a computed import, a child process, a file it reads) is
 // not among them. The run is repeated with every test file whenever the related ones leave an edit without an answer.
@@ -70,4 +72,55 @@ export function wholeSuiteReason(report: NarrowedReport): string | null {
     return 'this run cannot tell which edits the related test files reach';
   }
   return null;
+}
+
+export function detectExternalTsconfigErrorHint(detail: string): string | null {
+  const missing = stripVTControlCharacters(detail).split(/\r?\n/).some(line =>
+    /\b(?:tsconfig|TSConfckParseError)\b/i.test(line) &&
+    /\b(?:ENOENT|failed to resolve|cannot find|not found|no such file or directory)\b/i.test(line));
+  if (!missing) return null;
+  return 'tsconfig.json extends or references a path outside the trial copy. Run from the workspace root so the trial copy includes the referenced configuration.';
+}
+
+export interface RelatedBaselineErrorOptions {
+  mutators?: string;
+  config?: string;
+  test?: string[];
+  copyExclude?: string[];
+  copyInclude?: string[];
+  exclude?: string[];
+}
+
+export function relatedResolutionBaselineError(error: unknown, options: RelatedBaselineErrorOptions = {}): Record<string, unknown> {
+  const rawDetail = (error instanceof Error ? error.message : String(error ?? '')).trim() || 'Failed to resolve related Vitest tests';
+  const lines = stripVTControlCharacters(rawDetail).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const summaryLine = (lines.find(line => /^\w*Error\b/i.test(line))
+    ?? lines.find(line => /^failed to load config/i.test(line))
+    ?? lines.find(line => !line.startsWith('at ')) ?? lines[0] ?? 'Failed to resolve related Vitest tests').slice(0, 300);
+  const isTimeout = Boolean((error as { isTimeout?: boolean } | null)?.isTimeout) || /timed out/i.test(summaryLine);
+  const tsconfigHint = detectExternalTsconfigErrorHint(rawDetail);
+  return {
+    schemaVersion: 1,
+    runner: 'vitest',
+    mutators: options.mutators ?? 'targeted',
+    extraction: [],
+    mutants: [],
+    diagnostics: [],
+    evaluation: 'baseline_error',
+    baseline: {
+      status: isTimeout ? 'timeout' : 'error',
+      tests: 0,
+      statusReason: summaryLine,
+      errors: [summaryLine],
+      output: rawDetail,
+      ...(tsconfigHint ? { hints: [tsconfigHint] } : {}),
+    },
+    selection: {
+      config: options.config,
+      tests: options.test,
+      copyExclude: options.copyExclude,
+      ...(options.copyInclude?.length ? { copyInclude: options.copyInclude } : {}),
+      ...(options.exclude?.length ? { exclude: options.exclude } : {}),
+    },
+  };
 }

@@ -3,12 +3,12 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import TmtReporter from './vitest-reporter.mjs';
 import {
-  disableProjectFsModuleCache, inside, runnerPackage, selectVitestSpecs, vitestDisableFsCachePlugin,
-  vitestServerCacheOptions, vitestVersionString,
+  disableProjectFsModuleCache, inside, runnerPackage, selectExactVitestFiles, selectVitestSpecs,
+  vitestDisableFsCachePlugin, vitestServerCacheOptions, vitestVersionString,
 } from './vitest.mjs';
 
-// A fresh process runs the project's configured pool and setup. Only the exact --related pairs start tests.
-const { workspace, config, testSpecs, workers, bail } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+// A fresh process runs the project's configured pool and setup. Only the exact selected specs or files start tests.
+const { workspace, config, testSpecs, testFiles, testProjects, workers, bail } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const manifest = runnerPackage(workspace, 'vitest', config);
 const version = vitestVersionString(manifest);
 const cache = process.env.VITEST_FS_MODULE_CACHE_PATH;
@@ -31,9 +31,17 @@ const vitest = await createVitest('test', {
 try {
   disableProjectFsModuleCache(version, null, vitest);
   for (const project of vitest.projects) disableProjectFsModuleCache(version, project.config, vitest);
-  const files = [...new Set(testSpecs.map((spec: { file: string }) => spec.file))];
-  const specs = selectVitestSpecs(workspace, await vitest.globTestSpecifications(files), testSpecs);
+  let specs;
+  if (testSpecs?.length) {
+    const files = [...new Set(testSpecs.map((spec: { file: string }) => spec.file))];
+    specs = selectVitestSpecs(workspace, await vitest.globTestSpecifications(files), testSpecs);
+  } else if (testFiles?.length) {
+    specs = selectExactVitestFiles(workspace, await vitest.globTestSpecifications(testFiles), testFiles, testProjects);
+  } else {
+    specs = await vitest.globTestSpecifications();
+  }
   await vitest.runTestSpecifications(specs);
 } finally {
-  await vitest.close();
+  if (typeof vitest.exit === 'function') await vitest.exit();
+  else await vitest.close();
 }
