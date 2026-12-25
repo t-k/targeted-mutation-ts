@@ -63,6 +63,7 @@ export interface ReportedMutant {
   location?: Partial<SourceLocation>;
   status?: string;
   statusReason?: string;
+  durationMs?: number;
   errors?: unknown[];
   output?: string;
   evidence?: string;
@@ -175,6 +176,13 @@ interface ReportedWorkerStop {
   actualHits?: number;
 }
 
+interface ReportedIsolatedReason {
+  file?: string;
+  reason?: string;
+  detail?: string;
+  count?: number;
+}
+
 interface ReportedTrials {
   workers?: number;
   inWorker?: number;
@@ -182,6 +190,7 @@ interface ReportedTrials {
   fallbackReasons?: Record<string, number>;
   workerStopReasons?: Record<string, number>;
   workerStops?: ReportedWorkerStop[];
+  isolatedReasons?: ReportedIsolatedReason[];
   verified?: { sampled: number; mismatches?: unknown[] };
 }
 
@@ -196,6 +205,7 @@ export interface RenderableReport {
   diagnostics?: ReportedGap[];
   baseline?: ReportedBaseline;
   trials?: ReportedTrials;
+  timings?: { trialsMs?: number; baselineMs?: number; totalMs?: number; [key: string]: unknown };
   capabilities?: { operandRecording?: unknown; [key: string]: unknown };
   checkpoint?: { applied?: number; resumed?: unknown; reused?: number };
   functionSummary?: unknown;
@@ -405,6 +415,7 @@ export function chooseFormat(requested: string | undefined, terminal: boolean): 
 
 // Test names and runner output come from the analyzed project and can carry terminal control sequences.
 const printable = (value: unknown): string => stripVTControlCharacters(String(value)).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
+const oneLine = (value: unknown): string => printable(stripVTControlCharacters(String(value)).replace(/[\r\n\t]+/g, ' '));
 const noEditableLines = (profile = 'targeted') =>
   `The changed lines contain no editable expressions for --mutators ${profile}.` +
   (profile === 'full' ? '' : ' Try --mutators full to include more expression types.');
@@ -638,6 +649,36 @@ export function browserBaselineSummary(baseline: ReportedBaseline = {}): string 
   return [`Baseline failed: ${reason}`, ...(detail && !reason.endsWith(detail) ? [detail.slice(-500)] : []), ...hints].join(' ');
 }
 
+export interface GroupedBaselineError {
+  message: string;
+  firstFile?: string;
+  extraCount: number;
+  sampleFiles: string[];
+}
+
+export function groupBaselineErrors(
+  entries: ReadonlyArray<{ file?: unknown; message?: unknown }>,
+  normalizeMessage: (value: unknown) => string = (value: unknown) => printable(String(value).replace(/\r\n/g, '\n')).trim().split('\n')
+    .map(line => line.trim()).filter(line => line && !/^at\s/.test(line)).join('\n    '),
+): GroupedBaselineError[] {
+  const groups: GroupedBaselineError[] = [];
+  const byMessage = new Map<string, GroupedBaselineError>();
+  for (const entry of entries) {
+    const msg = normalizeMessage(entry.message);
+    const file = entry.file !== undefined ? oneLine(entry.file) : undefined;
+    const existing = byMessage.get(msg);
+    if (existing) {
+      existing.extraCount++;
+      if (file !== undefined && existing.sampleFiles.length < 2) existing.sampleFiles.push(file);
+    } else {
+      const group: GroupedBaselineError = { message: msg, ...(file !== undefined ? { firstFile: file } : {}), extraCount: 0, sampleFiles: [] };
+      byMessage.set(msg, group);
+      groups.push(group);
+    }
+  }
+  return groups;
+}
+
 function describeBaseline(baseline: ReportedBaseline = {}, runner?: string): string[] {
   const collectedLine = formatCollectedFiles(baseline.files);
   if (baseline.status === 'timeout' && baseline.suiteTimedOut !== false) {
@@ -682,19 +723,19 @@ function describeBaseline(baseline: ReportedBaseline = {}, runner?: string): str
       if (trimmed) seenErrorTextLines.add(trimmed);
     }
   };
-  for (const entry of baseline.fileErrors ?? []) {
-    const msg = errorMessage(entry.message);
-    seenFileErrorMessages.add(msg);
-    recordSeenLines(msg);
-    lines.push(`  ERROR ${printable(entry.file)}: ${displayError(msg)}`);
+  for (const group of groupBaselineErrors(baseline.fileErrors ?? [], errorMessage)) {
+    seenFileErrorMessages.add(group.message);
+    recordSeenLines(group.message);
+    const more = group.extraCount > 0 ? ` (+${group.extraCount} more similar ${group.extraCount === 1 ? 'error' : 'errors'})` : '';
+    lines.push(`  ERROR ${group.firstFile ?? '<unknown>'}: ${displayError(group.message)}${more}`);
   }
-  const seenErrorLines = new Set(seenFileErrorMessages);
-  for (const error of baseline.errors ?? []) {
-    const msg = errorMessage(error);
-    if (seenErrorLines.has(msg)) continue;
-    seenErrorLines.add(msg);
-    recordSeenLines(msg);
-    lines.push(`  ERROR ${displayError(msg)}`);
+  const unshownErrors = (baseline.errors ?? [])
+    .map(error => ({ message: error }))
+    .filter(({ message }) => !seenFileErrorMessages.has(errorMessage(message)));
+  for (const group of groupBaselineErrors(unshownErrors, errorMessage)) {
+    recordSeenLines(group.message);
+    const more = group.extraCount > 0 ? ` (+${group.extraCount} more similar ${group.extraCount === 1 ? 'error' : 'errors'})` : '';
+    lines.push(`  ERROR ${displayError(group.message)}${more}`);
   }
   const hasOpaqueWebServerError = Boolean(baseline.errors?.length) &&
     baseline.errors!.every(error => /config\.webServer/i.test(firstLine(error)));
@@ -1266,10 +1307,17 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     lines.push(`Verified ${plural(verified.sampled, 'session trial')} in isolated runs (${plural(mismatchCount, 'mismatch', 'mismatches')}).`);
   }
   if (!isListed) {
-    for (const note of [describeSessionFallback(report), describeWarmServerSurvivors(mutants)]) if (note) lines.push(note);
+    for (const note of [describeSessionFallback(report), describeWarmServerSurvivors(mutants), describeTimeoutDominance(report)]) if (note) lines.push(note);
   }
   const fallbackBreakdown = describeIsolatedFallback(report.trials);
-  if (fallbackBreakdown) lines.push(fallbackBreakdown);
+  if (fallbackBreakdown) {
+    lines.push(fallbackBreakdown);
+    for (const item of (report.trials?.isolatedReasons ?? []).slice(0, 5)) {
+      if (!item.file || !item.reason || !item.count) continue;
+      const detailNote = item.detail ? ` (${oneLine(item.detail)})` : '';
+      lines.push(`  ${oneLine(item.file)}: ${oneLine(item.reason)}${detailNote} x${item.count}`);
+    }
+  }
   const stops = report.trials?.workerStops ?? [];
   if (stops.length > 0) {
     const mutantLocById = new Map<string, string>();
@@ -1401,6 +1449,24 @@ function describeWarmServerSurvivors(mutants: ReportedMutant[]): string | null {
   return `${plural(count, 'survivor was', 'survivors were')} decided on a warm webServer; a server-side cache can hide an edit there. Confirm with --verify-trials ${count} or --isolated-trials.`;
 }
 
+function describeTimeoutDominance(report: RenderableReport): string | null {
+  const mutants = report.mutants ?? [];
+  const timedOut = mutants.filter(m => m.status === 'timeout');
+  if (timedOut.length < 2) return null;
+  const timeoutMs = timedOut.reduce((sum, m) => sum + (typeof m.durationMs === 'number' && Number.isFinite(m.durationMs) && m.durationMs > 0 ? m.durationMs : 0), 0);
+  if (timeoutMs <= 0) return null;
+  const sumDurationMs = mutants.reduce((sum, m) => sum + (typeof m.durationMs === 'number' && Number.isFinite(m.durationMs) && m.durationMs > 0 ? m.durationMs : 0), 0);
+  if (sumDurationMs <= 0 || timeoutMs < sumDurationMs * 0.5) return null;
+  const sharePct = Math.min(100, Math.round((timeoutMs / sumDurationMs) * 100));
+  const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
+  const omitConcurrency = report.runner === 'playwright' || report.runner === 'e2e' ||
+    (Boolean(report.audit) && report.runner === 'vitest');
+  const concurrencyHint = omitConcurrency
+    ? 'a lower --timeout <seconds>'
+    : 'a lower --timeout <seconds> or higher --concurrency <N>';
+  return `Note: ${plural(timedOut.length, 'timed-out edit')} accounted for ${sharePct}% (~${timeoutSec}s) of trial time. Consider ${concurrencyHint} to reduce total runtime.`;
+}
+
 function describeIsolatedFallback(trials: ReportedTrials | undefined): string | null {
   const byCount = (counts: Record<string, number>): Array<[string, number]> =>
     Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -1467,7 +1533,7 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
     }
     const warmServer = describeWarmServerSurvivors(mutants);
     if (warmServer) lines.push('', `> **Warning:** ${warmServer}`);
-    for (const note of [describeSessionFallback(report), describeIsolatedFallback(report.trials)]) {
+    for (const note of [describeSessionFallback(report), describeIsolatedFallback(report.trials), describeTimeoutDominance(report)?.replace(/^Note:\s*/, '') ?? null]) {
       if (note) lines.push('', `> **Note:** ${note}`);
     }
   }

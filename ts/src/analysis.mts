@@ -1905,7 +1905,9 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
         evidence: outcome.evidence ?? 'checkpoint',
         [checkpointRestoredSymbol]: true,
       });
-      if (diagnostic) report.diagnostics.push(diagnostic);
+      const suppressConventionalE2eDiagnostic = report.runner === 'e2e' && options.mutators === 'full' &&
+        !String(site.rule ?? '').includes('/') && !diagnostic?.requirement;
+      if (diagnostic && !suppressConventionalE2eDiagnostic) report.diagnostics.push(diagnostic);
       continue;
     }
     if (options.signal?.aborted) {
@@ -2047,8 +2049,9 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
           verification: verifyWitnessRuns(baseline as FocusedBaseline, original, changed),
         };
         report.diagnostics.push(diagnostic);
-      } else {
+      } else if (!(report.runner === 'e2e' && options.mutators === 'full' && !String(site.rule ?? '').includes('/'))) {
         // A specification adds witnesses for the edits it names; a survivor it does not name is still a gap.
+        // Under --runner e2e --mutators full, conventional (non-targeted) survivors remain other survivors rather than targeted gaps.
         diagnostic = {
           kind: 'SURVIVED',
           site: site.id,

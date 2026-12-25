@@ -558,6 +558,7 @@ export function collectMutations(
   // Targeted edits run before condition edits on the same node.
   const redundantStrings = new Set<TsNode>();
   const activeConstants = new Set<string>();
+  const activeBooleanConditions = new Set<string>();
   function add(name: string, node: TsNode, replacement: string, placement?: PlacementInfo, extra?: MutationExtra, from?: StrykerDirectiveRule | null): void {
     // Preserve the Stryker skip even in full, except for the boundary used by focused analysis.
     if (insideAsExpression && !extra?.targeted && !extra?.boundaryRule && extra?.shift === undefined) return;
@@ -627,6 +628,8 @@ export function collectMutations(
     if (ignored === undefined && extra?.shift === undefined && extra?.targeted === undefined) live++;
     if (ignored === undefined && targeted && name === 'ConditionalExpression' && (replacement === 'true' || replacement === 'false') &&
       activeConstants.has(`${start}:${node.end}:${replacement}`)) return;
+    if (ignored === undefined && targeted && name === 'BooleanLiteral' &&
+      activeBooleanConditions.has(`${start}:${node.end}:${replacement}`)) return;
     candidates++;
     if (extra?.selectionSpan || name !== 'BlockStatement') {
       const [selStart, selEnd] = extra?.selectionSpan ?? [start, node.end];
@@ -639,6 +642,11 @@ export function collectMutations(
     } else if (!fullySelected(node)) return;
     if (name === targetedRules.constant && ignored === undefined && extra?.targeted?.pureOperands === true) {
       activeConstants.add(`${start}:${node.end}:${extra?.targeted?.form}`);
+    }
+    if (targeted && name === 'ConditionalExpression' && ignored === undefined &&
+      (node.kind === K.TrueKeyword || node.kind === K.FalseKeyword) &&
+      (replacement === 'true' || replacement === 'false')) {
+      activeBooleanConditions.add(`${start}:${node.end}:${replacement}`);
     }
     mutations.push({ name, start, end: node.end, replacement, ...(placement ?? expressionPlacement(node, replacement)), ...extra,
       ...(ignored === undefined ? {} : { ignored }),
@@ -751,6 +759,18 @@ export function collectMutations(
   }
 
   // A condition replacement skips both operands. Equality constants still evaluate them.
+  const PURE_SIZE_PROPERTIES = new Set(['length', 'size', 'byteLength']);
+  function isPurePropertyChainBase(node: TsNode): boolean {
+    const inner = strip(node);
+    if (ts.isIdentifier(inner) || inner.kind === K.ThisKeyword) return true;
+    return ts.isPropertyAccessExpression(inner) && !inner.questionDotToken && isPurePropertyChainBase(inner.expression);
+  }
+  function isPureSizePropertyAccess(node: TsNode): boolean {
+    const inner = strip(node);
+    return ts.isPropertyAccessExpression(inner) && !inner.questionDotToken &&
+      ts.isIdentifier(inner.name!) && PURE_SIZE_PROPERTIES.has(inner.name!.text) &&
+      isPurePropertyChainBase(inner.expression);
+  }
   function pureEqualityOperand(node: TsNode): boolean {
     const inner = strip(node);
     if (ts.isIdentifier(inner) || inner.kind === K.ThisKeyword) return true;
@@ -761,6 +781,12 @@ export function collectMutations(
     // Unary plus throws on BigInt.
     return !ts.isIdentifier(operand) && !ts.isPrefixUnaryExpression(operand) && written(operand) &&
       !(inner.operator === K.PlusToken && ts.isBigIntLiteral(operand));
+  }
+  function isPureEqualityComparison(left: TsNode, right: TsNode): boolean {
+    if (pureEqualityOperand(left) && pureEqualityOperand(right)) return true;
+    if (isPureSizePropertyAccess(left) && written(right)) return true;
+    if (written(left) && isPureSizePropertyAccess(right)) return true;
+    return false;
   }
 
   // A written value: evaluating it has no effect and always gives the same.
@@ -1296,7 +1322,7 @@ export function collectMutations(
       return;
     }
     if (isBinary(node) && ['===', '!==', '==', '!='].includes(operator)) {
-      const meta = pureEqualityOperand(node.left) && pureEqualityOperand(node.right) ? { pureOperands: true } : undefined;
+      const meta = isPureEqualityComparison(node.left, node.right) ? { pureOperands: true } : undefined;
       edit(targetedRules.constant, 'true', `(${left}, ${right}, true)`, meta);
       edit(targetedRules.constant, 'false', `(${left}, ${right}, false)`, meta);
       // typeof never returns an empty string. Only share a selected, non-ignored pure constant.

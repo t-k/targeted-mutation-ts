@@ -1094,6 +1094,10 @@ export async function analyzeOperators(
     const out = await runnerFn(project, files, { ...runOptions, mutators: profile }) as SessionReport;
     return carryBaseline(finalize({ ...out, mutators: profile, operatorExecution: 'source-rewrite' }), out);
   }
+  if (runOptions.runner === 'e2e' && runOptions.deterministic) {
+    process.stderr.write('Warning: --deterministic is unsupported with --runner e2e and will be ignored.\n');
+    runOptions.deterministic = false;
+  }
   if (runOptions.audit || runOptions.runner === 'e2e') return rewriting();
   if (runOptions.runner === 'playwright') {
     let fallbackReason: string | undefined;

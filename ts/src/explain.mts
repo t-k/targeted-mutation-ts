@@ -171,14 +171,67 @@ function parseLocationQuery(query: string): LocationQuery | null {
   return { file, line, column };
 }
 
-function entryMatchesLocation(entry: ExplainEntry, locQuery: LocationQuery): boolean {
+function normalizeExplainFile(file: unknown): string {
+  return String(file).replaceAll('\\', '/').replace(/^\.\//, '');
+}
+
+function entryFile(entry: ExplainEntry): string | null {
+  const file = entry.mutant?.location?.file ?? entry.diagnostics?.[0]?.diag?.location?.file;
+  return file ? normalizeExplainFile(file) : null;
+}
+
+function entryLine(entry: ExplainEntry): number | null {
+  const line = entry.mutant?.location?.line ?? entry.diagnostics?.[0]?.diag?.location?.line;
+  return Number.isSafeInteger(line) && Number(line) >= 1 ? Number(line) : null;
+}
+
+function fileMatchesQuery(normFile: string, queryFile: string, suffixMode: boolean): boolean {
+  if (!suffixMode) return normFile === queryFile;
+  return normFile === queryFile || normFile.endsWith('/' + queryFile);
+}
+
+function entryMatchesLocation(entry: ExplainEntry, locQuery: LocationQuery, suffixMode = false): boolean {
   const loc = entry.mutant?.location ?? entry.diagnostics?.[0]?.diag?.location;
   if (!loc?.file) return false;
-  const normFile = String(loc.file).replaceAll('\\', '/').replace(/^\.\//, '');
-  if (normFile !== locQuery.file) return false;
+  const normFile = normalizeExplainFile(loc.file);
+  if (!fileMatchesQuery(normFile, locQuery.file, suffixMode)) return false;
   if (Number(loc.line) !== locQuery.line) return false;
   if (locQuery.column !== null && Number(loc.column) !== locQuery.column) return false;
   return true;
+}
+
+function findNearestEntries(entries: ExplainEntry[], locQuery: LocationQuery, limit = 3): ExplainEntry[] {
+  const exactFileEntries = entries.filter(entry => {
+    const file = entryFile(entry);
+    return file !== null && fileMatchesQuery(file, locQuery.file, false) && entryLine(entry) !== null;
+  });
+  const candidates = exactFileEntries.length
+    ? exactFileEntries
+    : entries.filter(entry => {
+      const file = entryFile(entry);
+      return file !== null && fileMatchesQuery(file, locQuery.file, true) && entryLine(entry) !== null;
+    });
+  if (!candidates.length) return [];
+  const sorted = [...candidates].sort((a, b) => {
+    const lineA = entryLine(a)!;
+    const lineB = entryLine(b)!;
+    const distDiff = Math.abs(lineA - locQuery.line) - Math.abs(lineB - locQuery.line);
+    if (distDiff !== 0) return distDiff;
+    if (lineA !== lineB) return lineA - lineB;
+    const fileDiff = (entryFile(a) ?? '').localeCompare(entryFile(b) ?? '');
+    if (fileDiff !== 0) return fileDiff;
+    return a.primaryId.localeCompare(b.primaryId);
+  });
+  const seenLines = new Set<string>();
+  const nearest: ExplainEntry[] = [];
+  for (const entry of sorted) {
+    const key = `${entryFile(entry)}:${entryLine(entry)}`;
+    if (seenLines.has(key)) continue;
+    seenLines.add(key);
+    nearest.push(entry);
+    if (nearest.length >= limit) break;
+  }
+  return nearest;
 }
 
 export function resolveExplainTarget(report: RenderableReport | null | undefined, query: unknown): ExplainEntry {
@@ -224,17 +277,38 @@ export function resolveExplainTarget(report: RenderableReport | null | undefined
       : 'Pass a longer prefix.';
     throw new Error(`Ambiguous prefix "${printable(trimmed)}" matched ${prefixMatches.length} entries: ${preview}${more}. ${advice}`);
   }
-  // 5. Location lookup (`file:line` or `file:line:col`).
+  // 5. Location lookup (`file:line` or `file:line:col`), with `/` boundary suffix fallback and nearby line guidance.
   const locQuery = parseLocationQuery(trimmed);
   if (locQuery) {
-    const locMutants = mutantEntries.filter(entry => entryMatchesLocation(entry, locQuery));
-    const locFindings = findingEntries.filter(entry => entryMatchesLocation(entry, locQuery));
+    const locMutants = mutantEntries.filter(entry => entryMatchesLocation(entry, locQuery, false));
+    const locFindings = findingEntries.filter(entry => entryMatchesLocation(entry, locQuery, false));
     const pool = locMutants.length ? locMutants : locFindings;
     if (pool.length === 1) return pool[0];
     if (pool.length > 1) {
       const preview = pool.slice(0, 8).map(describeCandidateEntry).join(', ');
       const more = pool.length > 8 ? `, +${pool.length - 8} more` : '';
       throw new Error(`Multiple entries at ${printable(trimmed)}: ${preview}${more}. Pass a specific finding ID or mutant ID.`);
+    }
+
+    const hasExactFile = mutantEntries.some(e => entryFile(e) === locQuery.file) ||
+      findingEntries.some(e => entryFile(e) === locQuery.file);
+    if (!hasExactFile) {
+      const suffixMutants = mutantEntries.filter(entry => entryMatchesLocation(entry, locQuery, true));
+      const suffixFindings = findingEntries.filter(entry => entryMatchesLocation(entry, locQuery, true));
+      const suffixPool = suffixMutants.length ? suffixMutants : suffixFindings;
+      if (suffixPool.length === 1) return suffixPool[0];
+      if (suffixPool.length > 1) {
+        const preview = suffixPool.slice(0, 8).map(describeCandidateEntry).join(', ');
+        const more = suffixPool.length > 8 ? `, +${suffixPool.length - 8} more` : '';
+        throw new Error(`Multiple entries matched ${printable(trimmed)}: ${preview}${more}. Pass a full path, finding ID, or mutant ID.`);
+      }
+    }
+
+    const allEntries = [...mutantEntries, ...findingEntries];
+    const nearest = findNearestEntries(allEntries, locQuery, 3);
+    if (nearest.length) {
+      const preview = nearest.map(describeCandidateEntry).join(', ');
+      throw new Error(`No mutant or finding matched "${printable(trimmed)}". Nearest entries: ${preview}.`);
     }
   }
   if (trimmed.startsWith('tmt-') && trimmed.length > 4 && mutantEntries.some(entry => entry.mutantId?.startsWith(trimmed.slice(4)))) {

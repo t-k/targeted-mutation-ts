@@ -82,6 +82,28 @@ export function detectExternalTsconfigErrorHint(detail: string): string | null {
   return 'tsconfig.json extends or references a path outside the trial copy. Run from the workspace root so the trial copy includes the referenced configuration.';
 }
 
+// Whether a `--related` selection is wide or slow enough to warrant a narrowing warning.
+// Avoids noisy warnings on fast, effectively narrowed suites (e.g. 36 of 200 test files resolved in <5s),
+// while still warning when the selection is very large (>= 100 files), barely narrowed (>= 80% of suite),
+// or when discovery itself was slow (>= 5s).
+export function shouldWarnWideRelatedSelection({
+  selectedCount,
+  totalCount,
+  durationMs,
+}: {
+  selectedCount: number;
+  totalCount?: number;
+  durationMs?: number;
+}): boolean {
+  if (selectedCount <= 20) return false;
+  if (selectedCount >= 100) return true;
+  if (Number.isFinite(durationMs) && durationMs! >= 5_000) return true;
+  if (Number.isFinite(totalCount) && totalCount! > 0 && selectedCount / totalCount! >= 0.8) {
+    return true;
+  }
+  return false;
+}
+
 export interface RelatedBaselineErrorOptions {
   mutators?: string;
   config?: string;

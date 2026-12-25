@@ -1081,6 +1081,8 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const hasIncomplete = interrupted || completedFocused.evaluation === 'incomplete' ||
     mergedMutants.some((m) => m.status === 'error' || m.status === 'unevaluated' || m.auditStatus === 'error');
 
+  const persistentStats = persistent?.stats();
+  const isolatedReasons = persistentStats?.isolatedReasons ?? [];
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const finalReport = {
     schemaVersion: 1,
@@ -1099,10 +1101,11 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     ...(unloadedFiles.length ? { unloadedFiles } : {}),
     ...nodeSelection(options),
     ...(totalActive ? { trials: {
-      workers: persistent?.stats().workers ?? 0,
+      workers: persistentStats?.workers ?? 0,
       inWorker,
       isolated,
       ...(isolated ? { fallbackReasons } : {}),
+      ...(isolated && isolatedReasons.length ? { isolatedReasons } : {}),
     } } : {}),
     mutants: mergedMutants,
     diagnostics: mergedDiagnostics,

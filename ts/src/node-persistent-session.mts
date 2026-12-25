@@ -39,10 +39,18 @@ export type PersistentAnswer =
 interface FileProfile {
   // Why the file cannot run in a shared process, if it cannot.
   problem?: string;
+  detail?: string;
   durationMs: number;
   varying: Set<string>;
   sharesState: boolean;
   exitListeners: number;
+}
+
+export interface IsolatedFileReason {
+  file: string;
+  reason: string;
+  detail?: string;
+  count: number;
 }
 
 interface LaneState {
@@ -60,21 +68,67 @@ const MIN_RUN_MS = 1_000;
 // A trial that needs longer than this many normal runs goes to a process of its own, which has the full time limit.
 const TIME_FACTOR = 5;
 
-const unusable = (problem = 'cannot-run-again'): FileProfile => ({ problem, durationMs: 0, varying: new Set(), sharesState: false, exitListeners: 0 });
+const unusable = (problem = 'cannot-run-again', detail?: string): FileProfile => ({
+  problem,
+  ...(detail ? { detail } : {}),
+  durationMs: 0,
+  varying: new Set(),
+  sharesState: false,
+  exitListeners: 0,
+});
+
+function extractProfileFailureDetail(reply: WorkerReply, judgedProblem: string | undefined, isFirst: boolean): string | undefined {
+  for (const fileRun of reply.files) {
+    if (fileRun.problems.length) return fileRun.problems[0];
+    for (const event of fileRun.events) {
+      if (event.type !== 'test:fail') continue;
+      const text = [
+        event.error?.code,
+        event.error?.message,
+        (event.error as { cause?: { code?: string; message?: string } } | undefined)?.cause?.code,
+        (event.error as { cause?: { code?: string; message?: string } } | undefined)?.cause?.message,
+      ].filter(Boolean).join(' ');
+      if (/EADDRINUSE|address already in use/i.test(text)) return 'port-in-use';
+    }
+  }
+  return judgedProblem ?? (isFirst ? 'failed-in-worker' : 'failed-on-rerun');
+}
 
 export function createPersistentSession({ baseline, observations, openLane, timeoutMs, maxTrials = MAX_TRIALS, maxHeapBytes = MAX_HEAP_BYTES }: PersistentSessionOptions) {
   const expectedHits = baselineHits(observations);
   const ownProcess = needsOwnProcess(observations);
+  const ownProcessDetail = new Map<string, string>();
+  for (const rec of observations) {
+    if (!rec.file) continue;
+    if (rec.foreignContext) ownProcessDetail.set(rec.file, 'vm-context');
+    else if (rec.childSpawned || rec.untrackedChildSpawned) ownProcessDetail.set(rec.file, 'child-process');
+  }
   const profiles = new Map<string, Promise<FileProfile>>();
   const unfit = new Map<string, string>();
+  const unfitDetail = new Map<string, string>();
   const strikes = new Map<string, number>();
   const declined: Record<string, number> = {};
+  const isolatedReasonCounts = new Map<string, IsolatedFileReason>();
   const lanes = new Set<LaneState>();
   const idle: LaneState[] = [];
   let workers = 0;
   let inWorker = 0;
   let openFailures = 0;
   let closed = false;
+
+  const recordIsolatedFile = (file: string, reason: string, detail?: string): void => {
+    const key = `${file}\0${reason}\0${detail ?? ''}`;
+    const existing = isolatedReasonCounts.get(key);
+    if (existing) existing.count++;
+    else isolatedReasonCounts.set(key, { file, reason, ...(detail ? { detail } : {}), count: 1 });
+  };
+
+  const recordIsolatedFiles = (files: string[], reason: string, detailFor?: (file: string) => string | undefined): void => {
+    for (const file of files) {
+      if (!file) continue;
+      recordIsolatedFile(file, reason, detailFor?.(file));
+    }
+  };
 
   const isStruck = (file: string): boolean => (strikes.get(file) ?? 0) >= MAX_STRIKES;
   const strike = (files: string[]): void => files.forEach(file => strikes.set(file, (strikes.get(file) ?? 0) + 1));
@@ -127,8 +181,11 @@ export function createPersistentSession({ baseline, observations, openLane, time
     let exitListeners = 0;
     for (const isFirst of [true, false]) {
       const reply = await run(state, { files: [file] }, timeoutMs);
-      if ('broken' in reply) return unusable();
-      if (judgeRun(reply, [file], baseline, () => (isFirst ? Number.POSITIVE_INFINITY : 0)).status !== 'survived') return unusable();
+      if ('broken' in reply) return unusable('cannot-run-again', reply.broken);
+      const judged = judgeRun(reply, [file], baseline, () => (isFirst ? Number.POSITIVE_INFINITY : 0));
+      if (judged.status !== 'survived') {
+        return unusable('cannot-run-again', extractProfileFailureDetail(reply, judged.problem, isFirst));
+      }
       const [result] = reply.files;
       if (result.changesGlobals) return unusable('changes-globals');
       if (isFirst) exitListeners = result.exitListeners;
@@ -141,7 +198,10 @@ export function createPersistentSession({ baseline, observations, openLane, time
 
   function profileOf(state: LaneState, file: string): Promise<FileProfile> {
     const known = profile(state, file).catch(() => unusable()).then(found => {
-      if (found.problem) unfit.set(file, found.problem);
+      if (found.problem) {
+        unfit.set(file, found.problem);
+        if (found.detail) unfitDetail.set(file, found.detail);
+      }
       return found;
     });
     profiles.set(file, known);
@@ -210,20 +270,44 @@ export function createPersistentSession({ baseline, observations, openLane, time
       : files.some(isStruck) ? 'too-many-failures'
         : files.map(file => unfit.get(file)).find(Boolean) ?? 'worker-unavailable';
 
+  const recordRemainingReasons = (files: string[]): void => {
+    for (const file of files) {
+      if (ownProcess.has(file)) recordIsolatedFile(file, 'own-process', ownProcessDetail.get(file));
+      else if (isStruck(file)) recordIsolatedFile(file, 'too-many-failures');
+      else if (unfit.has(file)) recordIsolatedFile(file, unfit.get(file)!, unfitDetail.get(file));
+    }
+  };
+
   async function decide(request: PersistentTrial): Promise<PersistentAnswer> {
     if (closed) return { declined: 'closed' };
     const candidates = request.files.filter(file => !ownProcess.has(file));
-    if (!candidates.length) return { declined: 'own-process' };
+    if (!candidates.length) {
+      recordIsolatedFiles(request.files, 'own-process', file => ownProcessDetail.get(file));
+      return { declined: 'own-process' };
+    }
     const files = candidates.filter(file => !isStruck(file));
-    if (!files.length) return { declined: 'too-many-failures' };
+    if (!files.length) {
+      recordIsolatedFiles(candidates, 'too-many-failures');
+      return { declined: 'too-many-failures' };
+    }
     const first = acquire();
     if (!first) return { declined: 'worker-unavailable' };
 
     const { usable, state } = await selectUsable(first, files);
-    if (!state) return { declined: closed ? 'closed' : usable.size ? 'worker-unavailable' : whyLeft(files) };
+    if (!state) {
+      if (!closed && !usable.size) recordRemainingReasons(files);
+      return { declined: closed ? 'closed' : usable.size ? 'worker-unavailable' : whyLeft(files) };
+    }
     try {
-      if (!usable.size) return { declined: whyLeft(files) };
-      if ([...usable.values()].some(({ varying }) => varying.has(request.active))) return { declined: 'hits-vary' };
+      if (!usable.size) {
+        recordRemainingReasons(files);
+        return { declined: whyLeft(files) };
+      }
+      const varyingFiles = [...usable.entries()].filter(([, p]) => p.varying.has(request.active)).map(([f]) => f);
+      if (varyingFiles.length) {
+        recordIsolatedFiles(varyingFiles, 'hits-vary');
+        return { declined: 'hits-vary' };
+      }
 
       let result = await attempt(state, request, usable);
       if (result === 'unconfirmed' && !closed) {
@@ -235,11 +319,13 @@ export function createPersistentSession({ baseline, observations, openLane, time
         await drop(state);
         if (closed) return { declined: 'closed' };
         strike(result.blamed ?? []);
+        recordIsolatedFiles(result.blamed?.length ? result.blamed : [...usable.keys()], result.problem);
         return { declined: result.problem };
       }
       for (const file of usable.keys()) strikes.delete(file);
       if (!result.activations) return { declined: 'edit-not-reached' };
       const rest = request.files.filter(file => !usable.has(file));
+      if (rest.length && result.answer.status !== 'killed') recordRemainingReasons(rest);
       return { ...result.answer, rest, ...(rest.length ? { restReason: whyLeft(rest) } : {}) };
     } finally {
       release(state);
@@ -253,7 +339,17 @@ export function createPersistentSession({ baseline, observations, openLane, time
       else inWorker++;
       return answer;
     },
-    stats: () => ({ workers, inWorker, declined: { ...declined } }),
+    stats: () => {
+      const isolatedReasons = [...isolatedReasonCounts.values()]
+        .sort((a, b) => b.count - a.count || a.file.localeCompare(b.file) || a.reason.localeCompare(b.reason))
+        .slice(0, 5);
+      return {
+        workers,
+        inWorker,
+        declined: { ...declined },
+        ...(isolatedReasons.length ? { isolatedReasons } : {}),
+      };
+    },
     async close(): Promise<void> {
       closed = true;
       idle.length = 0;

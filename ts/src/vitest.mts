@@ -1368,13 +1368,14 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
   return status === 'error' ? { ...runnerError('unexpected JSON report result'), tests } : { status, tests, output: result.stderr + result.stdout };
 }
 
-export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: RelatedTestsOptions = {}): Promise<{ tests: string[]; specs: TestSpecSelection[]; total?: number }> {
+export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: RelatedTestsOptions = {}): Promise<{ tests: string[]; specs: TestSpecSelection[]; total?: number; durationMs?: number }> {
   const root = canonicalPath(project);
   const relTargets = [...new Set(targetFiles.map(file => relative(root, inside(root, file))))];
-  if (!relTargets.length) return { tests: [], specs: [] };
+  if (!relTargets.length) return { tests: [], specs: [], durationMs: 0 };
   // Validate Vitest availability up front before copying.
   runnerPackage(root, 'vitest', config);
   const resolveInWorkspace = async (workspace: string, temp: string) => {
+    const startedAt = Date.now();
     onProgress?.('Resolving related Vitest test files...');
     const cache = resolve(temp, 'vite-cache');
     mkdirSync(cache, { recursive: true });
@@ -1446,7 +1447,7 @@ export async function resolveRelatedVitestSpecs(project: string, targetFiles: st
       const shown = targetFiles.slice(0, 5).join(', ') + (targetFiles.length > 5 ? `, ... (${targetFiles.length} files)` : '');
       throw new Error(`No Vitest test files are related to ${shown}. Specify test files explicitly with --test <FILE>.`);
     }
-    return { tests, specs, ...(total === undefined ? {} : { total }) };
+    return { tests, specs, ...(total === undefined ? {} : { total }), durationMs: Math.max(0, Date.now() - startedAt) };
   };
   if (copy?.beginUse?.()) {
     try {

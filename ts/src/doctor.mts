@@ -54,6 +54,7 @@ export interface DoctorReport {
 
 export interface DoctorOptions {
   runner?: string;
+  project?: string[];
   exclude?: string[];
   test?: string[];
   // Preserve shell globs in commands while counting the files they matched.
@@ -318,6 +319,88 @@ function playwrightTestDirs(file: string, patterns: string[], missingServer: () 
     return projects.elements.flatMap(project => ts.isObjectLiteralExpression(project) ? [directory(project, base)] : [base, null]);
   }
   return [null];
+}
+
+export function playwrightChromiumProject(file: string): string | undefined {
+  const text = readText(file);
+  if (!text) return undefined;
+  const ts: typeof import('typescript') = loadTypeScript();
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  const constants = new Map<string, import('typescript').Expression>();
+  for (const statement of tree.statements) {
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.initializer) constants.set(declaration.name.text, declaration.initializer);
+    }
+  }
+  const unwrap = (expr: import('typescript').Expression): import('typescript').Expression => {
+    let current = expr;
+    while (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current)) {
+      current = current.expression;
+    }
+    return current;
+  };
+  const option = (object: import('typescript').ObjectLiteralExpression, key: string): import('typescript').Expression | undefined => {
+    for (let i = object.properties.length - 1; i >= 0; i--) {
+      const property = object.properties[i];
+      if (!property.name || ts.isComputedPropertyName(property.name)) continue;
+      if ((ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === key) {
+        return ts.isPropertyAssignment(property) ? property.initializer : undefined;
+      }
+    }
+    return undefined;
+  };
+  const stringLiterals = (expr: import('typescript').Expression | undefined): string[] => {
+    if (!expr) return [];
+    const inner = unwrap(expr);
+    if (ts.isStringLiteralLike(inner)) return [inner.text];
+    if (ts.isArrayLiteralExpression(inner)) {
+      return inner.elements.map(el => unwrap(el)).filter(el => ts.isStringLiteralLike(el)).map(el => (el as import('typescript').StringLiteralLike).text);
+    }
+    return [];
+  };
+  for (const statement of tree.statements) {
+    let config: import('typescript').Expression | undefined;
+    if (ts.isExportAssignment(statement)) config = statement.expression;
+    else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
+        statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        statement.expression.left.getText(tree) === 'module.exports') config = statement.expression.right;
+    if (!config) continue;
+    config = unwrap(config);
+    if (ts.isIdentifier(config)) config = unwrap(constants.get(config.text) ?? config);
+    if (ts.isCallExpression(config) && ts.isIdentifier(config.expression) && config.expression.text === 'defineConfig' &&
+        config.arguments.length === 1) {
+      config = unwrap(config.arguments[0]);
+      if (ts.isIdentifier(config)) config = unwrap(constants.get(config.text) ?? config);
+    }
+    if (!ts.isObjectLiteralExpression(config)) return undefined;
+    const rawProjects = option(config, 'projects');
+    if (!rawProjects) return undefined;
+    let projectsExpr = unwrap(rawProjects);
+    if (ts.isIdentifier(projectsExpr)) projectsExpr = unwrap(constants.get(projectsExpr.text) ?? projectsExpr);
+    if (!ts.isArrayLiteralExpression(projectsExpr)) return undefined;
+    const entries: Array<{ name: string; helpers: string[] }> = [];
+    for (const el of projectsExpr.elements) {
+      const obj = unwrap(el);
+      if (!ts.isObjectLiteralExpression(obj)) continue;
+      const nameExpr = option(obj, 'name');
+      const nameInner = nameExpr ? unwrap(nameExpr) : undefined;
+      if (!nameInner || !ts.isStringLiteralLike(nameInner) || !nameInner.text.trim()) continue;
+      const helpers = [
+        ...stringLiterals(option(obj, 'dependencies')),
+        ...stringLiterals(option(obj, 'teardown')),
+      ];
+      entries.push({ name: nameInner.text, helpers });
+    }
+    const helperNames = new Set(entries.flatMap(entry => entry.helpers));
+    const browserProjects = entries.filter(entry => !helperNames.has(entry.name));
+    if (browserProjects.length < 2) return undefined;
+    const names = browserProjects.map(entry => entry.name);
+    return names.find(name => name.toLowerCase() === 'chromium')
+      ?? names.find(name => name.toLowerCase().includes('chromium'))
+      ?? names.find(name => name.toLowerCase().includes('chrome'));
+  }
+  return undefined;
 }
 
 const PREBUILT_SERVE_RE = /^(?:next\s+start|(?:vite|astro|nuxt|svelte-kit)\s+preview)(?=\s|$)/;
@@ -771,6 +854,52 @@ export function testsOfBuildOutput(root: string, tests: string[], manifest: Pack
   });
 }
 
+function collectRuntimeExportTargets(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (!value || typeof value !== 'object') return [];
+  const out: string[] = [];
+  for (const [key, branch] of Object.entries(value as Record<string, unknown>)) {
+    if (key === 'types') continue;
+    out.push(...collectRuntimeExportTargets(branch));
+  }
+  return out;
+}
+
+function detectPrebuiltPackageExports(root: string, scope: string[]): Array<{ pkg: string; target: string }> {
+  const checkedDirs = new Set<string>();
+  const found: Array<{ pkg: string; target: string }> = [];
+  const seenPkgDirs = new Set<string>();
+  for (const file of scope.slice(0, MAX_SCANNED_TESTS)) {
+    let dir = dirname(resolve(root, file));
+    while ((dir === root || dir.startsWith(root + sep)) && !checkedDirs.has(dir)) {
+      checkedDirs.add(dir);
+      const manifestPath = resolve(dir, 'package.json');
+      if (statSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
+        if (!seenPkgDirs.has(dir)) {
+          seenPkgDirs.add(dir);
+          const pkgManifest = readManifest(dir);
+          const candidates = [
+            ...(typeof pkgManifest.main === 'string' ? [pkgManifest.main] : []),
+            ...(typeof pkgManifest.module === 'string' ? [pkgManifest.module] : []),
+            ...collectRuntimeExportTargets(pkgManifest.exports),
+          ];
+          const prebuilt = candidates.find(entry => !/\.d\.[cm]?ts$/i.test(entry) && /^(?:\.\/)?(?:dist|build)\//.test(entry));
+          if (prebuilt) {
+            const relDir = posix(relative(root, dir));
+            const pkgLabel = pkgManifest.name || (relDir ? relDir : 'package.json');
+            found.push({ pkg: pkgLabel, target: prebuilt });
+          }
+        }
+        break;
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+  return found;
+}
+
 function missingSelfExport(root: string, tests: string[], manifest: PackageManifest): string | undefined {
   if (!manifest.name || !manifest.exports) return;
   const entries = manifest.exports;
@@ -970,17 +1099,20 @@ interface RecommendationInput {
   estimate: EditEstimate;
   copyFlags: string[];
   selection: string[];
+  autoProject?: string;
   explicitTests: boolean;
   externalTsconfig?: boolean;
   pkgRel?: string;
 }
 
-function recommend({ root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel }: RecommendationInput): DoctorReport['recommended'] & { selectedTest?: string } {
+function recommend({ root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, autoProject, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel }: RecommendationInput): DoctorReport['recommended'] & { selectedTest?: string } {
   const runnerFlags = runner === 'vitest' || runner === 'unknown' ? [] : ['--runner', runner];
   const rootTests = runner === 'node' ? tests.filter(file => ROOT_TEST.test(file)) : [];
   const pinned = !explicitTests && rootTests.length === tests.length ? rootTests : [];
   const scopedPath = (file: string): string => scopePath(pkgRel, file);
+  const autoProjectFlags = autoProject ? ['--project', autoProject] : [];
   const tail = [...selection, ...pinned.flatMap(file => ['--test', scopedPath(file)]), ...copyFlags, '--progress'];
+  const tailWithAutoProject = [...selection, ...autoProjectFlags, ...pinned.flatMap(file => ['--test', scopedPath(file)]), ...copyFlags, '--progress'];
   const withWorkspaceNote = (reason: string): string => {
     if (!hasExternalTsconfig) return reason;
     if (pkgRel) return `Run from the workspace root (tsconfig.json references paths outside ${printable(pkgRel)}). ${reason}`;
@@ -1005,13 +1137,13 @@ function recommend({ root, testPriority, project, runner, tests, requested, esti
     const first = pickBest(estimate.perFile.length ? estimate.perFile : requested.map(file => ({ file, edits: 0 })));
     return {
       selectedTest: first?.test?.test,
-      command: command('analyze', project, ...requested.map(scopedPath), ...runnerFlags, ...(runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tail),
+      command: command('analyze', project, ...requested.map(scopedPath), ...runnerFlags, ...(runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tailWithAutoProject),
       reason: withWorkspaceNote('Runs the scope you named.'),
     };
   }
   if (tests.length <= SMALL_SUITE_FILES && estimate.edits <= SMALL_SCOPE_EDITS && !copyFlags.length) {
     return {
-      command: command('analyze', project, ...(pkgRel ? [pkgRel] : []), ...runnerFlags, ...(pkgRel && runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tail),
+      command: command('analyze', project, ...(pkgRel ? [pkgRel] : []), ...runnerFlags, ...(pkgRel && runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tailWithAutoProject),
       reason: withWorkspaceNote(`The project is small enough to analyze as a whole: ${plural(estimate.edits, 'edit')}.`),
     };
   }
@@ -1019,9 +1151,10 @@ function recommend({ root, testPriority, project, runner, tests, requested, esti
   const first = pickBest(production.length ? production : estimate.perFile);
   const test = first.test?.test;
   const evidence = test ? first.test?.imported ? ` that ${printable(test)} tests` : ` whose name matches ${printable(test)}` : '';
+  const autoTestFlags = explicitTests ? [] : runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', scopedPath(test)] : [];
   return {
     selectedTest: test,
-    command: command('analyze', project, scopedPath(first.file), ...runnerFlags, ...(explicitTests ? [] : runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', scopedPath(test)] : []), ...tail),
+    command: command('analyze', project, scopedPath(first.file), ...runnerFlags, ...autoTestFlags, ...(autoTestFlags.includes('--test') ? tail : tailWithAutoProject)),
     reason: withWorkspaceNote(`Starts with one file of ${plural(first.edits, 'edit')}${evidence}. Widen the scope once this works.`),
   };
 }
@@ -1164,6 +1297,18 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     warnings.push({ code: 'tests-load-build', level: 'warning',
       message: `${plural(built.length, 'test file')} ${built.length === 1 ? 'loads' : 'load'} built output, such as ${built.slice(0, 3).map(printable).join(', ')}${built.length > 3 ? ` +${built.length - 3} more` : ''}. Edits of the sources do not reach what these tests run, and are reported as unreached.`,
       suggestion: 'Let the tests import the sources, or analyze files whose tests do.' });
+  } else if (runner.name === 'playwright' && scope.length) {
+    const prebuiltExports = detectPrebuiltPackageExports(root, scope);
+    if (prebuiltExports.length) {
+      const sample = prebuiltExports.slice(0, 2).map(({ pkg, target }) => `${printable(pkg)} (${printable(target)})`).join(', ');
+      const more = prebuiltExports.length > 2 ? ` +${prebuiltExports.length - 2} more` : '';
+      warnings.push({
+        code: 'prebuilt-exports',
+        level: 'warning',
+        message: `Target package exports point to prebuilt output: ${sample}${more}. If Playwright tests or the dev server load built dist/build output instead of source files, source edits will not reach the running app.`,
+        suggestion: 'Alias workspace packages to their source files in the dev server/bundler, or rebuild before starting tests.',
+      });
+    }
   }
   if (tests.length > LARGE_SUITE_FILES) {
     warnings.push({ code: 'large-suite', level: 'warning', message: `The suite has ${plural(tests.length, 'test file')}, and a run starts with all of them.`,
@@ -1228,15 +1373,26 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     ? options.test
     : (options.testArguments ?? options.test ?? []);
   const exclusionsOnly = runner.name === 'vitest' && testArgs.length > 0 && testArgs.every(file => file.startsWith('!'));
-  const selection = [
+  const supportsProject = runner.name === 'playwright' || runner.name === 'e2e';
+  const explicitProjectFlags = supportsProject && options.project?.length
+    ? options.project.flatMap(name => ['--project', name])
+    : [];
+  const pwConfigForProjects = runner.name === 'playwright'
+    ? (options.config ?? selectedConfig ?? defaultPlaywrightConfig(runner.configFiles))
+    : undefined;
+  const autoChromiumProject = runner.name === 'playwright' && !options.project?.length && !testArgs.length && !options.test?.length && pwConfigForProjects
+    ? playwrightChromiumProject(resolve(root, pwConfigForProjects))
+    : undefined;
+  const baseSelection = [
     ...(exclusionsOnly ? ['--related'] : []),
     ...(selectedConfig ? ['--config', scoped(selectedConfig)] : []),
+    ...explicitProjectFlags,
     ...testArgs.flatMap(file => ['--test', scoped(file)]),
     ...(pkgRel ? (options['copy-include'] ?? []).flatMap(file => ['--copy-include', scoped(file)]) : []),
   ];
   const recommendedCopy = largeCopy && ignored.length
     ? copyFlags.map((arg, i) => copyFlags[i - 1] === '--copy-include' ? scoped(arg) : arg) : [];
-  const { selectedTest = tests[0], ...recommended } = recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel });
+  const { selectedTest = tests[0], ...recommended } = recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection: baseSelection, autoProject: autoChromiumProject, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel });
   const nextTest = runner.name === 'node' && tests.length > LARGE_SUITE_FILES && !testArgs.length && !options.test?.length
     ? ['--test', scoped(selectedTest)] : [];
   return {
@@ -1248,7 +1404,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
     recommended,
-    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', projectArg, ...(pkgRel && !workspaceSuite ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...selection, ...nextTest, ...(pkgRel ? recommendedCopy : [])),
+    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', projectArg, ...(pkgRel && !workspaceSuite ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...baseSelection, ...nextTest, ...(pkgRel ? recommendedCopy : [])),
       reason: nextTest.length
         ? `Later: only the lines changed since ${printable(git.base)} (adjust --test to match the files you change).`
         : `Later: only the lines changed since ${printable(git.base)}.` } } : {}),

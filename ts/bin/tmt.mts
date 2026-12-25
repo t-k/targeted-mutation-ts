@@ -265,6 +265,8 @@ try {
     console.log(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   } else if (!command || ['help', '--help', '-h'].includes(command) || values.help) {
     console.log(usage);
+  } else if (command === 'explain' && positionals.length === 0) {
+    throw new Error('Usage: targeted-mutation explain <id|file:line> [--from <file>]');
   } else if (command === 'explain' && positionals.length === 1) {
     const { renderExplain } = await import('../src/explain.mjs');
     let rawJson;
@@ -388,7 +390,9 @@ try {
     const session = runValues.runner !== 'node' && runValues.runner !== 'e2e' && !runValues.witnesses && !runValues.audit;
     const vitestSession = session && runValues.runner !== 'playwright';
     const nodeWorkers = runValues.runner === 'node' && !runValues.witnesses && !runValues.audit;
-    if (!session && !nodeWorkers && runValues['isolated-trials']) {
+    if (runValues.runner === 'e2e' && runValues['isolated-trials']) {
+      warnOrThrowConfigOption('isolated-trials', '--isolated-trials is unnecessary with --runner e2e because --runner e2e always runs each edit in an isolated copy');
+    } else if (!session && !nodeWorkers && runValues['isolated-trials']) {
       warnOrThrowConfigOption('isolated-trials', '--isolated-trials applies to Vitest and Playwright sessions and to --runner node, but not to --witnesses and --audit, which start a fresh run for every edit anyway');
     }
     if (!session && runValues['verify-trials'] !== undefined) {
@@ -729,7 +733,8 @@ try {
               runValues.testProjects = [...new Set(selectedSpecs.map((spec: RelatedSpec) => spec.project).filter((p): p is string => Boolean(p)))];
             }
             logProgress(`Selected ${selectedTests.length} related test ${selectedTests.length === 1 ? 'file' : 'files'}.`);
-            if (selectedTests.length > 20) {
+            const { shouldWarnWideRelatedSelection } = await import('../src/since-related.mjs');
+            if (shouldWarnWideRelatedSelection({ selectedCount: selectedTests.length, totalCount: resolved.total, durationMs: resolved.durationMs })) {
               const tuningHint = runValues.witnesses
                 ? 'or tuning --timeout <seconds>'
                 : runValues.audit
