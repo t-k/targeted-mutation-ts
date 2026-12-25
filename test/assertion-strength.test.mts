@@ -504,5 +504,5 @@ it('awaited without space', async () => {
 test('Vitest project flag is rejected before running an unfiltered suite', () => project({}, root => {
   const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, '--runner', 'vitest', '--project', 'unit'], { encoding: 'utf8', timeout: 5000 });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /--project.*Vitest/i);
+  assert.match(run.stderr, /--project.*Playwright/i);
 }));
