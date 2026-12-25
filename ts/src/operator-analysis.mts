@@ -1,3 +1,4 @@
+import { sanitizeText } from './config-schema.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -83,6 +84,7 @@ interface SessionExtraResult {
 }
 
 interface SessionReport extends Partial<AnalysisReport> {
+  timings?: Record<string, number>;
   evaluation?: string;
   mutants: OperatorMutant[];
   diagnostics?: OperatorDiagnostic[];
@@ -1009,6 +1011,10 @@ export async function analyzeOperators(
     return out;
   };
   const rewriting = async (fallbackReason: string | undefined = undefined): Promise<SessionReport> => {
+    if (fallbackReason && runOptions.runner !== 'playwright') {
+      const reason = fallbackReason.trim().split(/[\r\n]/)[0].slice(0, 240);
+      (options.onProgress as ((msg: string) => void) | undefined)?.(`Vitest warm session unavailable; using source-rewrite: ${sanitizeText(reason)}`);
+    }
     const isPwFallback = runOptions.runner === 'playwright' && Boolean(fallbackReason);
     const out = await run.analyze(project, files, { ...runOptions, mutators: profile, ...(isPwFallback ? { deferCheckpointRecord: true } : {}) });
     // A timeout keeps its reported status, but restoring it would bypass source confirmation.
@@ -1052,17 +1058,17 @@ export async function analyzeOperators(
     report => report.evaluation === 'baseline_error' || (report.extraction ?? []).some((file) => file.path === 'diagnostic'));
   if (stopped && ended) return carryBaseline(finalize({ ...ended, mutators: profile }), ended);
   if (error) throw error;
-  if (!session) return rewriting();
+  if (!session) return rewriting('the runner returned no session report');
   if (session.evaluation === 'baseline_error') {
     const plainBaselinePassed = [prepared?.baseline?.status, prepared?.report?.baseline?.status].includes('passed');
     // Tests can fail only inside the session, whose worker threads differ from the project's own pool (`process.env.TZ`,
     // a native module). Running the failed files alone tells, without the time the whole suite takes.
     const suspects = plainBaselinePassed ? [] : suspectTestFiles(session);
-    if (!suspects.length) return rewriting();
+    if (!suspects.length) return rewriting(String(session.baseline?.output || session.sessionFailure?.reason || 'the warm baseline did not pass'));
     (options.onProgress as ((msg: string) => void) | undefined)?.(`Baseline tests failed in the session; running ${suspects.length} test file(s) again outside it...`);
     const plain = await (run.runPlainTests ?? runPlainTests)(project, suspects, runOptions);
     const failed = failedTests(plain as Parameters<typeof failedTests>[0]);
-    if (!failed.length && !['failed', 'timeout'].includes(plain.status)) return rewriting();
+    if (!failed.length && !['failed', 'timeout'].includes(plain.status)) return rewriting('baseline failures did not reproduce outside the session');
     return carryBaseline(finalize({
       ...session,
       mutators: profile,
@@ -1127,6 +1133,10 @@ export async function analyzeOperators(
   const mergedTrials = mergeHookTrials(session.trials, focused.trials);
   return carryBaseline(finalize({
     ...focused,
+    timings: {
+      ...focused.timings, ...session.timings,
+      trialsMs: (focused.timings?.trialsMs ?? 0) + (session.timings?.trialsMs ?? 0),
+    },
     operatorExecution: 'session',
     ...(mergedTrials ? { trials: mergedTrials } : {}),
     ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),

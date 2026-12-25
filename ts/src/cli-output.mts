@@ -162,6 +162,7 @@ interface FunctionSummaryRow {
 }
 
 export interface RenderableReport {
+  assertionSuggestions?: { suggested: number; summary: string };
   runner?: string;
   mutators?: string;
   profile?: unknown;
@@ -992,6 +993,7 @@ function formatReachedHint(reachedTests: unknown): string {
 
 export function renderText(report: RenderableReport, { verbose = false, onlyGaps = false }: { verbose?: boolean; onlyGaps?: boolean } = {}): string {
   const lines: string[] = [];
+  if (report.assertionSuggestions?.suggested === 0) lines.push(report.assertionSuggestions.summary);
   for (const file of report.extraction ?? []) {
     if (file.path !== 'diagnostic') continue;
     lines.push(`SKIPPED ${printable(file.file)}: ${file.reason ?? 'not analyzed'}`);

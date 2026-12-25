@@ -148,3 +148,45 @@ test('warns on missing config copyExclude in --list mode and rejects missing sym
   assert.equal(throughLink.status, 1);
   assert.match(throughLink.stderr, /Copy exclusion must not traverse a symbolic link/);
 }));
+
+test('custom Vitest includes stay out of --list and scoped baselines round trip', () => fixture('Custom', 'Exclude', root => {
+  writeFileSync(join(root, 'vitest.scope.config.mjs'), 'export default { test: { include: ["**/check.ts"] } };');
+  writeFileSync(join(root, 'check.ts'), "import { it, expect } from 'vitest'; import { yes, other } from './subject'; it('checks', () => { expect(yes(18)).toBe(true); expect(other(25)).toBe(true); });");
+  writeFileSync(join(root, file), source + '\n' + source.replace('yes', 'other'));
+  const flags = ['--config', 'vitest.scope.config.mjs', '--copy-exclude', 'asset'];
+  const listed = run(root, [...flags, '--list'], []);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout).extraction.map(entry => entry.file), [file]);
+  const path = join(root, 'accepted.json');
+  const written = run(root, [...flags, '--write-baseline', path], []);
+  assert.equal(written.status, 2, written.stderr);
+  const read = run(root, [...flags, '--baseline', path, '--fail-on-gaps'], []);
+  assert.equal(read.status, 0, read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout).diagnostics, []);
+  const changed = run(root, ['--config', flags[1], '--baseline', path, '--fail-on-gaps'], []);
+  assert.equal(changed.status, 2, changed.stderr);
+  assert.match(changed.stderr, /was not applied/);
+}));
+
+test('vitestIncludes handles function configs, spreads, __dirname, extends projects, and computed exclude safely', async () => {
+  const { vitestIncludes } = await import('../src/scope.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'vitest-includes-shapes-'));
+  try {
+    const check = (name, configSource, testPath, sourcePath, expectTestMatch) => {
+      const cfg = join(root, name);
+      writeFileSync(cfg, configSource);
+      const matchers = vitestIncludes(cfg, root);
+      assert.equal(matchers.some(m => m(join(root, testPath))), expectTestMatch, `${name} test match`);
+      assert.equal(matchers.some(m => m(join(root, sourcePath))), false, `${name} source excluded`);
+    };
+    check('fn.mjs', 'export default defineConfig(() => ({ test: { include: ["**/check.ts"] } }));', 'a/check.ts', 'src/app.ts', true);
+    check('spread-exclude.mjs', 'export default { test: { include: ["**/*.ts"], exclude: [...configDefaults.exclude, "src/**"] } };', 'a/check.ts', 'src/app.ts', true);
+    check('dirname.mjs', 'export default { root: __dirname, test: { include: ["**/check.ts"] } };', 'a/check.ts', 'src/app.ts', true);
+    check('obj-spread.mjs', 'export default defineConfig({ ...base, test: { ...base.test, include: ["**/check.ts"] } });', 'a/check.ts', 'src/app.ts', true);
+    check('extends.mjs', 'export default { test: { include: ["**/check.ts"], projects: [{ extends: true, test: { name: "a" } }] } };', 'a/check.ts', 'src/app.ts', true);
+    check('computed-exclude.mjs', 'export default { test: { include: ["**/*.ts"], ["exclude"]: ["src/**"] } };', 'a/check.ts', 'src/app.ts', true);
+    check('dynamic-computed.mjs', 'export default { test: { include: ["**/*.ts"], [unknownKey]: ["src/**"] } };', 'a/check.ts', 'src/app.ts', false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -41,6 +41,7 @@ test('the default profile is targeted and reports both comparison gaps and targe
   assert.equal(run.status, 2, run.stderr + run.stdout);
   const report = JSON.parse(run.stdout);
   assert.deepEqual([report.mutators, report.operatorExecution, report.evaluation], ['targeted', 'session', 'evaluated']);
+  for (const phase of ['copyMs', 'extractMs', 'baselineMs', 'recordingMs', 'trialsMs', 'totalMs']) assert.ok(report.timings[phase] >= 0, phase);
   assert.ok(report.mutants.some(mutant => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
   assert.ok(report.mutants.some(mutant => mutant.rule === 'comparison-threshold/v1' && mutant.replacement === '99' && mutant.status === 'survived'));
   assert.ok(report.mutants.some(mutant => mutant.rule === 'arithmetic-swap/v1' && mutant.location.line === 2 && mutant.status === 'killed'));

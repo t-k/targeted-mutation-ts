@@ -1103,6 +1103,7 @@ try {
       totals.sampled += sampled.size;
       totals.inWorkerUsed ||= plans !== null;
     };
+    const trialsStarted = Date.now();
     await decide(pending, (mutant, result) => record({ id: mutant.id, ...result }), true);
     if (awaitsExtras && !abortSession) {
       // Threshold edits of the focused analysis: each names a comparison and how far its right side moves.
@@ -1132,7 +1133,7 @@ try {
     const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;
     const workerStopReasons = Object.keys(totals.workerStopReasons).length ? { ...totals.workerStopReasons } : undefined;
     const workerStops = summarizeWorkerStops(totals.stopEvents, tests, workspace);
-    record({ trials: { workers: totals.inWorkerUsed ? Math.max(1, lanes.filter(lane => !lane.serial).length) : 1, inWorker: totals.inWorker,
+    record({ trialsMs: Date.now() - trialsStarted, trials: { workers: totals.inWorkerUsed ? Math.max(1, lanes.filter(lane => !lane.serial).length) : 1, inWorker: totals.inWorker,
       isolated: totals.isolated,
       ...(fallbackReasons ? { fallbackReasons } : {}),
       ...(workerStopReasons ? { workerStopReasons } : {}),

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
+import { renderText } from '../src/cli-output.mjs';
 import { baselineRunSymbol, completeAnalysis, makeAttempt } from '../src/analysis.mjs';
 
 const rows = readFileSync(new URL('../verification/pict/rewrite-cancellation.tsv', import.meta.url), 'utf8').trim().split(/\r?\n/).slice(1);
@@ -119,3 +120,18 @@ for (const cancel of [false, true]) {
     if (!cancel) assert.equal(result.status, 'passed');
   });
 }
+
+test('audit progress excludes interrupted edits and retains runner failure details', async () => {
+  const controller = new AbortController();
+  const messages = [];
+  const prepared = plan({ audit: true, signal: controller.signal, onProgress: message => messages.push(message) }, async settings => {
+    if (settings.trial.site.id === '2') controller.abort('SIGTERM');
+    return { ...broken, output: 'missing vitest.json report\nmore details' };
+  });
+  prepared.report.mutants.push({ id: 'previous', status: 'killed' });
+  const report = await completeAnalysis(prepared);
+  assert.match(messages.at(-1), /Audit finished: 1\/2 settled/);
+  assert.match(report.mutants.at(1).statusReason, /missing vitest.json/);
+  assert.match(renderText(report), /error .*\(missing vitest.json report\)/);
+  assert.ok(report.timings.trialsMs >= 0);
+});

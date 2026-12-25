@@ -256,6 +256,7 @@ interface AnalyzedMutant extends MutantRecord {
 }
 
 interface AnalysisReportState {
+  timings?: Record<string, number>;
   schemaVersion: number;
   runner: string;
   extraction: ExtractionRecord[];
@@ -2126,9 +2127,11 @@ export async function analyze(project: string, files: string[] | undefined, opti
 export async function prepareAnalysis(project: string, files: string[] | undefined, options: AnalysisOptions): Promise<PreparedAnalysis> {
   if (options.runner === 'node') return { report: await analyzeNodeAsync(project, files, options) };
   const root = canonicalPath(project);
+  const extractStart = Date.now();
   const { subjects, extraction } = collectComparisons(root, files, options);
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const report: AnalysisReportState = {
+    timings: { extractMs: Date.now() - extractStart },
     schemaVersion: 1, runner: options.runner ?? 'vitest', extraction, mutants: [], diagnostics: [], evaluation: 'no_sites',
     ...(extraction.length === 0 ? { noSitesReason: 'no-source-files' } : nonDiagnosticCount > 0 && !subjects.length ? { scannedFiles: nonDiagnosticCount } : {}),
   };
@@ -2188,6 +2191,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     } } };
   }
   const baselineMs = Math.max(0, Date.now() - baselineStart);
+  report.timings = { ...report.timings, ...(plainBaseline ? { baselineMs } : { recordingMs: baselineMs }) };
   const baselineElapsed = (baselineMs / 1000).toFixed(1);
   // Beside a session, the session reports the baseline; the recording run that stood in for it says what it did.
   options.onProgress?.(plainBaseline
@@ -2203,7 +2207,9 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
   const traced = recorded?.status === 'passed' ? recorded : await attempt({ tracing: true, isBaseline: true });
   if (options.signal?.aborted) return interrupted();
   if (!(recorded?.status === 'passed')) {
-    const recordElapsed = ((Date.now() - recordStart) / 1000).toFixed(1);
+    const recordingMs = Date.now() - recordStart;
+    report.timings = { ...report.timings, recordingMs };
+    const recordElapsed = (recordingMs / 1000).toFixed(1);
     options.onProgress?.(`Recording completed (${recordElapsed}s).`);
   }
   const tracedStatus = verdict(traced, baseline);
@@ -2377,6 +2383,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
 
   const phaseStart = Date.now();
   const totalTrials = trials.length;
+  const initialMutants = report.mutants.length;
   let rewriteCount = 0;
   let auditProbeCount = 0;
   let witnessCount = 0;
@@ -2455,6 +2462,9 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         completedTrials++;
         continue;
       }
+      if (!known && !rewriteCount && report.runner === 'vitest' && options.traceIsBaseline && !options.signal?.aborted) {
+        options.onProgress?.('Using source-rewrite for edits without a definitive Vitest warm session verdict.');
+      }
       const source = known || options.signal?.aborted ? null : await attempt({ trial });
       if (source) rewriteCount++;
       let referenceBaseline: { tests?: TestCaseInfo[] } = baseline;
@@ -2501,6 +2511,11 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         if (known?.[checkpointRestoredSymbol]) (result as Record<symbol, unknown>)[checkpointRestoredSymbol] = true;
         const reason = known?.statusReason ?? source?.statusReason;
         if (reason) result.statusReason = reason;
+        else if (actual === 'error') {
+          const output = source?.output?.trim();
+          const detail = source?.errors?.[0] ?? output?.match(/^Vitest .*\(exit code .*$/m)?.[0] ?? output;
+          result.statusReason = detail ? String(detail).split(/\r?\n/)[0].slice(0, 300) : 'The test runner failed without a diagnostic';
+        }
         if (actual === 'killed') result.tests = known ? known.tests as unknown[] | undefined : source!.tests!.filter((test) => test.status === 'failed').map(testcase);
         if (known?.reachedTests?.length) result.reachedTests = known.reachedTests;
         if (known?.fallback) result.fallback = known.fallback;
@@ -2586,7 +2601,9 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
     const parts = [`${rewriteCount} source-rewrite`];
     if (auditProbeCount > 0) parts.push(`${auditProbeCount} probe-audit`);
     if (witnessCount > 0) parts.push(`${witnessCount} witness`);
-    options.onProgress?.(`${phaseLabel} finished: ${completedTrials}/${totalTrials} settled (${parts.join(', ')}, ${elapsedSec}s).`);
+    const settledCount = report.mutants.slice(initialMutants).filter(mutant => mutant.status !== 'unevaluated').length;
+    options.onProgress?.(`${phaseLabel} finished: ${settledCount}/${totalTrials} settled (${parts.join(', ')}, ${elapsedSec}s).`);
   }
+  report.timings = { ...report.timings, trialsMs: Date.now() - phaseStart };
   return finishRewrites(report, options);
 }

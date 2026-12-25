@@ -31,6 +31,7 @@ interface SessionEvent {
   error?: string;
   progress?: { completed?: number; stage?: string; reason?: string; trialTimeoutSeconds?: number };
   loadedFiles?: string[];
+  trialsMs?: number;
   trials?: { afterFailedTrialFailures?: number; [key: string]: unknown };
   extra?: unknown;
   [key: string]: unknown;
@@ -308,7 +309,9 @@ export async function analyzeConventional(project: string, files: string[], opti
     }
   };
 
+  const copyStarted = Date.now();
   return withCopy(root, async (workspace: string, temp: string) => {
+    const copyMs = Date.now() - copyStarted;
     runnerPackage(workspace, 'vitest');
     for (const { file, output } of sources) {
       const path = inside(workspace, file);
@@ -600,11 +603,17 @@ export async function analyzeConventional(project: string, files: string[], opti
     }
     const sourceEditSymbol = Symbol.for('targeted-mutation-ts/source-edit');
     const { elapsedMs: _baselineElapsedMs, ...reportedBaseline } = baseline as { elapsedMs?: number; [key: string]: unknown };
-    const sessionTrials = events.find(event => event.trials)?.trials;
+    const trialEvent = events.find(event => event.trials);
+    const sessionTrials = trialEvent?.trials;
     if ((sessionTrials?.afterFailedTrialFailures ?? 0) > 0) {
       warnAfterFailedTrialFailureOnce(options, `${sessionTrials?.afterFailedTrialFailures} failure(s) in session`);
     }
     const out = {
+      timings: {
+        copyMs,
+        ...(_baselineElapsedMs === undefined ? {} : { baselineMs: _baselineElapsedMs }),
+        ...(trialEvent?.trialsMs === undefined ? {} : { trialsMs: trialEvent.trialsMs }),
+      },
       ...report, baseline: reportedBaseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: sessionTrials,
       ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
       ...(sessionFailure ? { sessionFailure } : {}),
