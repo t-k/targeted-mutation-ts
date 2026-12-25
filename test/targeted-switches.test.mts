@@ -730,3 +730,17 @@ test('shared run VM context isolates session state across top-level VM throws an
   assert.deepEqual(run(output, [[2], [0]], nonRecState, false), ['["number 2",[]]', '["boolean true",[]]']);
   assert.equal(nonRecState.observed, undefined);
 });
+
+test('literal neutral right operands never request an impossible input', async () => {
+  const { targetedGap } = await import('../src/targeted-gaps.mjs');
+  for (const expr of ['options?.allowMultiple || false', 'x && (true)', 'x ?? undefined', 'x || y']) {
+    const mutation = collectMutations('function f(x, y, options) { return ' + expr + '; }', 'f.ts', { targeted: true })
+      .find(m => m.name === targetedRules.ignored && m.targeted?.form === 'right');
+    const gap = targetedGap({ ...mutation, status: 'survived', mutatorName: mutation.name }, { agreeing: 1, differing: [], unsure: [] });
+    if (expr === 'x || y') assert.match(gap.missing, /right side is not false/);
+    else {
+      assert.equal(gap.equivalenceHint, 'likely-equivalent');
+      assert.equal(gap.missing, undefined);
+    }
+  }
+});

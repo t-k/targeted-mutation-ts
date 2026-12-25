@@ -717,7 +717,7 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
       writeFileSync(path, readFileSync(inside(workspace, witness.content!)), { flag: 'wx' });
       witnessFile = relative(workspace, path);
     }
-    const run = runner(workspace, temp, { trace, active: activate, product: true, probePreload, synchronousTrace, isBaseline, bail, witnessFile, signal });
+    const run = runner(workspace, temp, { trace, active: activate, product: true, trial: (trial !== undefined || activate !== undefined) && !witness && !isBaseline, probePreload, synchronousTrace, isBaseline, bail, witnessFile, signal });
     return afterResult(run, (result: RunResult) => {
       // Parallel attempts must carry the environment of their own copy through disposal.
       const completed = typeof (run as { then?: unknown })?.then === 'function' ? { ...result, copyEnv: hookEnvironment(temp) } : result;

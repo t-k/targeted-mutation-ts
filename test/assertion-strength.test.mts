@@ -140,6 +140,8 @@ test('a survivor whose test makes the telling call gets the value to compare wit
     { encoding: 'utf8', timeout: 120_000 });
   assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
+  assert.ok(report.timings.suggestAssertionsMs > 0);
+  assert.ok(report.timings.totalMs >= report.timings.suggestAssertionsMs + report.timings.trialsMs);
   const gap = report.diagnostics.find(entry => entry.mutations[0].replacement === '(cents + rate)');
   assert.equal(gap.kind, 'ASSERTION GAP');
   assert.equal(gap.suggestedTest, 'expect(fee(200, 3)).toBe(600)');
@@ -497,4 +499,10 @@ it('awaited without space', async () => {
   const feeGap = e2eReport.diagnostics.find(entry => entry.location.line === 2 && entry.mutations[0].replacement === '(cents + rate)');
   assert.equal(feeGap?.suggestedTest, 'expect(res.fee).toBe(600)');
   assert.deepEqual(feeGap?.strengthens?.path, ['fee']);
+}));
+
+test('Vitest project flag is rejected before running an unfiltered suite', () => project({}, root => {
+  const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, '--runner', 'vitest', '--project', 'unit'], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /--project.*Vitest/i);
 }));

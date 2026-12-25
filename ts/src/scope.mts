@@ -8,7 +8,7 @@ import { canonicalPath, copyPathIsExcluded, inside, isLinkedWorktree, nestedWork
 
 const sourceName = /(?<!\.d|\.test|\.spec|\.test-d|\.spec-d)\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const testFileName = /\.(?:test|spec)(?:-d)?\.(?:[cm]?[jt]s|[jt]sx)$/i;
-const runnerConfig = /^(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
+const runnerConfig = /^(?:build|vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
 const EXCLUDE_GLOB_CHARS = /[*?[\]{]/;
 
 export function normalizeExcludePattern(root: string, rawPattern: unknown): string {

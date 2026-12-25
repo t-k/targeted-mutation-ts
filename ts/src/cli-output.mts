@@ -1092,7 +1092,9 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
       lines.push(`No witness-eligible edit sites in the selected scope ${detail}. For general test gaps, run default \`targeted-mutation analyze\` with \`--suggest-assertions\`.`);
       return lines.join('\n');
     }
-    if (report.noSitesReason === 'no-source-files') {
+    if (report.noSitesReason === 'no-changed-lines') {
+      lines.push('No edit sites in the selected scope (no changed lines matched --since).');
+    } else if (report.noSitesReason === 'no-source-files') {
       lines.push('No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
     } else if (Number.isInteger(report.scannedFiles) && report.scannedFiles! > 0) {
       lines.push(`No edit sites in the selected scope (scanned ${plural(report.scannedFiles!, 'file')}).`);
@@ -1269,6 +1271,10 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
     return lines.join('\n');
   }
   if (report.evaluation === 'no_sites') {
+    if (report.noSitesReason === 'no-changed-lines') {
+      lines.push('', 'No edit sites in the selected scope (no changed lines matched --since).');
+      return lines.join('\n');
+    }
     if (report.noSitesReason === 'no-source-files') {
       lines.push('', 'No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
       return lines.join('\n');

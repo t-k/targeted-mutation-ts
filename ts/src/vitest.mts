@@ -1,3 +1,4 @@
+import { environmentError } from './node-test-events.mjs';
 import { workspaceName } from './vitest-reporter.mjs';
 import { trialNodeOptions, oomReason } from './trial-memory.mjs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -80,6 +81,7 @@ export interface VitestRunSettings {
   testProjects?: string[];
   testSpecs?: readonly unknown[];
   product?: boolean;
+  trial?: boolean;
   active?: string;
   probePreload?: string;
   synchronousTrace?: boolean;
@@ -1081,7 +1083,7 @@ export function selectVitestSpecs<T>(workspace: string, specs: T[], selected?: r
 }
 
 // How one Vitest run is started, shared by the blocking and the concurrent form.
-function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1, concurrency = 1, bail = false }: VitestRunSettings = {}) {
+function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, trial = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1, concurrency = 1, bail = false }: VitestRunSettings = {}) {
   const manifestPath = runnerPackage(root, 'vitest');
   const vitest = resolve(dirname(manifestPath), 'vitest.mjs');
   const vitestVersion = vitestVersionString(manifestPath);
@@ -1112,7 +1114,7 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
     runner = [vitest, 'run', '--coverage.enabled=false', ...workerArgs, ...(bail ? ['--bail=1'] : []), ...cacheArgs, ...configuration, ...projectArgs,
       ...(product ? ['--reporter', reporterArg] : ['--reporter=json', '--outputFile', report]), ...cliTestsToRun];
   }
-  return { report, testsToRun, product, timeout, bail, vitestVersion, localReporter, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
+  return { report, testsToRun, product, trial, timeout, bail, vitestVersion, localReporter, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
     cwd: root,
     env: {
       ...process.env, ...copyEnvironment(temp), CI: 'true', VITE_CACHE_DIR: cache,
@@ -1128,7 +1130,7 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
   } };
 }
 
-function vitestOutcome(root: string, { report, testsToRun, product, timeout, bail, vitestVersion }: ReturnType<typeof vitestCommand>, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
+function vitestOutcome(root: string, { report, testsToRun, product, trial, timeout, bail, vitestVersion }: ReturnType<typeof vitestCommand>, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
   // Keep stderr after stdout so tail-truncated CLI diagnostics retain the actual failure message.
   const diagnostic = (reason: string) => [
     result.stdout, result.stderr, result.error?.message,
@@ -1173,7 +1175,17 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout, bai
     const bailed = bail && failed.length > 0;
     const complete = data.reason === 'passed' || data.reason === 'failed' || (bailed && data.reason === 'interrupted');
     const isTimeout = Boolean(data.timeout || failed.some(test => test.timeout));
+    // Only a completed mutation run with runnable tests can attribute an unhandled exception to the edit.
+    const runtimeFailure = trial && complete && result.status === 1 && passedCount + failed.length > 0 &&
+      data.errors.length > 0 && data.unhandledDetails?.length === data.errors.length &&
+      !oomReason(result.stderr + '\n' + result.stdout) &&
+      data.errors.every((message: unknown, i: number) =>
+        data.unhandledDetails[i].name !== 'SyntaxError' &&
+        typeof message === 'string' &&
+        !environmentError.test(message) && !environmentError.test(data.unhandledDetails[i].code ?? '') &&
+        !/heap limit|ERR_WORKER|SIG(?:KILL|TERM|ABRT|SEGV)|unexpected token|invalid config(?:uration)?\b|failed to load config|failed to (?:resolve|parse|transform)|worker (?:exited|terminated)/i.test(message));
     const status = isTimeout ? 'timeout'
+      : runtimeFailure ? 'failed'
       : !complete || data.errors.length ? 'error'
         : result.status === 1 && failed.length ? 'failed'
           : result.status === 0 && passedCount > 0 && !failed.length ? 'passed' : 'error';

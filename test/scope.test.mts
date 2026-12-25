@@ -185,6 +185,9 @@ test('discovery for a Git scope leaves out files that Git ignores and keeps new 
     commitAll(root);
     write('generated/client.ts', 'export const b = 1 < 2;\n');
     write('src/api.gen.ts', 'export const c = 1 < 2;\n');
+    const analyze = format => execFileSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, '--since', 'HEAD', '--format', format], { encoding: 'utf8' });
+    assert.equal(JSON.parse(analyze('json')).noSitesReason, 'no-changed-lines');
+    assert.match(analyze('text'), /no changed lines/i);
     // A clean tree with generated output selects nothing.
     assert.deepEqual(selectScope(root, [], { since: 'HEAD' }), []);
     write('src/new.ts', 'export const d = 1 < 2;\n');
@@ -222,4 +225,13 @@ test('a comparison is in scope when its operand on another line changed', async 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('build config discovery skips unbuild files unless explicitly selected', t => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-build-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const files = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts'].map(ext => 'build.config.' + ext);
+  for (const file of files) writeFileSync(join(root, file), 'export default {}');
+  assert.deepEqual(selectScope(root), []);
+  assert.deepEqual(selectScope(root, files).map(s => s.file).sort(), files.sort());
 });
