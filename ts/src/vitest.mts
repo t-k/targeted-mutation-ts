@@ -1206,7 +1206,7 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
   } };
 }
 
-function vitestOutcome(root: string, { report, testsToRun, product, trial, timeout, bail, vitestVersion }: ReturnType<typeof vitestCommand>, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
+export function vitestOutcome(root: string, { report, testsToRun, product, trial, timeout, bail, vitestVersion }: ReturnType<typeof vitestCommand>, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
   // Keep stderr after stdout so tail-truncated CLI diagnostics retain the actual failure message.
   const diagnostic = (reason: string) => [
     result.stdout, result.stderr, result.error?.message,
@@ -1233,18 +1233,24 @@ function vitestOutcome(root: string, { report, testsToRun, product, trial, timeo
   }
   if (result.status === null || result.status === 134) return runnerError('runner terminated');
   if (product) {
+    const workerFailure = trial ? oomReason(result.stderr + '\n' + result.stdout) : undefined;
+    let missingWorkerError: string | undefined = trial && !data.errors?.length ? workerFailure : undefined;
+    const failed = (data.tests as TestCaseResult[]).filter(test => test.status === 'failed');
     if (testsToRun.length) {
       const expected = new Set<string>(testsToRun.map(file => relative(root, file)));
       const actual = new Set<string>(data.modules);
       const missing = [...expected].filter(file => !actual.has(file));
       const unexpected = [...actual].filter(file => !expected.has(file));
-      if (missing.length || unexpected.length) {
+      const hasWorkerError = Boolean(workerFailure) || (data.errors ?? []).some((e: unknown) =>
+        /heap limit|out of memory|ENOMEM|ERR_WORKER|SIG(?:KILL|TERM|ABRT|SEGV)|allocation failed|worker (?:exited|terminated)/i.test(String(e)));
+      const partialFailure = trial && result.status !== 0 && hasWorkerError &&
+        failed.length > 0 && failed.every(test => test.file !== undefined && actual.has(test.file));
+      if (unexpected.length || (missing.length && !partialFailure)) {
         const detail = diagnostic('test selection mismatch');
         return { status: 'error', output: `Vitest test selection mismatch (missing: ${missing.join(', ') || 'none'}; unexpected: ${unexpected.join(', ') || 'none'})${detail ? '\n' + detail : ''}`,
           files: data.modules ?? [], errors: data.errors, fileErrors: data.fileErrors ?? [] };
       }
     }
-    const failed = (data.tests as TestCaseResult[]).filter(test => test.status === 'failed');
     const passedCount = (data.tests as TestCaseResult[]).filter(test => test.status === 'passed').length;
     const skippedCount = (data.tests as TestCaseResult[]).filter(test => ['skipped', 'skip', 'todo', 'pending'].includes(test.status)).length;
     // Vitest calls a run that bailed `interrupted`, like one that was cancelled for another reason.
@@ -1262,6 +1268,7 @@ function vitestOutcome(root: string, { report, testsToRun, product, trial, timeo
         !/heap limit|ERR_WORKER|SIG(?:KILL|TERM|ABRT|SEGV)|unexpected token|invalid config(?:uration)?\b|failed to load config|failed to (?:resolve|parse|transform)|worker (?:exited|terminated)/i.test(message));
     const status = isTimeout ? 'timeout'
       : runtimeFailure ? 'failed'
+      : trial && result.status !== 0 && failed.length > 0 ? 'failed'
       : !complete || data.errors.length ? 'error'
         : result.status === 1 && failed.length ? 'failed'
           : result.status === 0 && passedCount > 0 && !failed.length ? 'passed' : 'error';
@@ -1270,6 +1277,7 @@ function vitestOutcome(root: string, { report, testsToRun, product, trial, timeo
       if (failure.statusReason) return failure;
     }
     const errors = [...(data.errors ?? [])];
+    if (missingWorkerError) errors.push(missingWorkerError);
     if (status === 'error' && !errors.length && !failed.length && passedCount === 0) {
       if (skippedCount > 0) {
         errors.push(`No runnable tests were executed (0 passed, ${skippedCount} skipped).`);

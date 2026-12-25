@@ -340,6 +340,8 @@ export function agreesWithCoverage(rows: ReadonlyArray<readonly [test: string, .
     [...rowCounts].every(([id, hits]) => plan.perTestHits.get(id) === hits);
 }
 
+const TRIAL_ENVIRONMENT_ERROR_RE = /heap limit|out of memory|ENOMEM|ERR_WORKER|SIG(?:KILL|TERM|ABRT|SEGV)|allocation failed|worker (?:exited|terminated)/i;
+
 export function assessTrial(trial: TrialRun, expectedTests: ReadonlyMap<string, TestIdentity>, hitLimit: number, baselineTests = expectedTests): TrialVerdict {
   const { errors, reason } = trial.snapshot;
   const moduleKey = (test: Pick<TestIdentity, 'project' | 'file'>) => JSON.stringify([test.project, test.file]);
@@ -352,7 +354,10 @@ export function assessTrial(trial: TrialRun, expectedTests: ReadonlyMap<string, 
     return { status: 'timeout', statusReason: hitCount > hitLimit ? 'Mutation hit limit reached' : 'Vitest test timeout' };
   }
   if (errors.length) {
-    if (hitCount > 0) {
+    if (hitCount > 0 && failed.length && failed.every(test => expectedTests.has(test.id))) {
+      return { status: 'killed', tests: failed.map(({ id, name, file, project }) => ({ id, name, file, project })) };
+    }
+    if (hitCount > 0 && !errors.some(err => TRIAL_ENVIRONMENT_ERROR_RE.test(String(err)))) {
       const killerTests = failed.length
         ? failed.map(({ id, name, file, project }) => ({ id, name, file, project }))
         : [...expectedTests.values()].map(({ id, name, file, project }) => ({ id, name, file, project }));

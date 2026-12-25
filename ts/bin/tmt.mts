@@ -23,6 +23,7 @@ interface ReusableCopy {
 
 type CliReport = Omit<Partial<AnalysisReport>, 'diagnostics' | 'extraction' | 'mutants'> & {
   evaluation?: string;
+  relatedTests?: { files: number; total?: number; wholeSuite?: string };
   mutants?: Array<Partial<MutantRecord>>;
   extraction?: Array<Partial<ExtractionRecord>>;
   diagnostics?: DiagnosticRecord[];
@@ -347,7 +348,7 @@ try {
     }
     // A selection the configuration supplies is the project's full run; only one made for this run can number
     // findings differently from the baseline (see `partialRunSelection`).
-    const { partialRunSelection } = await import('../src/baseline.mjs');
+    const { createScopeDigest, partialRunSelection } = await import('../src/baseline.mjs');
     const partialSelection = partialRunSelection(runValues, { exclude: configSourcedKeys, suite: true });
     if (runValues.witnesses && (runValues.shard !== undefined || runValues.checkpoint !== undefined)) {
       throw new Error('--witnesses does not support --shard or --checkpoint');
@@ -847,11 +848,11 @@ try {
           ? detectGitignoreBaselineHints(result.baseline, gitignoredExclusions, runValues['copy-include'] ?? [])
           : []),
         ...detectSubdirProjectBaselineHints(result.baseline, project, rawFiles),
-        ...(runValues.runner === 'e2e' && result.baseline?.status === 'timeout' ? [] :
-          detectTestSelectionBaselineHints(result.baseline, merged.files, runValues)),
+        ...detectTestSelectionBaselineHints(result.baseline, merged.files, runValues, result.relatedTests),
       ];
       if (hints.length) {
-        result = { ...result, baseline: { status: result.baseline?.status ?? 'error', tests: result.baseline?.tests ?? 0, ...result.baseline, hints: [...(result.baseline?.hints ?? []), ...hints] } };
+        const mergedHints = [...new Set([...(result.baseline?.hints ?? []), ...hints])];
+        result = { ...result, baseline: { status: result.baseline?.status ?? 'error', tests: result.baseline?.tests ?? 0, ...result.baseline, hints: mergedHints } };
       }
       if (runValues.runner === 'e2e' || runValues.runner === 'playwright') {
         process.stderr.write(`[tmt] ${browserBaselineSummary(result.baseline)}\n`);
@@ -864,23 +865,27 @@ try {
     // Called when the output is written. It records the findings as they are here, before a baseline is applied to them.
     const findings = result;
     // Only an unchanged source and the same suite can disambiguate a repeated snippet.
-    const effectiveRunner = result.runner ?? runValues.runner ?? 'vitest';
-    const effectiveMutators = result.mutators ?? runValues.mutators ?? 'targeted';
-    const suiteSelection = JSON.stringify([
-      effectiveRunner,
-      effectiveMutators,
-      runValues.config ?? null,
-      runValues.test ?? [],
-      runValues.project ?? [],
-      runValues.spec ?? null,
-      runValues['copy-exclude'] ?? [],
-      runValues['copy-include'] ?? [],
-    ]);
-    const scopeDigest = partialSelection.every(flag => ['--config', '--test', '--project', '--spec', '--copy-exclude', '--lines', '--since', '--shard', '--exclude-rule'].includes(flag))
-      ? (file: string) => {
-        const digest = digestsAtStart.get(file);
-        return digest && createHash('sha256').update(suiteSelection).update(digest).digest('hex');
-      } : undefined;
+    const effectiveRunner = String(result.runner ?? runValues.runner ?? 'vitest');
+    const effectiveMutators = String(result.mutators ?? runValues.mutators ?? 'targeted');
+    const selection = {
+      runner: effectiveRunner,
+      mutators: effectiveMutators,
+      config: runValues.config,
+      test: runValues.test,
+      project: runValues.project,
+      spec: runValues.spec,
+      copyExclude: runValues['copy-exclude'],
+      copyInclude: runValues['copy-include'],
+      related: Boolean(runValues.related),
+      testSpecs: runValues.testSpecs,
+      testProjects: runValues.testProjects,
+    };
+    const fileDigest = (file: string) => digestsAtStart.get(file);
+    const scopeDigest = createScopeDigest(partialSelection, selection, fileDigest);
+    // v0.18.0 used the eight-field selection even when config enabled related tests.
+    const legacyRelated = runValues.related
+      ? createScopeDigest(partialSelection, { ...selection, related: false }, fileDigest)
+      : undefined;
     // v0.17.1 hashed raw options. Only omitted defaults and empty lists have equivalent spellings.
     const legacyByFile = new Map<string, string[]>();
     const legacyScopeDigests = scopeDigest ? (file: string) => {
@@ -897,7 +902,11 @@ try {
       ];
       const selections = choices.reduce<unknown[][]>((prefixes, values) =>
         prefixes.flatMap(prefix => values.map(value => [...prefix, value])), [[]]);
-      const hashes = selections.map(selection => createHash('sha256').update(JSON.stringify(selection)).update(digest).digest('hex'));
+      const relatedHash = legacyRelated?.(file);
+      const hashes = [...new Set([
+        ...(relatedHash ? [relatedHash] : []),
+        ...selections.map(selection => createHash('sha256').update(JSON.stringify(selection)).update(digest).digest('hex')),
+      ])];
       legacyByFile.set(file, hashes);
       return hashes;
     } : undefined;

@@ -337,11 +337,23 @@ export function detectSubdirProjectBaselineHints(baseline: BaselineLike | null |
   ];
 }
 
-// A named source file with a baseline that fails in some test file: other tests of the project are the usual cause,
-// and the run needs only the tests of that source. A suite that never started is not helped by a smaller selection.
-export function detectTestSelectionBaselineHints(baseline: (BaselineLike & { status?: string }) | null | undefined, files: string[] = [], options: { runner?: string; related?: boolean; test?: string[]; [key: string]: unknown } = {}): string[] {
-  if (!baseline || !files.some(file => !isNegated(file)) || options.related || options.test?.length) return [];
-  if (baseline.status !== 'timeout' && !baseline.failedTests?.length && !baseline.fileErrors?.length) return [];
+// A named source file (or `--since` changed scope) with a baseline that fails in some test file: other tests
+// of the project are the usual cause, and the run needs only the tests of that source. A suite that never
+// started is not helped by a smaller selection.
+export function detectTestSelectionBaselineHints(
+  baseline: (BaselineLike & { status?: string; statusReason?: string }) | null | undefined,
+  files: string[] = [],
+  options: { runner?: string; related?: boolean; test?: string[]; since?: string; 'undo-changes'?: boolean; [key: string]: unknown } = {},
+  relatedTests?: { files: number; wholeSuite?: string },
+): string[] {
+  if (relatedTests && !relatedTests.wholeSuite) return [];
+  if (options.runner === 'e2e' && baseline?.status === 'timeout') return [];
+  const hasScopedSource = files.some(file => !isNegated(file)) || options.since !== undefined;
+  if (!baseline || !hasScopedSource || options.related || options.test?.length) return [];
+  const oomError = /heap limit|out of memory|memory limit|ENOMEM/i.test(
+    [baseline.statusReason, ...(baseline.errors ?? [])].filter(Boolean).join('\n'),
+  );
+  if (baseline.status !== 'timeout' && !baseline.failedTests?.length && !baseline.fileErrors?.length && !oomError) return [];
   const related = options.runner === undefined || options.runner === 'vitest'
     ? '--related (the Vitest test files that import the selected source) or '
     : '';

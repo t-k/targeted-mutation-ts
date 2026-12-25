@@ -678,8 +678,8 @@ export function detectRunSpecificTestNameHint(missingTests: unknown, extraTests:
 
 export function trialReason(status: string, run: RunResult, baseline: { tests?: TestCaseInfo[] }): string | undefined {
   if (status !== 'unstable' || !baseline.tests) return run.statusReason;
-  const { baselineTests, bailed } = trialInventory(run, baseline);
-  return inventoryReason(baselineTests.values(), run.tests, identity, run.statusReason, { bailed });
+  const { baselineTests, bailed, partialAfterError } = trialInventory(run, baseline);
+  return inventoryReason(baselineTests.values(), run.tests, identity, run.statusReason, { bailed: bailed || partialAfterError });
 }
 
 function trialInventory(run: RunResult, baseline: { tests?: TestCaseInfo[] }) {
@@ -696,19 +696,22 @@ function trialInventory(run: RunResult, baseline: { tests?: TestCaseInfo[] }) {
   // that ran must still be those of the baseline. A run that passed must have run them all.
   const failedTest = run.status === 'failed' && runTests.some(test => test.status === 'failed');
   const bailed = failedTest && run.bailed === true;
-  return { runTests, baselineTests, failedTest, bailed };
+  const partialAfterError = failedTest && Array.isArray(run.errors) && run.errors.length > 0;
+  return { runTests, baselineTests, failedTest, bailed, partialAfterError };
 }
 
 export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): string {
   if (!['passed', 'failed'].includes(run.status)) return run.status;
-  const { runTests, baselineTests, failedTest, bailed } = trialInventory(run, baseline);
-  if (!bailed && runTests.length !== baselineTests.size) return 'unstable';
+  const { runTests, baselineTests, failedTest, bailed, partialAfterError } = trialInventory(run, baseline);
+  if (!bailed && !partialAfterError && runTests.length !== baselineTests.size) return 'unstable';
   // A title can include a value computed by the edit. Only tolerate changes with a real
   // failure and a complete inventory, even when the runner was configured to bail.
   const allowRenames = failedTest && !run.failedLoadFiles?.length &&
     runTests.length === baseline.tests?.length && runTests.length === baselineTests.size;
   let renamed = false;
   let skippedAfterPass = false;
+  let pendingAfterPass = false;
+  let failedBaselineTest = false;
   for (const test of runTests) {
     const id = identity(test);
     const original = baselineTests.get(id);
@@ -718,10 +721,14 @@ export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): s
       if (!allowRenames || !test.id || !test.file) return 'unstable';
       renamed = true;
     }
-    if (original.status === 'passed' && test.status === 'skipped' && bailed) skippedAfterPass = true;
+    if (original.status === 'passed' && test.status === 'failed') failedBaselineTest = true;
+    if (test.status === 'pending' && failedTest) {
+      if (original.status === 'passed') pendingAfterPass = true;
+    } else if (original.status === 'passed' && test.status === 'skipped' && bailed) skippedAfterPass = true;
     else if (original.status === 'passed' ? !['failed', 'passed'].includes(test.status ?? '') : original.status !== test.status) return 'unstable';
   }
-  if (renamed && skippedAfterPass) return 'unstable';
+  if (renamed && (skippedAfterPass || pendingAfterPass)) return 'unstable';
+  if (failedTest && !failedBaselineTest) return 'unstable';
   return run.status === 'passed' ? 'survived' : 'killed';
 }
 

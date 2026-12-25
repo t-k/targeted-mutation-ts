@@ -753,6 +753,7 @@ export function collectMutations(
   function pureEqualityOperand(node: TsNode): boolean {
     const inner = strip(node);
     if (ts.isIdentifier(inner) || inner.kind === K.ThisKeyword) return true;
+    if (ts.isTypeOfExpression(inner)) return pureEqualityOperand(inner.expression);
     if (!ts.isPrefixUnaryExpression(inner)) return written(inner);
     if (inner.operator !== K.PlusToken && inner.operator !== K.MinusToken) return false;
     const operand = strip(inner.operand);

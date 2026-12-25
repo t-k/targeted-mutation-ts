@@ -971,6 +971,64 @@ export function partialRunSelection(values: Record<string, unknown>, { exclude =
   }).map(key => `--${key}`);
 }
 
+export const SCOPE_DIGEST_FLAGS = [
+  '--config', '--test', '--project', '--spec', '--copy-exclude', '--lines', '--since', '--shard', '--exclude-rule', '--related',
+] as const;
+
+export interface ScopeDigestInput {
+  runner?: string;
+  mutators?: string;
+  config?: string;
+  test?: readonly string[];
+  project?: readonly string[];
+  spec?: string;
+  copyExclude?: readonly string[];
+  copyInclude?: readonly string[];
+  related?: boolean;
+  testSpecs?: ReadonlyArray<{ file?: string; project?: string }>;
+  testProjects?: readonly string[];
+}
+
+export function serializeSuiteSelection(input: ScopeDigestInput): string {
+  const effectiveRunner = input.runner ?? 'vitest';
+  const effectiveMutators = input.mutators ?? 'targeted';
+  const base: unknown[] = [
+    effectiveRunner,
+    effectiveMutators,
+    input.config ?? null,
+    input.related
+      ? [...new Set((input.test ?? []).map(file => normalizePosixPath(file)))].sort()
+      : (input.test ?? []),
+    input.project ?? [],
+    input.spec ?? null,
+    input.copyExclude ?? [],
+    input.copyInclude ?? [],
+  ];
+  if (input.related) {
+    const specs = [...new Set(
+      (input.testSpecs ?? []).map(spec => JSON.stringify([spec.project ?? '', normalizePosixPath(spec.file)])),
+    )].sort();
+    const projects = [...new Set(input.testProjects ?? [])].sort();
+    base.push({ related: true, specs, projects });
+  }
+  return JSON.stringify(base);
+}
+
+export function createScopeDigest(
+  partialSelection: readonly string[],
+  input: ScopeDigestInput,
+  fileDigest: (file: string) => string | undefined,
+): ((file: string) => string | undefined) | undefined {
+  if (!partialSelection.every(flag => (SCOPE_DIGEST_FLAGS as readonly string[]).includes(flag))) {
+    return undefined;
+  }
+  const suiteSelection = serializeSuiteSelection(input);
+  return (file: string) => {
+    const digest = fileDigest(file);
+    return digest ? createHash('sha256').update(suiteSelection).update(digest).digest('hex') : undefined;
+  };
+}
+
 interface ScopeOptions {
   scopeDigest?: (file: string) => string | undefined;
   legacyScopeDigests?: (file: string) => string[] | undefined;

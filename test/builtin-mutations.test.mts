@@ -302,8 +302,8 @@ test('only active full equality constants replace built-in condition edits', () 
 
 test('full only deduplicates equality conditions with pure operands', () => {
   for (const [pure, expressions] of [
-    [true, ['a === b', 'a === 1', '(this) === null', 'true === false', '(-1) === +2']],
-    [false, ['next() === 1', 'q.shift() === x', 'user.name === "x"', 'a === (next())', 'a === +1n', 'a === -x']],
+    [true, ['a === b', 'a === 1', '(this) === null', 'true === false', '(-1) === +2', '(-1n) === 0n', "typeof x === 'string'", "typeof (x) === 'object'", "typeof this === 'object'"]],
+    [false, ['next() === 1', 'q.shift() === x', 'user.name === "x"', 'a === (next())', 'a === +1n', 'a === -x', 'a === -(-1)', "typeof f() === 'string'", "typeof a.b === 'string'", "typeof a[0] === 'string'", "typeof +x === 'number'"]],
   ] as const) for (const expression of expressions) {
     const edits = collectMutations(`if (${expression}) work();`, 'a.ts', { targeted: true });
     assert.deepEqual(edits.filter(m => m.name === 'equality-constant/v1').map(m => m.targeted?.pureOperands === true),

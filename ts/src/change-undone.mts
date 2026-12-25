@@ -7,6 +7,7 @@ import type ts from 'typescript';
 import type { AnalysisReport, ByteSpan, DiagnosticRecord, MutantRecord, ScopeSubject, TestCaseResult, TrialRunResult } from './types.mjs';
 import { hookAfterFailedRuns, hookAfterFailedRunsAsync, sourceTrials, sourceTrialsAsync, trackCopyTime, verdict } from './analysis.mjs';
 import { formatInitialEta, runnerFailureReason } from './cli-output.mjs';
+import { detectTestSelectionBaselineHints } from './project-config.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { applyAfterFailedTrialTotals, mergeHookTrials } from './standard-plan.mjs';
 import { failedTests } from './vitest-reporter.mjs';
@@ -87,7 +88,7 @@ interface UndoRunResult {
   status: string;
   tests?: UndoTestResult[];
   files?: unknown[];
-  fileErrors?: unknown[];
+  fileErrors?: Array<{ file?: unknown; message?: unknown }>;
   moduleErrors?: unknown[];
   output?: string;
   plain?: boolean;
@@ -709,13 +710,22 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
   const baseline: UndoRunResult = reused ?? (attempt({ isBaseline: true }) as UndoRunResult);
   const baselineMs = reused ? undefined : Date.now() - baselineStarted;
   if (baseline.status !== 'passed') {
-    return { ...report, evaluation: 'baseline_error', baseline: {
+    const failed = failedTests(baseline);
+    const baselineReport = {
       status: baseline.status,
       tests: baselineTestCount(baseline, report.runner),
+      ...(baseline.statusReason ? { statusReason: baseline.statusReason } : {}),
       ...(baseline.files?.length ? { files: baseline.files } : {}),
       ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
-      ...(baseline.hints ? { hints: baseline.hints } : {}),
-      output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
+      output: baseline.output, errors: baseline.errors, failedTests: failed,
+    };
+    const hints = [...new Set([
+      ...(Array.isArray(baseline.hints) ? baseline.hints : []),
+      ...detectTestSelectionBaselineHints(baselineReport, files, options),
+    ])];
+    return { ...report, evaluation: 'baseline_error', baseline: {
+      ...baselineReport,
+      ...(hints.length ? { hints } : {}),
     } };
   }
   report.evaluation = 'evaluated';
@@ -766,13 +776,22 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
     return { ...report, evaluation: 'incomplete', mutants: trials.map(unevaluated) };
   }
   if (baseline.status !== 'passed') {
-    return { ...report, evaluation: 'baseline_error', baseline: {
+    const failed = failedTests(baseline);
+    const baselineReport = {
       status: baseline.status,
       tests: baselineTestCount(baseline, report.runner),
+      ...(baseline.statusReason ? { statusReason: baseline.statusReason } : {}),
       ...(baseline.files?.length ? { files: baseline.files } : {}),
       ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
-      ...(baseline.hints ? { hints: baseline.hints } : {}),
-      output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
+      output: baseline.output, errors: baseline.errors, failedTests: failed,
+    };
+    const hints = [...new Set([
+      ...(Array.isArray(baseline.hints) ? baseline.hints : []),
+      ...detectTestSelectionBaselineHints(baselineReport, files, options),
+    ])];
+    return { ...report, evaluation: 'baseline_error', baseline: {
+      ...baselineReport,
+      ...(hints.length ? { hints } : {}),
     } };
   }
   report.evaluation = 'evaluated';
