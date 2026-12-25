@@ -6,7 +6,7 @@ import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { latestTrialDetail, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
+import { latestTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
 import { fullBuiltinGap, inapplicableReason, targetedGap } from './targeted-gaps.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
@@ -27,7 +27,7 @@ interface SessionEvent {
   durationMs?: number;
   failedTestCount?: number;
   baseline?: { status: string; tests?: number; elapsedMs?: number; output?: string; [key: string]: unknown };
-  plan?: { pendingTrials?: number; reachedMs?: number };
+  plan?: { baselineSettled?: number; pendingTrials?: number; reachedMs?: number };
   observed?: Record<string, unknown>;
   id?: string;
   status?: string;
@@ -483,16 +483,19 @@ export async function analyzeConventional(project: string, files: string[], opti
           }
           const provisionalCap = Math.max(0, totalRunnable - 1);
           const done = Math.min(totalRunnable, Math.max(recordedDone, Math.min(latestProgress, provisionalCap)));
+          const settled = current.find(event => event.plan)?.plan?.baselineSettled ?? 0;
+          const start = current.find(event => event.trialsStartedAt !== undefined)?.trialsStartedAt ?? baselineDoneAt;
+          const eta = formatRemainingEta(now - start, done - settled, totalRunnable - settled);
           const stageKey = `${latestStage ?? ''}:${latestStageReason ?? ''}:${latestTrialTimeoutSeconds ?? ''}`;
           if ((done > lastDone && done > 0) || (stageKey !== lastStageKey && latestStage === 'isolated')) {
             lastDone = Math.max(lastDone, done);
             lastStageKey = stageKey;
             lastReportAt = now;
-            options.onProgress(`Mutants: ${Math.max(0, done)}/${totalRunnable} completed${detail}${formatStageSuffix(latestStage, latestStageReason, latestTrialTimeoutSeconds)}`);
+            options.onProgress(`Mutants: ${Math.max(0, done)}/${totalRunnable} completed${detail}${formatStageSuffix(latestStage, latestStageReason, latestTrialTimeoutSeconds)}${eta}`);
           } else if (!sessionComplete && now - lastReportAt >= progressIntervalMs) {
             lastReportAt = now;
             const elapsed = Math.max(1, Math.round((now - baselineDoneAt) / 1000));
-            options.onProgress(`Mutants: ${Math.max(0, done)}/${totalRunnable} completed${detail}${formatStageSuffix(latestStage, latestStageReason, latestTrialTimeoutSeconds, elapsed)}`);
+            options.onProgress(`Mutants: ${Math.max(0, done)}/${totalRunnable} completed${detail}${formatStageSuffix(latestStage, latestStageReason, latestTrialTimeoutSeconds, elapsed)}${eta}`);
           }
         }
       };

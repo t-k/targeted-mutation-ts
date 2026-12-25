@@ -6,6 +6,15 @@ import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
 import { targetedRuleList } from './targeted-rules.mjs';
 import type { FunctionSummaryRow, SourceLocation } from './types.mjs';
 
+export function formatRemainingEta(elapsedMs: number, done: number, total: number): string {
+  if (done <= 0 || done >= total || elapsedMs <= 0) return '';
+  return `, ~${Math.max(1, Math.round(elapsedMs / done * (total - done) / 1000))}s remaining`;
+}
+
+function omissionNote(rows: FunctionSummaryRow[] & { omittedKilled?: number }): string {
+  return rows.omittedKilled ? `${plural(rows.omittedKilled, 'function')} with all edits killed omitted.` : '';
+}
+
 export function formatTrialDetail(location: { file?: string; line?: number } | undefined, status: unknown, durationMs?: number): string {
   if (!location?.file || location.line === undefined || !status || durationMs === undefined) return '';
   return sanitizeText(` (${location.file}:${location.line} ${status} ${durationMs}ms)`);
@@ -1159,14 +1168,16 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     }
   }
   const functionRows = !isListed && Array.isArray(report.functionSummary) ? report.functionSummary as FunctionSummaryRow[] : [];
+  const note = omissionNote(functionRows);
+  if (lines.length && (functionRows.length || note)) lines.push('');
   if (functionRows.length) {
-    if (lines.length) lines.push('');
     lines.push(functionRows.some(row => row.timeout > 0) ? 'Functions (survivors, gaps, unreached, timeouts):' : 'Functions (survivors, gaps, unreached):');
     for (const row of functionRows) {
       lines.push(`  ${printable(row.file)}:${row.line} ${printable(row.function)}  ` +
         `${row.survived} survived, ${plural(row.gaps, 'gap')}, ${row.unreached} unreached${row.timeout > 0 ? `, ${plural(row.timeout, 'timeout')}` : ''} (${plural(row.edits, 'edit')})`);
     }
   }
+  if (note) lines.push(note);
   if (lines.length) lines.push('');
   if (report.evaluation === 'no_sites') {
     if (report.profile === 'witnesses') {
@@ -1460,6 +1471,7 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
       lines.push(`| \`${cell(row.file)}:${row.line}\` \`${cell(row.function)}\` | ${row.survived} | ${row.gaps} | ${row.unreached} |${showTimeout ? ` ${row.timeout ?? 0} |` : ''} ${row.edits} |`);
     }
   }
+  if (omissionNote(functionRows)) lines.push('', omissionNote(functionRows));
   if (renderedGaps.length > 0) {
     if (summaryOnly) {
       lines.push('', '<details>', `<summary>Test gaps (${renderedGaps.length})</summary>`);

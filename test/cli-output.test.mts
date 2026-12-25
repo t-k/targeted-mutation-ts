@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { browserBaselineSummary, chooseFormat, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 
@@ -357,5 +359,24 @@ test('no-sites hints occupy one line in both formats', () => {
   for (const render of [renderText, renderMarkdown]) {
     const output = render({ ...reports.NoSites, scannedFiles: 1, noSitesHint: 'Nearest\nsite\u2028here' });
     assert.match(output, /Nearest site here/);
+  }
+});
+
+test('function summaries count only omitted all-killed groups', async t => {
+  const { summarizeByFunction } = await import('../src/function-summary.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'summary-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'real.ts'), 'const x = 1;\nfunction a() { return x; }\nfunction b() { return x; }');
+  const at = line => ({ ...killed, location: { file: 'real.ts', line, column: 16 } });
+  for (const count of [0, 1, 2]) {
+    const mutants = [killed, at(1), ...[at(2), at(3)].slice(0, count)];
+    const functionSummary = summarizeByFunction({ mutants }, root);
+    assert.equal(functionSummary.length, 0);
+    if (count) assert.match(renderText({ ...reports.Clean, mutants, functionSummary }), /Files:[\s\S]*\n\n[12] functions? with all edits killed omitted/);
+    for (const render of [renderText, renderMarkdown]) {
+      const output = render({ ...reports.Clean, mutants, functionSummary });
+      if (count) assert.ok(output.includes(`${count} function${count === 1 ? '' : 's'} with all edits killed omitted.`), output);
+      else assert.doesNotMatch(output, /all edits killed omitted/);
+    }
   }
 });

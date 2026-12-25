@@ -723,3 +723,50 @@ test('Playwright prefers explicit imports with nested or absent config', t => {
     assert.match(report.recommended.command, nested ? /app\/tests\/age.spec.ts/ : /app\/e2e\/age.spec.ts/);
   }
 });
+
+test('doctor explains snapshot portability and suggests concrete exclusions', t => {
+  const root = makeProject(t, {
+    'visual.spec.ts': 'expect(page).toHaveScreenshot(); expect(value).toMatchSnapshot();',
+    'plain.spec.ts': 'test("ok", () => {});',
+    'website/a.ts': 'export const = ;',
+    'website/b.ts': 'export const = ;',
+  });
+  const report = diagnoseProject(root, [], { runner: 'playwright', test: ['visual.spec.ts'] });
+  assert.equal(codes(report).filter(code => code === 'playwright-snapshots').length, 1);
+  assert.match(report.warnings.find(w => w.code === 'unparsed-files')!.suggestion!, /--exclude website\.$/);
+  assert.ok(!codes(diagnoseProject(root, [], { runner: 'playwright', test: ['plain.spec.ts'] })).includes('playwright-snapshots'));
+});
+
+test('doctor suggests narrowing e2e tests beside agent warnings', t => {
+  const root = makeProject(t, { 'ai.e2e.ts': 'agent.assert("ok");', 'deterministic.e2e.ts': 'test("ok", () => {});' });
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  writeFileSync(join(root, '.gitignore'), '.e2e/cache/\n');
+  const report = diagnoseProject(root, [], { runner: 'e2e' });
+  assert.match(report.warnings.find(w => w.code === 'e2e-cache')!.suggestion!, /for example --test deterministic\.e2e\.ts/);
+  assert.match(report.warnings.find(w => w.code === 'e2e-agent')!.suggestion!, /for example --test deterministic\.e2e\.ts/);
+  const single = diagnoseProject(root, [], { runner: 'e2e', test: ['ai.e2e.ts'] });
+  for (const code of ['e2e-cache', 'e2e-agent']) assert.doesNotMatch(single.warnings.find(w => w.code === code)!.suggestion!, /--test/);
+});
+
+test('doctor limits parse exclusions to fully scanned broken subtrees', t => {
+  for (const [scan, healthy, route] of [
+    ['full', 'none', 'dynamic'],
+    ['full', 'direct', 'plain'],
+    ['partial', 'none', 'plain'],
+    ['partial', 'direct', 'dynamic'],
+    ['partial', 'nested', 'plain'],
+    ['full', 'nested', 'dynamic'],
+  ]) {
+    const dir = route === 'dynamic' ? 'src/app/[id]' : 'src/plain';
+    const files: Record<string, string> = {};
+    for (let i = 0; i < (scan === 'full' ? 4 : 24); i++) files[dir + '/' + i + '.ts'] = 'export const = ;';
+    if (healthy !== 'none') files[dir + (healthy === 'nested' ? '/sub' : '') + '/ok.ts'] = 'export const ok = 1;';
+    const report = diagnoseProject(makeProject(t, files), [], { scanBudgetMs: 0 });
+    assert.equal(report.scope.estimated, scan === 'partial');
+    const suggestion = report.warnings.find(w => w.code === 'unparsed-files')!.suggestion!;
+    if (scan === 'full' && healthy === 'none') assert.ok(suggestion.endsWith('--exclude ' + shellArgument(dir) + '.'), suggestion);
+    else assert.equal(suggestion.match(/\.ts/g)?.length, 3, suggestion);
+  }
+  const report = diagnoseProject(makeProject(t, { 'bad\nfile.ts': 'export const = ;', 'other.ts': 'export const = ;' }), []);
+  assert.match(report.warnings.find(w => w.code === 'unparsed-files')!.suggestion!, /use --exclude other\.ts\.$/);
+});

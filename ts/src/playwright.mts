@@ -7,7 +7,7 @@ import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { latestTrialDetail, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
+import { latestTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { readProcessStartSignature } from './playwright-bridge.mjs';
 import { resolvePlaywrightConfig, warnCiDependentWebServer } from './playwright-config.mjs';
@@ -1164,7 +1164,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
           const activeDone = Math.max(0, Math.min(activeTotal, doneEvents - settled));
           if (!planReported) {
             planReported = true;
-            trialsStartedAt = now;
+            trialsStartedAt = current.find(event => event.trialsStartedAt !== undefined)?.trialsStartedAt ?? now;
             lastReportAt = now;
             lastDone = doneEvents;
             // Derived edits are not in the session's plan; each is taken to cost as much as a planned one.
@@ -1172,9 +1172,9 @@ export async function analyzePlaywrightSession(project: string, files: string[],
             const activeReachedMs = reachedMs !== undefined && pendingTrials ? reachedMs * activeTotal / pendingTrials : undefined;
             const activeEta = formatInitialEta(baselineElapsedMs, activeTotal, 1, activeReachedMs);
             options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)${activeEta}...`);
-            if (activeTotal > 0 && (final || activeDone === activeTotal)) {
+            if (activeTotal > 0 && (final || activeDone > 0)) {
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
-              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed${detail} (${elapsedSec}s elapsed)`);
+              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed${detail} (${elapsedSec}s elapsed${formatRemainingEta(now - trialsStartedAt, activeDone, activeTotal)})`);
             }
           } else if (activeTotal > 0) {
             const throttleMs = options.progressIntervalMs !== undefined
@@ -1187,11 +1187,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
               lastDone = doneEvents;
               lastReportAt = now;
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
-              let etaPart = '';
-              if (activeDone >= 2 && activeDone < activeTotal) {
-                const remainingSec = Math.max(1, Math.round(((now - trialsStartedAt) / activeDone) * (activeTotal - activeDone) / 1000));
-                etaPart = `, ~${remainingSec}s remaining`;
-              }
+              const etaPart = formatRemainingEta(now - trialsStartedAt, activeDone, activeTotal);
               options.onProgress(`Trials: ${activeDone}/${activeTotal} completed${detail} (${elapsedSec}s elapsed${etaPart})`);
             }
           }

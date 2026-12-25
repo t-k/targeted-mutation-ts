@@ -409,12 +409,13 @@ test('Playwright audit measures both phases, reports each edit once and diagnose
     assert.equal(result.evaluation, 'evaluated', JSON.stringify(result.baseline));
     assert.ok(result.timings!.copyMs >= 0);
     for (const m of result.mutants) assert.ok(Number.isInteger(m.durationMs) && m.durationMs! >= 0);
-    assert.ok(messages.some(line => /^Trials: 1\/\d+ completed \(age\.js:1 survived, \d+\.\ds\)$/.test(line)));
+    assert.ok(messages.some(line => /^Trials: 1\/\d+ completed \(age\.js:1 survived, \d+\.\ds\)(?:, ~\d+s remaining)?$/.test(line)));
     assert.ok(result.timings!.baselineMs > 0 && result.timings!.trialsMs > 0);
     assert.ok(result.mutants.length > 0);
     assert.equal(readFileSync(runs, 'utf8').length, 1 + result.mutants.length);
     assert.equal(result.audit?.reexecuted, result.mutants.length);
     for (const mutant of result.mutants) assert.equal((mutant.audit as { status?: string } | undefined)?.status, 'reexecuted');
+    assert.ok(!messages.some(line => line.startsWith('Trial estimate:')));
     assert.equal(messages.filter(message => message.startsWith('Trials:')).length, result.mutants.length);
     if (process.platform !== 'win32') {
       const file = 'unsafe\r\n\x1b[2J\x9b.js';
@@ -816,3 +817,14 @@ test('optional cache links tolerate missing and cyclic targets', { skip: process
     for (const name of ['.turbo', '.next']) assert.ok(lstatSync(join(copy, name)).isSymbolicLink());
   });
 }));
+
+test('comparison fallback explains missing operand recording once', async () => {
+  const messages: string[] = [];
+  const unsupportedReason = 'comparison-without-runtime-switch';
+  const result = await analyzeOperators('.', [], { runner: 'playwright', mutators: 'targeted', onProgress: message => messages.push(message) }, {
+    analyzePlaywrightSession: async () => ({ evaluation: 'unsupported_session', unsupportedReason }),
+    analyze: () => ({ runner: 'playwright', evaluation: 'evaluated', mutants: [] }),
+  } as any);
+  assert.equal(result.sessionFallbackReason, unsupportedReason);
+  assert.deepEqual(messages.filter(line => line.includes(unsupportedReason)).map(line => /source-rewrite without operand recording/.test(line)), [true]);
+});

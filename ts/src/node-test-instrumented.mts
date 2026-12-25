@@ -4,7 +4,7 @@ import { analyzeNodeAsync, baselineRunSymbol, completeAnalysis, cutBySignal, def
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
-import { formatTrialDetail, formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
+import { formatTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { extract } from './extract.mjs';
 import { inParallel } from './in-parallel.mjs';
@@ -887,7 +887,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     };
     focusedVerdicts.set(index, entry);
     done++;
-    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}`);
+    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
   };
 
   const runNonComparison = async ({ mutant, cov, isAuditIgnore }: (typeof nonCompTasks)[number]) => {
@@ -936,7 +936,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       });
     }
     done++;
-    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}`);
+    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
   };
 
   // One queue, so that no lane waits for the last comparison trial before the other edits start.

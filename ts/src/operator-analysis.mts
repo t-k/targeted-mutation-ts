@@ -1040,8 +1040,11 @@ export async function analyzeOperators(
   const rewriting = async (fallbackReason: string | undefined = undefined): Promise<SessionReport> => {
     if (fallbackReason) {
       const runner = runOptions.runner === 'playwright' ? 'Playwright' : 'Vitest';
+      const mode = fallbackReason === 'comparison-without-runtime-switch'
+        ? 'source-rewrite without operand recording (the comparison has no runtime switch)'
+        : 'source-rewrite';
       const reason = fallbackReason.trim().split(/[\r\n]/)[0].slice(0, 240);
-      (options.onProgress as ((msg: string) => void) | undefined)?.(`${runner} warm session unavailable; using source-rewrite: ${sanitizeText(reason)}`);
+      (options.onProgress as ((msg: string) => void) | undefined)?.(`${runner} warm session unavailable; using ${mode}: ${sanitizeText(reason)}`);
     }
     if (runOptions.runner === 'playwright' && fallbackReason === 'playwright-runner-api-unavailable') {
       process.stderr.write('Warning: this Playwright version lacks the TestRunner API for warm sessions and operand recording. Using source-rewrite.\n');

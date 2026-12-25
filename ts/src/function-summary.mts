@@ -176,8 +176,11 @@ export function summarizeByFunction(report: SummarizedReport | null | undefined,
     else if (mutant.status === 'unreached') row.unreached++;
   }
   for (const gap of report?.diagnostics ?? []) rowFor(gap.location).gaps++;
-  return [...rows.values()]
+  const visible = [...rows.values()]
     .filter(row => row.survived + row.gaps + row.unreached + row.timeout > 0)
     .sort((a, b) => (b.survived + b.gaps) - (a.survived + a.gaps) || b.unreached - a.unreached ||
       compareText(a.file, b.file) || a.line - b.line || compareText(a.function, b.function));
+  const omittedKilled = [...rows.values()].filter(row => row.function !== '(top level)' && row.function !== '(unknown)' && row.edits > 0 && row.edits === row.killed && !row.gaps).length;
+  // Keep display metadata out of the JSON array and enumerable keys.
+  return Object.defineProperty(visible, 'omittedKilled', { value: omittedKilled });
 }

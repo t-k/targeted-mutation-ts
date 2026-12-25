@@ -9,7 +9,7 @@ import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, subjectReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { sanitizeText } from './config-schema.mjs';
-import { formatTrialDetail, formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
+import { formatTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, recordAfterFailedTrialResult, runAfterFailedTrialHook, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
@@ -1694,8 +1694,11 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
   report.instrumented = { status: 'unavailable', reason: 'browser-observations-unavailable' };
   const trialsStartedAt = Date.now();
   let completed = 0;
-  const trialCompleted = (site: CandidateSite, status: string, ms: number) =>
-    options.onProgress?.(`Trials: ${++completed}/${runnableCount} completed (${sanitizeText(site.location.file)}:${site.location.line} ${status}, ${(ms / 1000).toFixed(1)}s)`);
+  const trialCompleted = (site: CandidateSite, status: string, ms: number) => {
+    completed++;
+    const eta = formatRemainingEta(Date.now() - trialsStartedAt, completed, runnableCount);
+    options.onProgress?.(`Trials: ${completed}/${runnableCount} completed (${sanitizeText(site.location.file)}:${site.location.line} ${status}, ${(ms / 1000).toFixed(1)}s)${eta}`);
+  };
   for (const item of planned) {
     const { subject, site } = item;
     if (item.kind === 'ignored') {
@@ -2138,6 +2141,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
   options.onProgress?.(`Baseline passed (${baseline.tests!.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
   let done = 0;
   const trialsStartedAt = Date.now();
+  let executed = 0;
   const indexedEntries = entries.map((entry, idx) => ({ ...entry, idx }));
   const outcomes = await inParallel(indexedEntries, concurrency, async ({ site, trial, ignored, idx }): Promise<SiteOutcome> => {
     if (ignored !== undefined && !options['audit-ignores']) {
@@ -2202,7 +2206,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
     if (ignored !== undefined) {
       const auditStatus = built.result.status;
       done++;
-      options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}`);
+      options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, ++executed, runnableCount)}`);
       return {
         result: {
           ...ignoredSiteResult(site, ignored).result,
@@ -2217,7 +2221,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
       options.checkpointStore.record(checkpointKeyForTrial(built.result), built.result, built.diagnostic ?? undefined);
     }
     done++;
-    options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}`);
+    options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, ++executed, runnableCount)}`);
     return built;
   });
   report.timings = { ...report.timings, baselineMs, trialsMs: Date.now() - trialsStartedAt };
@@ -2543,11 +2547,8 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
   let witnessCount = 0;
   let completedTrials = 0;
   const phaseLabel = options.audit ? 'Audit' : 'Source-rewrite';
-  const runnableTrials = trials.filter((trial) => trial.ignored === undefined || options['audit-ignores'] === true).length;
-  if (runnableTrials > 0 && options.audit) {
-    options.onProgress?.(`${phaseLabel}: running ${runnableTrials} trial(s)${formatInitialEta(baselineMs!, runnableTrials, 1)}...`);
-  }
-  for (const [index, trial] of trials.entries()) {
+  // Resolve warm and checkpoint results once so only actual rewrites contribute to the ETA.
+  const planned = trials.map((trial, index) => {
     const predicted = skips.has(index);
     const { site } = trial;
     const sourceBytes = inputByFile.get(site.location?.file);
@@ -2570,9 +2571,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
     };
     const auditIgnored = trial.ignored !== undefined && options['audit-ignores'] === true;
     if (trial.ignored !== undefined && !auditIgnored) {
-      report.mutants.push(result);
-      completedTrials++;
-      continue;
+      return { kind: 'final' as const, result };
     }
     // Prior-report kills take precedence even over --deterministic predicted survival (except under audit modes
     // or when explicitly selected by --sample-prior-killed for re-evaluation in the current runner).
@@ -2595,13 +2594,11 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
           result.status = 'killed';
           result.evidence = 'prior-report';
           if (prior.tests) result.tests = prior.tests;
-          report.mutants.push(result);
-          completedTrials++;
-          continue;
+          return { kind: 'final' as const, result };
         }
       }
     }
-    let audit: { source: string; probe: string | null } | undefined;
+
     if (!predicted || options.audit || auditIgnored || isSampledPrior) {
       let known = options.audit ? undefined : (settled as (trial: FocusedTrial) => SettledTrial | null | undefined)(trial);
       if (!known && !options.audit && !auditIgnored && !isSampledPrior && options.checkpointStore) {
@@ -2612,10 +2609,28 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         result.status = 'killed';
         result.evidence = 'prior-report';
         if (known.tests) result.tests = known.tests as unknown[];
-        report.mutants.push(result);
-        completedTrials++;
-        continue;
+        return { kind: 'final' as const, result };
       }
+      return { kind: 'evaluate' as const, trial, result, predicted, auditIgnored, isSampledPrior, sampledPriorHit, known };
+    }
+    return { kind: 'predicted' as const, trial, result, predicted };
+  });
+  const runnable = planned.filter(item => item.kind === 'evaluate' && !item.known).length;
+  if (runnable > 0 && options.audit) {
+    options.onProgress?.(`${phaseLabel}: running ${runnable} trial(s)${formatInitialEta(baselineMs!, runnable, 1)}...`);
+  }
+  for (const item of planned) {
+    const { result } = item;
+    if (item.kind === 'final') {
+      report.mutants.push(result);
+      completedTrials++;
+      continue;
+    }
+    const { trial, predicted } = item;
+    const { site } = trial;
+    let audit: { source: string; probe: string | null } | undefined;
+    if (item.kind === 'evaluate') {
+      const { known, auditIgnored, isSampledPrior, sampledPriorHit } = item;
       if (!known && !rewriteCount && report.runner === 'vitest' && options.traceIsBaseline && !options.signal?.aborted) {
         options.onProgress?.('Using source-rewrite for edits without a definitive Vitest warm session verdict.');
       }
@@ -2753,7 +2768,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
     completedTrials++;
     if (options.audit || rewriteCount > 0) {
       const elapsedSec = ((Date.now() - phaseStart) / 1000).toFixed(1);
-      options.onProgress?.(`${phaseLabel}: ${completedTrials}/${totalTrials} completed${formatTrialDetail(result.location, result.auditStatus ?? result.status, result.durationMs)} (${elapsedSec}s elapsed)`);
+      options.onProgress?.(`${phaseLabel}: ${completedTrials}/${totalTrials} completed${formatTrialDetail(result.location, result.auditStatus ?? result.status, result.durationMs)} (${elapsedSec}s elapsed${options.signal?.aborted ? '' : formatRemainingEta(Date.now() - phaseStart, rewriteCount, runnable)})`);
     }
   }
   if (options.audit) report.audit = { reexecuted: rewriteCount };

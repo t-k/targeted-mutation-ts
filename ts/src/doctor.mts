@@ -648,6 +648,10 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   }
   let selectedConfig = runner.name === 'node' || options.configFromProject ? undefined : options.config;
   if (runner.name === 'playwright') {
+    if (tests.some(file => /\b(?:toMatchSnapshot|toHaveScreenshot)\b/.test(withoutComments(readText(resolve(root, file)))))) {
+      warnings.push({ code: 'playwright-snapshots', level: 'warning', message: 'Snapshot or screenshot comparisons can fail across operating systems or browser versions.',
+        suggestion: 'Run the selected Playwright tests directly first and confirm they pass before starting mutation analysis.' });
+    }
     if (!options.config && !runner.configFiles.some(file => /^playwright\.config\.[cm]?[jt]s$/.test(file))) {
       if (runner.configFiles.length === 1) selectedConfig = runner.configFiles[0];
       warnings.push({ code: 'playwright-config', level: 'warning', message: 'No default Playwright configuration found at the project root.',
@@ -665,16 +669,25 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     ignored.some(path => path.startsWith(cache + '/')) ||
     spawnSync('git', ['-C', root, 'check-ignore', '-q', '--', cache + '/'], { stdio: 'ignore' }).status === 0
   );
+  const e2eSources = new Map<string, string>();
+  const e2eSource = (file: string) => {
+    if (!e2eSources.has(file)) e2eSources.set(file, withoutComments(readText(resolve(root, file))));
+    return e2eSources.get(file)!;
+  };
+  const agentWarning = runner.name === 'e2e' && tests.some(file => E2E_TEST.test(file) &&
+    /\bagent\.(?:assert|waitFor|extract)\s*\(/.test(e2eSource(file)));
+  const candidate = (ignoredCache || agentWarning) && new Set(tests).size > 1 && tests.find(file =>
+    E2E_TEST.test(file) && printable(file) === file && e2eSource(file).trim() && !/\bagent\s*\./.test(e2eSource(file)));
+  const example = candidate ? ` Try narrowing the run, for example --test ${shellArgument(candidate)}.` : '';
   const copyFlags = ['--copy-exclude-gitignore'];
   if (ignoredCache) {
     if (ignored.length) copyFlags.push('--copy-include', cache);
     warnings.push({ code: 'e2e-cache', level: 'warning', message: 'Git ignores the e2e replay cache required by --strict-cache.',
-      suggestion: `Keep the replay cache with --copy-exclude-gitignore --copy-include ${shellArgument(cache)}.` });
+      suggestion: `Keep the replay cache with --copy-exclude-gitignore --copy-include ${shellArgument(printable(cache))}.${example}` });
   }
-  if (runner.name === 'e2e' && tests.some(file => E2E_TEST.test(file) &&
-    /\bagent\.(?:assert|waitFor|extract)\s*\(/.test(withoutComments(readText(resolve(root, file)))))) {
+  if (agentWarning) {
     warnings.push({ code: 'e2e-agent', level: 'warning', message: 'Agent assertions, waits and extraction can vary between mutation trials.',
-      suggestion: 'Use deterministic locators or agent.act with a replay recorded for --strict-cache.' });
+      suggestion: 'Use deterministic locators or agent.act with a replay recorded for --strict-cache.' + example });
   }
   if (externalTsconfig(root)) warnings.push({ code: 'tsconfig-outside-root', level: 'warning',
     message: 'tsconfig.json extends or references a path outside the trial copy.',
@@ -737,8 +750,28 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     suggestion: "To skip these examples, use --exclude '**/examples/**'." });
   if (!scope.length) warnings.push({ code: 'no-sources', level: 'warning', message: 'No source file was found.', suggestion: 'Name the files to analyze.' });
   if (estimate.unparsedFiles.length) {
+    const failed = new Set(estimate.unparsedFiles);
+    const patterns = new Set<string>();
+    const healthyDirs = new Set<string>();
+    const counts = new Map<string, number>();
+    for (const file of scope.map(posix)) {
+      if (failed.has(file)) {
+        const dir = dirname(file);
+        counts.set(dir, (counts.get(dir) ?? 0) + 1);
+      } else {
+        for (let dir = dirname(file); !healthyDirs.has(dir); dir = dirname(dir)) healthyDirs.add(dir);
+      }
+    }
+    for (const file of failed) {
+      if (printable(file) !== file) continue;
+      const dir = dirname(file);
+      const group = !files.length && !estimate.estimated && dir !== '.' && (counts.get(dir) ?? 0) > 1 && !healthyDirs.has(dir);
+      patterns.add(group ? dir : file);
+      if (patterns.size === 3) break;
+    }
+    const examples = [...patterns].map(pattern => '--exclude ' + shellArgument(pattern));
     warnings.push({ code: 'unparsed-files', level: 'warning', message: `${plural(estimate.unparsedFiles.length, 'file')} could not be parsed, such as ${printable(estimate.unparsedFiles[0])}.`,
-      suggestion: 'Leave them out with --exclude <PATTERN>.' });
+      suggestion: examples.length ? `If these paths are unnecessary, use ${examples.join(' ')}.` : 'Review the parse errors before excluding files.' });
   }
   if (!git.repository) warnings.push({ code: 'no-git', level: 'info', message: 'This is not a Git work tree, so --since is not available.' });
 
