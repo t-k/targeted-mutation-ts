@@ -183,10 +183,14 @@ export function canonicalPath(path: string): string {
 }
 
 export function runnerPackage(root: string, runner: string): string {
-  const name = runner === 'vitest' ? 'vitest' : '@playwright/test';
-  const manifest = resolveOptional(createRequire(resolve(root, 'package.json')), name + '/package.json');
+  const name = runner === 'e2e' ? 'e2e' : runner === 'vitest' ? 'vitest' : '@playwright/test';
+  const require = createRequire(resolve(root, 'package.json'));
+  // A CLI-only package may expose neither its manifest nor an importable entry point.
+  const manifest = runner === 'e2e'
+    ? require.resolve.paths(name)?.map(dir => join(dir, name, 'package.json')).find(path => existsSync(path))
+    : resolveOptional(require, name + '/package.json');
   if (!manifest) {
-    const label = runner === 'vitest' ? 'Vitest' : 'Playwright';
+    const label = runner === 'e2e' ? 'e2e' : runner === 'vitest' ? 'Vitest' : 'Playwright';
     throw new Error(`Install ${label} in the project or its workspace: npm install -D ${name}`);
   }
   return canonicalPath(manifest);

@@ -1,0 +1,11 @@
+Outcome	Bail	Selected
+passed	no	yes
+failed	yes	yes
+timed-out	yes	yes
+interrupted	no	yes
+failed	no	no
+skipped	yes	no
+timed-out	no	no
+interrupted	yes	no
+passed	yes	no
+skipped	no	yes

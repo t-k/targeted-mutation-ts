@@ -1,5 +1,5 @@
 import { loadTypeScript } from './typescript-compiler.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, matchesGlob, relative, resolve, sep } from 'node:path';
 import { gitignoredCopyExclusions, nodeTestScript } from './project-config.mjs';
@@ -14,7 +14,7 @@ import {
 // known to go wrong, and which command to start with. Everything is read as text. No configuration, test or package
 // code of the project runs, and nothing is written.
 
-type SupportedRunner = 'vitest' | 'node' | 'playwright';
+type SupportedRunner = 'vitest' | 'node' | 'playwright' | 'e2e';
 export type RunnerName = SupportedRunner | 'unknown';
 
 export interface DoctorWarning {
@@ -76,6 +76,7 @@ interface PackageManifest {
 
 const VITEST_CONFIG = /^(?:vite|vitest)(?:\.[^.]+)*\.config\.[cm]?[jt]s$|^vitest\.workspace\.(?:[cm]?[jt]s|json)$/i;
 const PLAYWRIGHT_CONFIG = /^playwright(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
+const E2E_TEST = /\.e2e\.(?:m?[jt]s|[jt]sx)$/i;
 const ROOT_TEST = /^test\.[cm]?[jt]s$/;
 const NAMED_TEST = /\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const SCRIPT_FILE = /(?<!\.d)\.(?:[cm]?[jt]s|[jt]sx)$/i;
@@ -129,13 +130,13 @@ const withoutComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\/
 
 function detectRunner(root: string, manifest: PackageManifest, requested: string | undefined): DoctorReport['runner'] {
   const names = readdirSync(root);
-  const configs = { vitest: names.filter(name => VITEST_CONFIG.test(name)).sort(), playwright: names.filter(name => PLAYWRIGHT_CONFIG.test(name)).sort() };
+  const configs = { e2e: names.filter(name => /^e2e\.config\.m?[jt]s$/.test(name)).sort(), vitest: names.filter(name => VITEST_CONFIG.test(name)).sort(), playwright: names.filter(name => PLAYWRIGHT_CONFIG.test(name)).sort() };
   const depends = (name: string): boolean => Boolean(manifest.dependencies?.[name] ?? manifest.devDependencies?.[name]);
   const scripts = Object.entries(manifest.scripts ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
   const scriptWith = (pattern: RegExp): string | undefined => scripts.find(([, script]) => pattern.test(script))?.[0];
-  const evidence: Record<SupportedRunner, string[]> = { vitest: [], node: [], playwright: [] };
+  const evidence: Record<SupportedRunner, string[]> = { vitest: [], node: [], playwright: [], e2e: [] };
   // What `npm test` runs says more than a configuration file, and a file more than an installed package.
-  const strength: Record<SupportedRunner, number> = { vitest: 0, node: 0, playwright: 0 };
+  const strength: Record<SupportedRunner, number> = { vitest: 0, node: 0, playwright: 0, e2e: 0 };
   const testScript = typeof manifest.scripts?.test === 'string' ? manifest.scripts.test : '';
   if (/(?<![\w-])vitest(?![\w-])/.test(testScript)) strength.vitest += 4;
   if (nodeTestScript({ test: testScript })) strength.node += 4;
@@ -153,7 +154,16 @@ function detectRunner(root: string, manifest: PackageManifest, requested: string
 
   if (configs.vitest.some(name => /^vitest/i.test(name))) strength.vitest += 2;
   if (configs.playwright.length) strength.playwright += 2;
-  const supported: SupportedRunner[] = ['vitest', 'node', 'playwright'];
+  if (depends('e2e')) evidence.e2e.push('e2e in package.json');
+  if (configs.e2e.length) {
+    evidence.e2e.push(...configs.e2e);
+    strength.e2e += 2;
+  }
+  if (/\be2e\s+run\b/.test(testScript)) {
+    evidence.e2e.push('test script runs e2e');
+    strength.e2e += 4;
+  }
+  const supported: SupportedRunner[] = ['vitest', 'node', 'playwright', 'e2e'];
   const found = supported.filter(name => evidence[name].length).sort((a, b) => strength[b] - strength[a]);
   const chosen = supported.find(name => name === requested) ?? found[0];
   if (!chosen) return { name: 'unknown', configFiles: [], evidence: [], others: [] };
@@ -265,7 +275,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
           continue;
         }
         // node:test takes every script of a test directory; the other runners go by the name.
-        const named = NAMED_TEST.test(file);
+        const named = runner.name === 'e2e' ? E2E_TEST.test(file) : NAMED_TEST.test(file);
         if (named || (SCRIPT_FILE.test(file) && includes.some(matches => matches(path)))) tests.push(file);
         else if (SCRIPT_FILE.test(file) && isInside(file, TEST_DIRECTORIES) && !isInside(file, SUPPORT_DIRECTORIES)) nodeCandidates.push(file);
       }
@@ -396,7 +406,7 @@ function matchingTest(source: string, tests: string[]): string | undefined {
     while (depth < a.length && a[depth] === b[depth]) depth++;
     return depth;
   };
-  return tests.filter(test => basename(test).replace(/(?:\.(?:test|spec))?\.[^.]+$/, '') === stem).sort((a, b) => shared(b) - shared(a))[0];
+  return tests.filter(test => basename(test).replace(/(?:\.(?:test|spec|e2e))?\.[^.]+$/, '') === stem).sort((a, b) => shared(b) - shared(a))[0];
 }
 
 interface RecommendationInput {
@@ -452,14 +462,30 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const scriptText = Object.values(manifest.scripts ?? {}).filter(script => typeof script === 'string').join('\n');
 
   const warnings: DoctorWarning[] = [];
+  const cache = posix(relative(root, resolve(root, options.config ? dirname(options.config) : '.', '.e2e/cache')));
+  const ignoredCache = runner.name === 'e2e' && git.repository && (
+    ignored.some(path => path.startsWith(cache + '/')) ||
+    spawnSync('git', ['-C', root, 'check-ignore', '-q', '--', cache + '/'], { stdio: 'ignore' }).status === 0
+  );
+  const copyFlags = ['--copy-exclude-gitignore'];
+  if (ignoredCache) {
+    if (ignored.length) copyFlags.push('--copy-include', cache);
+    warnings.push({ code: 'e2e-cache', level: 'warning', message: 'Git ignores the e2e replay cache required by --strict-cache.',
+      suggestion: `Keep the replay cache with --copy-exclude-gitignore --copy-include ${shellArgument(cache)}.` });
+  }
+  if (runner.name === 'e2e' && tests.some(file => E2E_TEST.test(file) &&
+    /\bagent\.(?:assert|waitFor|extract)\s*\(/.test(withoutComments(readText(resolve(root, file)))))) {
+    warnings.push({ code: 'e2e-agent', level: 'warning', message: 'Agent assertions, waits and extraction can vary between mutation trials.',
+      suggestion: 'Use deterministic locators or agent.act with a replay recorded for --strict-cache.' });
+  }
   if (externalTsconfig(root)) warnings.push({ code: 'tsconfig-outside-root', level: 'warning',
     message: 'tsconfig.json extends or references a path outside the trial copy.',
     suggestion: 'Run from the monorepo root so the copy includes the referenced packages and configurations.' });
   if (runner.name === 'unknown') {
-    warnings.push({ code: 'runner-unknown', level: 'warning', message: 'No Vitest, node:test or Playwright setup was found in this directory.',
-      suggestion: manifest.workspaces ? 'This looks like a workspace root: run doctor on the package that holds the tests.' : 'Pass --runner vitest|node|playwright if the project uses one of them.' });
+    warnings.push({ code: 'runner-unknown', level: 'warning', message: 'No Vitest, node:test, e2e or Playwright setup was found in this directory.',
+      suggestion: manifest.workspaces ? 'This looks like a workspace root: run doctor on the package that holds the tests.' : 'Pass --runner vitest|node|playwright|e2e if the project uses one of them.' });
   } else if (runner.installed === false) {
-    warnings.push({ code: 'runner-not-installed', level: 'warning', message: `${runner.name === 'vitest' ? 'Vitest' : 'Playwright'} is not installed here.`, suggestion: 'Install the dependencies of the project first.' });
+    warnings.push({ code: 'runner-not-installed', level: 'warning', message: `${runner.name === 'e2e' ? 'e2e' : runner.name === 'vitest' ? 'Vitest' : 'Playwright'} is not installed here.`, suggestion: 'Install the dependencies of the project first.' });
   }
   if (runner.others.length) {
     warnings.push({ code: 'several-runners', level: 'info', message: `The project also uses ${runner.others.join(' and ')}. One run takes one runner.`,
@@ -502,7 +528,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   if (largeCopy) {
     warnings.push({ code: 'large-copy', level: 'warning',
       message: `Each trial copy holds ${plural(copy.files, 'file')} (${formatBytes(copy.bytes)}), most of it in ${copy.largest.map(({ path }) => printable(path)).join(', ')}.`,
-      suggestion: ignored.length ? 'Leave ignored files out with --copy-exclude-gitignore, or name directories with --copy-exclude <PATH>.' : 'Leave directories out with --copy-exclude <PATH>.' });
+      suggestion: ignored.length ? `Leave ignored files out with ${copyFlags.map(shellArgument).join(' ')}, or name directories with --copy-exclude <PATH>.` : 'Leave directories out with --copy-exclude <PATH>.' });
   }
   if (!scope.length) warnings.push({ code: 'no-sources', level: 'warning', message: 'No source file was found.', suggestion: 'Name the files to analyze.' });
   if (estimate.unparsedFiles.length) {
@@ -519,7 +545,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     size: { sourceFiles: sources.length, testFiles: tests.length, copy },
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
-    recommended: recommend({ project: argument, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, copyFlags: largeCopy && ignored.length ? ['--copy-exclude-gitignore'] : [] }),
+    recommended: recommend({ project: argument, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, copyFlags: largeCopy && ignored.length ? copyFlags : [] }),
     ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', argument, '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name])),
       reason: `Later: only the lines changed since ${printable(git.base)}.` } } : {}),
   };

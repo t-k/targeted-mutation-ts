@@ -628,7 +628,7 @@ function classifyUndoOutcome(
   const loadErrors = Array.isArray(runResult.moduleErrors)
     ? runResult.moduleErrors
     : ((runResult.errors?.length ?? 0) > 0 && Array.isArray(runResult.tests) && runResult.tests.length < (baseline.tests?.length ?? 0) ? runResult.errors ?? [] : []);
-  const unloadable = options.runner !== 'playwright' && runResult.status === 'error' && loadErrors.length > 0 && Array.isArray(runResult.tests);
+  const unloadable = options.runner !== 'playwright' && options.runner !== 'e2e' && runResult.status === 'error' && loadErrors.length > 0 && Array.isArray(runResult.tests);
   const status = unloadable ? 'load_error' : verdict(runResult, baseline);
   const entry: MutantRecord = { ...mutant, status, evidence: 'reexecuted',
     ...(unloadable ? { statusReason: 'The suite did not load: ' + String(loadErrors[0]).split('\n')[0] } : {}),
@@ -703,6 +703,7 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
       tests: baseline.tests?.length ?? 0,
       ...(baseline.files?.length ? { files: baseline.files } : {}),
       ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
+      ...(baseline.hints ? { hints: baseline.hints } : {}),
       output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
     } };
   }
@@ -737,7 +738,7 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
   const report: UndoReport = { schemaVersion: 1, runner: options.runner ?? 'vitest', mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
   if (!trials.length) return report;
   const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials ?? (sourceTrialsAsync as NonNullable<UndoRunner['sourceTrialsAsync']>);
-  const concurrency = options.runner === 'playwright' ? 1 : (options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1)));
+  const concurrency = options.runner === 'playwright' || options.runner === 'e2e' ? 1 : (options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1)));
   const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, { ...options, concurrency }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options);
   const reused = reusableBaseline(options);
   if (!reused) options.onProgress?.(baselineProgress);
@@ -759,6 +760,7 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
       tests: baseline.tests?.length ?? 0,
       ...(baseline.files?.length ? { files: baseline.files } : {}),
       ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
+      ...(baseline.hints ? { hints: baseline.hints } : {}),
       output: baseline.output, errors: baseline.errors, failedTests: failedTests(baseline),
     } };
   }

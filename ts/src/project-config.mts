@@ -75,8 +75,8 @@ function isRelativeInsideCurrentDir(rawPath: unknown): boolean {
   return Boolean(rel) && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
 }
 
-const PROJECT_CONFIG_FILE_RE = /^(?:vite|vitest|playwright|stryker)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
-const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const PROJECT_CONFIG_FILE_RE = /^(?:vite|vitest|playwright|e2e|stryker)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
+const TEST_FILE_RE = /\.(?:test|spec|e2e)\.[cm]?[jt]sx?$/i;
 
 function hasProjectConfigMarkers(dir: string): boolean {
   for (const marker of ['package.json', 'tsconfig.json', CONFIG_JSON, CONFIG_MJS]) {
@@ -520,7 +520,7 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
             try {
               const suffixes = new Set<string>();
               for (const file of readdirSync(resolve(root, entry), { withFileTypes: true })) {
-                const suffix = file.isFile() && file.name.match(/\.(?:test|spec)\.[cm]?[jt]sx?$/)?.[0];
+                const suffix = file.isFile() && file.name.match(/\.(?:test|spec|e2e)\.[cm]?[jt]sx?$/)?.[0];
                 if (suffix) suffixes.add(suffix);
               }
               if (suffixes.size) {
@@ -768,7 +768,7 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
     // `related` only works with Vitest; under another runner it is dropped here, so the configured tests still apply
     // instead of giving way to a selection that never happens.
     const runner = values.runner ?? 'vitest';
-    if (runner === 'node' || runner === 'playwright') {
+    if (runner !== 'vitest') {
       onWarning?.(`Ignoring "related" from ${sourceName}: --related requires Vitest`);
     } else {
       assignFromConfig('related', true);

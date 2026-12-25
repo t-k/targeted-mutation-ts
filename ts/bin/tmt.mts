@@ -358,9 +358,12 @@ try {
     } else {
       runValues['type-check'] = 'auto';
     }
-    if (runValues.runner !== undefined && !['vitest', 'playwright', 'node'].includes(runValues.runner)) throw new Error('Expected --runner vitest|playwright|node');
-    if (runValues.project?.length && runValues.runner !== 'playwright') {
-      warnOrThrowConfigOption('project', '--project is only supported with Playwright');
+    if (runValues.runner !== undefined && !['vitest', 'playwright', 'node', 'e2e'].includes(runValues.runner)) throw new Error('Expected --runner vitest|playwright|node|e2e');
+    if (runValues.runner === 'e2e' && runValues.spec !== undefined) {
+      warnOrThrowConfigOption('spec', '--spec is unsupported with --runner e2e. Use --test to select files.');
+    }
+    if (runValues.project?.length && runValues.runner !== 'playwright' && runValues.runner !== 'e2e') {
+      warnOrThrowConfigOption('project', '--project is only supported with Playwright or e2e');
     }
     if (runValues.runner === 'node' && runValues.config !== undefined) {
       warnOrThrowConfigOption('config', '--config does not apply to --runner node');
@@ -368,12 +371,12 @@ try {
     if (runValues.runner === 'node' && runValues['displace-thresholds']) {
       warnOrThrowConfigOption('displace-thresholds', '--displace-thresholds does not apply to --runner node');
     }
-    if (runValues.related && (runValues.runner === 'playwright' || runValues.runner === 'node')) {
+    if (runValues.related && (runValues.runner === 'playwright' || runValues.runner === 'node' || runValues.runner === 'e2e')) {
       warnOrThrowConfigOption('related', '--related requires Vitest');
     }
     if (runValues.verbose && runValues['only-gaps']) throw new Error('--verbose cannot be combined with --only-gaps');
     if (runValues.mutators !== undefined && !['targeted', 'full'].includes(runValues.mutators)) throw new Error('Expected --mutators targeted|full');
-    const session = runValues.runner !== 'node' && !runValues.witnesses && !runValues.audit;
+    const session = runValues.runner !== 'node' && runValues.runner !== 'e2e' && !runValues.witnesses && !runValues.audit;
     const vitestSession = session && runValues.runner !== 'playwright';
     const nodeWorkers = runValues.runner === 'node' && !runValues.witnesses && !runValues.audit;
     if (!session && !nodeWorkers && runValues['isolated-trials']) {
@@ -382,13 +385,15 @@ try {
     if (!session && runValues['verify-trials'] !== undefined) {
       warnOrThrowConfigOption('verify-trials', '--verify-trials applies to Vitest and Playwright sessions, which --witnesses, --audit, and Node do not use');
     }
-    if (runValues.concurrency !== undefined && !vitestSession && !runValues.witnesses && runValues.runner !== 'node') {
+    if (runValues.runner === 'e2e' && runValues.concurrency !== undefined) {
+      if (Number(runValues.concurrency) !== 1) warnOrThrowConfigOption('concurrency', '--runner e2e runs serially and supports only --concurrency 1');
+    } else if (runValues.concurrency !== undefined && !vitestSession && !runValues.witnesses && runValues.runner !== 'node') {
       warnOrThrowConfigOption('concurrency', '--concurrency applies to Vitest sessions, --runner node, and --witnesses, not to --audit or Playwright');
     }
     if (runValues['undo-changes'] && (runValues.since === undefined || runValues.witnesses)) {
       throw new Error('--undo-changes requires --since REV and does not apply to --witnesses');
     }
-    if (runValues['suggest-assertions'] && (runValues.runner === 'playwright' || runValues.runner === 'node' || runValues.witnesses)) {
+    if (runValues['suggest-assertions'] && (runValues.runner === 'playwright' || runValues.runner === 'node' || runValues.runner === 'e2e' || runValues.witnesses)) {
       warnOrThrowConfigOption('suggest-assertions', '--suggest-assertions applies to the targeted and full profiles on Vitest');
     }
     if (runValues.timeout !== undefined) {
@@ -460,7 +465,7 @@ try {
       return keys;
     };
     const seenOutputs = new Map<string, string>();
-    const PROTECTED_OUTPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
+    const PROTECTED_OUTPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright|e2e)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
     const SOURCE_OR_TEST_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
     const protectedInputKeys = new Set<string>();
     for (const inputFlag of ['config', 'tsconfig', 'spec'] as const) {
@@ -741,7 +746,7 @@ try {
       if (runValues.list) {
         result = listCandidates(project, files, { ...runValues, mutators: runValues.mutators ?? 'targeted', shard: runValues.shard, sharding });
       } else if (runValues.witnesses) {
-        if (runValues.runner === 'playwright' || runValues.runner === 'node' || runValues.mutators !== undefined ||
+        if (runValues.runner === 'playwright' || runValues.runner === 'node' || runValues.runner === 'e2e' || runValues.mutators !== undefined ||
             runValues.deterministic || runValues.project || runValues.audit || runValues['displace-thresholds']) throw new Error('--witnesses runs its own Vitest source trials');
         logProgress('Running witness analysis...');
         const { analyzeWitnesses } = await import('../src/witness-analysis.mjs');
@@ -1148,7 +1153,7 @@ try {
   } else if (command === 'doctor') {
     const format = values.format ?? (process.stdout.isTTY === true ? 'text' : 'json');
     if (format !== 'text' && format !== 'json') throw new Error('Expected --format text|json for doctor');
-    if (values.runner !== undefined && !['vitest', 'playwright', 'node'].includes(String(values.runner))) throw new Error('Expected --runner vitest|playwright|node');
+    if (values.runner !== undefined && !['vitest', 'playwright', 'node', 'e2e'].includes(String(values.runner))) throw new Error('Expected --runner vitest|playwright|node|e2e');
     enablePreparedTypeScript();
     const { loadProjectConfig, mergeProjectConfig, resolveAnalyzePositionals, validateAndExpandInputs } = await import('../src/project-config.mjs');
     const { diagnoseProject, renderDoctor } = await import('../src/doctor.mjs');

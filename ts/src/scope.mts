@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { canonicalPath, copyPathIsExcluded, inside, isLinkedWorktree, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
-const sourceName = /(?<!\.d|\.test|\.spec|\.test-d|\.spec-d)\.(?:[cm]?[jt]s|[jt]sx)$/i;
-const testFileName = /\.(?:test|spec)(?:-d)?\.(?:[cm]?[jt]s|[jt]sx)$/i;
-const runnerConfig = /^(?:build|vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
+const sourceName = /(?<!\.d|\.test|\.e2e|\.spec|\.test-d|\.spec-d)\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const testFileName = /\.(?:test|spec|e2e)(?:-d)?\.(?:[cm]?[jt]s|[jt]sx)$/i;
+const runnerConfig = /^(?:build|vite|vitest|playwright|e2e)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
 const EXCLUDE_GLOB_CHARS = /[*?[\]{]/;
 
 export function normalizeExcludePattern(root: string, rawPattern: unknown): string {

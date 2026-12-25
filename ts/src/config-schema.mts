@@ -77,12 +77,12 @@ const SHARED_KEYS = new Map<string, ValueKind>([
 ]);
 
 const TOP_LEVEL_KEYS = new Map<string, ValueKind>([
-  ['runner', oneOf('vitest', 'playwright', 'node')],
+  ['runner', oneOf('vitest', 'playwright', 'node', 'e2e')],
   // Names the schema for editors, which complete and check the file with it. It changes nothing here.
   ['$schema', STRING],
 ]);
 
-export const RUNNER_SECTION_KEYS: ReadonlySet<string> = new Set(['vitest', 'playwright', 'node']);
+export const RUNNER_SECTION_KEYS: ReadonlySet<string> = new Set(['vitest', 'playwright', 'node', 'e2e']);
 
 const CONFIG_KEY_HINTS = new Map<string, string>([
   ['test', 'tests'], ['include', 'files'], ['excludes', 'exclude'], ['project', 'projects'],

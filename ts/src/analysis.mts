@@ -16,6 +16,7 @@ import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { canonicalPath, inside, runVitest, runVitestAsync, hookEnvironment, lastCopyEnvironment, withCopy } from './vitest.mjs';
 import { createProbePreloadCheck, freshProbeBinding, instrument, installProbe, rewrite } from './probe.mjs';
+import { createE2eRunner } from './e2e.mjs';
 import { runPlaywright, runPlaywrightAsync } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -757,12 +758,14 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
 
 // Runs of the suite against plain source edits, each in a fresh copy of the project.
 function plainTrials(root: string, subjects: AnalysisSubject[], options: AnalysisOptions, asynchronous: boolean) {
+  const e2e = options.runner === 'e2e' ? createE2eRunner(root, asynchronous) : undefined;
   const playwright = asynchronous ? runPlaywrightAsync : runPlaywright;
   const node = asynchronous ? runNodeTestAsync : runNodeTest;
   const vitest = asynchronous ? runVitestAsync : runVitest;
   const runnerFor = ({ trial, witness, reachingTestFiles }: AttemptSettings) => (workspace: string, temp: string, settings: RunnerSettings) => {
     const { isBaseline, witnessFile, signal } = settings;
     const timeout = ((isBaseline ? options['baseline-timeout'] : undefined) ?? options.timeout ?? 60) * 1000;
+    if (e2e) return e2e(workspace, temp, { isBaseline, tests: options.test, projects: options.project, config: options.config, timeout, signal: signal as AbortSignal | undefined, bail: trial !== undefined && !witness });
     if (options.runner === 'playwright') {
       const tests = options.test?.length && witnessFile ? [...options.test, witnessFile] : options.test;
       return playwright(workspace, temp, {
@@ -1472,7 +1475,7 @@ __tmtIt_${key}(${JSON.stringify(testName)}, () => __tmtExpect_${key}(__tmtSubjec
   return verifyWitnessRuns(baseline, originalRun, changedRun);
 }
 
-function playwrightSummary(run: RunResult) {
+function browserSummary(run: RunResult) {
   return { attempt: run.attempt, runnerPid: run.runnerPid, serverPid: run.serverPid, status: run.status,
     tests: run.tests?.map((test) => ({ ...testcase(test), browser: test.browser, worker: test.worker, status: test.status })) };
 }
@@ -1499,7 +1502,7 @@ function verifyWitnessRuns(baseline: { tests: TestCaseInfo[] }, original: RunRes
   };
 }
 
-async function analyzePlaywright(root: string, subjects: AnalysisSubject[], report: AnalysisReportState, options: AnalysisOptions, specification: { playwright?: PlaywrightSpecEntry[] }) {
+async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[], report: AnalysisReportState, options: AnalysisOptions, specification: { playwright?: PlaywrightSpecEntry[] }) {
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   const attempt = sourceTrialsAsync(root, subjects, options);
   // As on node:test, a run with an edit active that did not pass may leave external state (a database the
@@ -1581,7 +1584,7 @@ async function analyzePlaywright(root: string, subjects: AnalysisSubject[], repo
   if (!planned.length) return report;
   // One source rewrite per edit says whether the suite still passes, not whether it ran the edited code: a
   // survivor here may never have been reached, so it is no proof that the scope was exercised.
-  report.capabilities = { reachability: false };
+  report.capabilities = { reachability: false, ...(report.runner === 'e2e' ? { operandRecording: false } : {}) };
 
   let baseline: RunResult | null = null;
   if (needsExecution) {
@@ -1589,10 +1592,11 @@ async function analyzePlaywright(root: string, subjects: AnalysisSubject[], repo
     options.onProgress?.('Running baseline tests...');
     baseline = await attempt({ isBaseline: true });
     const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
-    report.baseline = playwrightSummary(baseline);
+    report.baseline = browserSummary(baseline);
     if (baseline.status !== 'passed' && !cutBySignal(options.signal, baseline)) {
       return { ...report, evaluation: 'baseline_error', baseline: {
-        ...(report.baseline as ReturnType<typeof playwrightSummary>),
+        ...(report.baseline as ReturnType<typeof browserSummary>),
+        ...(baseline.hints ? { hints: baseline.hints } : {}),
         ...(baseline.status === 'timeout' ? { timeoutSeconds: baselineTimeoutSeconds } : {}),
         ...(baseline.files?.length ? { files: baseline.files } : {}),
         ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
@@ -1672,7 +1676,7 @@ async function analyzePlaywright(root: string, subjects: AnalysisSubject[], repo
       id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
       original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
       edit: site.edit,
-      replacement: site.replacement, status: actualStatus, evidence: 'reexecuted', run: playwrightSummary(mutant!),
+      replacement: site.replacement, status: actualStatus, evidence: 'reexecuted', run: browserSummary(mutant!),
       ...(mutant!.statusReason ? { statusReason: mutant!.statusReason } : {}),
       ...(item.sampledPrior ? { priorKilled: priorProvenance(item.sampledPrior) } : {}),
     };
@@ -1685,7 +1689,7 @@ async function analyzePlaywright(root: string, subjects: AnalysisSubject[], repo
         const replayed = verdict(replay!, baseline!);
         await afterFailedTrial(replayed, site, replay!);
         const agrees = ['killed', 'survived'].includes(replayed) && replayed === result.status;
-        result.audit = { status: agrees ? 'agreed' : 'mismatch', source: replayed, run: playwrightSummary(replay!) };
+        result.audit = { status: agrees ? 'agreed' : 'mismatch', source: replayed, run: browserSummary(replay!) };
         if (!agrees && ['killed', 'survived'].includes(result.status)) result.status = 'unstable';
       }
     }
@@ -2167,7 +2171,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
   if (!subjects.length) return { report };
 
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};
-  if (report.runner === 'playwright') return { report: await analyzePlaywright(root, subjects, report, options, specification) };
+  if (report.runner === 'playwright' || report.runner === 'e2e') return { report: await analyzeBrowserRewrites(root, subjects, report, options, report.runner === 'e2e' ? {} : specification) };
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   // Keep single-worker trace ordering when --deterministic or --audit compares trace replay order index-by-index.
   const baselineWorkers = (options.deterministic || options.audit) ? 1 : (options['baseline-workers'] ?? 1);

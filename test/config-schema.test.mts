@@ -17,7 +17,7 @@ const kinds = {
   string: { expected: 'a string', good: ['a'], bad: [1, true, null, {}, ['a']] },
   boolean: { expected: 'true or false', good: [true, false], bad: ['true', 0, 1, null, {}, [true]] },
   count: { expected: 'a whole number', good: [0, 60, '60'], bad: [1.5, -1, '1.5', 'soon', '', true, null, {}, [60]] },
-  runner: { expected: '"vitest" or "playwright" or "node"', good: ['vitest', 'playwright', 'node'], bad: ['jest', '', null, ['node']] },
+  runner: { expected: '"vitest" or "playwright" or "node" or "e2e"', good: ['vitest', 'playwright', 'node', 'e2e'], bad: ['jest', '', null, ['node']] },
   mutators: { expected: '"targeted" or "full"', good: ['targeted', 'full'], bad: ['ful', '', null, ['full']] },
   workerEnv: { expected: 'an object of NAME: VALUE strings', good: [{}, { PORT: '1', N: 2 }, Object.assign(Object.create(null), { PORT: '1' })], bad: ['PORT=1', ['PORT=1'], null, 1, true] },
 };
@@ -42,7 +42,7 @@ describe('project configuration is checked before it is used', () => {
     // The section of a runner that is not active counts as much as the active one.
     const places: Array<[string, (value: unknown) => Record<string, unknown>]> = [[key, value => ({ [key]: value })]];
     if (key !== 'runner') {
-      for (const section of ['vitest', 'playwright', 'node']) places.push([`${section}.${key}`, value => ({ [section]: { [key]: value } })]);
+      for (const section of ['vitest', 'playwright', 'node', 'e2e']) places.push([`${section}.${key}`, value => ({ [section]: { [key]: value } })]);
     }
     it(`${key} takes only its own type`, () => {
       for (const [name, place] of places) {
@@ -82,7 +82,7 @@ describe('project configuration is checked before it is used', () => {
   });
 
   it('a runner section is an object, may be left out, and holds no further section', () => {
-    for (const section of ['vitest', 'playwright', 'node']) {
+    for (const section of ['vitest', 'playwright', 'node', 'e2e']) {
       for (const value of [{}, undefined]) assert.doesNotThrow(() => merge({ [section]: value }));
       for (const value of [null, [], 'fast', false]) {
         assert.throws(() => merge({ [section]: value }), (error: Error) => error.message.endsWith(`"${section}" section: expected an object, got ${shown('section', value)}`));
@@ -150,7 +150,7 @@ describe('project configuration is checked before it is used', () => {
       [new Settings(), 'class instance'], [Object.create({ PORT: '1' }), 'class instance'], [() => ({}), 'function'],
     ];
     for (const [value, type] of values) {
-      for (const section of ['vitest', 'playwright', 'node']) {
+      for (const section of ['vitest', 'playwright', 'node', 'e2e']) {
         assert.throws(() => merge({ [section]: value }), (error: Error) => error.message.endsWith(`\n  - "${section}" section: expected an object, got ${type}`), type);
         assert.throws(() => merge({ [section]: { workerEnv: value } }), (error: Error) =>
           error.message.endsWith(`\n  - "${section}.workerEnv": expected an object of NAME: VALUE strings, got ${type}`), type);
@@ -163,7 +163,7 @@ describe('project configuration is checked before it is used', () => {
   it('an error about workerEnv names the variables and prints no value', () => {
     const secret = 's3cr3t';
     const wrong = { API_TOKEN: secret, PORT: true, HOST: [secret], KEY: { secret }, NONE: null, UNSET: undefined, 'A\u001b\n': false };
-    for (const [prefix, place] of [['', (value: unknown) => ({ workerEnv: value })], ...['vitest', 'playwright', 'node'].map(section =>
+    for (const [prefix, place] of [['', (value: unknown) => ({ workerEnv: value })], ...['vitest', 'playwright', 'node', 'e2e'].map(section =>
       [`${section}.`, (value: unknown) => ({ [section]: { workerEnv: value } })] as const)] as const) {
       assert.throws(() => merge(place(wrong)), (error: Error) => {
         assert.deepEqual(error.message.split('\n').slice(1), [['PORT', 'boolean'], ['HOST', 'array'], ['KEY', 'object'], ['NONE', 'null'], ['UNSET', 'undefined'], ['A??', 'boolean']]
@@ -185,7 +185,7 @@ describe('project configuration is checked before it is used', () => {
     const secret = 's3cr3t';
     // "PORT=123": "456" would set PORT to "123=456". What follows the "=" may be a value.
     for (const [name, text] of [['PORT=123', 'PORT=...'], [`API_TOKEN=${secret}`, 'API_TOKEN=...'], ['API-TOKEN\u009b', 'API-TOKEN?'], ['=', '=...'], ['', ''], ['1A', '1A'], ['A B', 'A B'], ['A\0', 'A?']]) {
-      for (const [prefix, place] of [['', (value: unknown) => ({ workerEnv: value })], ...['vitest', 'playwright', 'node'].map(section =>
+      for (const [prefix, place] of [['', (value: unknown) => ({ workerEnv: value })], ...['vitest', 'playwright', 'node', 'e2e'].map(section =>
         [`${section}.`, (value: unknown) => ({ [section]: { workerEnv: value } })] as const)] as const) {
         assert.throws(() => merge(place({ [name]: secret })), (error: Error) =>
           error.message.endsWith(`\n  - "${prefix}workerEnv.${text}": expected the name of an environment variable`) && !error.message.includes(secret), name);

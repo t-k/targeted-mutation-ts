@@ -302,9 +302,9 @@ Profiles (analyze):
                                 inside a warm session (Vitest, Playwright, and --runner node). Slower; for stateful suites.
 
 Runner (analyze):
-  --runner vitest|playwright|node
-                                Test runner (default: vitest).
-  --config FILE                 Vitest or Playwright config file inside the project (e.g. playwright.config.ts).
+  --runner vitest|playwright|node|e2e
+                                Test runner (default: vitest). e2e uses serial source rewrites and --strict-cache.
+  --config FILE                 Vitest, e2e or Playwright config file inside the project (e.g. playwright.config.ts).
   --test FILE                   Run only this test file or glob. Repeatable. With --related, narrows related tests.
                                 '!PATTERN' leaves test files out of the selection (e.g. --test 'test/**/*.test.ts' --test '!test/slow/**').
   --related                     Select only Vitest test files related to the target source files (Vitest only).
@@ -316,7 +316,7 @@ Runner (analyze):
   --baseline-timeout SECONDS    Time limit for the baseline suite run (defaults to --timeout).
   --baseline-workers N          Vitest workers for the baseline run (default: 1 for focused trace; --concurrency for session).
   --after-failed-trial CMD      Shell command run after a failed/timed-out/errored trial (before control) to reset external state.
-  --project NAME                Playwright project. Repeatable.
+  --project NAME                Playwright project or e2e target. Repeatable.
   --worker-env NAME=VALUE       Set NAME for the tests in every temporary copy. {worker} is the copy's worker
                                 index, {worker*STEP+BASE} a value from it (e.g. PORT={worker*10+19900}), and
                                 {tmpdir} the copy's own temporary directory (e.g. TMPDIR={tmpdir}).

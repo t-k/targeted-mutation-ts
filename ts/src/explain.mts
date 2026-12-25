@@ -430,7 +430,12 @@ export function renderTodos(report: RenderableReport | null | undefined): string
     byFile.get(file)!.push({ title, sourceTest: sourceTestLabel(diag) });
   }
 
-  if (runner === 'playwright') {
+  if (runner === 'e2e') {
+    lines.push('// e2e: add deterministic checks to the corresponding .e2e test files.');
+    for (const [file, items] of byFile) {
+      for (const { title } of items) lines.push(`// TODO ${printable(file)}: ${printable(title)}`);
+    }
+  } else if (runner === 'playwright') {
     lines.push("import { test } from '@playwright/test';");
     lines.push('');
     for (const [file, items] of byFile) {

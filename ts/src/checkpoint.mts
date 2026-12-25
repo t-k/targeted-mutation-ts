@@ -75,7 +75,7 @@ type CheckpointTarget = Pick<ScopeSubject, 'file' | 'input'>;
 const CHECKPOINT_VERSION = 1;
 export const checkpointRestoredSymbol = Symbol.for('targeted-mutation-ts/checkpoint-restored');
 const REUSABLE_STATUSES = new Set(['killed', 'survived', 'timeout', 'unreached']);
-const CONTEXT_SOURCE_FILE_RE = /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|^(?:package\.json|tsconfig(?:\.[^.]+)?\.json|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s))$/i;
+const CONTEXT_SOURCE_FILE_RE = /(?:\.(?:[cm]?[jt]s|[jt]sx|json)|^(?:package\.json|tsconfig(?:\.[^.]+)?\.json|(?:vite|vitest|playwright|e2e)(?:\.[^.]+)*\.config\.[cm]?[jt]s))$/i;
 const CONTEXT_TOOL_STATE_DIRS = new Set([
   '.claude', '.codex', '.agents', '.cursor', '.vscode', '.idea', '.github', '.husky', '.changeset',
   '.next', '.nuxt', '.svelte-kit', '.astro', '.angular', '.turbo', '.cache', '.vite', '.parcel-cache',
@@ -97,7 +97,7 @@ function toolVersion(): string {
 }
 
 const normalizePathKey = (value: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value);
-const PROTECTED_INPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
+const PROTECTED_INPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright|e2e)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
 const SOURCE_OR_TEST_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
 
 function addProtectedPath(set: Set<string>, inodes: Set<string>, fullPath: string): void {

@@ -1046,7 +1046,7 @@ export async function analyzeOperators(
     const out = await runnerFn(project, files, { ...runOptions, mutators: profile }) as SessionReport;
     return carryBaseline(finalize({ ...out, mutators: profile, operatorExecution: 'source-rewrite' }), out);
   }
-  if (runOptions.audit) return rewriting();
+  if (runOptions.audit || runOptions.runner === 'e2e') return rewriting();
   if (runOptions.runner === 'playwright') {
     let fallbackReason: string | undefined;
     if (run.analyzePlaywrightSession) {
