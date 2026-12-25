@@ -1,3 +1,4 @@
+import type { FunctionSummaryRow } from './types.mjs';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type ts from 'typescript';
@@ -104,21 +105,12 @@ function positionOf(tree: ts.SourceFile, text: string, { line, column }: SourceP
   return lineStart + indent;
 }
 
-// Survivors, gaps, and unreached edits counted per file and enclosing function, most survivors and gaps first.
+// Survivors, gaps, timeouts, and unreached edits counted per file and enclosing function, most survivors and gaps first.
 // The function is found in the project's own source (`root`); a file that cannot be read is "(unknown)".
 // Code-unit order, as for shards: the same table on every machine whatever its locale.
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-export interface FunctionSummaryRow {
-  file: string;
-  function: string;
-  line: number;
-  edits: number;
-  killed: number;
-  survived: number;
-  gaps: number;
-  unreached: number;
-}
+export type { FunctionSummaryRow } from './types.mjs';
 
 // Reports can come from a file written by an earlier version, so every field may be absent.
 interface ReportEntry {
@@ -165,7 +157,7 @@ export function summarizeByFunction(report: SummarizedReport | null | undefined,
     const key = JSON.stringify([file, where.name, where.line ?? null]);
     let row = rows.get(key);
     if (!row) {
-      row = { file, function: where.name, line: where.line ?? line, edits: 0, killed: 0, survived: 0, gaps: 0, unreached: 0 };
+      row = { file, function: where.name, line: where.line ?? line, edits: 0, killed: 0, survived: 0, gaps: 0, timeout: 0, unreached: 0 };
       rows.set(key, row);
     } else if (where.line === undefined && line < row.line) {
       row.line = line;
@@ -177,11 +169,12 @@ export function summarizeByFunction(report: SummarizedReport | null | undefined,
     row.edits++;
     if (mutant.status === 'killed') row.killed++;
     else if (mutant.status === 'survived') row.survived++;
+    else if (mutant.status === 'timeout') row.timeout++;
     else if (mutant.status === 'unreached') row.unreached++;
   }
   for (const gap of report?.diagnostics ?? []) rowFor(gap.location).gaps++;
   return [...rows.values()]
-    .filter(row => row.survived + row.gaps + row.unreached > 0)
+    .filter(row => row.survived + row.gaps + row.unreached + row.timeout > 0)
     .sort((a, b) => (b.survived + b.gaps) - (a.survived + a.gaps) || b.unreached - a.unreached ||
       compareText(a.file, b.file) || a.line - b.line || compareText(a.function, b.function));
 }

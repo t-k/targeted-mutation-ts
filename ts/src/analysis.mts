@@ -18,7 +18,7 @@ import { failedTests } from './vitest-reporter.mjs';
 import { canonicalPath, inside, checkRunnerBeforeCopy, runVitest, runVitestAsync, hookEnvironment, lastCopyEnvironment, withCopy } from './vitest.mjs';
 import { createProbePreloadCheck, freshProbeBinding, instrument, installProbe, rewrite } from './probe.mjs';
 import { createE2eRunner } from './e2e.mjs';
-import { runPlaywright, runPlaywrightAsync } from './playwright.mjs';
+import { playwrightTrialSource, runPlaywright, runPlaywrightAsync } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { checkReplay } from './lean-replay.mjs';
@@ -353,6 +353,7 @@ interface WitnessPlacement {
 }
 
 interface AttemptSettings {
+  playwright?: boolean;
   testFiles?: string[];
   tracing?: boolean;
   activate?: string;
@@ -730,7 +731,11 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
       const observable = tracing ? subject.sites.filter((site) => !site.unobserved) : [];
       if (observable.length) writeFileSync(file, instrument(workspace, subject.file, subject.input, observable as Parameters<typeof instrument>[3],
         preloaded!.has(entry) ? binding : undefined, coverageSites));
-      else if (!tracing && trial?.site.location.file === subject.file) writeFileSync(file, rewrite(subject.input, (trial.source as SourceEdit | undefined)?.edit ?? trial.edit, (trial.source as SourceEdit | undefined)?.replacement ?? trial.replacement));
+      else if (!tracing && trial?.site.location.file === subject.file) {
+        const output = rewrite(subject.input, (trial.source as SourceEdit | undefined)?.edit ?? trial.edit, (trial.source as SourceEdit | undefined)?.replacement ?? trial.replacement);
+        writeFileSync(file, settings.playwright && /\.(?:[cm]?ts|tsx)$/i.test(file)
+          ? playwrightTrialSource(file, output.toString('utf8')) : output);
+      }
     }
     let witnessFile: string | undefined;
     if (witness?.rewrite) {
@@ -806,7 +811,7 @@ function plainTrials(root: string, subjects: AnalysisSubject[], options: Analysi
       checked = true;
     }
     return makeAttempt(root, subjects, runnerFor(settings), options['copy-exclude'], new Map(),
-      { ...settings, signal: options.signal, testFiles: options.test }, options['copy-include']);
+      { ...settings, playwright: options.runner === 'playwright', signal: options.signal, testFiles: options.test }, options['copy-include']);
   };
 }
 
@@ -1721,9 +1726,9 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       trialCompleted();
       continue;
     }
-    const startupError = options.audit && report.runner === 'playwright' && actualStatus === 'error'
+    const startupError = report.runner === 'playwright' && actualStatus === 'error'
       ? mutant!.errors?.[0] : undefined;
-    const reason = trialReason(actualStatus, mutant!, baseline!) ?? (typeof startupError === 'string' ? startupError : undefined);
+    const reason = trialReason(actualStatus, mutant!, baseline!) || (typeof startupError === 'string' ? startupError : undefined);
     const result: FocusedResult = {
       id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
       original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),

@@ -3,7 +3,7 @@ import { inventoryPrefix } from './test-inventory.mjs';
 import { onlyUnstableVerdicts } from './cli-gate.mjs';
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
 import { targetedRuleList } from './targeted-rules.mjs';
-import type { SourceLocation } from './types.mjs';
+import type { FunctionSummaryRow, SourceLocation } from './types.mjs';
 
 // The report as the renderers read it. It may come from a JSON file or an earlier version, so every field is
 // optional, and text fields are printed through `printable` whatever they hold.
@@ -156,16 +156,6 @@ interface ReportedTrials {
   workerStopReasons?: Record<string, number>;
   workerStops?: ReportedWorkerStop[];
   verified?: { sampled: number; mismatches?: unknown[] };
-}
-
-interface FunctionSummaryRow {
-  file: string;
-  line: number;
-  function: string;
-  survived: number;
-  gaps: number;
-  unreached: number;
-  edits: number;
 }
 
 export interface RenderableReport {
@@ -344,7 +334,7 @@ Output & Baselines:
   --verbose                     Include killed edits in text output (hidden by default).
   --only-gaps                   Show only test gaps and summary in text output.
                                 A test gap is an edit that no test detected, with the missing input or assertion.
-  --summary by-function         Count survivors, gaps, and unreached edits per file and enclosing function
+  --summary by-function         Count survivors, gaps, timeouts, and unreached edits per file and enclosing function
                                 (text and markdown table; "functionSummary" in JSON).
   --fail-on-gaps                Exit with code 2 when one or more test gaps are reported (default).
   --no-fail-on-gaps             Do not exit with code 2 for test gaps ("failOnGaps": false in the config).
@@ -1142,10 +1132,10 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
   const functionRows = !isListed && Array.isArray(report.functionSummary) ? report.functionSummary as FunctionSummaryRow[] : [];
   if (functionRows.length) {
     if (lines.length) lines.push('');
-    lines.push('Functions (survivors, gaps, unreached):');
+    lines.push(functionRows.some(row => row.timeout > 0) ? 'Functions (survivors, gaps, unreached, timeouts):' : 'Functions (survivors, gaps, unreached):');
     for (const row of functionRows) {
       lines.push(`  ${printable(row.file)}:${row.line} ${printable(row.function)}  ` +
-        `${row.survived} survived, ${plural(row.gaps, 'gap')}, ${row.unreached} unreached (${plural(row.edits, 'edit')})`);
+        `${row.survived} survived, ${plural(row.gaps, 'gap')}, ${row.unreached} unreached${row.timeout > 0 ? `, ${plural(row.timeout, 'timeout')}` : ''} (${plural(row.edits, 'edit')})`);
     }
   }
   if (lines.length) lines.push('');
@@ -1436,9 +1426,10 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
   const functionRows = report.evaluation !== 'listed' && Array.isArray(report.functionSummary) ? report.functionSummary as FunctionSummaryRow[] : [];
   if (functionRows.length > 0) {
     const cell = (value: unknown): string => printable(value).replaceAll('|', '\\|').replaceAll('`', "'");
-    lines.push('', '| Function | Survived | Gaps | Unreached | Edits |', '|---|---:|---:|---:|---:|');
+    const showTimeout = functionRows.some(row => row.timeout > 0);
+    lines.push('', `| Function | Survived | Gaps | Unreached |${showTimeout ? ' Timeouts |' : ''} Edits |`, `|---|---:|---:|---:|---:|${showTimeout ? '---:|' : ''}`);
     for (const row of functionRows) {
-      lines.push(`| \`${cell(row.file)}:${row.line}\` \`${cell(row.function)}\` | ${row.survived} | ${row.gaps} | ${row.unreached} | ${row.edits} |`);
+      lines.push(`| \`${cell(row.file)}:${row.line}\` \`${cell(row.function)}\` | ${row.survived} | ${row.gaps} | ${row.unreached} |${showTimeout ? ` ${row.timeout ?? 0} |` : ''} ${row.edits} |`);
     }
   }
   if (renderedGaps.length > 0) {

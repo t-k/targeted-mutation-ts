@@ -145,3 +145,15 @@ export interface AnalysisReport {
   selection?: Record<string, unknown>;
   [key: string]: unknown;
 }
+
+export interface FunctionSummaryRow {
+  file: string;
+  function: string;
+  line: number;
+  edits: number;
+  killed: number;
+  survived: number;
+  gaps: number;
+  timeout: number;
+  unreached: number;
+}

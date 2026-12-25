@@ -292,13 +292,28 @@ test('function summary: groups survivors, gaps and unreached edits by file and e
   writeFileSync(join(root, 'src/lease.ts'), summarySource);
   const rows = summarizeByFunction(summaryReport(), root);
   assert.deepEqual(rows, [
-    { file: 'src/lease.ts', function: 'outer', line: 1, edits: 2, killed: 1, survived: 1, gaps: 1, unreached: 0 },
-    { file: 'src/lease.ts', function: 'Lease.renew', line: 6, edits: 1, killed: 0, survived: 1, gaps: 1, unreached: 0 },
-    { file: 'src/lease.ts', function: 'inner', line: 2, edits: 1, killed: 0, survived: 1, gaps: 0, unreached: 0 },
-    { file: 'src/lease.ts', function: '(top level)', line: 9, edits: 1, killed: 0, survived: 1, gaps: 0, unreached: 0 },
-    { file: 'src/missing.ts', function: '(unknown)', line: 1, edits: 1, killed: 0, survived: 1, gaps: 0, unreached: 0 },
-    { file: 'src/lease.ts', function: 'Lease.expire', line: 7, edits: 1, killed: 0, survived: 0, gaps: 0, unreached: 1 },
+    { file: 'src/lease.ts', function: 'outer', line: 1, edits: 2, killed: 1, survived: 1, gaps: 1, timeout: 0, unreached: 0 },
+    { file: 'src/lease.ts', function: 'Lease.renew', line: 6, edits: 1, killed: 0, survived: 1, gaps: 1, timeout: 0, unreached: 0 },
+    { file: 'src/lease.ts', function: 'inner', line: 2, edits: 1, killed: 0, survived: 1, gaps: 0, timeout: 0, unreached: 0 },
+    { file: 'src/lease.ts', function: '(top level)', line: 9, edits: 1, killed: 0, survived: 1, gaps: 0, timeout: 0, unreached: 0 },
+    { file: 'src/missing.ts', function: '(unknown)', line: 1, edits: 1, killed: 0, survived: 1, gaps: 0, timeout: 0, unreached: 0 },
+    { file: 'src/lease.ts', function: 'Lease.expire', line: 7, edits: 1, killed: 0, survived: 0, gaps: 0, timeout: 0, unreached: 1 },
   ]);
+}));
+
+test('function summary: counts timeouts even when no edits survive', () => temporaryProject(root => {
+  for (const survived of [0, 10]) {
+    const mutants = Array.from({ length: survived + 2 }, (_, i) => ({
+      status: i < survived ? 'survived' : 'timeout', location: { file: 'missing.ts', line: 1, column: 1 },
+    }));
+    const functionSummary = summarizeByFunction({ mutants }, root);
+    assert.equal(functionSummary.length, 1);
+    assert.equal(functionSummary[0].timeout, 2);
+    assert.equal(functionSummary[0].edits, survived + 2);
+    const report = { ...summaryReport(), functionSummary };
+    assert.match(renderText(report), /2 timeouts/);
+    assert.match(renderMarkdown(report), /Unreached \| Timeouts \| Edits/);
+  }
 }));
 
 test('function summary: rendered in text and markdown when present', () => {
@@ -385,8 +400,8 @@ test('function summary: top-level rows take their earliest line, entries without
     diagnostics: [{ site: 'z', kind: 'input' }],
   }, root);
   assert.deepEqual(rows, [
-    { file: 'src/names.ts', function: '(top level)', line: 1, edits: 3, killed: 0, survived: 3, gaps: 0, unreached: 0 },
-    { file: '(unknown)', function: '(unknown)', line: 0, edits: 1, killed: 1, survived: 0, gaps: 1, unreached: 0 },
+    { file: 'src/names.ts', function: '(top level)', line: 1, edits: 3, killed: 0, survived: 3, gaps: 0, timeout: 0, unreached: 0 },
+    { file: '(unknown)', function: '(unknown)', line: 0, edits: 1, killed: 1, survived: 0, gaps: 1, timeout: 0, unreached: 0 },
   ]);
   assert.deepEqual(summarizeByFunction({}, root), []);
 }));

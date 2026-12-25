@@ -706,3 +706,20 @@ test('Playwright doctor keeps the missing runner warning for a root config', t =
   assert.equal(report.runner.installed, false);
   assert.ok(codes(report).includes('runner-not-installed'));
 });
+
+test('Playwright prefers explicit imports with nested or absent config', t => {
+  for (const nested of [true, false]) {
+    const root = makeProject(t, {
+      'src/age.ts': source,
+      ...(nested ? { 'app/playwright.config.ts': "export default { testDir: 'tests', projects: [unknown] }" } : {}),
+      'app/tests/age.spec.ts': "import { test } from '@alias/fixtures'",
+      'app/e2e/age.spec.ts': "import { test } from '@playwright/test'",
+      ...Object.fromEntries(['vitest', 'jest', '@jest/globals', 'node:test'].map((name, i) =>
+        [`packages/${i}/age.test.ts`, `import { test } from '${name}'`])),
+      ...Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`app/tests/${i}.spec.ts`, ''])),
+    });
+    const report = diagnoseProject(root, [], { runner: 'playwright' });
+    assert.equal(report.size.testFiles, 23);
+    assert.match(report.recommended.command, nested ? /app\/tests\/age.spec.ts/ : /app\/e2e\/age.spec.ts/);
+  }
+});

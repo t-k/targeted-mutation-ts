@@ -317,6 +317,33 @@ test('failed Playwright baseline publishes elapsed time only in timings and omit
   assert.deepEqual(summary.timings, { baselineMs: 42, recordingMs: 42 });
 });
 
+test('Playwright audit suppresses tsc --noEmit only in rewritten TSX copies', async () => {
+  const original = 'export const adult = (age: number) => age >= 18;';
+  await project({
+    'playwright.config.js': 'module.exports = {};',
+    'age.tsx': original,
+    'node_modules/@playwright/test/package.json': '{"name":"@playwright/test","main":"cli.js"}',
+    'node_modules/@playwright/test/cli.js': `
+      const fs = require('fs');
+      const source = fs.readFileSync('age.tsx', 'utf8');
+      const changed = source !== ${JSON.stringify(original)};
+      if (changed && !source.startsWith('// @ts-nocheck\\n')) process.exit(3);
+      fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, JSON.stringify({
+        config: { rootDir: process.cwd(), projects: [] }, errors: [],
+        suites: [{ specs: [{ id: 'age', file: 'age.spec.ts', title: 'age', tests: [
+          { projectName: '', status: changed ? 'unexpected' : 'expected', results: [{ status: changed ? 'failed' : 'passed' }] }
+        ] }] }]
+      }));
+      if (changed) process.exitCode = 1;
+    `,
+  }, async root => {
+    const result = await analyzeOperators(root, ['age.tsx'], { runner: 'playwright', audit: true });
+    assert.ok(result.mutants.length > 0, JSON.stringify(result.baseline));
+    for (const mutant of result.mutants) assert.equal(mutant.status, 'killed');
+    assert.equal(readFileSync(join(root, 'age.tsx'), 'utf8'), original);
+  });
+});
+
 test('Playwright audit measures both phases, reports each edit once and diagnoses Next startup failures', async () => {
   const { analyzeOperators: analyze } = await import('../src/operator-analysis.mjs');
   await project({
@@ -366,6 +393,8 @@ test('Playwright audit measures both phases, reports each edit once and diagnose
         process.exit(1);
       }
     ` + readFileSync(cli, 'utf8'));
+    const isolated = await analyze(root, ['age.js'], { runner: 'playwright', 'isolated-trials': true });
+    assert.equal(isolated.mutants.find(m => m.status === 'error')?.statusReason, 'Server startup failed');
     const startupFailure = (await run()).mutants.find(m => m.status === 'error');
     assert.equal(startupFailure?.statusReason, 'Server startup failed');
     writeFileSync(cli, 'process.exit(1)');
