@@ -353,7 +353,20 @@ function copyBinFile(original: string, destination: string, root: string): void 
   if (statSync(original).size <= 64 * 1024) {
     const script = readFileSync(original, 'utf8');
     if (script.startsWith('#!')) {
-      for (const [, path] of script.matchAll(/\$basedir\/([^\s"':;]+)/g)) {
+      const paths: string[] = [];
+      for (const line of script.split(/\r?\n/)) {
+        if (/^\s*(?:#|(?:export\s+)?\w+=)/.test(line)) continue;
+        const references = /"\$basedir(?:_abs)?\/([^"$]+)"|\$basedir(?:_abs)?["']?\/(?:'([^']+)'|"([^"$]+)"|([^\s"':;$]+))/g;
+        for (const [, joined, single, double, bare] of line.matchAll(references)) {
+          const ref = joined ?? single ?? double ?? bare;
+          if (ref !== 'node') paths.push(ref);
+        }
+      }
+      if (!paths.length) {
+        const target = /^[ \t]*#[ \t]*cmd-shim-target=(.+)$/m.exec(script)?.[1].trim();
+        if (target) paths.push(isAbsolute(target) ? relative(dirname(original), target) : target);
+      }
+      for (const path of paths) {
         const target = resolve(dirname(destination), path);
         const rel = relative(root, target);
         if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) {

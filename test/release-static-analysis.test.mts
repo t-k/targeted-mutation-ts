@@ -69,9 +69,15 @@ test('function summaries distinguish wrapped components and assigned methods fro
     ['Model.prototype.ok = (n => n > 0) as Test;', 'Model.prototype.ok'],
     ['fn = function (n) { return n > 0; };', 'fn'],
     ['const table = { accept: React.memo(n => n > 0) };', 'accept'],
+    ['const table = { pageRange: memo(getDeps, ctx => ctx.x > 0) };', 'pageRange'],
+    ['const visible = derive(input, function (n) { return n > 0; });', 'visible'],
     ['class Form { send = memo(n => n > 0); }', 'Form.send'],
     ['const D = memo(function named(p) { return p.x > 0; });', 'named'],
     ['const E = memo(Widget, (l, r) => l.x > 0);', '(top level)'],
+    ['function Comp() { const ok = items.some(i => i > 0); }', 'Comp'],
+    ['function List() { const rows = items.filter(x => x.ok); }', 'List'],
+    ['function View() { const value = useMemo(() => n > 0, []); }', 'View'],
+    ['const rows = items.filter(x => x.ok);', '(top level)'],
     ['const data = items.map(i => i.x > 0);', '(top level)'],
     ['const done = (() => value > 0)();', '(top level)'],
     ['model[key] = n => n > 0;', '(top level)'],
@@ -79,7 +85,7 @@ test('function summaries distinguish wrapped components and assigned methods fro
   ];
   writeFileSync(join(root, file), cases.map(([source]) => source).join('\n'));
   for (const [i, [source, name]] of cases.entries()) {
-    const location = { file, line: i + 1, column: source.indexOf('> 0') + 1 };
+    const location = { file, line: i + 1, column: source.indexOf(source.includes('x.ok') ? 'x.ok' : '> 0') + 1 };
     const [summary] = summarizeByFunction({ mutants: [{ status: 'survived', location }] }, root);
     assert.deepEqual([summary.function, summary.line, summary.survived], [name, i + 1, 1], source);
   }

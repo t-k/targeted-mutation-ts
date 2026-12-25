@@ -191,7 +191,7 @@ export interface RenderableReport {
   scannedFiles?: number;
   sessionFailure?: { reason?: unknown; activeMutants?: Array<{ id?: string; file?: string; line?: number }>; [key: string]: unknown };
   shard?: { index: number; total: number };
-  audit?: { reexecuted: number };
+  audit?: { reexecuted: number; inconclusive?: number };
   sessionFallbackReason?: unknown;
   sourceApplication?: unknown;
   dynamicEditsPossible?: boolean;
@@ -1053,7 +1053,11 @@ function formatReachedHint(reachedTests: unknown): string {
 
 export function renderText(report: RenderableReport, { verbose = false, onlyGaps = false }: { verbose?: boolean; onlyGaps?: boolean } = {}): string {
   const lines: string[] = [];
-  if (report.audit) lines.push(`Audit: ${plural(report.audit.reexecuted, 'edit')} reexecuted with source-rewrite.`);
+  if (report.audit) {
+    const { reexecuted, inconclusive } = report.audit;
+    const suffix = inconclusive ? `, ${inconclusive} inconclusive` : report.runner === 'playwright' ? '' : ' with source-rewrite';
+    lines.push(`Audit: ${plural(reexecuted, 'edit')} reexecuted${suffix}.`);
+  }
   if (report.assertionSuggestions?.suggested === 0) lines.push(report.assertionSuggestions.summary);
   for (const file of report.extraction ?? []) {
     if (file.path !== 'diagnostic') continue;

@@ -1801,6 +1801,19 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
     }
     trialCompleted();
   }
+  if (options.audit && report.runner === 'playwright') {
+    let reexecuted = 0;
+    let inconclusive = 0;
+    for (const mutant of report.mutants) {
+      let status = mutant.audit?.status;
+      if (!mutant.audit && typeof mutant.auditStatus === 'string') {
+        status = definitive(mutant.auditStatus) ? 'reexecuted' : 'inconclusive';
+      }
+      if (status === 'reexecuted') reexecuted++;
+      if (status === 'inconclusive') inconclusive++;
+    }
+    report.audit = { reexecuted, ...(inconclusive ? { inconclusive } : {}) };
+  }
   if (needsExecution) report.timings = { ...report.timings, trialsMs: Math.max(0, Date.now() - trialsStartedAt) };
   return finishRewrites(report, options);
 }

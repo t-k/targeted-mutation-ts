@@ -324,10 +324,14 @@ test('Playwright audit measures both phases, reports each edit once and diagnose
     'age.js': 'exports.adult = age => age >= 18;',
     'node_modules/@playwright/test/package.json': '{"name":"@playwright/test","main":"cli.js"}',
     'node_modules/@playwright/test/cli.js': `
+      const source = require('fs').readFileSync('age.js', 'utf8');
+      const failed = source.includes('tmt:ignore') && source.includes('age <= 12');
+      if (failed) process.exitCode = 1;
+      const timeout = source.includes('exports.child') && source.includes('age > 18');
       require('fs').writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, JSON.stringify({
         config: { rootDir: process.cwd(), projects: [{ name: 'chromium' }] }, errors: [],
         suites: [{ specs: [{ id: 'age', file: 'age.spec.js', title: 'age', tests: [
-          { projectName: 'chromium', status: 'expected', results: [{ status: 'passed' }] }
+          { projectName: 'chromium', status: timeout || failed ? 'unexpected' : 'expected', results: [{ status: timeout ? 'timedOut' : failed ? 'failed' : 'passed' }] }
         ] }] }]
       }));
     `,
@@ -345,7 +349,15 @@ test('Playwright audit measures both phases, reports each edit once and diagnose
     assert.equal(result.audit?.reexecuted, result.mutants.length);
     for (const mutant of result.mutants) assert.equal((mutant.audit as { status?: string } | undefined)?.status, 'reexecuted');
     assert.equal(messages.filter(message => message.startsWith('Trials:')).length, result.mutants.length);
-    writeFileSync(join(root, 'node_modules/@playwright/test/cli.js'), 'process.exit(1)');
+    writeFileSync(join(root, 'age.js'), '// tmt:ignore adult boundary\nexports.adult = age => age >= 18;\n// tmt:ignore child boundary\nexports.child = age => age < 12;');
+    const ignored = await analyze(root, ['age.js'], { runner: 'playwright', audit: true, 'audit-ignores': true });
+    assert.deepEqual(ignored.mutants.map(m => m.auditStatus).sort(), ['killed', 'timeout']);
+    assert.deepEqual(ignored.audit, { reexecuted: 1, inconclusive: 1 });
+    writeFileSync(join(root, 'age.js'), 'exports.adult = age => age >= 18; exports.child = age => age < 12;');
+    const mixed = await run();
+    assert.equal(mixed.mutants.filter(m => m.status === 'timeout').length, 1);
+    assert.deepEqual(mixed.audit, { reexecuted: 1, inconclusive: 1 });
+    writeFileSync(cli, 'process.exit(1)');
     assert.doesNotMatch(JSON.stringify((await run()).baseline), /next dev --webpack/);
     for (const message of ['No tests found', 'Project(s) "foo" not found', 'Turbopack failed']) {
       writeFileSync(join(root, 'node_modules/@playwright/test/cli.js'), `console.error(${JSON.stringify(message)}); process.exit(1)`);
@@ -555,29 +567,51 @@ test('workspace npm links and pnpm shims run the copied CLI', { skip: process.pl
   assert.equal(readFileSync(join(root, 'packages/tool/cli.js'), 'utf8'), 'console.log("original")');
 }));
 
-test('pnpm shims use the original only when the workspace store is outside the copy', { skip: process.platform === 'win32' }, () => project({
-  'package.json': '{}',
-  'packages/app/package.json': '{}',
-  'node_modules/.pnpm/tool/cli.js': 'console.log(JSON.stringify(process.argv.slice(2)))',
-  'packages/app/node_modules/.bin/tool': `#!/bin/sh
+const shimTarget = '../../../../node_modules/.pnpm/tool/cli.js';
+for (const [format, command] of [
+  ['absolute metadata', `"$basedir_abs"/'${shimTarget}'`],
+  ['stale metadata', `"$basedir_abs"/'${shimTarget}'`],
+  ['absolute metadata only', '"$basedir_abs/$target"'],
+  ['single quoted spaces', `"$basedir_abs"/'../dir with space/../${shimTarget.slice(3)}'`],
+  ['double quoted spaces', `"$basedir/../dir with space/../${shimTarget.slice(3)}"`],
+  ['legacy', `"$basedir/${shimTarget}"`],
+  ['pnpm 12', `"$basedir_abs"/'${shimTarget}'`],
+  ['metadata only', '"$basedir_abs/$target"'],
+  ['pnpm 12 without metadata', `"$basedir_abs"/'${shimTarget}'`],
+] as const) {
+  test(`${format} pnpm shims use the original only when the workspace store is outside the copy`, { skip: process.platform === 'win32' }, () => project({
+    'package.json': '{}',
+    'packages/app/package.json': '{}',
+    'node_modules/.pnpm/tool/cli.js': 'console.log(JSON.stringify(process.argv.slice(2)))',
+    'packages/app/node_modules/.bin/tool': `#!/bin/sh
 basedir=$(dirname "$0")
 export PATH="$basedir/../bin:$PATH"
-exec node "$basedir/../../../../node_modules/.pnpm/tool/cli.js" "$basedir" "$@"
+basedir_abs=$basedir
+${format === 'stale metadata' ? '# cmd-shim-target=../../../../../tool/cli.js' : format === 'pnpm 12' || format === 'metadata only' ? '# cmd-shim-target=' + shimTarget : ''}
+target='${shimTarget}'
+exec node ${command} "$basedir" "$@"
 `,
-}, root => {
-  const app = join(root, 'packages/app');
-  const bin = 'node_modules/.bin/tool';
-  chmodSync(join(app, bin), 0o755);
-  const check = (command: string, expected: string) => {
-    const output = execFileSync(command, ['two words'], { encoding: 'utf8' });
-    assert.deepEqual(JSON.parse(output), [dirname(expected), 'two words']);
-  };
-  withCopy(app, copy => check(join(copy, bin), join(app, bin)));
-  withCopy(root, copy => {
-    const command = join(copy, 'packages/app', bin);
-    check(command, command);
-  });
-}));
+  }, root => {
+    const app = join(root, 'packages/app');
+    const bin = 'node_modules/.bin/tool';
+    mkdirSync(join(app, 'node_modules/dir with space'));
+    if (format.startsWith('absolute')) {
+      const path = join(app, bin);
+      const metadata = '# cmd-shim-target=' + resolve(dirname(path), shimTarget);
+      writeFileSync(path, readFileSync(path, 'utf8').replace('basedir=', metadata + '\nbasedir='));
+    }
+    chmodSync(join(app, bin), 0o755);
+    const check = (command: string, expected: string) => {
+      const output = execFileSync(command, ['two words'], { encoding: 'utf8' });
+      assert.deepEqual(JSON.parse(output), [dirname(expected), 'two words']);
+    };
+    withCopy(app, copy => check(join(copy, bin), join(app, bin)));
+    withCopy(root, copy => {
+      const command = join(copy, 'packages/app', bin);
+      check(command, command);
+    });
+  }));
+}
 
 test('warm controls tolerate render jitter but reject reachability changes and failures', async () => {
   const { verifyPlaywrightControl } = await import('../src/playwright-plan.mjs');

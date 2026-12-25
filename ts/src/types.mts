@@ -126,7 +126,7 @@ export interface WeakenedSummary {
 }
 
 export interface AnalysisReport {
-  audit?: { reexecuted: number };
+  audit?: { reexecuted: number; inconclusive?: number };
   schemaVersion: number;
   runner: string;
   evaluation: string;

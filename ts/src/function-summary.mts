@@ -7,8 +7,10 @@ import { inside } from './vitest.mjs';
 
 const SCRIPT = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 
+const collectionMethods = new Set(['map', 'flatMap', 'filter', 'some', 'every', 'reduce', 'reduceRight', 'find', 'findLast', 'findIndex', 'findLastIndex', 'forEach', 'sort', 'toSorted']);
+
 // The name a function-like node goes by, or null for an anonymous one (whose enclosing function is used).
-function functionName(ts: TypeScriptApi, node: ts.Node, tree: ts.SourceFile): string | null | undefined {
+function functionName(ts: TypeScriptApi, node: ts.Node, tree: ts.SourceFile, hasNamedOuter: boolean): string | null | undefined {
   const nameOf = (name: ts.Node): string => (ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)
     ? name.text
     : name.getText(tree));
@@ -31,6 +33,7 @@ function functionName(ts: TypeScriptApi, node: ts.Node, tree: ts.SourceFile): st
       value = parent;
       continue;
     }
+    if (hasNamedOuter && ts.isCallExpression(parent)) return null;
     // A component is the first argument. A comparator or an arbitrary callback is not the component.
     if (ts.isCallExpression(parent) && parent.arguments[0] === value) {
       const callee = parent.expression;
@@ -40,6 +43,17 @@ function functionName(ts: TypeScriptApi, node: ts.Node, tree: ts.SourceFile): st
         value = parent;
         continue;
       }
+    }
+    if (ts.isCallExpression(parent) && parent.arguments.some(arg => arg === value)) {
+      const owner = parent.parent;
+      const callee = parent.expression;
+      // Keep collection callbacks and component comparators anonymous.
+      if (ts.isPropertyAccessExpression(callee) && collectionMethods.has(callee.name.text)) return null;
+      const first = parent.arguments[0];
+      if (parent.arguments[1] === value && ts.isIdentifier(callee) && callee.text === 'memo' &&
+          ts.isIdentifier(first) && /^[A-Z]/.test(first.text)) return null;
+      if (ts.isPropertyAssignment(owner) && owner.initializer === parent) return nameOf(owner.name);
+      if (ts.isVariableDeclaration(owner) && owner.initializer === parent && ts.isIdentifier(owner.name)) return owner.name.text;
     }
     break;
   }
@@ -65,7 +79,7 @@ function enclosingFunction(ts: TypeScriptApi, tree: ts.SourceFile, position: num
   let found: { name: string; line: number } | null = null;
   const visit = (node: ts.Node): void => {
     if (position < node.getStart(tree) || position >= node.end) return;
-    const name = functionName(ts, node, tree);
+    const name = functionName(ts, node, tree, found !== null);
     if (name) {
       const anchor = ts.isArrowFunction(node) || ts.isFunctionExpression(node) ? node.parent : node;
       found = { name, line: tree.getLineAndCharacterOfPosition(anchor.getStart(tree)).line + 1 };

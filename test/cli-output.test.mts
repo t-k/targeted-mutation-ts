@@ -334,3 +334,9 @@ test('session fallback explains comparisons without a runtime switch', () => {
   const report = { ...reports.Clean, sessionFallbackReason: 'comparison-without-runtime-switch' };
   assert.match(renderText(report), /Session fallback: .*runtime switch.*\(comparison-without-runtime-switch\)/);
 });
+
+test('Playwright audit separates inconclusive edits from confirmed results', () => {
+  const report = { ...reports.Clean, runner: 'playwright' };
+  assert.match(renderText({ ...report, audit: { reexecuted: 1, inconclusive: 1 } }), /Audit: 1 edit reexecuted, 1 inconclusive\./);
+  assert.match(renderText({ ...report, audit: { reexecuted: 2 } }), /Audit: 2 edits reexecuted\./);
+});
