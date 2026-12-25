@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.17.1
+
+### Added
+
+- JSON `timings` now includes per-phase breakdowns (`copyMs`, `extractMs`, `baselineMs`, `recordingMs`, `trialsMs`, and `suggestAssertionsMs`) alongside `totalMs`, and `--progress` explains why a Vitest warm session fell back to source rewrites.
+- `tmt doctor` now detects static `test.include` globs in Vitest configurations, root-level `test.*` entry points importing `node:test`, nested project browser mode, monorepo `tsconfig.json` parent references, missing self-referenced build outputs, unsupported runners (`tape`, `tap`, `mocha`, `ava`, `jest`), and Vitest versions older than 3.
+
+### Changed
+
+- **TypeScript 7 compatibility without overrides.** The published `targeted-mutation` package no longer declares a `typescript <7` dependency in `package.json`; TypeScript 6.0.3 is bundled internally under `build/typescript/`, allowing TypeScript 7 projects to install and run `targeted-mutation` with zero dependency conflicts.
+- `build.config.{js,mjs,cjs,ts,mts,cts}` files are excluded from default source auto-discovery (explicit file arguments still analyze them).
+- `--since` with zero changed lines now reports `noSitesReason: "no-changed-lines"` instead of `"no-source-files"`.
+- Passing `--project` on the CLI with `--runner vitest` or `--runner node` now exits with an error instead of being silently ignored (project-config `projects` warns and continues for backward compatibility).
+
+### Fixed
+
+- **Sandbox masked `.env*` copy resilience:** unreadable `.env` / `.env.*` files (`EACCES`/`EPERM`) are skipped with a single warning instead of crashing project copy, while readable `.env*` files preserve their original permissions and unreadable source/test files still fail clearly.
+- **Vitest 3 reporter loading & Vitest 1/2 diagnostics:** Vitest 3 stages the custom reporter inside the temporary workspace copy so Vite's filesystem allowlist no longer fails with `ERR_LOAD_URL`; legacy Vitest versions report exit code, stderr/stdout, and the missing `onTestRunEnd` hook instead of an empty baseline error.
+- **Workspace path normalization in test names:** Vitest and `node:test` normalize temporary copy root paths in test names to `<root>`, preventing tests containing `process.cwd()` from turning `--audit` runs into all-`unstable` (exit 0) or dropping `UNTESTED CHANGE` under `--since --undo-changes`.
+- **Post-baseline Vitest worker crashes:** a worker crash or focused recording timeout after the session baseline has passed now preserves already-evaluated edits as `incomplete` (exit 3) with `sessionFailure` instead of misreporting `baseline_error`.
+- **Scoped baseline round-trip:** `--write-baseline` and `--baseline` now record a selection digest and column position so re-running with the same `--config`, `--test`, or `--copy-exclude` applies cleanly without false partial-run warnings or mis-suppression on the same line.
+- **Vitest & `node:test` trial classification and OOM protection:** mutation-induced unhandled runtime exceptions in Vitest source-rewrite/`--audit` and module-load runtime exceptions in `--runner node` are classified as `killed` (while environment errors, `SyntaxError`, `SIGKILL`, and OOM remain `error`); child processes receive bounded `--max-old-space-size` budgets so runaway mutants cannot OOM-kill the parent CLI.
+- **Diagnostics & reporting polish:** `capabilities.operandRecording` is no longer forced to `false` on source-rewrite runs when operand recording succeeded; `--suggest-assertions` prints a summary when 0 assertions are suggested; `error` mutants include `statusReason`; interrupted `--audit` progress excludes `unevaluated` mutants from `settled`; ternary min/max boundaries (`a < b ? b : a`) and literal-neutral right operands (`x || false`, `x && true`) carry `likely-equivalent` hints.
+
 ## 0.17.0
 
 ### Changed
