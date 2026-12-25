@@ -1820,6 +1820,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
   report.capabilities = { reachability: false, ...(report.runner === 'e2e' ? { operandRecording: false } : {}) };
 
   const pendingProbes = new Set<string>();
+  const singleFiles = new Set<string>();
   const unchanged = new Set<string>();
   if (options.probeReachability) {
     const seen = new Set<string>();
@@ -1827,6 +1828,9 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       if (kind !== 'run') continue;
       if (seen.has(subject.file)) pendingProbes.add(subject.file);
       seen.add(subject.file);
+    }
+    if (report.runner === 'e2e') {
+      for (const file of seen) if (!pendingProbes.has(file)) singleFiles.add(file);
     }
   }
   const runnableCount = planned.filter(item => item.kind === 'run').length;
@@ -1908,7 +1912,16 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       report.mutants.push(interruptedSiteResult(site, options.signal).result);
       continue;
     }
-    if (pendingProbes.delete(subject.file)) {
+    const trial = { site, edit: site.edit, replacement: site.replacement, source: site.source };
+    // A single kill already demonstrates reachability. Probe only a potential survivor.
+    const early = singleFiles.has(subject.file) ? await attempt({ trial }) : undefined;
+    if (early && cutBySignal(options.signal, early)) {
+      report.mutants.push(interruptedSiteResult(site, options.signal!).result);
+      continue;
+    }
+    const earlyStatus = early && verdict(early, baseline!);
+    const delayedProbe = earlyStatus === 'survived';
+    if (pendingProbes.delete(subject.file) || delayedProbe) {
       const at = reachabilityProbeOffset(subject.file, subject.input);
       const probe = await attempt({ trial: { site, edit: [at, at], replacement: "\n;throw new Error('__tmt_reachability_probe__');\n" } });
       if (cutBySignal(options.signal, probe)) {
@@ -1917,7 +1930,17 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       }
       const status = verdict(probe, baseline!);
       await afterFailedTrial(status, site, probe);
-      if (status === 'survived') unchanged.add(subject.file);
+      if (status === 'survived') {
+        unchanged.add(subject.file);
+        if (report.runner === 'e2e') {
+          const warning = `Warning: source reachability probe for ${sanitizeText(subject.file)} did not fail the test suite; the app may be serving a prebuilt bundle (e.g. next start / vite preview) instead of loading edited source files.`;
+          if (typeof options.onProgress === 'function') {
+            options.onProgress(warning);
+          } else {
+            process.stderr.write(`${warning}\n`);
+          }
+        }
+      }
     }
     const { ignored, auditIgnored } = item;
     if (unchanged.has(subject.file)) {
@@ -1936,21 +1959,23 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
           id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
           original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
           edit: site.edit, replacement: site.replacement, status: 'unevaluated',
-          statusReason: 'No runtime switch observations were recorded and the source reachability probe exception did not fail the test suite (the app may be serving a prebuilt bundle or catching module load errors)',
+          ...(options.audit && (delayedProbe || report.runner === 'e2e') ? { audit: { status: 'inconclusive' as const, source: 'unevaluated' } } : {}),
+          statusReason: report.runner === 'e2e'
+            ? 'The source reachability probe exception did not fail the test suite (the app may be serving a prebuilt bundle such as next start / vite preview or catching module load errors)'
+            : 'No runtime switch observations were recorded and the source reachability probe exception did not fail the test suite (the app may be serving a prebuilt bundle or catching module load errors)',
           ...(item.sampledPrior ? { priorKilled: priorProvenance(item.sampledPrior) } : {}),
         });
       }
-      trialCompleted(site, 'unevaluated', 0);
+      trialCompleted(site, 'unevaluated', early?.durationMs ?? 0);
       continue;
     }
-    const trial = { site, edit: site.edit, replacement: site.replacement, source: site.source };
-    const mutant = options.signal?.aborted ? null : await attempt({ trial });
+    const mutant = early ?? (options.signal?.aborted ? null : await attempt({ trial }));
     if (cutBySignal(options.signal, mutant)) {
       report.mutants.push(interruptedSiteResult(site, options.signal!).result);
       continue;
     }
     const durationMs = mutant!.durationMs!;
-    const actualStatus = verdict(mutant!, baseline!);
+    const actualStatus = earlyStatus ?? verdict(mutant!, baseline!);
     await afterFailedTrial(actualStatus, site, mutant!);
     if (auditIgnored) {
       report.mutants.push({
@@ -1977,7 +2002,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       ...(item.sampledPrior ? { priorKilled: priorProvenance(item.sampledPrior) } : {}),
     };
     if (result.status === 'killed') result.tests = mutant!.tests!.filter((test) => test.status === 'failed').map(testcase);
-    if (options.audit && report.runner === 'playwright') {
+    if (options.audit && (report.runner === 'playwright' || report.runner === 'e2e')) {
       // The trial itself is the fresh source rewrite requested by --audit.
       result.audit = {
         status: ['killed', 'survived'].includes(actualStatus) ? 'reexecuted' : 'inconclusive',
@@ -2047,7 +2072,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
     }
     trialCompleted(site, result.status!, durationMs);
   }
-  if (options.audit && report.runner === 'playwright') {
+  if (options.audit && (report.runner === 'playwright' || report.runner === 'e2e')) {
     let reexecuted = 0;
     let inconclusive = 0;
     for (const mutant of report.mutants) {

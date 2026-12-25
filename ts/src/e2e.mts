@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import { sanitizeText } from './config-schema.mjs';
-import { browserStartupHints } from './browser-diagnostics.mjs';
+import { browserStartupHints, runnerConfig } from './browser-diagnostics.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
@@ -39,6 +39,16 @@ function lastObject(stdout: string) {
 }
 
 const startupHint = "Set app.command.log (e.g. '.e2e/logs/app.log') and app.command.startupTimeout in e2e.config.ts to inspect startup output.";
+const serverStartupHint = "Set log (e.g. '.e2e/logs/app.log') and startupTimeout in server({ ... }) (or app.command.log / app.command.startupTimeout) in e2e.config.ts to inspect startup output.";
+const APP_EXITED_EARLY = /\b(?:exited\s+with\s+(?:code|status|signal)\b|process\s+exited\b|exited\s+before\s+becoming\s+ready\b|terminated\s+with\s+(?:code|status|signal)\b|crashed\s+before\s+becoming\s+ready\b)/i;
+
+function isAppEarlyExit(error: { code?: string; message?: string }): boolean {
+  return error.code === 'APP_UNREACHABLE' && typeof error.message === 'string' && APP_EXITED_EARLY.test(error.message);
+}
+
+function startupHintFor(text: string): string {
+  return /\bserver\s*\(/.test(text) ? serverStartupHint : startupHint;
+}
 
 export function parseE2eReport(json?: string, stdout = '', bail = false, workspace?: string, projectRoot = workspace, mutation = false) {
   const tests: { id: string; file: string; name: string; project?: string; failures?: string[]; status: string }[] = [];
@@ -95,8 +105,10 @@ export function parseE2eReport(json?: string, stdout = '', bail = false, workspa
     }
     if (report.errors.length || hints.length) {
       const unreachable = mutation && !hints.length && report.errors.length &&
-        report.errors.every((error: { code?: string }) => error.code === 'APP_UNREACHABLE');
-      if (report.errors.some((error: { code?: string }) => error.code === 'APP_UNREACHABLE')) hints.push(startupHint);
+        report.errors.every((error: { code?: string; message?: string }) => error.code === 'APP_UNREACHABLE' && !isAppEarlyExit(error));
+      if (report.errors.some((error: { code?: string }) => error.code === 'APP_UNREACHABLE')) {
+        hints.push(startupHintFor([stdout, ...errors].join('\n')));
+      }
       return finish(unreachable ? 'timeout' : 'error');
     }
     if (bail && tests.some(t => t.status === 'failed')) {
@@ -153,9 +165,17 @@ export function runE2eTrial(workspace: string, temp: string, binary: string, set
       const reason = startupTimeout
         ? 'e2e timed out before any tests ran. The app dev server or service may have failed to start.'
         : result.statusReason ?? 'e2e timed out during the test run.';
-      result.hints.push(...browserStartupHints(workspace, projectRoot, [result.output, ...result.errors].join('\n'), startupTimeout, { runner: 'e2e', config }));
-      if ((startupTimeout || result.output.includes('APP_UNREACHABLE')) && !result.hints.includes(startupHint)) {
-        result.hints.push(startupHint);
+      const combined = [result.output, ...result.errors].join('\n');
+      result.hints.push(...browserStartupHints(workspace, projectRoot, combined, startupTimeout, { runner: 'e2e', config }));
+      const hint = startupHintFor(combined) === serverStartupHint
+        ? serverStartupHint
+        : startupHintFor(runnerConfig(workspace, projectRoot, { runner: 'e2e', config }));
+      if (hint === serverStartupHint) {
+        const idx = result.hints.indexOf(startupHint);
+        if (idx !== -1) result.hints[idx] = serverStartupHint;
+      }
+      if ((startupTimeout || result.output.includes('APP_UNREACHABLE')) && !result.hints.includes(startupHint) && !result.hints.includes(serverStartupHint)) {
+        result.hints.push(hint);
       }
       const tail = logs.flatMap(log => stripVTControlCharacters(log).trimEnd().split(/\r?\n/).slice(-15).map(line => sanitizeText(line).slice(-1000)));
       result.output = tail.join('\n');

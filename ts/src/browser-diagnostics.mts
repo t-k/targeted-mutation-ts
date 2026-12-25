@@ -95,7 +95,7 @@ export function usesTurbopack(next: unknown, scripts: Record<string, unknown> | 
 
 type Selection = { runner?: 'playwright' | 'e2e'; config?: string };
 
-function runnerConfig(root: string, project: string, { runner, config }: Selection) {
+export function runnerConfig(root: string, project: string, { runner, config }: Selection) {
   const paths = config ? [resolve(root, config)] : (runner ? [runner] : ['playwright', 'e2e']).flatMap(name =>
     ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map(ext => resolve(project, name + '.config.' + ext)));
   const path = paths.find(file => existsSync(file));

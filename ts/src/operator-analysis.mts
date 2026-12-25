@@ -1057,8 +1057,8 @@ export async function analyzeOperators(
       process.stderr.write('Warning: this Playwright version lacks the TestRunner API for warm sessions and operand recording. Using source-rewrite.\n');
     }
     const isPwFallback = runOptions.runner === 'playwright' && Boolean(fallbackReason);
-    const probeReachability = isPwFallback ? fallbackReason === 'no-runtime-switch-observations' : false;
-    if (probeReachability) {
+    const probeReachability = (isPwFallback && fallbackReason === 'no-runtime-switch-observations') || runOptions.runner === 'e2e';
+    if (isPwFallback && probeReachability) {
       const probeWarning = 'Warning: Playwright may be serving a prebuilt bundle. Checking whether source edits reach the running app.';
       if (typeof options.onProgress === 'function') {
         (options.onProgress as (msg: string) => void)(probeWarning);

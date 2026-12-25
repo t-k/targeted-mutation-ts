@@ -320,6 +320,169 @@ function playwrightTestDirs(file: string, patterns: string[], missingServer: () 
   return [null];
 }
 
+const PREBUILT_SERVE_RE = /^(?:next\s+start|(?:vite|astro|nuxt|svelte-kit)\s+preview)(?=\s|$)/;
+const BUILD_STEP_RE = /^(?:(?:next|vite|astro|nuxt|svelte-kit|webpack|rollup|esbuild|tsup|turbo|tsc)\s+build|(?:npm|pnpm|yarn|bun)\s+(?:--filter(?:=|\s+)\S+\s+)?(?:run\s+)?build(?::[\w-]+)?)(?=\s|$)/;
+
+export function detectPrebuiltServeCommand(configText: string, scripts: Record<string, unknown> = {}): string | undefined {
+  const ts: typeof import('typescript') = loadTypeScript();
+  const tree = ts.createSourceFile('config.ts', configText, ts.ScriptTarget.Latest);
+  const commands: string[] = [];
+  type Expr = import('typescript').Expression;
+  function words(value: Expr): string {
+    if (ts.isStringLiteralLike(value)) return value.text;
+    if (ts.isArrayLiteralExpression(value)) return value.elements.map(words).join(' ');
+    return '';
+  }
+  function collect(value: Expr): void {
+    if (ts.isArrayLiteralExpression(value) && value.elements.some(ts.isObjectLiteralExpression)) {
+      value.elements.forEach(collect);
+    } else if (ts.isObjectLiteralExpression(value)) {
+      let command = '';
+      let args = '';
+      for (const prop of value.properties) {
+        if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
+        if (prop.name.text === 'args') args = words(prop.initializer);
+        if (prop.name.text === 'command' || prop.name.text === 'executable') {
+          if (ts.isObjectLiteralExpression(prop.initializer)) collect(prop.initializer);
+          else command = words(prop.initializer);
+        }
+      }
+      if (command) commands.push(command + ' ' + args);
+    } else {
+      const command = words(value);
+      if (command) commands.push(command);
+    }
+  }
+  function visit(node: import('typescript').Node): void {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'server' && node.arguments.length) {
+      collect(node.arguments[0]);
+    }
+    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))) {
+      if (['webServer', 'app'].includes(node.name.text)) collect(node.initializer);
+      if (node.name.text === 'services' && ts.isObjectLiteralExpression(node.initializer)) {
+        for (const service of node.initializer.properties) if (ts.isPropertyAssignment(service)) collect(service.initializer);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+
+  function* steps(command: string, visiting = new Set<string>()): Generator<string> {
+    for (const part of command.split(/&&|;|\n/)) {
+      const raw = part.trim().replace(/^(?:\w+=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, '');
+      const script = /^(?:npm|pnpm|yarn|bun)\s+(?:--filter(?:=|\s+)\S+\s+)?(?:run\s+)?([\w:.-]+)(?=\s|$)/.exec(raw)?.[1];
+      if (BUILD_STEP_RE.test(raw)) yield raw;
+      else if (script && typeof scripts[script] === 'string' && !visiting.has(script)) {
+        yield* steps(scripts[script], new Set([...visiting, script]));
+      } else {
+        yield raw.replace(/^(?:npx|pnpm(?:\s+exec)?|yarn(?:\s+run)?|npm\s+run)\s+/, '');
+      }
+    }
+  }
+  for (const command of commands) {
+    for (const step of steps(command)) {
+      if (BUILD_STEP_RE.test(step)) break;
+      const match = PREBUILT_SERVE_RE.exec(step);
+      if (match) return match[0].replace(/\s+/g, ' ');
+    }
+  }
+  return undefined;
+}
+
+function e2eTestGlobs(file: string): string[] | null {
+  const text = readText(file);
+  if (!text) return null;
+  const ts: typeof import('typescript') = loadTypeScript();
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  const constants = new Map<string, import('typescript').Expression>();
+  for (const statement of tree.statements) {
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.initializer) constants.set(declaration.name.text, declaration.initializer);
+    }
+  }
+  function discardModified(node: import('typescript').Node): void {
+    let target: import('typescript').Expression | undefined;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target = node.left;
+    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Object' &&
+        node.expression.name.text === 'assign') target = node.arguments[0];
+    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        /^(?:copyWithin|fill|pop|push|reverse|shift|sort|splice|unshift)$/.test(node.expression.name.text)) target = node.expression.expression;
+    else if (ts.isDeleteExpression(node)) target = node.expression;
+    if (target) {
+      while (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target) || ts.isParenthesizedExpression(target)) target = target.expression;
+      if (ts.isIdentifier(target)) constants.delete(target.text);
+    }
+    ts.forEachChild(node, discardModified);
+  }
+  if (constants.size) discardModified(tree);
+
+  const unwrap = (expr: import('typescript').Expression): import('typescript').Expression => {
+    let current = expr;
+    while (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current)) {
+      current = current.expression;
+    }
+    return current;
+  };
+  const resolveExpr = (expr: import('typescript').Expression, seen = new Set<string>()): import('typescript').Expression => {
+    const inner = unwrap(expr);
+    if (ts.isIdentifier(inner) && !seen.has(inner.text)) {
+      const bound = constants.get(inner.text);
+      if (bound) {
+        seen.add(inner.text);
+        return resolveExpr(bound, seen);
+      }
+    }
+    return inner;
+  };
+  const option = (object: import('typescript').ObjectLiteralExpression, key: string): import('typescript').Expression | null | undefined => {
+    for (let i = object.properties.length - 1; i >= 0; i--) {
+      const property = object.properties[i];
+      if (!property.name || ts.isComputedPropertyName(property.name)) return null;
+      if ((ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === key) {
+        if (ts.isPropertyAssignment(property)) return property.initializer;
+        if (ts.isShorthandPropertyAssignment(property)) return property.name;
+        return null;
+      }
+    }
+    return undefined;
+  };
+
+  for (const statement of tree.statements) {
+    let config: import('typescript').Expression | undefined;
+    if (ts.isExportAssignment(statement)) config = statement.expression;
+    else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
+        statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        statement.expression.left.getText(tree) === 'module.exports') config = statement.expression.right;
+    if (!config) continue;
+    config = resolveExpr(config);
+    if (ts.isCallExpression(config) && ts.isIdentifier(config.expression) &&
+        (config.expression.text === 'defineConfig' || config.expression.text === 'defineE2eConfig') &&
+        config.arguments.length === 1) {
+      config = resolveExpr(config.arguments[0]);
+    }
+    if (!ts.isObjectLiteralExpression(config)) return null;
+    const rawTests = option(config, 'tests');
+    if (!rawTests) return null;
+    const resolved = resolveExpr(rawTests);
+    if (ts.isStringLiteralLike(resolved)) return resolved.text ? [resolved.text] : null;
+    if (ts.isArrayLiteralExpression(resolved)) {
+      const out: string[] = [];
+      for (const el of resolved.elements) {
+        if (ts.isSpreadElement(el)) return null;
+        const item = resolveExpr(el);
+        if (!ts.isStringLiteralLike(item)) return null;
+        if (item.text) out.push(item.text);
+      }
+      return out.length ? out : null;
+    }
+    return null;
+  }
+  return null;
+}
+
 function defaultPlaywrightConfig(files: readonly string[]): string | undefined {
   return files.find(file => STANDARD_PLAYWRIGHT_CONFIG.test(basename(file))) ?? files[0];
 }
@@ -460,6 +623,25 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
     } else if (evidence && !runner.others.includes('node')) runner.others.push('node');
   }
   if (runner.name === 'node') tests.push(...rootTests, ...nodeCandidates);
+  if (runner.name === 'e2e') {
+    const selected = options.config ?? runner.configFiles[0];
+    if (selected) {
+      const configPath = resolve(root, selected);
+      const patterns = e2eTestGlobs(configPath);
+      if (patterns?.length) {
+        const positive = patterns.filter(pattern => !pattern.startsWith('!')).map(pattern => pattern.replace(/^(?:\.\/)+/, ''));
+        const negative = patterns.filter(pattern => pattern.startsWith('!')).map(pattern => pattern.slice(1).replace(/^(?:\.\/)+/, ''));
+        if (positive.length) {
+          const configDir = dirname(configPath);
+          tests = tests.filter(file => {
+            const rel = posix(relative(configDir, resolve(root, file)));
+            if (rel.startsWith('../') || rel === '..' || isAbsolute(rel)) return false;
+            return positive.some(pattern => matchesGlob(rel, pattern)) && !negative.some(pattern => matchesGlob(rel, pattern));
+          });
+        }
+      }
+    }
+  }
   if (runner.name === 'playwright') {
     runner.configFiles = runner.configFiles.filter(file => isRunnablePlaywrightConfig(root, file));
     const fellBackToNested = !runner.configFiles.length;
@@ -577,7 +759,7 @@ export function testsOfBuildOutput(root: string, tests: string[], manifest: Pack
   const isOutput = (path: string): boolean => isAtOrInside(path, OUTPUT_DIRECTORIES) || (isAtOrInside(path, MAYBE_OUTPUT_DIRECTORIES) && isIgnored(path));
   const entryPoints = JSON.stringify([manifest.main, manifest.module, manifest.exports]).match(/[^"]+/g) ?? [];
   // An alias of the test configuration can lead the package's own name back to its sources.
-  const ownNameIsOutput = !aliases && Boolean(manifest.name) && entryPoints.some(entry => isOutput(entry.replace(/^\.\//, '')));
+  const ownNameIsOutput = !aliases && Boolean(manifest.name) && entryPoints.some(entry => isOutput(entry.replace(/^(?:\.\/)+/, '')));
   return tests.slice(0, MAX_SCANNED_TESTS).filter(file => {
     for (const [, , specifier] of readText(resolve(root, file)).matchAll(IMPORT_SPECIFIER)) {
       if (specifier.startsWith('.')) {
@@ -707,6 +889,10 @@ function testImportsSource(root: string | undefined, test: string, source: strin
   return targets.has('exact:' + sourceNoExt) || (sourceNoExt.endsWith('/index') && targets.has('dir:' + sourceNoExt.slice(0, -6)));
 }
 
+export function normalizeTestStem(value: string): string {
+  return value.replace(/[-_]+/g, '').toLowerCase();
+}
+
 export function matchingTest(source: string, tests: string[], priority: Map<string, number>, root?: string): string | undefined;
 export function matchingTest(source: string, tests: string[], priority: Map<string, number>, root: string | undefined, cache: Map<string, Set<string>>, suiteDir?: string): { test: string; imported: boolean; sameName: boolean } | undefined;
 export function matchingTest(
@@ -719,9 +905,21 @@ export function matchingTest(
 ): string | { test: string; imported: boolean; sameName: boolean } | undefined {
   const cache = importCache ?? new Map<string, Set<string>>();
   const stem = basename(source).replace(/\.[^.]+$/, '');
-  const matchesName = (test: string): boolean => {
+  const normalizedStem = normalizeTestStem(stem);
+  const nameMatch = (test: string): { sameName: boolean; exactName: boolean } => {
     const name = basename(test).replace(/\.[^.]+$/, '');
-    return name.replace(/\.(?:test|spec|e2e)$/, '') === stem || (priority.has(test) && name === stem + '-test');
+    const stripped = name.replace(/\.(?:test|spec|e2e)$/, '');
+    if (stripped === stem || (priority.has(test) && name === stem + '-test')) {
+      return { sameName: true, exactName: true };
+    }
+    if (!normalizedStem) return { sameName: false, exactName: false };
+    if (normalizeTestStem(stripped) === normalizedStem) {
+      return { sameName: true, exactName: false };
+    }
+    if (priority.has(test) && /[-_]test$/i.test(name) && normalizeTestStem(name.replace(/[-_]test$/i, '')) === normalizedStem) {
+      return { sameName: true, exactName: false };
+    }
+    return { sameName: false, exactName: false };
   };
   const shared = (test: string): number => {
     const [a, b] = [source.split('/'), test.split('/')];
@@ -730,7 +928,10 @@ export function matchingTest(
     return depth;
   };
   const candidates = tests
-    .map(test => ({ test, imported: testImportsSource(root, test, source, cache), sameName: matchesName(test) }))
+    .map(test => {
+      const { sameName, exactName } = nameMatch(test);
+      return { test, imported: testImportsSource(root, test, source, cache), sameName, exactName };
+    })
     .filter(({ imported, sameName }) => imported || sameName)
     .filter(({ test, imported }) => {
       if (imported || isCompatibleTestHierarchy(source, test)) return true;
@@ -742,8 +943,9 @@ export function matchingTest(
     Number(b.imported) - Number(a.imported) ||
     (priority.get(b.test) ?? 0) - (priority.get(a.test) ?? 0) ||
     Number(b.sameName) - Number(a.sameName) ||
+    Number(b.exactName) - Number(a.exactName) ||
     shared(b.test) - shared(a.test))[0];
-  return importCache ? best : best?.test;
+  return importCache ? (best ? { test: best.test, imported: best.imported, sameName: best.sameName } : undefined) : best?.test;
 }
 
 function scopePath(pkgRel: string | undefined, file: string, workspaceRoot?: string): string {
@@ -847,8 +1049,18 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     const local = options.config ? readManifest(dirname(resolve(root, options.config))) : manifest;
     const next = local.dependencies?.next ?? local.devDependencies?.next ?? manifest.dependencies?.next ?? manifest.devDependencies?.next;
     const dirs = options.config ? [dirname(resolve(root, options.config)), root] : [root];
-    if (usesTurbopack(next, { ...manifest.scripts, ...local.scripts }, configText, false, dirs)) {
+    const mergedScripts = { ...manifest.scripts, ...local.scripts };
+    if (usesTurbopack(next, mergedScripts, configText, false, dirs)) {
       warnings.push({ code: 'next-turbopack', level: 'warning', message: turbopackWarning, suggestion: turbopackWorkaround });
+    }
+    const prebuiltServe = detectPrebuiltServeCommand(configText, mergedScripts);
+    if (prebuiltServe) {
+      warnings.push({
+        code: 'prebuilt-server',
+        level: 'warning',
+        message: `The configured server command runs "${prebuiltServe}" without a build step, which serves prebuilt output rather than edited source files.`,
+        suggestion: 'Use a dev server command (such as next dev or vite dev) or run the build before starting the server so source edits reach the running app.',
+      });
     }
   }
   if (ciChannel) warnings.push({ code: 'playwright-ci-channel', level: 'warning', message: 'Playwright use.channel may change because tmt sets CI=true.',
