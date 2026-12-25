@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { analyzeNodeAsync, baselineRunSymbol, completeAnalysis, cutBySignal, defaultNodeConcurrency, prepareAnalysisFromTrace, sourceTrialsAsync, verdict, type AnalysisOptions } from './analysis.mjs';
+import { analyzeNodeAsync, baselineRunSymbol, completeAnalysis, cutBySignal, defaultNodeConcurrency, prepareAnalysisFromTrace, sourceTrialsAsync, trialReason, verdict, type AnalysisOptions } from './analysis.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
@@ -631,6 +631,8 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       expected = { tests: baselineTests };
     }
     const status = verdict(runResult, expected);
+    const reason = trialReason(status, runResult, expected);
+    if (reason) runResult = { ...runResult, statusReason: reason };
     if (options['after-failed-trial'] && status !== 'survived' && !cutBySignal(options.signal, runResult)) {
       const hookRes = await runAfterFailedTrialHookAsync(options['after-failed-trial'], {
         cwd: root,

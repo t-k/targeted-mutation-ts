@@ -66,3 +66,13 @@ test('only exported Vitest patterns apply, relative to each suite and respecting
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('comparison input gaps retain individual reasons even without named tests', async () => {
+  const observed = { operands: [4, 2] };
+  const diagnostics = [{ observed }, { observedInputs: [4] }, { missing: 'length 2' }, { witness: { operands: [2, 2], original: false, mutant: true, expectation: 'hypothetical-operands' } }, {}, { observed, uncertain: true }, { suggestedTest: 'existing' }]
+    .map(data => ({ kind: 'INPUT GAP', ...data }));
+  const report = await strengthenAssertions('.', { diagnostics } as any, {});
+  assert.deepEqual(report.diagnostics.map(gap => gap.unsuggestedReason),
+    ['needs-new-input', 'needs-new-input', 'needs-new-input', 'needs-new-input', 'no-reaching-test', 'unnamed-reaching-tests', undefined]);
+  assert.equal(report.assertionSuggestions.unsuggested.find(item => item.reason === 'needs-new-input').count, 4);
+});

@@ -1,3 +1,4 @@
+import { inventoryReason } from './test-inventory.mjs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { comparisonRecordsToTrace, type ComparisonSubject, type TestIdentity, type WorkerRecord } from './playwright-bridge.mjs';
@@ -645,15 +646,13 @@ export function assessIsolatedPlaywrightPass({ isoPass, plan, expectedTestIds, p
   if (isoPass.errors?.length) {
     return { status: 'error', statusReason: isoPass.errors.join('\n') };
   }
-  if (!haveHits) {
-    return {
-      status: 'unstable',
-      statusReason: 'Playwright did not reach this mutation when re-run in isolation (non-deterministic branch or leaked test state)',
-    };
-  }
+  // Isolated runs also execute other baseline tests in the selected spec files.
+  const reason = haveHits
+    ? 'Playwright ran a different set of tests than in the baseline run (test inventory mismatch)'
+    : 'Playwright did not reach this mutation when re-run in isolation (non-deterministic branch or leaked test state)';
   return {
     status: 'unstable',
-    statusReason: 'Playwright ran a different set of tests than in the baseline run (test inventory mismatch)',
+    statusReason: inventoryReason(expectedTestIds.map(id => passedTests.get?.(id) ?? { id }), isoPass.tests, undefined, reason, { isolatedBaseline: passedTests }),
   };
 }
 

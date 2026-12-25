@@ -1,3 +1,4 @@
+import { inventoryReason } from './test-inventory.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
@@ -656,8 +657,13 @@ export function detectRunSpecificTestNameHint(missingTests: unknown, extraTests:
   return `Test names appear to contain run-specific values (${ordered.join('/')}); use stable test names so baseline and instrumented runs match.`;
 }
 
-export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): string {
-  if (!['passed', 'failed'].includes(run.status)) return run.status;
+export function trialReason(status: string, run: RunResult, baseline: { tests?: TestCaseInfo[] }): string | undefined {
+  if (status !== 'unstable' || !baseline.tests) return run.statusReason;
+  const { baselineTests, bailed } = trialInventory(run, baseline);
+  return inventoryReason(baselineTests.values(), run.tests, identity, run.statusReason, { bailed });
+}
+
+function trialInventory(run: RunResult, baseline: { tests?: TestCaseInfo[] }) {
   const runTests = run.tests ?? [];
   const baselineTests = new Map<string, TestCaseInfo>((baseline.tests ?? []).map((test) => [identity(test), test]));
   // A module exception prevented registration only in the affected Node test files.
@@ -671,6 +677,12 @@ export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): s
   // that ran must still be those of the baseline. A run that passed must have run them all.
   const failedTest = run.status === 'failed' && runTests.some(test => test.status === 'failed');
   const bailed = failedTest && run.bailed === true;
+  return { runTests, baselineTests, failedTest, bailed };
+}
+
+export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): string {
+  if (!['passed', 'failed'].includes(run.status)) return run.status;
+  const { runTests, baselineTests, failedTest, bailed } = trialInventory(run, baseline);
   if (!bailed && runTests.length !== baselineTests.size) return 'unstable';
   // A title can include a value computed by the edit. Only tolerate changes with a real
   // failure and a complete inventory, even when the runner was configured to bail.
@@ -1440,6 +1452,7 @@ function diagnose(trial: FocusedTrial, result: Record<string, unknown>, root: st
       expectation: specified ? 'specification' : constantThreshold ? 'original' : 'hypothetical-operands',
     },
     ...(reachedTests?.length ? { reachedTests } : {}),
+    observed: { operands: binary },
     observedInputs: constantThreshold ? [...new Set(threshold.inputs)].sort((a, b) => a - b) : undefined,
     suggestedTest,
     ...(exampleCall ? { exampleCall } : {}),
@@ -1672,12 +1685,13 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       });
       continue;
     }
+    const reason = trialReason(actualStatus, mutant!, baseline!);
     const result: FocusedResult = {
       id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
       original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
       edit: site.edit,
       replacement: site.replacement, status: actualStatus, evidence: 'reexecuted', run: browserSummary(mutant!),
-      ...(mutant!.statusReason ? { statusReason: mutant!.statusReason } : {}),
+      ...(reason ? { statusReason: reason } : {}),
       ...(item.sampledPrior ? { priorKilled: priorProvenance(item.sampledPrior) } : {}),
     };
     if (result.status === 'killed') result.tests = mutant!.tests!.filter((test) => test.status === 'failed').map(testcase);
@@ -1690,7 +1704,11 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
         await afterFailedTrial(replayed, site, replay!);
         const agrees = ['killed', 'survived'].includes(replayed) && replayed === result.status;
         result.audit = { status: agrees ? 'agreed' : 'mismatch', source: replayed, run: browserSummary(replay!) };
-        if (!agrees && ['killed', 'survived'].includes(result.status)) result.status = 'unstable';
+        if (!agrees && ['killed', 'survived'].includes(result.status)) {
+          result.status = 'unstable';
+          const replayReason = trialReason(replayed, replay!, baseline!);
+          if (replayReason) result.statusReason = replayReason;
+        }
       }
     }
     report.mutants.push(result);
@@ -1815,6 +1833,7 @@ function interruptedSiteResult(site: CandidateSite, signal: AbortSignal) {
 
 function buildNodeTrialResult(site: CandidateSite, mutant: RunResult, baseline: { tests?: TestCaseInfo[] }): SiteOutcome {
   const status = verdict(mutant, baseline);
+  const reason = trialReason(status, mutant, baseline);
   const result = {
     id: site.id,
     site: site.id,
@@ -1826,7 +1845,7 @@ function buildNodeTrialResult(site: CandidateSite, mutant: RunResult, baseline: 
     replacement: site.replacement,
     status,
     evidence: 'reexecuted',
-    ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
+    ...(reason ? { statusReason: reason } : {}),
     ...(status === 'killed' ? { tests: (mutant.tests ?? []).filter((test) => test.status === 'failed').map(testcase) } : {}),
   };
   const diagnostic = status === 'survived'
@@ -2282,7 +2301,10 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     const coverageSites = options.deterministic ? sitesForIndependentCoverage(subjects, trace, baseline) : new Set<string>();
     const replay = await attempt({ tracing: true, isBaseline: true, coverageSites, synchronousTrace: traced.synchronousTrace });
     if (options.signal?.aborted) return interrupted();
-    report.instrumented!.stable = verdict(replay, baseline) === 'survived' && sameObservations(trace, replay.trace);
+    const replayStatus = verdict(replay, baseline);
+    report.instrumented!.stable = replayStatus === 'survived' && sameObservations(trace, replay.trace);
+    const reason = trialReason(replayStatus, replay, baseline);
+    if (replayStatus === 'unstable' && reason) report.instrumented!.statusReason = reason;
     if (!report.instrumented!.stable) trace = null;
     else if (coverageSites.size) coverage = indexFocusedCoverage(replay.trace!, coverageSites);
   }
@@ -2533,7 +2555,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         if (known?.evidence) result.evidence = known.evidence;
         else if (isSampledPrior) result.evidence = 'reexecuted';
         if (known?.[checkpointRestoredSymbol]) (result as Record<symbol, unknown>)[checkpointRestoredSymbol] = true;
-        const reason = known?.statusReason ?? source?.statusReason;
+        const reason = known?.statusReason ?? (source && trialReason(actual, source, referenceBaseline));
         if (reason) result.statusReason = reason;
         else if (actual === 'error') {
           const output = source?.output?.trim();
@@ -2566,6 +2588,9 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
       result.sourceVerdict = 'survived';
       result.status = report.instrumented!.stable === false ? 'unstable'
         : trial.observation.loaded ? 'unreached' : 'unevaluated';
+      if (result.status === 'unstable' && typeof report.instrumented!.statusReason === 'string') {
+        result.statusReason = report.instrumented!.statusReason;
+      }
       if (result.status === 'unreached') delete result.reachedTests;
       else if (result.status === 'unevaluated' && !result.statusReason) {
         result.statusReason = 'Source file was not loaded by the baseline tests';

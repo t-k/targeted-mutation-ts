@@ -792,6 +792,10 @@ try {
     });
     if (runValues.since !== undefined && sawChangedScope && result.noSitesReason === 'no-source-files' && !changedLines.size) {
       result.noSitesReason = 'no-changed-lines';
+    } else if (changedLines.size && result.evaluation === 'no_sites' && !result.noSitesReason && result.scannedFiles &&
+        !result.extraction?.some(entry => entry.path === 'diagnostic') &&
+        !runValues.witnesses && !runValues.shard && !runValues['exclude-rule']?.length) {
+      result.noSitesReason = 'no-editable-expressions-in-changed-lines';
     }
     if (interruption.signal && result) result = asInterrupted(result);
     if (!runValues.witnesses && !runValues.list) {

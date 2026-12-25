@@ -275,3 +275,19 @@ test('analyze succeeds via the TypeScript parser when the native addon is unavai
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('comparison gaps preserve observed operands for assertion suggestions', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-length-gap-'));
+  try {
+    writeFileSync(join(root, 'query.ts'), 'export function short(s: string) { return s.length < 2; }');
+    writeFileSync(join(root, 'query.test.ts'), "import { test, expect } from 'vitest'; import { short } from './query'; test('long', () => expect(short('abcd')).toBe(false));");
+    const report = analyze(root, 'query.ts', '--suggest-assertions');
+    for (const rule of ['comparison-boundary/v1', 'comparison-threshold/v1']) {
+      const gap = report.diagnostics.find(entry => entry.mutations.some(m => m.rule === rule));
+      assert.equal(gap.unsuggestedReason, 'needs-new-input', rule);
+      assert.deepEqual(gap.observed.operands, [4, 2]);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

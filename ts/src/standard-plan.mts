@@ -1,3 +1,4 @@
+import { inventoryReason } from './test-inventory.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -339,7 +340,7 @@ export function agreesWithCoverage(rows: ReadonlyArray<readonly [test: string, .
     [...rowCounts].every(([id, hits]) => plan.perTestHits.get(id) === hits);
 }
 
-export function assessTrial(trial: TrialRun, expectedTests: ReadonlyMap<string, TestIdentity>, hitLimit: number): TrialVerdict {
+export function assessTrial(trial: TrialRun, expectedTests: ReadonlyMap<string, TestIdentity>, hitLimit: number, baselineTests = expectedTests): TrialVerdict {
   const { errors, reason } = trial.snapshot;
   const moduleKey = (test: Pick<TestIdentity, 'project' | 'file'>) => JSON.stringify([test.project, test.file]);
   const failed = trial.snapshot.tests.filter(test => test.status === 'failed');
@@ -367,10 +368,10 @@ export function assessTrial(trial: TrialRun, expectedTests: ReadonlyMap<string, 
   if (hitCount > 0 && reason === 'passed' && !failed.length && [...expectedTests.keys()].every(id => actualPassed.has(id))) {
     return { status: 'survived' };
   }
-  if (hitCount === 0) {
-    return { status: 'unstable', statusReason: 'Vitest did not reach this mutation when re-run in isolation (non-deterministic branch or leaked test state)' };
-  }
-  return { status: 'unstable', statusReason: 'Vitest ran a different set of tests than in the baseline run (test inventory mismatch)' };
+  const detail = hitCount === 0
+    ? 'Vitest did not reach this mutation when re-run in isolation (non-deterministic branch or leaked test state)'
+    : 'Vitest ran a different set of tests than in the baseline run (test inventory mismatch)';
+  return { status: 'unstable', statusReason: inventoryReason(expectedTests.values(), trial.snapshot.tests, undefined, detail, { isolatedBaseline: baselineTests }) };
 }
 
 // Splits each pending mutation over the test files that reach it. A test file runs its share inside one worker.

@@ -181,6 +181,9 @@ test('a failure in tests that never ran the edit is not a kill, unless that test
   const assess = (pass: any, extra = {}) => assessIsolatedPlaywrightPass({
     isoPass: pass, plan: { ...plan, ...extra }, expectedTestIds: ['reached'], passedTests, activeId: EDIT,
   });
+  const missing = assess({ status: 'passed', totalHits: 0, tests: [{ ...identity('other'), status: 'passed' }, { ...identity('outside'), status: 'skipped' }] });
+  assert.match(missing.statusReason!, /missing "reached"/);
+  assert.doesNotMatch(missing.statusReason!, /extra /);
   assert.equal(assess(failing('reached')).status, 'killed');
   assert.equal(assess(failing('other')).status, 'unstable');
   assert.match(assess(failing('other')).statusReason!, /never ran this edit/);

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -190,6 +190,16 @@ test('discovery for a Git scope leaves out files that Git ignores and keeps new 
     assert.match(analyze('text'), /no changed lines/i);
     // A clean tree with generated output selects nothing.
     assert.deepEqual(selectScope(root, [], { since: 'HEAD' }), []);
+    write('src/kept.ts', 'export const a = 1 < 2;\n// comment only\n');
+    assert.equal(JSON.parse(analyze('json')).noSitesReason, 'no-editable-expressions-in-changed-lines');
+    write('src/broken.ts', 'export const broken = ;');
+    const broken = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, '--since', 'HEAD', '--format', 'json'], { encoding: 'utf8' });
+    const report = JSON.parse(broken.stdout);
+    assert.ok(report.extraction.some(entry => entry.path === 'diagnostic'));
+    assert.equal(report.noSitesReason, undefined);
+    rmSync(join(root, 'src/broken.ts'));
+    for (const format of ['text', 'markdown']) assert.match(analyze(format), /changed lines.*no editable expressions.*--mutators.*--mutators full/i);
+    write('src/kept.ts', 'export const a = 1 < 2;\n');
     write('src/new.ts', 'export const d = 1 < 2;\n');
     assert.deepEqual(selectScope(root, [], { since: 'HEAD' }).map(scope => scope.file), ['src/new.ts']);
     // Naming an ignored file, or a line range in it, still selects it.

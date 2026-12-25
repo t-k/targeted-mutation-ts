@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { alignNodeTrial } from '../src/node-test.mjs';
-import { verdict } from '../src/analysis.mjs';
+import { trialReason, verdict } from '../src/analysis.mjs';
 import { analyzeOperators } from '../src/operator-analysis.mjs';
 import { renderText } from '../src/cli-output.mjs';
 import { validateAndExpandInputs } from '../src/project-config.mjs';
@@ -65,7 +65,10 @@ test('node titles are part of identity even for a failed trial with equal counts
   const original = { ...a, testFile: a.file };
   const trial = { ...original, name: 'changed', status: 'failed' };
   const { tests, baselineTests } = alignNodeTrial({ files: [a.file], tests: [trial] }, { tests: [original] });
-  assert.equal(verdict({ status: 'failed', tests }, { tests: baselineTests }), 'unstable');
+  const run = { status: 'failed', tests };
+  const status = verdict(run, { tests: baselineTests });
+  assert.equal(status, 'unstable');
+  assert.match(trialReason(status, run, { tests: baselineTests }), /missing.*big.*extra.*changed/);
 });
 
 test('file summaries distinguish unevaluated edits', () => {
@@ -117,4 +120,35 @@ test('interrupted trials retain elapsed time unless a final duration was reporte
   assert.equal(sessionTrialsMs([{ trialsStartedAt: 100 }, { trialsMs: 30, trials: {} }], 825), 30);
   assert.equal(sessionTrialsMs([{ baselinePassedAt: 50 }, { error: 'teardown overran' }], 825), undefined);
   assert.equal(sessionTrialsMs([], 825), undefined);
+});
+
+test('unstable trials show bounded, single-line inventory differences', async () => {
+  const { assessTrial } = await import('../src/standard-plan.mjs');
+  const tests = [{ ...b, id: 'outside', status: 'skipped' }, { ...b, id: 'later', status: 'todo' }, { ...a, name: 'new\n\x1btitle' }, { ...b, id: 'extra', name: 'added' }];
+  const expected = [a, b, { ...b, id: 'third', name: 'third' }];
+  const result = assessTrial({ snapshot: { tests, errors: [], reason: 'passed' }, records: [{ hits: 1 }] } as any,
+    new Map(expected.map(t => [t.id, t])) as any, 100);
+  assert.equal(result.status, 'unstable');
+  assert.doesNotMatch(result.statusReason, /[\n\x1b]/);
+  assert.doesNotMatch(result.statusReason, /extra "fixed"/);
+  assert.match(result.statusReason, /renamed.*big.*new.*title.*missing.*fixed.*extra.*added.*1 more/i);
+  const text = renderText({ evaluation: 'incomplete', mutants: [{ ...result }] });
+  assert.match(text, /renamed.*new.*title/i);
+  assert.doesNotMatch(text, /Test names may change/);
+});
+
+test('unstable inventory excludes tests omitted after bail or a module load failure', () => {
+  const reference = { tests: [a, { ...b, testFile: b.file }] };
+  for (const flags of [{ bailed: true }, { failedLoadFiles: [b.file] }]) {
+    const run = { status: 'failed', tests: [{ ...a, status: 'failed' }, { ...b, id: 'new', name: 'added' }], ...flags };
+    assert.equal(trialReason(verdict(run, reference), run, reference), 'Test inventory: extra "added"');
+  }
+});
+
+test('unstable inventory shows status changes and truncates by Unicode code point', () => {
+  const name = 'x'.repeat(70) + '😀yz';
+  const reference = { tests: [{ ...a, name }] };
+  const run = { status: 'passed', tests: [{ ...a, name, status: 'skipped' }] };
+  assert.equal(trialReason(verdict(run, reference), run, reference),
+    `Test inventory: status changed "${'x'.repeat(70)}😀…" (passed → skipped)`);
 });

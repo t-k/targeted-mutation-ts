@@ -152,6 +152,7 @@ interface AssertionMutation {
 }
 
 interface AssertionDiagnostic extends DiagnosticRecord {
+  unsuggestedReason?: UnsuggestedReason;
   tests?: TestCaseResult[];
   reachedTests?: TestCaseResult[];
   reachedBy?: number;
@@ -1571,7 +1572,10 @@ export async function strengthenAssertions(root: string, report: AssertionReport
   const outcomes = new Map<AssertionDiagnostic, UnsuggestedReason | 'suggested'>();
   const finish = (): AssertionReport => {
     for (const [gap, outcome] of outcomes) {
-      if (outcome !== 'suggested' && outcome !== 'already-suggested' && suggestFromReturn(gap)) outcomes.set(gap, 'suggested');
+      delete gap.unsuggestedReason;
+      if (outcome === 'suggested' || outcome === 'already-suggested') continue;
+      if (suggestFromReturn(gap)) outcomes.set(gap, 'suggested');
+      else gap.unsuggestedReason = outcome;
     }
     report.assertionSuggestions = summarizeSuggestions(outcomes.values());
     options.onProgress?.(report.assertionSuggestions.summary);
@@ -1581,9 +1585,11 @@ export async function strengthenAssertions(root: string, report: AssertionReport
     const mutation = gap.mutations?.[0];
     const tests = gap.tests?.length ? gap.tests : gap.reachedTests;
     if (!tests?.length || !mutation || gap.suggestedTest || !gap.location?.file) {
+      const confirmedInput = gap.kind === 'INPUT GAP' && !gap.uncertain && !gap.equivalenceHint;
+      const reached = gap.reachedBy || gap.observed != null || gap.witness != null || (Array.isArray(gap.observedInputs) && gap.observedInputs.length);
       outcomes.set(gap, gap.suggestedTest ? 'already-suggested' : tests?.length ? 'no-replayable-edit'
-        : !gap.reachedBy ? 'no-reaching-test'
-        : gap.kind === 'INPUT GAP' && !gap.uncertain && !gap.equivalenceHint ? 'needs-new-input' : 'unnamed-reaching-tests');
+        : confirmedInput && (reached || gap.missing) ? 'needs-new-input'
+        : reached ? 'unnamed-reaching-tests' : 'no-reaching-test');
       continue;
     }
     let subject = subjectsByFile.get(gap.location.file);

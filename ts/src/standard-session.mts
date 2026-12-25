@@ -1043,7 +1043,7 @@ try {
                   abortSession = true;
                 }
               } else {
-                assessed = assessTrial(trial as TrialRun, judged, hitLimit);
+                assessed = assessTrial(trial as TrialRun, judged, hitLimit, tests);
                 // The files left out might have failed or been the only ones reaching this mutation.
                 if (dependent?.size && (assessed.status === 'survived' || (assessed.status === 'unstable' && trial.records.reduce((n, r) => n + r.hits, 0) === 0))) {
                   assessed = { status: 'unstable', statusReason: DEPENDENT_TESTS };

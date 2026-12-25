@@ -1,3 +1,4 @@
+import { inventoryPrefix } from './test-inventory.mjs';
 import { onlyUnstableVerdicts } from './cli-gate.mjs';
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
 import { targetedRuleList } from './targeted-rules.mjs';
@@ -374,6 +375,9 @@ export function chooseFormat(requested: string | undefined, terminal: boolean): 
 
 // Test names and runner output come from the analyzed project and can carry terminal control sequences.
 const printable = (value: unknown): string => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
+const noEditableLines = (profile = 'targeted') =>
+  `The changed lines contain no editable expressions for --mutators ${profile}.` +
+  (profile === 'full' ? '' : ' Try --mutators full to include more expression types.');
 const firstLine = (value: unknown): string => printable(value).split('\n').find(line => line.trim())?.trim() ?? '';
 const compactSnippet = (value: unknown, maxLength = 48): string => {
   const flat = printable(value).replace(/\s+/g, ' ').trim();
@@ -1115,6 +1119,8 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     }
     if (report.noSitesReason === 'no-changed-lines') {
       lines.push('No edit sites in the selected scope (no changed lines matched --since).');
+    } else if (report.noSitesReason === 'no-editable-expressions-in-changed-lines') {
+      lines.push(noEditableLines(report.mutators));
     } else if (report.noSitesReason === 'no-source-files') {
       lines.push('No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
     } else if (Number.isInteger(report.scannedFiles) && report.scannedFiles! > 0) {
@@ -1202,8 +1208,10 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
       'Select tests that do (--config, --test), or evaluate them in a second run with --skip-killed-from.');
   }
   if (report.evaluation === 'incomplete' && !report.interrupted && onlyUnstableVerdicts(mutants)) {
-    const count = mutants.filter(m => m.evidence !== 'prior-report' && m.status === 'unstable').length;
-    lines.push(`Evaluation incomplete: ${count} ${count === 1 ? 'edit was' : 'edits were'} unstable and no edit in this run reached a stable verdict. Test names may change between runs.`);
+    const unstable = mutants.filter(m => m.evidence !== 'prior-report' && m.status === 'unstable');
+    const count = unstable.length;
+    const example = unstable.find(m => typeof m.statusReason === 'string' && m.statusReason.startsWith(inventoryPrefix))?.statusReason;
+    lines.push(`Evaluation incomplete: ${count} ${count === 1 ? 'edit was' : 'edits were'} unstable and no edit in this run reached a stable verdict. ${example ? firstLine(example) : 'Test names may change between runs.'}`);
   }
   if (report.instrumented?.hint) {
     lines.push(`Note: ${firstLine(report.instrumented.hint)}`);
@@ -1298,6 +1306,10 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
   if (report.evaluation === 'no_sites') {
     if (report.noSitesReason === 'no-changed-lines') {
       lines.push('', 'No edit sites in the selected scope (no changed lines matched --since).');
+      return lines.join('\n');
+    }
+    if (report.noSitesReason === 'no-editable-expressions-in-changed-lines') {
+      lines.push('', noEditableLines(report.mutators));
       return lines.join('\n');
     }
     if (report.noSitesReason === 'no-source-files') {
