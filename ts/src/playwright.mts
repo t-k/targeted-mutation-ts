@@ -84,9 +84,22 @@ interface PlaywrightSessionEvent {
   [key: string]: unknown;
 }
 
-export function summarizePlaywrightSession(events: PlaywrightSessionEvent[], endedAt: number) {
+export function summarizePlaywrightSession(events: PlaywrightSessionEvent[], endedAt: number, diagnostic = 'Playwright session failed without a diagnostic', failure?: ReturnType<typeof formatSessionFailure>) {
   const baseEvent = events.find(event => event.baseline !== undefined);
-  const baseline = baseEvent?.baseline ? { ...baseEvent.baseline } : undefined;
+  const abnormal = failure?.exitCode || failure?.signal;
+  const baseline: PlaywrightSessionEvent['baseline'] = baseEvent?.baseline ? { ...baseEvent.baseline }
+    : abnormal ? { status: 'error', output: diagnostic } : undefined;
+  if (baseline && baseline.status !== 'passed') {
+    const errors = new Set((baseline.errors ?? []).filter(message => String(message ?? '').trim()));
+    if (typeof baseline.statusReason === 'string' && baseline.statusReason.trim()) errors.add(baseline.statusReason);
+    if (abnormal && failure) {
+      errors.add(failure.reason);
+      if (failure.stderr) errors.add(failure.stderr);
+      errors.add(`Playwright session stopped (exit ${failure.exitCode ?? failure.signal})`);
+    }
+    if (!errors.size && !baseline.output?.trim() && baseline.status === 'error') errors.add(diagnostic);
+    if (errors.size) baseline.errors = [...errors];
+  }
   const timings: Record<string, number> = {};
   if (baseline?.elapsedMs !== undefined) {
     timings.baselineMs = baseline.elapsedMs;
@@ -358,6 +371,12 @@ export default wrappedConfig;
   return wrapper;
 }
 
+export function playwrightCollectionReason(tests: readonly { status: string }[]): string | undefined {
+  if (!tests.length) return 'Playwright collected no tests. Check the selected test files and configuration.';
+  if (tests.every(test => test.status === 'skipped')) return 'All collected Playwright tests were skipped.';
+  return undefined;
+}
+
 export function classifyPlaywright(report: PlaywrightJsonReport, exitCode: number | null, workspace?: string) {
   const browsers = new Map<string, string | undefined>(report.config.projects.map((project) => [project.name, project.metadata?.tmtBrowser]));
   const fallback = report.config.metadata?.tmtBrowser;
@@ -417,7 +436,12 @@ export function classifyPlaywright(report: PlaywrightJsonReport, exitCode: numbe
     : timeout ? 'timeout' : unstable ? 'unstable'
       : exitCode === 0 && !failed && tests.some(test => test.status === 'passed') ? 'passed'
         : exitCode === 1 && failed ? 'failed' : 'error';
-  return { status, tests, files, errors: errors.map((error) => error.message), fileErrors, ...(bailed ? { bailed } : {}) };
+  const messages = errors.map(error => error.message);
+  if (!messages.length && exitCode === 0 && status === 'error') {
+    const reason = playwrightCollectionReason(tests);
+    if (reason) messages.push(reason);
+  }
+  return { status, tests, files, errors: messages, fileErrors, ...(bailed ? { bailed } : {}) };
 }
 
 // Playwright takes test files as patterns, so a path is passed with its pattern characters escaped.
@@ -548,13 +572,13 @@ function playwrightOutcome(
   }
   if (child.error || !existsSync(report)) {
     const errors = extractPlaywrightCliError(output);
-    return { status: 'error', ...(errors.length ? { errors } : {}), ...startup() };
+    return { status: 'error', errors: errors.length ? errors : [`Playwright produced no report (exit ${child.status})`], ...startup() };
   }
   try {
     const classified = classifyPlaywright(JSON.parse(readFileSync(report, 'utf8')), child.status, root);
-    if (classified.status === 'error' && (!classified.errors || !classified.errors.length)) {
+    if (classified.status === 'error' && !classified.errors.some(message => String(message ?? '').trim())) {
       const cliErrors = extractPlaywrightCliError(output);
-      if (cliErrors.length) classified.errors = cliErrors;
+      classified.errors = cliErrors.length ? cliErrors : [`Playwright ${classified.tests.length ? 'run failed' : 'collected no tests'} (exit ${child.status})`];
     }
     return { ...classified, ...(classified.status === 'error' || classified.status === 'timeout' ? startup(classified.errors) : metadata) };
   } catch (error) {
@@ -1121,9 +1145,9 @@ export async function analyzePlaywrightSession(project: string, files: string[],
 
     const completed = !interrupted && run.status === 0 && events.at(-1)?.complete === true;
     const sessionFailure = completed ? undefined : formatSessionFailure({ runnerLabel: 'Playwright', events, run });
-    const error = events.findLast(event => event.error)?.error ?? run.error?.message ??
+    const error = events.findLast(event => event.error?.trim())?.error || run.error?.message ||
       (run.stderr?.trim() || `Playwright session stopped (exit ${run.status ?? run.signal})`);
-    const summary = summarizePlaywrightSession(events, Date.now());
+    const summary = summarizePlaywrightSession(events, Date.now(), error, sessionFailure);
     Object.assign(timings, summary.timings);
     const baseline = summary.baseline ?? { status: 'error', output: error, errors: [error] };
     if (baseline.status !== 'passed') {
@@ -1145,7 +1169,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
       }
       const hints = baseline.status === 'failed' ? [] : browserStartupHints(root, options.config ? dirname(resolve(root, options.config)) : root,
         [run.stderr, baseline.output, ...(baseline.errors ?? [])].join('\n'), baseline.status === 'timeout' && baseline.startedTests === 0, { runner: 'playwright', config: options.config });
-      return { ...report, evaluation: 'baseline_error', baseline: hints.length ? { ...baseline, hints } : baseline };
+      return { ...report, evaluation: 'baseline_error', ...(sessionFailure?.exitCode || sessionFailure?.signal ? { sessionFailure } : {}), baseline: hints.length ? { ...baseline, hints } : baseline };
     }
 
     const results = new Map<string, PlaywrightSessionEvent>(events.filter((event): event is PlaywrightSessionEvent & { id: string } => event.id !== undefined).map(event => [event.id, event]));

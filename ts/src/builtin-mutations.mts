@@ -541,24 +541,22 @@ export function collectMutations(
   }
 
   const mutations: CollectedMutation[] = [];
+  // Suppression decisions count the full scan, independent of the requested lines.
+  let candidates = 0;
   let live = 0;
   // Code that a probe does not evaluate again (the index in `list[list.length - 1]`) holds no edit of its own.
   const unprobed: [number, number][] = [];
+  function fullySelected(node: TsNode): boolean {
+    const start = begin(node);
+    const last = lineOf(Math.max(start, node.end - 1));
+    for (let line = lineOf(start); line <= last; line++) if (!selected(line + 1)) return false;
+    return true;
+  }
+
   function add(name: string, node: TsNode, replacement: string, placement?: PlacementInfo, extra?: MutationExtra, from?: StrykerDirectiveRule | null): void {
     if (excludedRuleSet.has(name)) return;
     const start = begin(node);
     if (extra?.targeted && unprobed.some(([from, to]) => from <= start && node.end <= to)) return;
-    if (extra?.selectionSpan) {
-      const [selStart, selEnd] = extra.selectionSpan;
-      const lastOffset = Math.max(selStart, selEnd - 1);
-      let inSelected = false;
-      for (let line = lineOf(selStart); line <= lineOf(lastOffset) && !inSelected; line++) {
-        inSelected = selected(line + 1);
-      }
-      if (!inSelected) return;
-    } else {
-      for (let line = lineOf(start); line <= lineOf(node.end); line++) if (!selected(line + 1)) return;
-    }
     const exprLine = lineOf(start);
     const exprCol = start - starts[exprLine] + 1;
     const reportStart = extra?.reportOffset ?? start;
@@ -620,6 +618,16 @@ export function collectMutations(
     }
     // A shift switch is not a mutation of the set, so it does not count for the rules about statement removals.
     if (ignored === undefined && extra?.shift === undefined && extra?.targeted === undefined) live++;
+    candidates++;
+    if (extra?.selectionSpan || name !== 'BlockStatement') {
+      const [selStart, selEnd] = extra?.selectionSpan ?? [start, node.end];
+      const lastOffset = Math.max(selStart, selEnd - 1);
+      let inSelected = false;
+      for (let line = lineOf(selStart); line <= lineOf(lastOffset) && !inSelected; line++) {
+        inSelected = selected(line + 1);
+      }
+      if (!inSelected) return;
+    } else if (!fullySelected(node)) return;
     mutations.push({ name, start, end: node.end, replacement, ...(placement ?? expressionPlacement(node, replacement)), ...extra,
       ...(ignored === undefined ? {} : { ignored }),
       ...(ignoredSourceLine === undefined ? {} : { ignoredSourceLine }) });
@@ -1627,7 +1635,7 @@ export function collectMutations(
           const [ia, ib] = inner.arguments;
           const ordered = innerPos === 0 ? [ia, ib, outerOther] : [outerOther, ia, ib];
           const pures = ordered.map(arg => written(arg) ? 1 : 0);
-          const beforeClamp = mutations.length;
+          const beforeClamp = candidates;
           const edit = probed(node, 'clamp', ordered, { clampMeta: { outer: name, inner: innerName, innerPos, pures } });
           edit(targetedRules.clampBound, 'dropOuter', source(inner), { boundKind: name === 'min' ? 'upper' : 'lower' });
           const aLit = written(ia);
@@ -1640,7 +1648,7 @@ export function collectMutations(
             edit(targetedRules.clampBound, keepIdx === 0 ? 'dropInnerB' : 'dropInnerA', innerReplacement,
               { boundKind: innerName === 'min' ? 'upper' : 'lower' });
           }
-          if (mutations.length > beforeClamp) skippedMathCalls.add(inner);
+          if (candidates > beforeClamp) skippedMathCalls.add(inner);
           return;
         }
         if (!staysInPlace(args[0]) && !staysInPlace(args[1])) {
@@ -2515,7 +2523,7 @@ export function collectMutations(
     }
     const skipsBefore = skips;
     if (ts.isExpressionStatement(node)) statementStart = begin(node.expression);
-    const before = mutations.length;
+    const before = candidates;
     if (ts.isBinaryExpression(node)) binary(node);
     if (targeted && (ts.isCallExpression(node) || ts.isNewExpression(node))) optionEdits(node);
     if (targeted && ts.isBinaryExpression(node)) targetedEdits(node);
@@ -2559,7 +2567,7 @@ export function collectMutations(
       const head = text.slice(begin(node), node.statements.pos);
       add('ConditionalExpression', node, head, { kind: 'case', placement: [begin(node), node.end], bodyStart: node.statements.pos, mutated: head });
     }
-    const own = mutations.length;
+    const own = candidates;
     const liveBefore = live;
     ts.forEachChild(node, visit);
     // Removing a whole call or throw is kept only when nothing inside the statement is mutated on its own.

@@ -8,7 +8,7 @@ import { verdict } from '../src/analysis.mjs';
 import { renderMarkdown, renderText } from '../src/cli-output.mjs';
 import { describeCiWebServerDifference, warnCiDependentWebServer } from '../src/playwright-config.mjs';
 import { expectTimeoutCapMs, isExpectWait, isMaxFailuresNotice } from '../src/playwright-plan.mjs';
-import { buildPlaywrightTestArgs, classifyPlaywright, createPlaywrightConfigWrapper } from '../src/playwright.mjs';
+import { buildPlaywrightTestArgs, classifyPlaywright, createPlaywrightConfigWrapper, playwrightCollectionReason, runPlaywright, summarizePlaywrightSession } from '../src/playwright.mjs';
 import { withCopy } from '../src/vitest.mjs';
 
 async function project(files: Record<string, string>, action: (root: string) => unknown) {
@@ -431,4 +431,65 @@ test('wait-only webServer accepts managed loopback origins and requires readines
     assert.deepEqual(webServer.wait.stdout, /ready/);
     assert.deepEqual(JSON.parse(readFileSync(originsFile, 'utf8')), ['http://localhost:3100']);
   }));
+});
+
+test('an empty Playwright baseline surfaces the session load error', () => {
+  const { baseline } = summarizePlaywrightSession([{ baseline: { status: 'error', errors: [], output: '', failedTests: [] } }], 0, 'Cannot load unit.test.ts');
+  assert.equal(baseline?.status, 'error');
+  assert.match(renderText({ evaluation: 'baseline_error', baseline }), /ERROR Cannot load unit.test.ts/);
+});
+
+test('silent Playwright CLI collection failure reports the exit code', async () => {
+  await project({
+    'playwright.config.ts': 'export default {}',
+    'node_modules/@playwright/test/package.json': '{"name":"@playwright/test","version":"1.65.0"}',
+    'node_modules/@playwright/test/cli.js': 'process.exit(3)',
+  }, root => {
+    const baseline = runPlaywright(root, root, { isBaseline: true });
+    assert.equal(baseline.status, 'error');
+    assert.match(renderText({ evaluation: 'baseline_error', baseline }), /ERROR Playwright .*exit 3/);
+  });
+});
+
+test('a Playwright report with no tests or reporter errors explains the empty baseline', async () => {
+  await project({
+    'playwright.config.ts': 'export default {}',
+    'node_modules/@playwright/test/package.json': '{"name":"@playwright/test","version":"1.65.0"}',
+    'node_modules/@playwright/test/cli.js': `
+      require('node:fs').writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE,
+        JSON.stringify({ config: { rootDir: process.cwd(), projects: [] }, suites: [], errors: [] }));
+      process.exitCode = 1;
+    `,
+  }, root => {
+    const baseline = runPlaywright(root, root, { isBaseline: true });
+    assert.equal(baseline.status, 'error');
+    assert.match(renderText({ evaluation: 'baseline_error', baseline }), /ERROR Playwright collected no tests \(exit 1\)/);
+  });
+});
+
+test('Playwright keeps the zero-test reason alongside server logs', () => {
+  const statusReason = playwrightCollectionReason([]);
+  assert.match(statusReason!, /collected no tests/);
+  const { baseline } = summarizePlaywrightSession([{ baseline: { status: 'error', statusReason, output: 'server ready' } }], 0);
+  assert.deepEqual(baseline?.errors, [statusReason]);
+  assert.equal(baseline?.output, 'server ready');
+});
+
+test('Playwright explains a successful run with only skipped tests', () => {
+  const report = { config: { rootDir: '.', projects: [] }, errors: [], suites: [{ specs: [
+    { id: 'a', file: 'a.spec.ts', title: 'a', tests: [{ projectName: '', status: 'skipped', results: [] }] },
+  ] }] };
+  const baseline = classifyPlaywright(report as any, 0);
+  assert.deepEqual(baseline.errors, ['All collected Playwright tests were skipped.']);
+});
+
+test('Playwright preserves existing output, stderr and abnormal session termination', () => {
+  for (const termination of [{ exitCode: 3 }, { signal: 'SIGTERM' }]) {
+    const failure = { ...termination, reason: 'runner failed', stderr: 'worker crashed' };
+    const { baseline } = summarizePlaywrightSession([{ baseline: { status: 'error', errors: ['load error'], output: 'server ready' } }], 0, 'runner failed', failure);
+    assert.equal(baseline?.output, 'server ready');
+    assert.ok(baseline?.errors?.includes('load error'));
+    assert.ok(baseline?.errors?.includes('worker crashed'));
+    assert.match(String(baseline?.errors), /exit 3|SIGTERM/);
+  }
 });

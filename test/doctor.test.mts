@@ -565,3 +565,54 @@ test('Next dev follows nested scripts and forwarded arguments and handles cycles
     assert.equal(usesTurbopack(major, scripts, command), expected, major + ' ' + command + ' ' + dev);
   }
 });
+
+test('Playwright defaults to the nested config directory', t => {
+  const root = makeProject(t, {
+    'src/age.ts': source,
+    ...Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`packages/dom/${i}.spec.ts`, ''])),
+    'packages/dom/playwright.config.ts': 'export default {}',
+    'packages/dom/age.spec.ts': '',
+    'packages/aaa/test/unit/age.test.tsx': 'test("unit", () => {})',
+  });
+  const report = diagnoseProject(root, [], { runner: 'playwright' });
+  assert.equal(report.size.testFiles, 22);
+  assert.match(report.recommended.command, /packages\/dom\/age.spec.ts/);
+});
+
+test('Playwright prioritizes direct and fixture imports with spread projects', t => {
+  const root = makeProject(t, {
+    'src/age.ts': source,
+    'playwright.config.ts': "export default { testDir: 'e2e', projects: [...spread] }",
+    'a/age.spec.ts': "import '../helper'",
+    'helper.ts': "import { test } from 'vitest'",
+    'e2e/a.spec.ts': 'test("unit", () => {})',
+    ...Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`e2e/${i}.spec.ts`, "import { test } from '@playwright/test'"])),
+    'e2e/fixtures.ts': "import { test } from '@playwright/test'",
+    'e2e/age.spec.ts': "import { test } from './fixtures'",
+    'e2e/c.spec.ts': "import { test } from '@playwright/test'",
+    'other/age.spec.ts': "import { test } from 'playwright/test'",
+    'other/alias.spec.ts': "import { test } from '@workspace/fixtures'",
+    'other/deep.spec.ts': "import { test } from './fixtures'",
+    'other/fixtures.ts': "export { test } from '../e2e/fixtures'",
+    'e2e/aaa/age.spec.ts': "import { test } from '@alias/fixtures'",
+    'e2e/unit.spec.ts': "import { test } from 'vitest'",
+  });
+  const report = diagnoseProject(root, [], { runner: 'playwright' });
+  assert.equal(report.size.testFiles, 29);
+  assert.match(report.recommended.command, /e2e\/age.spec.ts/);
+});
+
+test('Playwright recognizes alternate imports even alongside a unit runner', t => {
+  for (const module of ['playwright/test', '@playwright/experimental-ct-react']) {
+    const root = makeProject(t, {
+      'src/age.ts': source,
+      'playwright.config.ts': "export default { testDir: 'e2e', projects: [unknown] }",
+      ...Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`e2e/${i}.spec.ts`, ''])),
+      'a/age.spec.ts': "import { test } from '@playwright/test'",
+      'e2e/age.spec.ts': `import { test } from '${module}'; import { vi } from 'vitest'`,
+    });
+    const report = diagnoseProject(root, [], { runner: 'playwright' });
+    assert.equal(report.size.testFiles, 23);
+    assert.match(report.recommended.command, /e2e\/age.spec.ts/);
+  }
+});

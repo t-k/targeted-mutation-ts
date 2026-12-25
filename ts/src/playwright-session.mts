@@ -25,7 +25,7 @@ import {
   webServerStartAllowanceMs,
 } from './playwright-plan.mjs';
 import { loadPlaywrightRunner } from './playwright-config.mjs';
-import { createPlaywrightConfigWrapper, exactTestFilters, readPidStartSignature } from './playwright.mjs';
+import { createPlaywrightConfigWrapper, exactTestFilters, playwrightCollectionReason, readPidStartSignature } from './playwright.mjs';
 import { createDeadlineGrant } from './session-deadline.mjs';
 import { reachedTestsMs, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { sameObservations } from './trace-buffer.mjs';
@@ -751,6 +751,8 @@ async function runSession() {
         } : {}),
         ...(baselinePass.files.length ? { files: baselinePass.files } : {}),
         ...(baselinePass.fileErrors.length ? { fileErrors: baselinePass.fileErrors } : {}),
+        ...(baselinePass.status === 'error' && !baselinePass.errors.length
+          ? { statusReason: playwrightCollectionReason(baselinePass.tests) } : {}),
         errors: baselinePass.errors,
         output: baselinePass.output || baselinePass.tests.flatMap(t => t.failures).join('\n'),
         failedTests: failedTests(baselinePass),

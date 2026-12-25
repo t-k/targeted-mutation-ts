@@ -290,8 +290,9 @@ function f() { return { ...getA(), ...getB() }; }
   const proto0Res = vm.runInContext('Object.defineProperty(Array.prototype, 0, { value: 99, writable: false, configurable: true });\n' + rLit.output + '\nf(1);', ctxProto0);
   assert.equal(proto0Res, true);
 
-  // 9. Multiline clamp with `--lines` selecting only the inner Math.max line still emits `extreme-swap/v1`.
+  // 9. Selecting the inner Math.max line keeps the enclosing clamp edits without adding an extreme swap.
   const multiClamp = 'const f = (x) => Math.min(\n  Math.max(x, 0),\n  10\n);\n';
   const scopedClamp = renderBuiltinSwitches(Buffer.from(multiClamp), 'p.js', line => line === 2, { targeted: true, keep: targetedOrBoundary });
-  assert.ok(scopedClamp.mutants.some(m => m.mutatorName === targetedRules.extreme));
+  assert.ok(scopedClamp.mutants.some(m => m.mutatorName === targetedRules.clampBound));
+  assert.ok(!scopedClamp.mutants.some(m => m.mutatorName === targetedRules.extreme));
 });

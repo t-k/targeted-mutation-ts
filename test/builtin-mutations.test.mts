@@ -95,7 +95,7 @@ test('types, imports, enums, declarations, directives and property names are nev
   assert.equal(source.slice(...mutations.find(mutation => mutation.name === 'StringLiteral' && mutation.replacement === '"tmt-mutated"').placement), "''");
 });
 
-test('a line selection keeps only mutations that lie completely inside it', () => {
+test('a block removal requires all lines of the block', () => {
   const source = 'export function f(a, b) {\n  if (a > b) {\n    return a - b;\n  }\n  return a + b;\n}\n';
   const all = collectMutations(source, 'f.js');
   const lineThree = collectMutations(source, 'f.js', { selected: line => line === 3 });
@@ -253,3 +253,31 @@ test('sequence-end/v1 does not mark likely-equivalent when guard condition mutat
     assert.equal(gap?.ignoreSelector, undefined);
   }
 });
+
+test('multiline edits include the reported line and interior lines', () => {
+  for (const [source, name] of [
+    ['const x = {\n ...a,\n ...b\n};', 'merge-precedence/v1'],
+    ['const x = a &&\n b &&\n c ? d : e;', 'ConditionalExpression'],
+    ['a.push(\n flag ? b\n : c);', 'CallExpression'],
+  ]) {
+    for (const selectedLine of [1, 2, 5]) {
+      const edits = collectMutations(source, 'f.ts', { targeted: true, selected: line => line === selectedLine });
+      assert.equal(edits.some(edit => edit.name === name), selectedLine !== 5, name + ' line ' + selectedLine);
+    }
+  }
+});
+
+for (const source of [
+  'log(\n  foo,\n  a > b,\n);',
+  'throw new Err(\n  foo,\n  a > b,\n);',
+  'Math.min(\n  Math.max(v,\n    0),\n  100)',
+]) {
+  test('partial selections only return full-scan edits for ' + source.split('\n')[0], () => {
+    const full = collectMutations(source, 'f.ts', { targeted: true });
+    assert.ok(full.length);
+    for (let mask = 1; mask < 15; mask++) {
+      const edits = collectMutations(source, 'f.ts', { targeted: true, selected: line => Boolean(mask & (1 << (line - 1))) });
+      for (const edit of edits) assert.partialDeepStrictEqual(full, [edit], 'mask ' + mask);
+    }
+  });
+}

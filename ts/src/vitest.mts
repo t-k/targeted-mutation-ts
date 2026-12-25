@@ -358,7 +358,7 @@ function linkInstalledModules(source: string, root: string, projectModules: stri
       if (seenNames.has(item.name)) continue;
       seenNames.add(item.name);
       // pnpm 12 refuses to use a symlink for its versioned task run state.
-      if (/^\.pnpm-task-run-state(?:-|$)/.test(item.name)) cacheDirectories.add(item.name);
+      if (item.name === '.pnpm-task-run-state' || item.name.startsWith('.pnpm-task-run-state-')) cacheDirectories.add(item.name);
       if (!cacheDirectories.has(item.name)) rawEntries.push(item);
     }
   }

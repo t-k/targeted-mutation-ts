@@ -261,7 +261,7 @@ function playwrightTestDirs(file: string, missingServer: () => void, ciChannel: 
         config.arguments.length === 1) config = config.arguments[0];
     if (!ts.isObjectLiteralExpression(config)) return [null];
     if (option(config, 'webServer') === undefined) missingServer();
-    const base = directory(config, null);
+    const base = directory(config, dirname(file));
     const projects = option(config, 'projects');
     // Doctor never executes the project's config. Recognize direct CI conditionals here.
     for (const entry of [config, ...(projects && ts.isArrayLiteralExpression(projects) ? projects.elements : [])]) {
@@ -275,15 +275,16 @@ function playwrightTestDirs(file: string, missingServer: () => void, ciChannel: 
       }
     }
     if (projects === undefined) return [base];
-    if (!projects || !ts.isArrayLiteralExpression(projects)) return [null];
+    if (!projects || !ts.isArrayLiteralExpression(projects)) return [base, null];
     if (!projects.elements.length) return [base];
     if (base === null && option(config, 'testDir') !== undefined) return [null];
-    return projects.elements.map(project => ts.isObjectLiteralExpression(project) ? directory(project, base) : null);
+    return projects.elements.flatMap(project => ts.isObjectLiteralExpression(project) ? [directory(project, base)] : [base, null]);
   }
   return [null];
 }
 
 interface ProjectFiles {
+  testPriority: Map<string, number>;
   missingWebServer?: string;
   ciChannel?: boolean;
   browser: boolean;
@@ -296,8 +297,10 @@ interface ProjectFiles {
 function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport['runner'], gitignored: string[] = []): ProjectFiles {
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...gitignored]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
+  const testPriority = new Map<string, number>();
   const byTop = new Map<string, { path: string; bytes: number; files: number }>();
   let tests: string[] = [];
+  const scripts = new Set<string>();
   const nestedConfigs: string[] = [];
   const activeConfig = options.config ?? defaultVitestConfig(runner.configFiles);
   const workspaceConfigs = !options.config ? runner.configFiles.filter(file => /^vitest\.workspace\.[cm]?[jt]s$/i.test(file)) : [];
@@ -331,6 +334,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
         total.files++;
         byTop.set(top, total);
         if (output) continue;
+        if (runner.name === 'playwright' && SCRIPT_FILE.test(file)) scripts.add(path);
         if (runner.name === 'playwright' && dir !== root && PLAYWRIGHT_CONFIG.test(entry.name)) nestedConfigs.push(file);
         if ((!browser || !typecheck) && runner.name === 'vitest' && SCRIPT_FILE.test(file) &&
             projects.some(pattern => matchesGlob(path, pattern) || VITEST_CONFIG.test(entry.name) && matchesGlob(dir, pattern))) {
@@ -368,15 +372,35 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
       if (file === selected) ciChannel = true;
     }));
     const restrict = roots.length > 0 && !roots.includes(null);
+    const ts: typeof import('typescript') = loadTypeScript();
+    const imports = new Map<string, string[]>();
+    function dependencies(path: string) {
+      if (!imports.has(path)) imports.set(path, ts.preProcessFile(readText(path), true, true).importedFiles.map(item => item.fileName));
+      return imports.get(path)!;
+    }
+    const playwrightImport = (name: string) => name === '@playwright/test' || name === 'playwright/test' || name.startsWith('@playwright/experimental-ct-');
     tests = tests.filter(file => {
       const path = resolve(root, file);
-      if (restrict && !roots.some(dir => path.startsWith(dir + sep))) return false;
-      return !/\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"](?:vitest|jest|@jest\/globals|node:test)['"]/.test(withoutComments(readText(path)));
+      const inDir = roots.some(dir => dir !== null && path.startsWith(dir + sep));
+      if (restrict && !inDir) return false;
+      const modules = dependencies(path);
+      // Inspect one local fixture hop, limited to files already found in the trial copy.
+      const browserTest = modules.some(playwrightImport) || modules.some(name => {
+        if (!name.startsWith('.')) return false;
+        const local = resolve(dirname(path), name);
+        if (scripts.has(local)) return dependencies(local).some(playwrightImport);
+        const base = local.replace(/\.([cm]?)js$/, '.$1ts');
+        return ['', '.ts', '.js', '.mts', '.mjs', '.cts', '.cjs', '.tsx', '.jsx', '/index.ts', '/index.js']
+          .some(suffix => scripts.has(base + suffix) && dependencies(base + suffix).some(playwrightImport));
+      });
+      if (!browserTest && modules.some(name => ['vitest', 'jest', '@jest/globals', 'node:test'].includes(name))) return false;
+      testPriority.set(file, (inDir ? 2 : 0) + Number(browserTest));
+      return true;
     });
   }
   const byBytes = bytes >= DEFAULT_LARGE_COPY_BYTES || files < DEFAULT_LARGE_COPY_FILES;
   const largest = [...byTop.values()].sort((a, b) => (byBytes ? b.bytes - a.bytes : b.files - a.files)).slice(0, 3);
-  return { browser, typecheck, missingWebServer, ciChannel, tests: tests.sort(), copy: { files, bytes, largest } };
+  return { testPriority, browser, typecheck, missingWebServer, ciChannel, tests: tests.sort(), copy: { files, bytes, largest } };
 }
 
 // Counts the edits of the targeted profile, file by file, until the time is used up. Large projects are sampled evenly.
@@ -481,7 +505,7 @@ function vitestWarnings(runner: DoctorReport['runner'], config: string, scripts:
   return warnings;
 }
 
-function matchingTest(source: string, tests: string[]): string | undefined {
+function matchingTest(source: string, tests: string[], priority: Map<string, number>): string | undefined {
   const stem = basename(source).replace(/\.[^.]+$/, '');
   const shared = (test: string): number => {
     const [a, b] = [source.split('/'), test.split('/')];
@@ -489,10 +513,11 @@ function matchingTest(source: string, tests: string[]): string | undefined {
     while (depth < a.length && a[depth] === b[depth]) depth++;
     return depth;
   };
-  return tests.filter(test => basename(test).replace(/(?:\.(?:test|spec|e2e))?\.[^.]+$/, '') === stem).sort((a, b) => shared(b) - shared(a))[0];
+  return tests.filter(test => basename(test).replace(/(?:\.(?:test|spec|e2e))?\.[^.]+$/, '') === stem).sort((a, b) => (priority.get(b) ?? 0) - (priority.get(a) ?? 0) || shared(b) - shared(a))[0];
 }
 
 interface RecommendationInput {
+  testPriority: Map<string, number>;
   project: string;
   runner: RunnerName;
   tests: string[];
@@ -503,7 +528,7 @@ interface RecommendationInput {
   explicitTests: boolean;
 }
 
-function recommend({ project, runner, tests, requested, estimate, copyFlags, selection, explicitTests }: RecommendationInput): DoctorReport['recommended'] {
+function recommend({ testPriority, project, runner, tests, requested, estimate, copyFlags, selection, explicitTests }: RecommendationInput): DoctorReport['recommended'] {
   const runnerFlags = runner === 'vitest' || runner === 'unknown' ? [] : ['--runner', runner];
   const rootTests = runner === 'node' ? tests.filter(file => ROOT_TEST.test(file)) : [];
   const pinned = !explicitTests && rootTests.length === tests.length ? rootTests : [];
@@ -519,9 +544,11 @@ function recommend({ project, runner, tests, requested, estimate, copyFlags, sel
     return { command: command('analyze', project, ...runnerFlags, ...tail), reason: `The project is small enough to analyze as a whole: ${plural(estimate.edits, 'edit')}.` };
   }
   const distance = ({ edits }: FileEdits): number => Math.abs(edits - FIRST_FILE_EDITS);
-  const withTest = estimate.perFile.filter(({ file }) => matchingTest(file, tests));
-  const [first] = [...(withTest.length ? withTest : estimate.perFile)].sort((a, b) => distance(a) - distance(b) || (a.file < b.file ? -1 : 1));
-  const test = matchingTest(first.file, tests);
+  const matches = estimate.perFile.map(entry => ({ ...entry, test: matchingTest(entry.file, tests, testPriority) }));
+  const withTest = matches.filter(entry => entry.test);
+  const [first] = [...(withTest.length ? withTest : matches)].sort((a, b) =>
+    (testPriority.get(b.test ?? '') ?? 0) - (testPriority.get(a.test ?? '') ?? 0) || distance(a) - distance(b) || (a.file < b.file ? -1 : 1));
+  const test = first.test;
   return {
     command: command('analyze', project, first.file, ...runnerFlags, ...(explicitTests ? [] : runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', test] : []), ...tail),
     reason: `Starts with one file of ${plural(first.edits, 'edit')}${test ? ` that ${printable(test)} tests` : ''}. Widen the scope once this works.`,
@@ -535,7 +562,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const git = gitBase(root);
   const ignored = git.repository ? gitignoredCopyExclusions(root) : [];
   const appliedGitignore = options['copy-exclude-gitignore'] ? ignored : [];
-  const { tests: found, copy, browser, typecheck, missingWebServer, ciChannel } = surveyFiles(root, options, runner, appliedGitignore);
+  const { testPriority, tests: found, copy, browser, typecheck, missingWebServer, ciChannel } = surveyFiles(root, options, runner, appliedGitignore);
   const tests = options.test?.length ? options.test.map(posix) : found;
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...appliedGitignore]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
@@ -647,7 +674,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     (bytes >= 10 * 1024 ** 2 || files >= 1000) && (/^(?:website|examples|\.tmt-pkg|docs|coverage|dist|build)$/i.test(path) || /\.(?:zip|gz|tgz|bz2|xz|7z|zst)$/i.test(path)));
   if (bulky.length) warnings.push({ code: 'copy-exclusions', level: 'info', message: 'Large assets are copied for trials.',
     suggestion: 'If tests do not need them, use ' + bulky.map(({ path }) => '--copy-exclude ' + shellArgument(printable(path))).join(' ') });
-  const examples = scope.filter(file => /(?:^|\/)examples\//.test(posix(file))).length;
+  const examples = scope.filter(file => posix(file).split('/').slice(0, -1).includes('examples')).length;
   if (examples >= 10) warnings.push({ code: 'example-sources', level: 'info', message: `The scope includes ${examples} example files.`,
     suggestion: "To skip these examples, use --exclude '**/examples/**'." });
   if (!scope.length) warnings.push({ code: 'no-sources', level: 'warning', message: 'No source file was found.', suggestion: 'Name the files to analyze.' });
@@ -665,7 +692,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     size: { sourceFiles: sources.length, testFiles: tests.length, copy },
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
-    recommended: recommend({ project: argument, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: Boolean(options.test?.length), copyFlags: largeCopy && ignored.length ? copyFlags : [] }),
+    recommended: recommend({ testPriority, project: argument, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: Boolean(options.test?.length), copyFlags: largeCopy && ignored.length ? copyFlags : [] }),
     ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', argument, '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...selection),
       reason: `Later: only the lines changed since ${printable(git.base)}.` } } : {}),
   };
