@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { sanitizeText } from '../src/config-schema.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
@@ -227,13 +228,17 @@ function flagEditDistance(a: string, b: string): number {
 function suggestCliFlag(unknownFlag: unknown): string | null {
   const query = String(unknownFlag ?? '').replace(/^-+/, '').toLowerCase();
   if (!query) return null;
+  if (unknownFlag === '--target') return '--project';
+  if (unknownFlag === '--json') return '--format json';
+  if (unknownFlag === '--function-summary') return '--summary by-function';
   let best: string | null = null;
+  const limit = query.length <= 4 ? 1 : 2;
   let bestDist = Infinity;
   for (const name of Object.keys(CLI_OPTIONS)) {
+    if (Math.abs(query.length - name.length) > limit) continue;
     const d = flagEditDistance(query, name);
-    const limit = Math.max(2, Math.floor(Math.max(query.length, name.length) / 3));
     if (d <= limit && d < bestDist) {
-      best = `--${name}`;
+      best = `"--${name}"`;
       bestDist = d;
     }
   }
@@ -251,7 +256,7 @@ try {
       const m = /Unknown option '([^']+)'/.exec((parseErr as Error).message);
       const badFlag = m ? m[1] : args.find(a => a.startsWith('-')) ?? '';
       const suggestion = suggestCliFlag(badFlag);
-      throw new Error(`Unknown option "${badFlag}".${suggestion ? ` Did you mean "${suggestion}"?` : ' Run "targeted-mutation --help" for available options.'}`);
+      throw new Error(`Unknown option "${badFlag}".${suggestion ? ` Did you mean ${suggestion}?` : ' Run "targeted-mutation --help" for available options.'}`);
     }
     throw parseErr;
   }
@@ -600,7 +605,7 @@ try {
         });
       }
     }
-    const logProgress = runValues.progress ? (message: string) => process.stderr.write(`[tmt] ${message}\n`) : () => {};
+    const logProgress = runValues.progress ? (message: string) => process.stderr.write(`[tmt] ${sanitizeText(message)}\n`) : () => {};
     const seenTypeCheckWarnings = new Set<string>();
     const onTypeCheckWarning = (message: unknown): void => {
       const safe = String(message).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
@@ -1008,11 +1013,11 @@ try {
           knownRules: KNOWN_RULE_NAMES_LOWER,
           partialScope,
         })) {
-          process.stderr.write(`Warning: ${msg}\n`);
+          process.stderr.write(`Warning: ${sanitizeText(msg)}\n`);
         }
         if (runValues['audit-ignores'] && !runValues.list) {
           for (const msg of collectAuditedKilledTmtIgnores(fileTexts, result)) {
-            process.stderr.write(`Warning: ${msg}\n`);
+            process.stderr.write(`Warning: ${sanitizeText(msg)}\n`);
           }
         }
       }

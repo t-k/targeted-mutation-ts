@@ -37,10 +37,15 @@ function analyze(...args) {
 }
 
 test('the default profile is targeted and reports both comparison gaps and targeted rules in one session', () => {
-  const run = analyze();
+  const run = analyze('--progress');
+  assert.match(run.stderr, /Mutants: \d+\/\d+ completed.*src\/price\.ts:\d+ (killed|survived) \d+ms/);
   assert.equal(run.status, 2, run.stderr + run.stdout);
   const report = JSON.parse(run.stdout);
   assert.deepEqual([report.mutators, report.operatorExecution, report.evaluation], ['targeted', 'session', 'evaluated']);
+  for (const m of report.mutants) {
+    if (m.status === 'unreached') assert.equal(m.durationMs, undefined);
+    if (m.status === 'killed') assert.ok(Number.isInteger(m.durationMs) && m.durationMs >= 0, JSON.stringify(m));
+  }
   for (const phase of ['copyMs', 'extractMs', 'baselineMs', 'recordingMs', 'trialsMs', 'totalMs']) assert.ok(report.timings[phase] >= 0, phase);
   assert.ok(report.mutants.some(mutant => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
   assert.ok(report.mutants.some(mutant => mutant.rule === 'comparison-threshold/v1' && mutant.replacement === '99' && mutant.status === 'survived'));

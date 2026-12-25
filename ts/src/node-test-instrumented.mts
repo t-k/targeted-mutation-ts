@@ -4,7 +4,7 @@ import { analyzeNodeAsync, baselineRunSymbol, completeAnalysis, cutBySignal, def
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
-import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
+import { formatTrialDetail, formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { extract } from './extract.mjs';
 import { inParallel } from './in-parallel.mjs';
@@ -680,7 +680,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     // The other files let the edit pass, so only these are left to run.
     return { rest: 'declined' in answer ? files : answer.rest };
   };
-  const runTrial = async (trial: Parameters<typeof switchOf>[0], switchId: string | undefined, mutantId: string): Promise<{ runResult: TrialRunResult & { tests?: NodeTestCase[] }; status: string }> => {
+  const executeTrial = async (trial: Parameters<typeof switchOf>[0], switchId: string | undefined, mutantId: string): Promise<{ runResult: TrialRunResult & { tests?: NodeTestCase[] }; status: string }> => {
     const reaching = switchId === undefined ? undefined : reachingFilesOf(switchId);
     const { answer, rest: reachingTestFiles } = await tryPersistent(switchOf(trial, switchId, sharedSwitches), reaching);
     if (answer) return { runResult: answer.run as TrialRunResult & { tests?: NodeTestCase[] }, status: answer.status };
@@ -692,6 +692,12 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     const last = reachingTestFiles.findLastIndex(file => started.has(file));
     if (await controls.passes(last < 0 ? reachingTestFiles : reachingTestFiles.slice(0, last + 1))) return narrowed;
     return settle({ trial }, mutantId);
+  };
+
+  const runTrial = async (...args: Parameters<typeof executeTrial>) => {
+    const start = performance.now();
+    const result = await executeTrial(...args);
+    return { ...result, durationMs: Math.max(0, Math.round(performance.now() - start)) };
   };
 
   const inputByFile = new Map<string, Buffer>(targets.map((t) => [t.file, t.input]));
@@ -866,12 +872,12 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
 
   const runFocused = async ({ index, trial, cov, switchId }: (typeof focusedTasks)[number]) => {
     if (options.signal?.aborted) return;
-    const { runResult, status } = await runTrial(trial, switchId, trial.site.id ?? '');
+    const { runResult, status, durationMs } = await runTrial(trial, switchId, trial.site.id ?? '');
     // A runner the signal stopped did not finish its tests; a trial that completed keeps its verdict.
     if (cutBySignal(options.signal, runResult)) return;
     const reachedTests = cov ? [...cov.covered].map(id => passedTests.get(id)).filter((t): t is NodeTestCase => Boolean(t)).map(testcase) : [];
     const entry = {
-      status,
+      durationMs, status,
       evidence: 'reexecuted',
       ...(runResult.statusReason ? { statusReason: runResult.statusReason } : {}),
       ...(status === 'killed' ? { tests: (runResult.tests ?? []).filter((t) => t.status === 'failed').map(testcase) } : {}),
@@ -879,7 +885,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     };
     focusedVerdicts.set(index, entry);
     done++;
-    options.onProgress?.(`Mutants: ${done}/${totalActive} completed`);
+    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}`);
   };
 
   const runNonComparison = async ({ mutant, cov, isAuditIgnore }: (typeof nonCompTasks)[number]) => {
@@ -893,7 +899,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       return;
     }
     const trial = { site: { location: mutant.location } as NodeTrialLike['site'], edit: mutant.edit, replacement: mutant.replacement, source: mutant.source };
-    const { runResult, status } = await runTrial(trial, mutant.id, mutant.id);
+    const { runResult, status, durationMs } = await runTrial(trial, mutant.id, mutant.id);
     if (cutBySignal(options.signal, runResult)) {
       nonCompResults.set(mutant.id, {
         ...mutant,
@@ -907,6 +913,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     if (isAuditIgnore) {
       nonCompResults.set(mutant.id, {
         ...mutant,
+        durationMs,
         status: 'ignored',
         statusReason: mutant.auditIgnoreReason,
         evidence: 'ignored',
@@ -918,7 +925,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       const sampledPrior = sampledNonCompPriorById.get(mutant.id);
       nonCompResults.set(mutant.id, {
         ...mutant,
-        status,
+        durationMs, status,
         evidence: 'reexecuted',
         ...(runResult.statusReason ? { statusReason: String(runResult.statusReason) } : {}),
         ...(failedList ? { tests: failedList } : {}),
@@ -927,7 +934,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       });
     }
     done++;
-    options.onProgress?.(`Mutants: ${done}/${totalActive} completed`);
+    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}`);
   };
 
   // One queue, so that no lane waits for the last comparison trial before the other edits start.

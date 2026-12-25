@@ -5,7 +5,7 @@ import { availableParallelism } from 'node:os';
 import { sep } from 'node:path';
 import type ts from 'typescript';
 import type { AnalysisReport, ByteSpan, DiagnosticRecord, MutantRecord, ScopeSubject, TestCaseResult, TrialRunResult } from './types.mjs';
-import { hookAfterFailedRuns, hookAfterFailedRunsAsync, sourceTrials, sourceTrialsAsync, verdict } from './analysis.mjs';
+import { hookAfterFailedRuns, hookAfterFailedRunsAsync, sourceTrials, sourceTrialsAsync, trackCopyTime, verdict } from './analysis.mjs';
 import { formatInitialEta, runnerFailureReason } from './cli-output.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { applyAfterFailedTrialTotals, mergeHookTrials } from './standard-plan.mjs';
@@ -116,6 +116,7 @@ interface UndoOptions extends SelectScopeOptions {
 }
 
 interface UndoReport {
+  timings?: Record<string, number>;
   schemaVersion: number;
   runner: string;
   mutants: MutantRecord[];
@@ -634,6 +635,7 @@ function classifyUndoOutcome(
     ? runnerFailureReason(runResult)
     : undefined;
   const entry: MutantRecord = { ...mutant, status, evidence: 'reexecuted',
+    ...(result?.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
     ...(failure ? { statusReason: failure.slice(0, 300) } : {}),
     ...(unloadable ? { statusReason: 'The suite did not load: ' + String(loadErrors[0]).split('\n')[0] } : {}),
     ...(status === 'killed' ? { tests: (runResult.tests ?? []).filter(test => test.status === 'failed').map(({ id, project, file, name }) => ({ id, project, file, name })) } : {}) };
@@ -700,7 +702,7 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
   if (!trials.length) return report;
   // A revert that fails may leave external state behind, like any failed trial.
   const factory = run.sourceTrials ?? (sourceTrials as NonNullable<UndoRunner['sourceTrials']>);
-  const attempt = hookAfterFailedRuns(factory(root, subjects, options) as Parameters<typeof hookAfterFailedRuns>[0], root, options);
+  const attempt = hookAfterFailedRuns(factory(root, subjects, { ...options, onCopy: trackCopyTime(report) }) as Parameters<typeof hookAfterFailedRuns>[0], root, options);
   const reused = reusableBaseline(options);
   if (!reused) options.onProgress?.(baselineProgress);
   const baselineStarted = Date.now();
@@ -748,7 +750,7 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
   if (!trials.length) return report;
   const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials ?? (sourceTrialsAsync as NonNullable<UndoRunner['sourceTrialsAsync']>);
   const concurrency = options.runner === 'playwright' || options.runner === 'e2e' ? 1 : (options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1)));
-  const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, { ...options, concurrency }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options);
+  const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, { ...options, concurrency, onCopy: trackCopyTime(report) }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options);
   const reused = reusableBaseline(options);
   if (!reused) options.onProgress?.(baselineProgress);
   const baselineStarted = Date.now();
@@ -819,6 +821,10 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
 // Adds the undone changes to the report of the profile that ran beside them.
 export function withUndoneChanges<T extends Record<string, unknown>>(report: T, undone: UndoReport): T | Record<string, unknown> {
   if (report.evaluation === 'baseline_error') return report;
+  if (undone.timings?.copyMs !== undefined) {
+    const timings = report.timings as Record<string, number> | undefined;
+    report = { ...report, timings: { ...timings, copyMs: (timings?.copyMs ?? 0) + undone.timings.copyMs } };
+  }
   if (undone.evaluation === 'baseline_error') return { ...report, evaluation: 'baseline_error', baseline: undone.baseline };
   const mergedTrials = mergeHookTrials(report.trials, undone.trials);
   if (undone.evaluation === 'no_sites') return { ...report, changesSince: undone.since, ...(mergedTrials ? { trials: mergedTrials } : {}) };

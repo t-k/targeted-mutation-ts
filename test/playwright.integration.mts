@@ -465,6 +465,9 @@ test('unrelated page load without overview module', async ({ page }) => {
       m => m.location.line === 2 && m.mutatorName === 'EqualityOperator' && m.status === 'survived',
     );
     assert.ok(eqSurvivor, `expected survived EqualityOperator on line 2, got ${JSON.stringify(report.mutants)}`);
+    assert.ok(Number.isInteger(eqSurvivor.durationMs) && eqSurvivor.durationMs >= 0);
+    assert.ok(Number.isInteger(report.timings.serverStartupMs) && report.timings.serverStartupMs >= 0);
+    assert.ok(report.timings.serverStartupMs <= report.timings.totalMs);
     assert.equal(eqSurvivor.evidence, 'reexecuted');
     assert.equal(eqSurvivor.tests, undefined, 'survived mutant must not set `tests` (reserved for killing tests)');
     assert.ok(Array.isArray(eqSurvivor.reachedTests) && eqSurvivor.reachedTests.length === 1);
@@ -858,6 +861,7 @@ test('checks rendered state', async ({ page }) => {
     });
 
     assert.equal(interrupted.code, 143, `expected exit 143, got ${interrupted.code}\nstderr:\n${interrupted.stderr}`);
+    assert.match(interrupted.stderr, /completed.*src\/widget\.ts:\d+ (killed|survived|timeout) \d+ms/);
     assert.ok(interrupted.midRunOutcomes >= 1, `expected >= 1 outcome already persisted to checkpoint mid-run, got ${interrupted.midRunOutcomes}`);
     assert.ok(interrupted.stdout.trim().length > 0, 'Playwright partial JSON must not be 0 bytes on duplicate SIGTERM');
     const partial = JSON.parse(interrupted.stdout);

@@ -8,7 +8,8 @@ import { callableComparisonSites, isMinMaxBoundary, isZeroDiffBoundaryEquivalent
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, subjectReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
-import { formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
+import { sanitizeText } from './config-schema.mjs';
+import { formatTrialDetail, formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, recordAfterFailedTrialResult, runAfterFailedTrialHook, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
@@ -66,6 +67,7 @@ interface TraceRow {
 }
 
 interface RunResult {
+  durationMs?: number;
   status: string;
   tests?: TestCaseInfo[];
   output?: string;
@@ -287,6 +289,7 @@ interface CheckpointStore {
 }
 
 export interface AnalysisOptions {
+  onCopy?: (ms: number) => void;
   runner?: string;
   mutators?: string;
   mode?: string;
@@ -354,6 +357,7 @@ interface WitnessPlacement {
 
 interface AttemptSettings {
   playwright?: boolean;
+  onCopy?: (ms: number) => void;
   testFiles?: string[];
   tracing?: boolean;
   activate?: string;
@@ -429,6 +433,7 @@ interface FocusedResult extends AnalyzedMutant {
 
 // A trial another run already decided.
 interface SettledTrial {
+  durationMs?: number;
   status: string;
   evidence?: string;
   statusReason?: string;
@@ -718,7 +723,9 @@ const abortedAttempt = (): RunResult => ({ status: 'error', tests: [], output: '
 export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: TrialRunner, copyExclude: string[] | undefined, probeChecks: Map<AnalysisSubject, (workspace: string, file: string) => boolean>, settings: AttemptSettings = {}, copyInclude: string[] = [], afterRun: AfterRunHook | null = null): RunResult | Promise<RunResult> {
   const { tracing = false, activate, trial, witness, coverageSites, synchronousTrace, collect, isBaseline = false, bail = false, signal } = settings;
   if (signal?.aborted) return abortedAttempt();
+  const startedAt = performance.now();
   const attempt = withCopy(root, (workspace: string, temp: string) => {
+    settings.onCopy?.(Math.max(0, Math.round(performance.now() - startedAt)));
     const trace = tracing ? resolve(temp, 'trace.jsonl') : undefined;
     if (trace) mkdirSync(pendingTraceDirectory(trace));
     const files = subjects.map(subject => ({ subject, file: inside(workspace, subject.file) }));
@@ -753,6 +760,7 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
     }
     const run = runner(workspace, temp, { trace, active: activate, product: true, trial: (trial !== undefined || activate !== undefined) && !witness && !isBaseline, probePreload, synchronousTrace, isBaseline, bail, witnessFile, signal });
     return afterResult(run, (result: RunResult) => {
+      if (trial) result = { ...result, durationMs: Math.max(0, Math.round(performance.now() - startedAt)) };
       // Parallel attempts must carry the environment of their own copy through disposal.
       const completed = typeof (run as { then?: unknown })?.then === 'function' ? { ...result, copyEnv: hookEnvironment(temp) } : result;
       if (!tracing && collect) {
@@ -773,6 +781,14 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
       return result;
     });
   });
+}
+
+// Sum copy creation time across attempts, including copies created in parallel.
+export function trackCopyTime(report: { timings?: Record<string, number> }) {
+  return (ms: number) => {
+    const timings = report.timings ??= {};
+    timings.copyMs = (timings.copyMs ?? 0) + ms;
+  };
 }
 
 // Runs of the suite against plain source edits, each in a fresh copy of the project.
@@ -811,7 +827,7 @@ function plainTrials(root: string, subjects: AnalysisSubject[], options: Analysi
       checked = true;
     }
     return makeAttempt(root, subjects, runnerFor(settings), options['copy-exclude'], new Map(),
-      { ...settings, playwright: options.runner === 'playwright', signal: options.signal, testFiles: options.test }, options['copy-include']);
+      { ...settings, playwright: options.runner === 'playwright', onCopy: options.onCopy, signal: options.signal, testFiles: options.test }, options['copy-include']);
   };
 }
 
@@ -1551,7 +1567,7 @@ function verifyWitnessRuns(baseline: { tests: TestCaseInfo[] }, original: RunRes
 
 async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[], report: AnalysisReportState, options: AnalysisOptions, specification: { playwright?: PlaywrightSpecEntry[] }) {
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
-  const attempt = sourceTrialsAsync(root, subjects, options);
+  const attempt = sourceTrialsAsync(root, subjects, { ...options, onCopy: trackCopyTime(report) });
   // As on node:test, a run with an edit active that did not pass may leave external state (a database the
   // webServer writes) behind, so the reset hook runs before the next run starts.
   const afterFailedTrial = async (status: string, site: CandidateSite, run: RunResult) => {
@@ -1669,7 +1685,8 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
   report.instrumented = { status: 'unavailable', reason: 'browser-observations-unavailable' };
   const trialsStartedAt = Date.now();
   let completed = 0;
-  const trialCompleted = () => options.onProgress?.(`Trials: ${++completed}/${runnableCount} completed`);
+  const trialCompleted = (site: CandidateSite, status: string, ms: number) =>
+    options.onProgress?.(`Trials: ${++completed}/${runnableCount} completed (${sanitizeText(site.location.file)}:${site.location.line} ${status}, ${(ms / 1000).toFixed(1)}s)`);
   for (const item of planned) {
     const { subject, site } = item;
     if (item.kind === 'ignored') {
@@ -1711,6 +1728,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       report.mutants.push(interruptedSiteResult(site, options.signal!).result);
       continue;
     }
+    const durationMs = mutant!.durationMs!;
     const actualStatus = verdict(mutant!, baseline!);
     await afterFailedTrial(actualStatus, site, mutant!);
     if (auditIgnored) {
@@ -1719,11 +1737,11 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
         original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
         edit: site.edit, replacement: site.replacement, status: 'ignored', statusReason: ignored!.reason,
         evidence: 'ignored',
-        auditStatus: actualStatus,
+        durationMs, auditStatus: actualStatus,
         ...(actualStatus === 'killed' ? { auditTests: mutant!.tests!.filter((test) => test.status === 'failed').map(testcase) } : {}),
         [tmtIgnoreLineSymbol]: ignored!.key,
       });
-      trialCompleted();
+      trialCompleted(site, actualStatus, durationMs);
       continue;
     }
     const startupError = report.runner === 'playwright' && actualStatus === 'error'
@@ -1733,7 +1751,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
       original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
       edit: site.edit,
-      replacement: site.replacement, status: actualStatus, evidence: 'reexecuted', run: browserSummary(mutant!),
+      replacement: site.replacement, durationMs, status: actualStatus, evidence: 'reexecuted', run: browserSummary(mutant!),
       ...(reason ? { statusReason: reason } : {}),
       ...(item.sampledPrior ? { priorKilled: priorProvenance(item.sampledPrior) } : {}),
     };
@@ -1806,7 +1824,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
     if (options.checkpointStore && !options.deferCheckpointRecord) {
       options.checkpointStore.record(checkpointKeyForTrial(result), result, diagnostic ?? undefined);
     }
-    trialCompleted();
+    trialCompleted(site, result.status!, durationMs);
   }
   if (options.audit && report.runner === 'playwright') {
     let reexecuted = 0;
@@ -1907,6 +1925,7 @@ function buildNodeTrialResult(site: CandidateSite, mutant: RunResult, baseline: 
     original: site.original ?? site.operator,
     edit: site.edit,
     replacement: site.replacement,
+    durationMs: mutant.durationMs,
     status,
     evidence: 'reexecuted',
     ...(reason ? { statusReason: reason } : {}),
@@ -2052,7 +2071,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
   if (!subjects.length) return report;
 
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
-  const attempt = sourceTrialsAsync(root, subjects, options);
+  const attempt = sourceTrialsAsync(root, subjects, { ...options, onCopy: trackCopyTime(report) });
   const baselineStartedAt = Date.now();
   options.onProgress?.('Running baseline tests...');
   const baseline = await attempt({ isBaseline: true });
@@ -2174,10 +2193,11 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
     if (ignored !== undefined) {
       const auditStatus = built.result.status;
       done++;
-      options.onProgress?.(`Mutants: ${done}/${entries.length} completed`);
+      options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}`);
       return {
         result: {
           ...ignoredSiteResult(site, ignored).result,
+          durationMs: mutant.durationMs,
           auditStatus,
           ...(auditStatus === 'killed' && built.result.tests ? { auditTests: built.result.tests } : {}),
         },
@@ -2188,10 +2208,10 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
       options.checkpointStore.record(checkpointKeyForTrial(built.result), built.result, built.diagnostic ?? undefined);
     }
     done++;
-    options.onProgress?.(`Mutants: ${done}/${entries.length} completed`);
+    options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}`);
     return built;
   });
-  report.timings = { baselineMs, trialsMs: Date.now() - trialsStartedAt };
+  report.timings = { ...report.timings, baselineMs, trialsMs: Date.now() - trialsStartedAt };
   for (const { result, diagnostic } of outcomes) {
     report.mutants.push(result);
     if (result.status === 'error' || result.status === 'unevaluated' || ('auditStatus' in result && result.auditStatus === 'error')) report.evaluation = 'incomplete';
@@ -2272,7 +2292,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
   const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
   const afterRun = createAfterRunHook(root, options, runAfterFailedTrialHookAsync);
   const attempt = (settings: AttemptSettings) => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks,
-    { ...settings, signal: options.signal, testFiles: options.test }, options['copy-include'], afterRun);
+    { ...settings, onCopy: trackCopyTime(report), signal: options.signal, testFiles: options.test }, options['copy-include'], afterRun);
   const interrupted = () => {
     report.mutants = collectSourceSites(subjects, options).map(({ site, ignored }) =>
       (ignored !== undefined ? ignoredSiteResult(site, ignored) : interruptedSiteResult(site, options.signal!)).result);
@@ -2422,7 +2442,7 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
     const input = readFileSync(inside(root, file));
     return { file, input, digest: sha(input), sites: [] };
   });
-  const attempt = hookAfterFailedRunsAsync(sourceTrialsAsync(root, allScopedSubjects, options), root, options);
+  const attempt = hookAfterFailedRunsAsync(sourceTrialsAsync(root, allScopedSubjects, { ...options, onCopy: trackCopyTime(report) }), root, options);
   if (!subjects.length) return { report, options, attempt, specification: options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {} };
 
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};
@@ -2601,6 +2621,8 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         completedTrials++;
         continue;
       }
+      const durationMs = known?.durationMs ?? source?.durationMs;
+      if (durationMs !== undefined) result.durationMs = durationMs;
       const actual = known ? known.status : verdict(source!, referenceBaseline);
       if (auditIgnored) {
         result.status = 'ignored';
@@ -2708,7 +2730,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
     completedTrials++;
     if (options.audit || rewriteCount > 0) {
       const elapsedSec = ((Date.now() - phaseStart) / 1000).toFixed(1);
-      options.onProgress?.(`${phaseLabel}: ${completedTrials}/${totalTrials} completed (${elapsedSec}s elapsed)`);
+      options.onProgress?.(`${phaseLabel}: ${completedTrials}/${totalTrials} completed${formatTrialDetail(result.location, result.auditStatus ?? result.status, result.durationMs)} (${elapsedSec}s elapsed)`);
     }
   }
   if (options.audit) report.audit = { reexecuted: rewriteCount };

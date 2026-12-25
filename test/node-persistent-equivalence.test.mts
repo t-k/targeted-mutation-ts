@@ -27,7 +27,7 @@ function project(files: Record<string, string>): string {
 
 function analyze(root: string, ...args: string[]): Promise<{ report; stderr: string }> {
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, [cli, 'analyze', root, 'src', '--runner', 'node', '--test', 'test/*', '--no-type-check', '--format', 'json', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [cli, 'analyze', root, 'src', '--runner', 'node', '--test', 'test/*', '--no-type-check', '--format', 'json', '--progress', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
@@ -49,6 +49,12 @@ async function compare(root: string, ...args: string[]) {
   const isolated = await analyze(root, '--isolated-trials', ...args);
   const audit = await analyze(root, '--audit', ...args);
   assert.equal(shared.report.instrumented?.status, 'passed', shared.stderr);
+  for (const { report, stderr } of [shared, isolated, audit]) {
+    const executed = report.mutants.filter(m => ['killed', 'survived', 'timeout'].includes(m.status));
+    for (const m of executed) assert.ok(Number.isInteger(m.durationMs) && m.durationMs >= 0, JSON.stringify(m));
+    for (const m of report.mutants.filter(m => m.status === 'unreached')) assert.equal(m.durationMs, undefined);
+    if (executed.length) assert.match(stderr, /completed.*src\/[^\n]+:\d+ (killed|survived|timeout) \d+ms/);
+  }
   assert.deepEqual(verdicts(shared.report), verdicts(isolated.report));
   assert.deepEqual(failing(shared.report), failing(isolated.report));
   assert.deepEqual(shared.report.diagnostics, isolated.report.diagnostics);

@@ -1,9 +1,26 @@
+import { sanitizeText } from './config-schema.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { inventoryPrefix } from './test-inventory.mjs';
 import { onlyUnstableVerdicts } from './cli-gate.mjs';
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
 import { targetedRuleList } from './targeted-rules.mjs';
 import type { FunctionSummaryRow, SourceLocation } from './types.mjs';
+
+export function formatTrialDetail(location: { file?: string; line?: number } | undefined, status: unknown, durationMs?: number): string {
+  if (!location?.file || location.line === undefined || !status || durationMs === undefined) return '';
+  return sanitizeText(` (${location.file}:${location.line} ${status} ${durationMs}ms)`);
+}
+
+export function latestTrialDetail(
+  events: Array<{ id?: string; extra?: unknown; status?: string; durationMs?: number }>,
+  byId: ReadonlyMap<string, Array<{ location?: Partial<SourceLocation> }>>,
+  extras: unknown[],
+): string {
+  const last = events.findLast(event => event.durationMs !== undefined && event.status !== undefined);
+  if (!last) return '';
+  const location = typeof last.extra === 'number' ? extras[last.extra] as Partial<SourceLocation> : byId.get(last.id!)?.[0]?.location;
+  return formatTrialDetail(location, last.status, last.durationMs);
+}
 
 // The report as the renderers read it. It may come from a JSON file or an earlier version, so every field is
 // optional, and text fields are printed through `printable` whatever they hold.

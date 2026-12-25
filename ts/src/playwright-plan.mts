@@ -739,3 +739,14 @@ export function isolatedTrialSelection(
   return { expectedTestIds, locations, testIds: undefined };
 }
 
+
+export function controlFallbackWarning() {
+  let consecutive = 0;
+  let warned = false;
+  return (reason?: string) => {
+    consecutive = reason === 'control-differs' ? consecutive + 1 : 0;
+    if (warned || consecutive < 2) return false;
+    warned = true;
+    return true;
+  };
+}

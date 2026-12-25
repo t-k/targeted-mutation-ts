@@ -328,6 +328,15 @@ test('--spec accepts JSON even with a test-like name or source extension', async
   });
 });
 
+test('Playwright reports setup separately and warns once on consecutive control failures', async () => {
+  const { controlFallbackWarning } = await import('../src/playwright-plan.mjs');
+  const warn = controlFallbackWarning();
+  const failures = ['control-differs', undefined, 'control-differs', 'control-differs', 'control-differs', undefined, 'control-differs', 'control-differs'];
+  assert.deepEqual(failures.map(reason => warn(reason)), [false, false, false, true, false, false, false, false]);
+  const summary = summarizePlaywrightSession([{ serverStartupMs: 17 }, { baseline: { status: 'passed', elapsedMs: 40 } }], 100);
+  assert.deepEqual(summary.timings, { serverStartupMs: 17, baselineMs: 40, recordingMs: 40 });
+});
+
 test('Playwright measures unfinished trials until session exit and prefers completed timings', async () => {
   const { summarizePlaywrightSession } = await import('../src/playwright.mjs');
   const started = [{ baseline: { status: 'passed' } }, { trialsStartedAt: 100 }];
@@ -398,12 +407,22 @@ test('Playwright audit measures both phases, reports each edit once and diagnose
     const run = () => analyze(root, ['age.js'], { runner: 'playwright', audit: true, onProgress: message => messages.push(message) });
     const result = await run();
     assert.equal(result.evaluation, 'evaluated', JSON.stringify(result.baseline));
+    assert.ok(result.timings!.copyMs >= 0);
+    for (const m of result.mutants) assert.ok(Number.isInteger(m.durationMs) && m.durationMs! >= 0);
+    assert.ok(messages.some(line => /^Trials: 1\/\d+ completed \(age\.js:1 survived, \d+\.\ds\)$/.test(line)));
     assert.ok(result.timings!.baselineMs > 0 && result.timings!.trialsMs > 0);
     assert.ok(result.mutants.length > 0);
     assert.equal(readFileSync(runs, 'utf8').length, 1 + result.mutants.length);
     assert.equal(result.audit?.reexecuted, result.mutants.length);
     for (const mutant of result.mutants) assert.equal((mutant.audit as { status?: string } | undefined)?.status, 'reexecuted');
     assert.equal(messages.filter(message => message.startsWith('Trials:')).length, result.mutants.length);
+    if (process.platform !== 'win32') {
+      const file = 'unsafe\r\n\x1b[2J\x9b.js';
+      writeFileSync(join(root, file), 'exports.adult = age => age >= 18;');
+      const progress: string[] = [];
+      await analyze(root, [file], { runner: 'playwright', audit: true, onProgress: line => progress.push(line) });
+      assert.ok(progress.some(line => line.includes('unsafe???[2J?.js:1 survived')), JSON.stringify(progress));
+    }
     writeFileSync(join(root, 'age.js'), '// tmt:ignore adult boundary\nexports.adult = age => age >= 18;\n// tmt:ignore child boundary\nexports.child = age => age < 12;');
     const ignored = await analyze(root, ['age.js'], { runner: 'playwright', audit: true, 'audit-ignores': true });
     assert.deepEqual(ignored.mutants.map(m => m.auditStatus).sort(), ['killed', 'timeout']);
@@ -750,7 +769,8 @@ test('only non-Node runtimes in the managed process tree invalidate switching', 
 
 test('a non-Node SSR child forces source rewrite in both Playwright modes and explains why', async () => {
   for (const isolated of [false, true]) {
-    const result = await analyzeOperators('.', [], { runner: 'playwright', mutators: 'targeted', 'isolated-trials': isolated }, {
+    const messages: string[] = [];
+    const result = await analyzeOperators('.', [], { runner: 'playwright', mutators: 'targeted', 'isolated-trials': isolated, onProgress: (line: string) => messages.push(line) }, {
       analyzePlaywrightSession: async () => ({
         evaluation: 'unsupported_session', unsupportedReason: serverRuntimeFallback(10, '10 1 node\n20 10 workerd'),
       }),
@@ -758,6 +778,7 @@ test('a non-Node SSR child forces source rewrite in both Playwright modes and ex
     } as any);
     assert.equal(result.operatorExecution, 'source-rewrite');
     assert.equal(result.mutants[0].status, 'killed');
+    assert.equal(messages.filter(line => /source-rewrite.*non-node-server-runtime/.test(line)).length, 1);
     assert.equal(result.sessionFallbackReason, 'non-node-server-runtime');
     const report = pullRequestReport({ sessionFallbackReason: result.sessionFallbackReason });
     for (const output of [renderText(report as any), renderMarkdown(report as any)]) {

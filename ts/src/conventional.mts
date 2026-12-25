@@ -6,7 +6,7 @@ import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
+import { latestTrialDetail, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
 import { fullBuiltinGap, inapplicableReason, targetedGap } from './targeted-gaps.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
@@ -24,6 +24,7 @@ import { canonicalPath, copyEnvironment, inside, checkRunnerBeforeCopy, withCopy
 export const failedTestCountSymbol = Symbol('failedTestCount');
 
 interface SessionEvent {
+  durationMs?: number;
   failedTestCount?: number;
   baseline?: { status: string; tests?: number; elapsedMs?: number; output?: string; [key: string]: unknown };
   plan?: { pendingTrials?: number; reachedMs?: number };
@@ -342,7 +343,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     liveOutputPath = output;
     const runTimeoutMs = options.timeout ? options.timeout * 1000 : 60_000;
     const baselineTimeoutMs = options['baseline-timeout'] ? options['baseline-timeout'] * 1000 : runTimeoutMs;
-    const totalRunnable = sessionRunnable.filter(mutant => !mutant.parametric).length;
+    const baseRunnable = sessionRunnable.filter(mutant => !mutant.parametric).length;
     const sessionConcurrency = options.concurrency ?? Math.max(1, availableParallelism() - 1);
     writeFileSync(manifest, JSON.stringify({
       workspace, originalRoot: root, setup, workerRunner, output, temporary: temp, awaitsExtras, deadlineExtensionFile,
@@ -381,12 +382,14 @@ export async function analyzeConventional(project: string, files: string[], opti
     options.signal?.addEventListener('abort', onAbort, { once: true });
     if (options.signal?.aborted) sessionAbort.abort();
     let finished = false;
+    let extraLocations: unknown[] = [];
     let extrasError = null;
     let checkpointError = null;
     if (awaitsExtras) {
       void Promise.resolve(options.extras).then(list => list ?? [], () => []).then(list => {
         if (finished || sessionAbort.signal.aborted) return;
         try {
+          if (Array.isArray(list)) extraLocations = list;
           writeFileSync(extras + '.part', JSON.stringify(list));
           renameSync(extras + '.part', extras);
         } catch (writeError) {
@@ -438,6 +441,7 @@ export async function analyzeConventional(project: string, files: string[], opti
           return;
         }
         if (!options.onProgress) return;
+        const totalRunnable = baseRunnable + extraLocations.length;
         const sessionComplete = current.some(event => event.complete === true);
         if (!baselineReported) {
           const base = current.find(event => event.baseline)?.baseline;
@@ -461,7 +465,8 @@ export async function analyzeConventional(project: string, files: string[], opti
           }
         }
         if (baselineReported && totalRunnable > 0) {
-          const recordedDone = current.filter(event => event.id !== undefined).length;
+          const detail = latestTrialDetail(current, mutantsBySessionId, extraLocations);
+          const recordedDone = current.filter(event => event.id !== undefined || event.extra !== undefined).length;
           let latestProgress = 0;
           let latestStage;
           let latestStageReason;
@@ -483,11 +488,11 @@ export async function analyzeConventional(project: string, files: string[], opti
             lastDone = Math.max(lastDone, done);
             lastStageKey = stageKey;
             lastReportAt = now;
-            options.onProgress(`Mutants: ${Math.max(0, done)}/${totalRunnable} completed${formatStageSuffix(latestStage, latestStageReason, latestTrialTimeoutSeconds)}`);
+            options.onProgress(`Mutants: ${Math.max(0, done)}/${totalRunnable} completed${detail}${formatStageSuffix(latestStage, latestStageReason, latestTrialTimeoutSeconds)}`);
           } else if (!sessionComplete && now - lastReportAt >= progressIntervalMs) {
             lastReportAt = now;
             const elapsed = Math.max(1, Math.round((now - baselineDoneAt) / 1000));
-            options.onProgress(`Mutants: ${Math.max(0, done)}/${totalRunnable} completed${formatStageSuffix(latestStage, latestStageReason, latestTrialTimeoutSeconds, elapsed)}`);
+            options.onProgress(`Mutants: ${Math.max(0, done)}/${totalRunnable} completed${detail}${formatStageSuffix(latestStage, latestStageReason, latestTrialTimeoutSeconds, elapsed)}`);
           }
         }
       };
@@ -559,6 +564,7 @@ export async function analyzeConventional(project: string, files: string[], opti
           statusReason: mutant.auditIgnoreReason,
           evidence: 'ignored',
           auditStatus,
+          ...(typeof result?.durationMs === 'number' ? { durationMs: result.durationMs } : {}),
           ...(auditStatus === 'killed' && result?.tests ? { auditTests: result.tests } : {}),
         };
       }

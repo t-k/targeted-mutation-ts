@@ -8,6 +8,7 @@ import { decideIsolatedTrial, decideWarmTrial, type ResetOutcome } from './playw
 import {
   assessIsolatedPlaywrightPass,
   classifyIsolatedStartupFailure,
+  controlFallbackWarning,
   playwrightSessionEndEvent,
   diffLocatorSnapshots,
   effectsFromPlaywrightRecords,
@@ -26,7 +27,7 @@ import {
 } from './playwright-plan.mjs';
 import { loadPlaywrightRunner } from './playwright-config.mjs';
 import { createPlaywrightConfigWrapper, exactTestFilters, playwrightCollectionReason, readPidStartSignature, readProcProcessTable, serverRuntimeFallback } from './playwright.mjs';
-import { createDeadlineGrant } from './session-deadline.mjs';
+import { combinedTrialMs, createDeadlineGrant } from './session-deadline.mjs';
 import { reachedTestsMs, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { sameObservations } from './trace-buffer.mjs';
 import { failedTests } from './vitest-reporter.mjs';
@@ -512,7 +513,11 @@ async function runSession() {
     }
   };
 
+  const setupStarted = performance.now();
   const initialSetup = await startManagedServer();
+  if (Array.isArray(loadedConfig.webServers) && loadedConfig.webServers.length) {
+    record({ serverStartupMs: Math.max(0, Math.round(performance.now() - setupStarted)) });
+  }
   if (initialSetup.status !== 'passed') {
     const message = initialSetup.errors[0] ?? 'Playwright webServer / globalSetup failed to start';
     record({
@@ -1200,9 +1205,10 @@ async function runSession() {
     return { outcome, ranTestIds, reset };
   };
 
+  const warnOnFallback = controlFallbackWarning();
   const decideList = async (items: Array<{ mutant: PlaywrightSessionMutant; plan: PlaywrightPlan }>, emitResult: (mutant: PlaywrightSessionMutant, result: PlaywrightTrialOutcome) => void) => {
     const warmSettledMap = new Map<string, PlaywrightTrialOutcome>();
-    const warmAttempted = new Set<string>();
+    const warmDurations = new Map<string, number>();
     const alreadyEmitted = new Set<string>();
     const fallbackQueue: Array<{ mutant: PlaywrightSessionMutant; plan: PlaywrightPlan; reason: string }> = [];
 
@@ -1218,11 +1224,12 @@ async function runSession() {
       for (const item of items) {
         const { mutant, plan } = item;
         if (plan.serverStatic || !plan.orderedTestIds.length || !serverRunning || serverRestarts > MAX_SERVER_RESTARTS) {
+          warnOnFallback(undefined);
           fallbackQueue.push({ ...item, reason: plan.serverStatic ? 'server-static' : unavailableReason });
           continue;
         }
         const activeId = mutant.active ?? mutant.id;
-        warmAttempted.add(mutant.id);
+        const warmStarted = performance.now();
         // The estimate covers one trial and one control run per edit; a hook can ask for one more of each.
         const runs = { trial: 0, control: 0 };
         const grantRepeat = (kind: 'trial' | 'control') => { if (runs[kind]++ > 0) grantDeadline(runTimeout); };
@@ -1250,6 +1257,9 @@ async function runSession() {
           reset: reason => invokeAfterFailedTrial(reason, mutant.id),
         });
 
+        if (warnOnFallback(classified.verdict === 'settled' ? undefined : classified.reason)) {
+          record({ controlFallback: true });
+        }
         if (classified.verdict === 'settled') {
           let effectsObj = {};
           if (mutant.effects && classified.result.status === 'survived') {
@@ -1273,7 +1283,9 @@ async function runSession() {
             if (uiDiffs.length) uiDiffsObj = { uiDiffs };
           }
           const reachedTests = reachedTestsForPlan(plan);
-          const settledResult = { ...classified.result, ...effectsObj, ...uiDiffsObj, ...(reachedTests.length ? { reachedTests } : {}) };
+          const durationMs = Math.max(0, Math.round(performance.now() - warmStarted));
+          warmDurations.set(mutant.id, durationMs);
+          const settledResult = { ...classified.result, durationMs, ...effectsObj, ...uiDiffsObj, ...(reachedTests.length ? { reachedTests } : {}) };
           warmSettledMap.set(mutant.id, settledResult);
           totals.inWorker++;
           if (!verifyTrials) {
@@ -1284,6 +1296,7 @@ async function runSession() {
             record({ progress: { completed: completedCount + warmSettledMap.size } });
           }
         } else {
+          warmDurations.set(mutant.id, Math.max(0, Math.round(performance.now() - warmStarted)));
           if (classified.needsServerRestart) {
             serverRestarts++;
             if (serverRestarts > MAX_SERVER_RESTARTS) unavailableReason = 'server-restart-limit';
@@ -1325,8 +1338,10 @@ async function runSession() {
       }
       const fb = fallbackById.get(mutant.id);
       // The estimate counts a trial and a control run per edit; a fresh run after a warm attempt is a third.
-      if (warmAttempted.has(mutant.id)) grantDeadline(runTimeout);
+      if (warmDurations.has(mutant.id)) grantDeadline(runTimeout);
+      const freshStarted = performance.now();
       const freshOutcome = await runIsolatedTrial(mutant, plan, fb?.reason);
+      freshOutcome.durationMs = combinedTrialMs(warmDurations.get(mutant.id), performance.now() - freshStarted);
       if (sampled.has(mutant.id) && warmSettled && freshOutcome.status !== warmSettled.status) {
         totals.mismatches.push({
           id: mutant.id,

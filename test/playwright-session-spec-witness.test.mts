@@ -118,9 +118,9 @@ test('warm Playwright reports session phases and adds focused trial time', async
   const timings = { extractMs: 2, copyMs: 3, baselineMs: 5, recordingMs: 5, trialsMs: 7 };
   const result = await analyzeOperators('.', [], { runner: 'playwright', mutators: 'targeted' } as any, {
     analyzePlaywrightSession: async () => ({ ...report, timings }),
-    prepareAnalysisFromTrace: () => ({ subjects: [], options: {}, report: { ...report, timings: { trialsMs: 11 } } }),
+    prepareAnalysisFromTrace: () => ({ subjects: [], options: {}, report: { ...report, timings: { copyMs: 4, trialsMs: 11 } } }),
   } as any);
   const { totalMs, ...phases } = JSON.parse(JSON.stringify(result)).timings;
   assert.ok(Number.isFinite(totalMs) && totalMs >= 0);
-  assert.deepEqual(phases, { ...timings, trialsMs: 18 });
+  assert.deepEqual(phases, { ...timings, copyMs: 7, trialsMs: 18 });
 });

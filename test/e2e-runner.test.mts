@@ -136,6 +136,9 @@ test('doctor and source rewrite CLI', t => {
   }
   const report = run(2, '--progress');
   assert.ok(report.timings.baselineMs > 0 && report.timings.trialsMs > 0);
+  assert.ok(report.timings.copyMs >= 0);
+  for (const m of report.mutants) assert.ok(Number.isInteger(m.durationMs) && m.durationMs >= 0);
+  assert.match(stderr, /Trials: 1\/\d+ completed \(age\.mjs:\d+ (killed|survived), \d+\.\ds\)/);
   assert.deepEqual(stderr.match(/Trials: \d+\/\d+/g), report.mutants.map((_: unknown, i: number) => `Trials: ${i + 1}/${report.mutants.length}`));
   assert.partialDeepStrictEqual(report.capabilities, { operandRecording: false, reachability: false });
   assert.equal(report.mutators, 'targeted');

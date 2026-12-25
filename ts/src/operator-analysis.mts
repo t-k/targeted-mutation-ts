@@ -70,6 +70,7 @@ interface ShiftExtra {
 }
 
 interface SessionExtraResult {
+  durationMs?: number;
   extra: number;
   status: string;
   evidence?: string;
@@ -164,6 +165,7 @@ interface PreparedAnalysis {
 }
 
 interface TrialVerdict {
+  durationMs?: number;
   status: string;
   evidence?: string;
   tests?: unknown[];
@@ -339,6 +341,7 @@ function sessionVerdicts(session: SessionReport, extras: ShiftExtra[] = [], { tr
       tests: effectiveTests(mutant),
       ...(mutant.reachedTests?.length ? { reachedTests: mutant.reachedTests } : {}),
       ...(mutant.statusReason ? { statusReason: mutant.statusReason } : {}),
+      ...(mutant.durationMs !== undefined ? { durationMs: mutant.durationMs } : {}),
       ...(mutant.fallback ? { fallback: mutant.fallback } : {}),
       ...(mutant.warmServer === true && status === 'survived' ? { warmServer: true } : {}),
       ...(mutant.uiDiffs?.length ? { uiDiffs: mutant.uiDiffs } : {}),
@@ -882,6 +885,7 @@ async function runPlaywrightTargetedSession(
     operatorExecution: 'session',
     timings: {
       ...focused.timings, ...session.timings,
+      ...(focused.timings?.copyMs !== undefined ? { copyMs: focused.timings.copyMs + (session.timings?.copyMs ?? 0) } : {}),
       trialsMs: (focused.timings?.trialsMs ?? 0) + (session.timings?.trialsMs ?? 0),
     },
     ...(mergedTrials ? { trials: mergedTrials } : {}),
@@ -1028,9 +1032,10 @@ export async function analyzeOperators(
     return out;
   };
   const rewriting = async (fallbackReason: string | undefined = undefined): Promise<SessionReport> => {
-    if (fallbackReason && runOptions.runner !== 'playwright') {
+    if (fallbackReason) {
+      const runner = runOptions.runner === 'playwright' ? 'Playwright' : 'Vitest';
       const reason = fallbackReason.trim().split(/[\r\n]/)[0].slice(0, 240);
-      (options.onProgress as ((msg: string) => void) | undefined)?.(`Vitest warm session unavailable; using source-rewrite: ${sanitizeText(reason)}`);
+      (options.onProgress as ((msg: string) => void) | undefined)?.(`${runner} warm session unavailable; using source-rewrite: ${sanitizeText(reason)}`);
     }
     if (runOptions.runner === 'playwright' && fallbackReason === 'playwright-runner-api-unavailable') {
       process.stderr.write('Warning: this Playwright version lacks the TestRunner API for warm sessions and operand recording. Using source-rewrite.\n');
@@ -1185,6 +1190,7 @@ export async function analyzeOperators(
     ...focused,
     timings: {
       ...focused.timings, ...session.timings,
+      ...(focused.timings?.copyMs !== undefined ? { copyMs: focused.timings.copyMs + (session.timings?.copyMs ?? 0) } : {}),
       trialsMs: (focused.timings?.trialsMs ?? 0) + (session.timings?.trialsMs ?? 0),
     },
     operatorExecution: 'session',

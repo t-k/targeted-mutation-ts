@@ -279,6 +279,8 @@ test('shard size', () => {
     assert.equal((report.baseline as any).tests, 2);
     const boundary = report.mutants.find(m => m.rule === 'comparison-boundary/v1' && m.replacement === '>');
     assert.equal(boundary?.status, 'survived');
+    assert.ok(Number.isInteger(boundary?.durationMs));
+    assert.ok(report.timings!.copyMs >= 0);
     const floorTruncDiag = report.diagnostics.find(d => d.rule === 'rounding-swap/v1' && d.mutations?.[0]?.replacement?.includes('Math.trunc'));
     assert.ok(floorTruncDiag, 'expected surviving floor->trunc diagnostic');
     assert.equal(floorTruncDiag.equivalenceHint, 'likely-equivalent');
@@ -357,11 +359,17 @@ describe('suite b', () => { registerBoundary(ok, 5, false); });
       runner: 'node', mutators: 'targeted', test: ['test/a.test.mjs', 'test/b.test.mjs'], checkpoint: ckptFile, timeout: 15,
     });
     assert.equal(first.evaluation, 'evaluated');
+    // A checkpoint can contain a previous run's elapsed time. It does not apply to a resumed verdict.
+    const log = readFileSync(ckptFile, 'utf8');
+    assert.ok(!log.includes('"durationMs"'));
+    writeFileSync(ckptFile, log.replace('"outcome":{', '"outcome":{"durationMs":1234,'));
     const second = await analyzeOperators(dir, ['src/check.mjs'], {
       runner: 'node', mutators: 'targeted', test: ['test/a.test.mjs', 'test/b.test.mjs'], checkpoint: ckptFile, timeout: 15,
     });
     assert.equal(second.evaluation, 'evaluated');
     assert.equal((second.checkpoint as any).resumed, true);
+    assert.ok(first.mutants.some(m => Number.isInteger(m.durationMs)));
+    assert.ok(second.mutants.every(m => m.durationMs === undefined));
     assert.equal(second.mutants.length, first.mutants.length);
     for (let i = 0; i < first.mutants.length; i++) {
       assert.deepEqual(second.mutants[i].location, first.mutants[i].location);

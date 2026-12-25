@@ -58,7 +58,8 @@ test('a single line selects the same site as a one-line range', () => {
     return JSON.parse(run.stdout);
   });
   assert.ok(single.mutants.length > 0);
-  assert.deepEqual(single.mutants, range.mutants);
+  const withoutDuration = ({ durationMs: _duration, ...mutant }) => mutant;
+  assert.deepEqual(single.mutants.map(withoutDuration), range.mutants.map(withoutDuration));
   for (const malformed of ['src/eligibility.ts', 'src/eligibility.ts:0', 'src/eligibility.ts:2-1', 'src/eligibility.ts:1-']) {
     const run = cli('analyze', 'fixtures/eligibility', '--lines', malformed);
     assert.equal(run.status, 1);
@@ -167,3 +168,13 @@ it('slow', async () => { await new Promise(resolve => setTimeout(resolve, 2500))
   assert.equal(long.evaluation, 'evaluated');
   assert.ok(long.mutants.length >= 1);
 }));
+
+test('unknown options suggest aliases and close spellings', () => {
+  for (const [flag, suggestion] of [['--target', '--project'], ['--json', '--format json'], ['--function-summary', '--summary by-function'], ['--mutator', '"--mutators"']]) {
+    const run = cli('analyze', flag);
+    assert.equal(run.status, 1);
+    assert.ok(run.stderr.includes(`Unknown option "${flag}". Did you mean ${suggestion}?`), run.stderr);
+  }
+  assert.doesNotMatch(cli('analyze', '--foo').stderr, /Did you mean/);
+  assert.doesNotMatch(cli('analyze', '--isolated-xxxals').stderr, /Did you mean/);
+});

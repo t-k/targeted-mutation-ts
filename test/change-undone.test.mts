@@ -128,12 +128,14 @@ test('each change since a revision is put back alone, and a change the tests pas
   assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
   assert.equal(readFileSync(join(root, 'subject.ts'), 'utf8'), changed);
+  assert.ok(report.timings.copyMs >= 0);
   assert.ok(report.timings.undoChangesMs > 0);
   assert.ok(report.timings.totalMs >= report.timings.undoChangesMs);
   const undone = report.mutants.filter(mutant => mutant.rule === 'change-undone/v1');
   // The two changed lines are one change next to each other. The comment and the new file are not tried.
   assert.deepEqual(undone.map(mutant => [mutant.location.line, mutant.status, mutant.replacement]), [
     [1, 'killed', subject.split('\n').slice(0, 2).join('\n') + '\n']]);
+  assert.ok(Number.isInteger(undone[0].durationMs) && undone[0].durationMs >= 0);
   assert.deepEqual(undone[0].tests.map(entry => entry.name), ['fee']);
   assert.equal(report.changesSince.length, 40);
   // The focused analysis of the changed lines is still there.
@@ -180,6 +182,8 @@ test('undone changes join the report of the profile beside them', () => {
   const report = { evaluation: 'no_sites', mutants: [], diagnostics: [] };
   const undone: any = { evaluation: 'evaluated', since: 'abc', mutants: [{ rule: 'change-undone/v1' }], diagnostics: [{ kind: 'UNTESTED CHANGE' }] };
   assert.deepEqual(withUndoneChanges(report, undone), { evaluation: 'evaluated', changesSince: 'abc', mutants: undone.mutants, diagnostics: undone.diagnostics });
+  const combined = withUndoneChanges({ ...report, runner: 'node', timings: { copyMs: 7, baselineMs: 13 } }, { ...undone, timings: { copyMs: 5 } });
+  assert.deepEqual(combined.timings, { copyMs: 12, baselineMs: 13 });
   assert.equal(withUndoneChanges({ ...report, evaluation: 'incomplete' }, undone).evaluation, 'incomplete');
   assert.equal(withUndoneChanges({ ...report, evaluation: 'evaluated' }, { ...undone, evaluation: 'incomplete' }).evaluation, 'incomplete');
   assert.deepEqual(withUndoneChanges(report, { evaluation: 'no_sites', since: 'abc', mutants: [], diagnostics: [] } as any), { ...report, changesSince: 'abc' });

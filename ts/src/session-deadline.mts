@@ -8,6 +8,10 @@ import { clampTimerMs, HOOK_ESCALATION_MS, HOOK_SUPERVISOR_GRACE_MS, hookTimeout
 // hangs grants nothing more, so it still stops at the estimate plus what it had granted before.
 export const DEADLINE_EXTENSION_ENV = 'TMT_DEADLINE_EXTENSION_FILE';
 
+export function combinedTrialMs(warmMs: number | undefined, isolatedMs: number): number {
+  return (warmMs ?? 0) + Math.max(0, Math.round(isolatedMs));
+}
+
 export function readDeadlineExtension(file?: string | null): number {
   if (!file) return 0;
   try {

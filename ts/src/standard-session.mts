@@ -8,7 +8,7 @@ import type { ReturnComparison, ReturnEffect, ReturnRecords } from './return-eff
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, staffLanes, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
 import { createHitLedger, withoutExplainedStops } from './trial-control.mjs';
 import type { KnownHits } from './trial-control.mjs';
-import { createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
+import { combinedTrialMs, createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import type { AgreementEntry, CoveragePlan, ReachedRun, StartedModule, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, runnerPackage, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 import type { ThresholdShift } from './value-threshold.mjs';
@@ -160,7 +160,7 @@ interface TrialEffects {
   returned?: Extract<ReturnEffect, { status: 'same' }> | (Omit<Extract<ReturnEffect, { status: 'changed' }>, 'test'> & { test: { file: string; name: string } });
 }
 
-type SessionResult = TrialVerdict & { effects?: TrialEffects; fallback?: string };
+type SessionResult = TrialVerdict & { durationMs?: number; effects?: TrialEffects; fallback?: string };
 
 interface SessionTotals {
   inWorker: number;
@@ -386,7 +386,7 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
       break;
     }
     // A worker that hangs in the control run says nothing about the mutation, which then gets a fresh run.
-    events.push(...annotateStops(round), { module: stuck[0], id: stuck[1].id, ...(stuck[1].control ? { stuckControl: true } : { stuck: true }) });
+    events.push(...annotateStops(round), { module: stuck[0], id: stuck[1].id, elapsed: Date.now() - stuck[1].at, ...(stuck[1].control ? { stuckControl: true } : { stuck: true }) });
     const answered = new Set(round.filter(event => event.id !== undefined).map(event => JSON.stringify([event.module, event.id])));
     const stopped = new Set(round.filter(event => event.stop !== undefined).map(event => event.module));
     remaining = Object.fromEntries(Object.entries(remaining).filter(([module]) => !stopped.has(module))
@@ -712,6 +712,7 @@ try {
     const decide = async (pending: PendingEntry[], report: (mutant: SessionMutant, result: SessionResult) => void, trackProgress = false) => {
       const plans: WorkerPlans | null = isolatedTrials ? null : planInThread(baseline.records, tests, pending, workspace, baselineTiming);
       const streamedIds = new Set<string>();
+      const durations = new Map<string, number>();
       let settled = new Map<string, TrialVerdict>();
       let reasons = new Map<string, string>();
       let stopDetails = new Map<string, string>();
@@ -739,7 +740,12 @@ try {
         grantDeadline([...plansById.values()].reduce((sum, entry) => sum + furtherModulesGrantMs(Object.keys(entry).length, limit), 0));
         const liveEventsById = new Map<string, WorkerEvent[]>();
         const tryStreamSettled = (event: WorkerEvent) => {
-          if (verifyTrials || event.id === undefined || streamedIds.has(event.id)) return;
+          const timedId = event.id ?? event.stop;
+          if (typeof timedId === 'string' && !streamedIds.has(timedId) && typeof event.elapsed === 'number') {
+            durations.set(timedId, (durations.get(timedId) ?? 0) + Math.max(0, Math.round(event.elapsed)));
+          }
+          if (event.id === undefined || streamedIds.has(event.id)) return;
+          if (verifyTrials) return;
           const singlePlans = plansById.get(event.id);
           const mutant = mutantById.get(event.id);
           if (!singlePlans || !mutant) return;
@@ -760,7 +766,7 @@ try {
             const reachedList = list.filter(ev => ev.reached).map(ev => ({ module: ev.module, reached: ev.reached! }));
             if (reachedList.length) effectObj = { ...effectsOf(reachedList), ...returnEffectOf(mutant, list.flatMap(comparisonsOf)) };
           }
-          report(mutant, { ...verdict, ...(effectObj ? { effects: effectObj } : {}) });
+          report(mutant, { ...verdict, durationMs: durations.get(event.id), ...(effectObj ? { effects: effectObj } : {}) });
         };
         if (trackProgress) {
           const remainingFiles = new Map<string, number>();
@@ -847,7 +853,7 @@ try {
             const left = withoutMutations(unanswered(step, withoutExplainedStops(events), 8), killed);
             const entries = Object.values(left).flat();
             if (!entries.length) break;
-            const timed = events.filter(event => event.elapsed !== undefined);
+            const timed = events.filter(event => event.id !== undefined && event.elapsed !== undefined && !event.stuck && !event.stuckControl);
             const planned = new Map(Object.entries(step).flatMap(([module, list]) => list.map(plan => [JSON.stringify([module, plan.id]), plan])));
             const paid = timed.reduce((sum, event) => sum + (planned.get(JSON.stringify([event.module, event.id]))?.cost ?? 0) + 1, 0);
             // Before anything was timed, an entry is taken as its baseline cost twice: a trial and a control run.
@@ -914,7 +920,7 @@ try {
         if (streamedIds.has(id)) {
           persistedWarm++;
         } else if (settled.has(id) && !sampled.has(id)) {
-          report(mutant, { ...settled.get(id)!, ...(effects.has(id) ? { effects: effects.get(id) } : {}) });
+          report(mutant, { ...settled.get(id)!, durationMs: durations.get(id), ...(effects.has(id) ? { effects: effects.get(id) } : {}) });
           persistedWarm++;
         } else {
           freshQueue.push(entry);
@@ -1014,6 +1020,7 @@ try {
             grantDeadline(freshRunGrantMs({ runTimeoutMs: runTimeout, inWorkerAttempted: inWorkerPlanned.has(id), sampled: sampled.has(id) }));
             let assessed: TrialVerdict;
             let changed: { effects?: TrialEffects } = {};
+            const freshStarted = performance.now();
             activeFresh.set(workerSlot, { id });
             try {
               workerLane ??= await acquireFreshLane(workerSlot);
@@ -1093,7 +1100,8 @@ try {
               grantDeadline(Date.now() - hookStartedAt);
             }
             if (sampled.has(id) && assessed.status !== settled.get(id)!.status) totals.mismatches.push({ id, worker: settled.get(id)!.status, fresh: assessed.status });
-            report(mutant, { ...assessed, ...changed, ...(fallbackReason ? { fallback: fallbackReason } : {}) });
+            const durationMs = combinedTrialMs(durations.get(id), performance.now() - freshStarted);
+            report(mutant, { ...assessed, durationMs, ...changed, ...(fallbackReason ? { fallback: fallbackReason } : {}) });
             freshDone++;
           }
         } finally {

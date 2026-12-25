@@ -7,7 +7,7 @@ import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
+import { latestTrialDetail, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { readProcessStartSignature } from './playwright-bridge.mjs';
 import { resolvePlaywrightConfig, warnCiDependentWebServer } from './playwright-config.mjs';
@@ -67,6 +67,7 @@ interface PlaywrightJsonReport {
 }
 
 interface PlaywrightSessionEvent {
+  durationMs?: number;
   trialsStartedAt?: number;
   trialsMs?: number;
   baseline?: { status: string; tests?: unknown[]; elapsedMs?: number; output?: string; errors?: unknown[]; [key: string]: unknown };
@@ -102,6 +103,8 @@ export function summarizePlaywrightSession(events: PlaywrightSessionEvent[], end
     if (errors.size) baseline.errors = [...errors];
   }
   const timings: Record<string, number> = {};
+  const startup = events.find(event => typeof event.serverStartupMs === 'number')?.serverStartupMs;
+  if (typeof startup === 'number') timings.serverStartupMs = startup;
   if (baseline?.elapsedMs !== undefined) {
     timings.baselineMs = baseline.elapsedMs;
     timings.recordingMs = baseline.elapsedMs;
@@ -1068,6 +1071,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     let finished = false;
     let baselineDispatched = false;
     let extrasReady = typeof options.onBaselineRecorded !== 'function';
+    let extraLocations: unknown[] = [];
     let extrasError: unknown = null;
     let checkpointError: unknown = null;
     let lastDone = -1;
@@ -1079,10 +1083,15 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     let planReported = false;
     let trialsStartedAt = 0;
 
+    let warnedControlFallback = false;
     const pollSession = ({ final = false } = {}) => {
       if (finished && !final) return;
       const now = Date.now();
       const current = readJsonlEvents(output);
+      if (options.onProgress && !warnedControlFallback && current.some(event => event.controlFallback)) {
+        warnedControlFallback = true;
+        options.onProgress('Warm session trials fell back to isolated runs (control-differs); consider --isolated-trials.');
+      }
       try {
         syncLiveCheckpoint(current);
       } catch (writeError) {
@@ -1111,6 +1120,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
                 .then(list => list ?? [])
                 .then(list => {
                   if (finished || sessionAbort.signal.aborted) return;
+                  extraLocations = list;
                   totalExpected = baseRunnableCount + list.length;
                   extrasReady = true;
                   lastReportAt = Date.now();
@@ -1137,6 +1147,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
       if (options.onProgress && baselineDispatched && extrasReady && totalExpected > 0) {
         const sessionComplete = current.some(event => event.complete === true);
         const planEvent = current.find(event => event.plan);
+        const detail = latestTrialDetail(current, mutantsBySessionId, extraLocations);
         const doneEvents = current.filter(event => event.id !== undefined || event.extra !== undefined).length;
         let latestProgress = 0;
         for (const event of current) {
@@ -1163,7 +1174,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
             options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)${activeEta}...`);
             if (activeTotal > 0 && (final || activeDone === activeTotal)) {
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
-              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed (${elapsedSec}s elapsed)`);
+              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed${detail} (${elapsedSec}s elapsed)`);
             }
           } else if (activeTotal > 0) {
             const throttleMs = options.progressIntervalMs !== undefined
@@ -1181,17 +1192,17 @@ export async function analyzePlaywrightSession(project: string, files: string[],
                 const remainingSec = Math.max(1, Math.round(((now - trialsStartedAt) / activeDone) * (activeTotal - activeDone) / 1000));
                 etaPart = `, ~${remainingSec}s remaining`;
               }
-              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed (${elapsedSec}s elapsed${etaPart})`);
+              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed${detail} (${elapsedSec}s elapsed${etaPart})`);
             }
           }
         } else if (done > lastDone && done > 0) {
           lastDone = done;
           lastReportAt = now;
-          options.onProgress(`Mutants: ${done}/${totalExpected} completed`);
+          options.onProgress(`Mutants: ${done}/${totalExpected} completed${detail}`);
         } else if (!sessionComplete && now - lastReportAt >= progressIntervalMs) {
           lastReportAt = now;
           const elapsed = Math.max(1, Math.round((now - baselineDoneAt) / 1000));
-          options.onProgress(`Mutants: ${Math.max(0, done)}/${totalExpected} completed (${elapsed}s elapsed)`);
+          options.onProgress(`Mutants: ${Math.max(0, done)}/${totalExpected} completed${detail} (${elapsed}s elapsed)`);
         }
       }
     };
@@ -1273,6 +1284,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
           statusReason: mutant.auditIgnoreReason,
           evidence: 'ignored',
           auditStatus,
+          ...(typeof result?.durationMs === 'number' ? { durationMs: result.durationMs } : {}),
           ...(auditStatus === 'killed' && result?.tests ? { auditTests: result.tests } : {}),
         };
       }

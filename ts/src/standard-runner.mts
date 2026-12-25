@@ -349,6 +349,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
                 stop: plan.id,
                 reason: 'control',
                 detail: 'after-failed-trial-error',
+                elapsed: Date.now() - began,
                 ...(plan.tests?.length ? { tests: plan.tests } : {}),
               });
               break;
@@ -376,6 +377,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
               stop: plan.id,
               reason: 'control',
               detail,
+              elapsed: Date.now() - began,
               ...(control.failed.length ? { failedTests: control.failed } : {}),
               ...(plan.tests?.length ? { tests: plan.tests } : {}),
               ...(detail === 'control-hits-changed' ? { expectedHits: plan.hits, actualHits: controlHits, seen } : {}),

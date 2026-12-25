@@ -448,7 +448,9 @@ export function openCheckpoint(path: string, context: string, metadata: Checkpoi
             parsed.outcome && REUSABLE_STATUSES.has(parsed.outcome.status)) {
           // Each line names the context it was produced under. Another run sharing the file may still append
           // after the header was rewritten for a different context, so the header alone does not vouch for a line.
-          candidateOutcomes.set(parsed.key, parsed.outcome);
+          // Elapsed time belongs to the execution that produced this verdict.
+          const { durationMs: _duration, ...outcome } = parsed.outcome;
+          candidateOutcomes.set(parsed.key, outcome);
         }
       }
 

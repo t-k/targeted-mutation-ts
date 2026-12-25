@@ -30,6 +30,7 @@ export interface CandidateLike {
 }
 
 export interface MutantRecord extends CandidateLike {
+  durationMs?: number;
   id: string;
   location: SourceLocation;
   status: string;
