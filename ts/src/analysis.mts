@@ -2109,7 +2109,7 @@ export async function analyze(project: string, files: string[] | undefined, opti
   const prepared = await prepareAnalysis(project, files, options);
   const report = prepared.trials ? await completeAnalysis(prepared) : prepared.report;
   // Set on the report itself: a spread would drop the non-enumerable recorded baseline run that the undo-changes phase reuses.
-  if (!report.capabilities) report.capabilities = { reachability: false };
+  report.capabilities = { reachability: false, ...report.capabilities };
   return report;
 }
 
@@ -2249,6 +2249,8 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     else if (coverageSites.size) coverage = indexFocusedCoverage(replay.trace!, coverageSites);
   }
 
+  // Source rewrites can use recorded comparisons even though they cannot prove reachability.
+  report.capabilities = { operandRecording: !!trace, thresholdSynthesis: !!trace };
   const rawTrials = planFocusedTrials(subjects, trace, baseline, specification, options['displace-thresholds'], options['exclude-rule']);
   const trials = (options.shardKeys
     ? rawTrials.filter(trial => {

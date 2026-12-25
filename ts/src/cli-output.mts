@@ -614,8 +614,9 @@ function describeBaseline(baseline: ReportedBaseline = {}): string[] {
   }
   const hasOpaqueWebServerError = Boolean(baseline.errors?.length) &&
     baseline.errors!.every(error => /config\.webServer/i.test(firstLine(error)));
-  if (!baseline.failedTests?.length && !baseline.fileErrors?.length &&
-      (!baseline.errors?.length || hasOpaqueWebServerError) && baseline.output?.trim()) {
+  const hasVitestExit = baseline.status === 'error' && /^Vitest .* \(exit code /m.test(baseline.output ?? '');
+  if (baseline.output?.trim() && (hasVitestExit ||
+      (!baseline.failedTests?.length && !baseline.fileErrors?.length && (!baseline.errors?.length || hasOpaqueWebServerError)))) {
     const outputLines = printable(baseline.output).trim().split('\n')
       .map(line => line.trimEnd())
       .filter(line => !hasOpaqueWebServerError || (line.trim() && !seenErrorLines.has(line.trim())));

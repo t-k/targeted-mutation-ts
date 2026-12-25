@@ -13,6 +13,9 @@ function analyze(...args) {
 
 test('reports the 18-year boundary input gap once and audits the Lean replay', () => {
   const result = analyze('fixtures/eligibility', 'src/eligibility.ts', '--spec', 'spec.json', '--deterministic', '--audit');
+  assert.equal(result.capabilities.operandRecording, true);
+  assert.equal(result.capabilities.thresholdSynthesis, true);
+  assert.equal(result.capabilities.reachability, false);
   const [gap] = result.diagnostics;
   assert.equal(result.diagnostics.length, 1);
   assert.equal(gap.kind, 'INPUT GAP');

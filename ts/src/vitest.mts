@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -1071,6 +1072,9 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
     ? [`--maxWorkers=${workers}`, '--maxConcurrency=1']
     : ['--maxWorkers=1', '--maxConcurrency=1', '--no-file-parallelism'];
   const cacheArgs = vitestCacheCliArgs(vitestVersion, fsModuleCacheDir);
+  // Vite-node in Vitest 3 can reject a reporter outside the workspace's filesystem allowlist.
+  const localReporter = product && !testSpecs?.length && vitestVersion.startsWith('3.')
+    ? resolve(root, `.tmt-reporter-${randomUUID()}.mjs`) : undefined;
   let runner;
   if (product && testSpecs?.length) {
     const input = resolve(temp, 'vitest-specs.json');
@@ -1079,9 +1083,9 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
   } else {
     // A project's coverage thresholds would fail a run whose tests all pass, and its provider costs time in every run.
     runner = [vitest, 'run', '--coverage.enabled=false', ...workerArgs, ...(bail ? ['--bail=1'] : []), ...cacheArgs, ...configuration, ...projectArgs,
-      ...(product ? ['--reporter', reporter] : ['--reporter=json', '--outputFile', report]), ...cliTestsToRun];
+      ...(product ? ['--reporter', (localReporter ?? reporter).replaceAll('\\', '/')] : ['--reporter=json', '--outputFile', report]), ...cliTestsToRun];
   }
-  return { report, testsToRun, product, timeout, bail, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
+  return { report, testsToRun, product, timeout, bail, vitestVersion, localReporter, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
     cwd: root,
     env: {
       ...process.env, ...copyEnvironment(temp), CI: 'true', VITE_CACHE_DIR: cache,
@@ -1097,14 +1101,25 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
   } };
 }
 
-function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60_000, bail = false }: { report: string; testsToRun: string[]; product: boolean; timeout?: number; bail?: boolean }, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
+function vitestOutcome(root: string, { report, testsToRun, product, timeout, bail, vitestVersion }: ReturnType<typeof vitestCommand>, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
+  const diagnostic = (reason: string) => [
+    result.stderr, result.stdout, result.error?.message,
+    `Vitest ${vitestVersion} (exit code ${result.status ?? 'unknown'}): ${reason}`,
+  ].filter(Boolean).join('\n');
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
-    return { status: 'timeout', statusReason: `Vitest timed out after ${Math.round(timeout / 1000)}s`, output: result.stderr ?? '' };
+    return { status: 'timeout', statusReason: `Vitest timed out after ${Math.round(timeout / 1000)}s`, output: diagnostic('timed out') };
   }
   if (result.error || !existsSync(report)) {
-    return { status: 'error', output: result.error?.message ?? (result.stderr + result.stdout) };
+    const hint = product && parseVitestVersion(vitestVersion).major < 3
+      ? ' The TMT reporter requires onTestRunEnd. Upgrade to Vitest 3 or later.' : '';
+    return { status: 'error', output: diagnostic((existsSync(report) ? 'runner failed' : 'missing vitest.json report') + hint) };
   }
-  const data = JSON.parse(readFileSync(report, 'utf8'));
+  let data;
+  try {
+    data = JSON.parse(readFileSync(report, 'utf8'));
+  } catch (error) {
+    return { status: 'error', output: diagnostic(`cannot read vitest.json: ${error}`) };
+  }
   if (product) {
     if (testsToRun.length) {
       const expected = new Set<string>(testsToRun.map(file => relative(root, file)));
@@ -1112,7 +1127,7 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60
       const missing = [...expected].filter(file => !actual.has(file));
       const unexpected = [...actual].filter(file => !expected.has(file));
       if (missing.length || unexpected.length) {
-        const detail = `${result.stderr ?? ''}${result.stdout ?? ''}`.trim();
+        const detail = diagnostic('test selection mismatch');
         return { status: 'error', output: `Vitest test selection mismatch (missing: ${missing.join(', ') || 'none'}; unexpected: ${unexpected.join(', ') || 'none'})${detail ? '\n' + detail : ''}`,
           files: data.modules ?? [], errors: data.errors, fileErrors: data.fileErrors ?? [] };
       }
@@ -1146,7 +1161,7 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60
       errors,
       moduleErrors: data.moduleErrors ?? [],
       fileErrors: data.fileErrors ?? [],
-      output: result.stderr + result.stdout,
+      output: status === 'error' ? diagnostic(`unexpected run result (reason: ${data.reason})`) : result.stderr + result.stdout,
     };
   }
   const tests = (data.testResults as JsonTestFile[]).flatMap(file => file.assertionResults.map(assertion => ({
@@ -1160,7 +1175,7 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout = 60
     : result.status === 1 && !data.success && failed.length > 0 &&
       (data.testResults as JsonTestFile[]).every(file => file.status !== 'failed' || file.assertionResults.some(test => test.status === 'failed'))
       ? 'failed' : 'error';
-  return { status, tests, output: result.stderr + result.stdout };
+  return { status, tests, output: status === 'error' ? diagnostic('unexpected JSON report result') : result.stderr + result.stdout };
 }
 
 export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: RelatedTestsOptions = {}): Promise<{ tests: string[]; specs: TestSpecSelection[]; total?: number }> {
@@ -1260,7 +1275,12 @@ export async function resolveRelatedVitestTests(project: string, targetFiles: st
 
 export function runVitest(root: string, temp: string, settings?: VitestRunSettings) {
   const command = vitestCommand(root, temp, settings);
-  return vitestOutcome(root, command, spawnSync(process.execPath, command.args, command.options));
+  if (command.localReporter) copyFileSync(reporter, command.localReporter, constants.COPYFILE_EXCL);
+  try {
+    return vitestOutcome(root, command, spawnSync(process.execPath, command.args, command.options));
+  } finally {
+    if (command.localReporter) rmSync(command.localReporter, { force: true });
+  }
 }
 
 // The same run without blocking, so several project copies can run their suites side by side.
@@ -1269,8 +1289,13 @@ export async function runVitestAsync(root: string, temp: string, settings?: Vite
     return { status: 'error', tests: [], output: 'aborted' };
   }
   const command = vitestCommand(root, temp, settings);
-  const result = await runSupervisedCommand(command, settings?.signal, 'Vitest');
-  return vitestOutcome(root, command, result);
+  if (command.localReporter) copyFileSync(reporter, command.localReporter, constants.COPYFILE_EXCL);
+  try {
+    const result = await runSupervisedCommand(command, settings?.signal, 'Vitest');
+    return vitestOutcome(root, command, result);
+  } finally {
+    if (command.localReporter) rmSync(command.localReporter, { force: true });
+  }
 }
 
 // Both source-rewrite runners start runner-process.mjs. Let it shut down the runner's process
