@@ -34,6 +34,7 @@ interface SessionInput {
   workspace: string;
   originalRoot?: string;
   config?: string;
+  project?: string[];
   files: string[];
   selectedSpecs?: unknown[];
   mutants: SessionMutant[];
@@ -540,6 +541,7 @@ try {
   createContext = async (lane: SessionLane) => {
     const workers = resolveWorkers(lane);
     const created: VitestContext = await createVitest('test', {
+      ...(input.project?.length ? { project: input.project } : {}),
       root: workspace, config, watch: false, api: false, ui: false,
       ...vitestServerCacheOptions(version, fsModuleCacheDir),
       pool: 'threads', ...(lane.sharesWorkers ? {} : { isolate: true }), maxConcurrency: 1, ...workers,

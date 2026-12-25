@@ -133,6 +133,7 @@ interface SessionIpcResponse {
 }
 
 interface AssertionOptions {
+  project?: string[];
   concurrency?: number;
   config?: string;
   timeout?: number;
@@ -1441,7 +1442,7 @@ async function withWarmAssertionSession<T>(
   checkRunnerBeforeCopy(root, 'vitest', options.config);
   return withCopy(root, async (workspace: string, temp: string) => {
     const configArg = options.config ?? '';
-    const child = spawn(process.execPath, [sessionWorker, workspace, configArg], {
+    const child = spawn(process.execPath, [sessionWorker, workspace, configArg, ...(options.project ?? [])], {
       cwd: workspace,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       detached: process.platform !== 'win32',

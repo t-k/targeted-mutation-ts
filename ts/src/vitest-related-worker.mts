@@ -14,6 +14,7 @@ const vitestNode = createRequire(manifest).resolve('vitest/node');
 const { createVitest } = await import(pathToFileURL(vitestNode).href);
 
 const vitest = await createVitest('test', {
+  ...(input.project?.length ? { project: input.project } : {}),
   root: workspace,
   ...(config === undefined ? {} : { config: inside(workspace, config) }),
   watch: false,

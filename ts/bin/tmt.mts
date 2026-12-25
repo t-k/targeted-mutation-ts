@@ -373,8 +373,9 @@ try {
     if (runValues.runner === 'e2e' && runValues.spec !== undefined) {
       warnOrThrowConfigOption('spec', '--spec is unsupported with --runner e2e. Use --test to select files.');
     }
-    if (runValues.project?.length && runValues.runner !== 'playwright' && runValues.runner !== 'e2e') {
-      warnOrThrowConfigOption('project', '--project is only supported with Playwright or e2e');
+    if (runValues.project?.length && (runValues.runner ?? 'vitest') === 'vitest') runValues.testProjects = runValues.project;
+    if (runValues.project?.length && runValues.runner === 'node') {
+      warnOrThrowConfigOption('project', '--project is only supported with Vitest, Playwright or e2e');
     }
     if (runValues.runner === 'node' && runValues.config !== undefined) {
       warnOrThrowConfigOption('config', '--config does not apply to --runner node');
@@ -687,6 +688,7 @@ try {
           try {
             resolved = await resolveRelatedVitestSpecs(validated.root, relatedTargets, {
               config: runValues.config,
+              project: runValues.project,
               copyExclude: runValues['copy-exclude'],
               copyInclude: runValues['copy-include'],
               onProgress: runValues.onProgress,
@@ -761,6 +763,7 @@ try {
           relatedCopy = createCopy(validated.root, { exclude: runValues['copy-exclude'], include: runValues['copy-include'], onProgress: runValues.onProgress });
           try {
             const resolved = await resolveRelatedVitestSpecs(validated.root, changedSources, {
+              project: runValues.project,
               config: runValues.config,
               onProgress: runValues.onProgress,
               copy: relatedCopy,
@@ -783,7 +786,7 @@ try {
         result = listCandidates(project, files, { ...runValues, mutators: runValues.mutators ?? 'targeted', shard: runValues.shard, sharding });
       } else if (runValues.witnesses) {
         if (runValues.runner === 'playwright' || runValues.runner === 'node' || runValues.runner === 'e2e' || runValues.mutators !== undefined ||
-            runValues.deterministic || runValues.project || runValues.audit || runValues['displace-thresholds']) throw new Error('--witnesses runs its own Vitest source trials');
+            runValues.deterministic || runValues.audit || runValues['displace-thresholds']) throw new Error('--witnesses runs its own Vitest source trials');
         logProgress('Running witness analysis...');
         const { analyzeWitnesses } = await import('../src/witness-analysis.mjs');
         result = await analyzeWitnesses(project, files, runValues);

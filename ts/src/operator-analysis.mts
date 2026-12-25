@@ -364,7 +364,7 @@ const SESSION_OPTIONS_WHEN_TRUTHY = [
   'type-check', 'tsconfig', 'onTypeCheckWarning', 'onProgress', 'reusableCopy',
 ];
 const SESSION_OPTIONS_WHEN_DEFINED = ['sample-prior-killed', 'baseline-timeout', 'baseline-workers', 'progressIntervalMs'];
-const SESSION_OPTIONS_WHEN_NOT_EMPTY = ['copy-include', 'exclude', 'testSpecs'];
+const SESSION_OPTIONS_WHEN_NOT_EMPTY = ['copy-include', 'exclude', 'testSpecs', 'project'];
 
 export function sessionPassThrough(options: AnyRecord): AnyRecord {
   const passed: AnyRecord = {};

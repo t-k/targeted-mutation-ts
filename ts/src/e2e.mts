@@ -206,3 +206,8 @@ export function runE2eTrial(workspace: string, temp: string, binary: string, set
   try { return outcome(spawnSync(process.execPath, command.args, command.options)); }
   finally { cleanup(); }
 }
+
+// Budget half a typical five-second assertion wait until actual trial times are available.
+export function e2eTrialEstimate(baselineMs: number): number {
+  return baselineMs + 2500;
+}

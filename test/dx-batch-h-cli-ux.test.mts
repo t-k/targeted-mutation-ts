@@ -530,10 +530,10 @@ describe('Proposal #8: Playwright doctor prebuilt-exports warning and --project 
     assert.ok(withGitExplicit.next);
     assert.match(withGitExplicit.next.command, /--project firefox/);
 
-    // Vitest and Node doctor never emit --project even when options.project is passed.
-    const vitestDoc = diagnoseProject(root, ['packages/core/src/calc.ts'], { runner: 'vitest', project: ['chromium'] });
-    assert.doesNotMatch(vitestDoc.recommended.command, /--project/);
-    if (vitestDoc.next) assert.doesNotMatch(vitestDoc.next.command, /--project/);
+    // Vitest preserves explicit --project (Proposal #1); Node doctor never emits --project.
+    const vitestDoc = diagnoseProject(root, ['packages/core/src/calc.ts'], { runner: 'vitest', project: ['main'] });
+    assert.match(vitestDoc.recommended.command, /--project main/);
+    if (vitestDoc.next) assert.match(vitestDoc.next.command, /--project main/);
     const nodeDoc = diagnoseProject(root, ['packages/core/src/calc.ts'], { runner: 'node', project: ['chromium'] });
     assert.doesNotMatch(nodeDoc.recommended.command, /--project/);
     if (nodeDoc.next) assert.doesNotMatch(nodeDoc.next.command, /--project/);

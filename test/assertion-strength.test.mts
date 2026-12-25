@@ -505,10 +505,15 @@ it('awaited without space', async () => {
   assert.deepEqual(feeGap?.strengthens?.path, ['fee']);
 }));
 
-test('Vitest project flag is rejected before running an unfiltered suite', () => project({}, root => {
-  const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, '--runner', 'vitest', '--project', 'unit'], { encoding: 'utf8', timeout: 5000 });
-  assert.equal(run.status, 1);
-  assert.match(run.stderr, /--project.*Playwright/i);
+test('Vitest project flag selects only unit tests', () => project({
+  'subject.ts': 'export const positive = (x: number) => x > 0;',
+  'unit.test.ts': "import { expect, it } from 'vitest'; import { positive } from './subject'; it('zero', () => expect(positive(0)).toBe(false));",
+  'other.test.ts': "throw Error('unselected project');",
+  'vitest.config.ts': "export default {test:{projects:['unit','other'].map(name => ({test:{name,include:[name+'.test.ts']}}))}}",
+}, root => {
+  const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.ts', '--runner', 'vitest', '--project', 'unit', '--no-fail-on-gaps'], { encoding: 'utf8', timeout: 120_000 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).baseline.tests, 1);
 }));
 
 test('only confirmed input gaps advise a new input for unnamed reach', async () => {
