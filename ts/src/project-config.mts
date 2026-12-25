@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { filterExcludedFiles, listSource, normalizeExcludePattern, withoutTestFiles } from './scope.mjs';
+import { filterExcludedFiles, unsupportedSources, listSource, normalizeExcludePattern, withoutTestFiles } from './scope.mjs';
 import { canonicalPath, inside, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 import { assertValidConfig, isPlainObject, RUNNER_SECTION_KEYS, sanitizeText, typeName } from './config-schema.mjs';
 import { workerEnvFromConfig } from './worker-env.mjs';
@@ -552,6 +552,7 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
   }
 
   const expandedFiles: string[] = [];
+  const unsupported = new Set<string>();
   const sourcesOf = (entry: string, matched: string[]): string[] => {
     const sources = withoutTestFiles(root, matched, expandedTests, options);
     if (matched.length && !sources.length) throw new Error(`Source file pattern matched only test files: ${entry} (name a file exactly to analyze it)`);
@@ -572,7 +573,7 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
       const targetDirOrFile = inside(root, entry);
       if (st.isDirectory()) {
         const { exclusions, inclusions } = getDirFilters();
-        const matched = listSource(root, exclusions, targetDirOrFile, inclusions).sort();
+        const matched = listSource(root, exclusions, targetDirOrFile, inclusions, unsupported).sort();
         expandedFiles.push(...sourcesOf(entry, matched));
       } else {
         const normalizedEntry = isAbsolute(entry) ? (lexicalRelativeInsideRoot(root, entry) ?? relative(root, targetDirOrFile)) : entry;
@@ -582,6 +583,9 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
   }
 
   const filteredFiles = filterExcludedFiles(root, [...new Set(expandedFiles)], combinedExcludes);
+  if (unsupported.size) {
+    unsupportedSources.set(filteredFiles, filterExcludedFiles(root, [...unsupported], combinedExcludes));
+  }
   if (positiveFiles.length > 0 && expandedFiles.length > 0 && filteredFiles.length === 0) {
     throw new Error('All selected source files were excluded by exclude patterns');
   }

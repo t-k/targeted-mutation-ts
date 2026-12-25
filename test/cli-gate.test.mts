@@ -70,7 +70,7 @@ test('evaluateAnalyzeGate matches the specification across all combinations', ()
 
     const expectedGateActive = !list && (failOnGaps || requireExercised || ignoreLikelyEquivalent);
     assert.equal(decision.gateActive, expectedGateActive);
-    assert.equal(Boolean(decision.gate), expectedGateActive);
+    assert.equal(Boolean(decision.gate), !list);
 
     if (interruptedSignal) {
       assert.equal(decision.exitCode, interruptedSignal === 'SIGINT' ? 130 : 143);
@@ -101,11 +101,12 @@ test('evaluateAnalyzeGate matches the specification across all combinations', ()
       assert.equal(decision.requireExercisedError, null);
     } else {
       assert.equal(decision.exitCode, 0);
-      assert.equal(decision.gateReason, expectedGateActive ? 'passed' : null);
+      assert.equal(decision.gateReason, list ? null : expectedGateActive ? 'passed' : 'fail-on-gaps-disabled');
       assert.equal(decision.requireExercisedError, null);
     }
 
     if (decision.gate) {
+      assert.equal(decision.gate.passed, decision.exitCode === 0);
       assert.equal(decision.gate.exitCode, decision.exitCode);
       assert.ok(decision.gate.reason);
       assert.equal(decision.gate.reason, decision.gateReason);

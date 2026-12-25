@@ -38,6 +38,8 @@ function lastObject(stdout: string) {
   }
 }
 
+const startupHint = "Set app.command.log (e.g. '.e2e/logs/app.log') and app.command.startupTimeout in e2e.config.ts to inspect startup output.";
+
 export function parseE2eReport(json?: string, stdout = '', bail = false, workspace?: string, projectRoot = workspace, mutation = false) {
   const tests: { id: string; file: string; name: string; project?: string; failures?: string[]; status: string }[] = [];
   const errors: string[] = [];
@@ -94,6 +96,7 @@ export function parseE2eReport(json?: string, stdout = '', bail = false, workspa
     if (report.errors.length || hints.length) {
       const unreachable = mutation && !hints.length && report.errors.length &&
         report.errors.every((error: { code?: string }) => error.code === 'APP_UNREACHABLE');
+      if (report.errors.some((error: { code?: string }) => error.code === 'APP_UNREACHABLE')) hints.push(startupHint);
       return finish(unreachable ? 'timeout' : 'error');
     }
     if (bail && tests.some(t => t.status === 'failed')) {
@@ -151,6 +154,9 @@ export function runE2eTrial(workspace: string, temp: string, binary: string, set
         ? 'e2e timed out before any tests ran. The app dev server or service may have failed to start.'
         : result.statusReason ?? 'e2e timed out during the test run.';
       result.hints.push(...browserStartupHints(workspace, projectRoot, [result.output, ...result.errors].join('\n'), startupTimeout, { runner: 'e2e', config }));
+      if ((startupTimeout || result.output.includes('APP_UNREACHABLE')) && !result.hints.includes(startupHint)) {
+        result.hints.push(startupHint);
+      }
       const tail = logs.flatMap(log => stripVTControlCharacters(log).trimEnd().split(/\r?\n/).slice(-15).map(line => sanitizeText(line).slice(-1000)));
       result.output = tail.join('\n');
       if (result.errors[0] !== reason) result.errors.unshift(reason);

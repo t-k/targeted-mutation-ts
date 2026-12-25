@@ -263,7 +263,12 @@ export function withoutTestFiles(root: string, files: string[], tests: string[] 
   });
 }
 
-export function listSource(root: string, exclusions: string[] = [], dir: string = root, inclusions: string[] = []): string[] {
+export const frontendExtension = /\.(astro|vue|svelte)$/i;
+export const supportedExtensions = 'Supported extensions: .ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs.';
+// Keep directory expansion evidence tied to its validated file list, outside the source selection.
+export const unsupportedSources = new WeakMap<string[], string[]>();
+
+export function listSource(root: string, exclusions: string[] = [], dir: string = root, inclusions: string[] = [], unsupported?: Set<string>): string[] {
   const result: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith('.') || entry.name === 'node_modules' || isPackageOutputDirectory(root, dir, entry.name)) continue;
@@ -272,7 +277,8 @@ export function listSource(root: string, exclusions: string[] = [], dir: string 
     // A nested git worktree is not in the copy, so its files are not candidates either.
     if (entry.isDirectory() && isLinkedWorktree(path) && nestedWorktreeOf(root, path, inclusions)) continue;
     if (entry.isDirectory() && isTestDirectory(root, dir, entry.name)) continue;
-    if (entry.isDirectory()) result.push(...listSource(root, exclusions, path, inclusions));
+    if (entry.isDirectory()) result.push(...listSource(root, exclusions, path, inclusions, unsupported));
+    if (unsupported && entry.isFile() && frontendExtension.test(entry.name)) unsupported.add(relative(root, path));
     if (entry.isFile() && sourceName.test(entry.name) && !runnerConfig.test(entry.name)) result.push(relative(root, path));
   }
   return result;
@@ -478,9 +484,13 @@ export function selectScope(rawRoot: string, files: string[] = [], { config, run
   }
 
   if (emptyScope === true && !lines.length) return [];
+  const unsupported = new Set<string>();
   const selection = emptyScope === true
     ? []
-    : files.length ? files : lines.length ? [...ranges.keys()] : withoutTestFiles(root, listSource(root, exclusions, root, inclusions), test, { config, runner });
+    : files.length ? files : lines.length ? [...ranges.keys()] : withoutTestFiles(root, listSource(root, exclusions, root, inclusions, unsupported), test, { config, runner });
+  if (!emptyScope && !files.length && !lines.length) {
+    unsupportedSources.set(files, filterExcludedFiles(root, [...unsupported], exclude));
+  }
   const filteredSelection = filterExcludedFiles(root, [...new Set(selection.map(sourceFile))].sort(), exclude);
   const filteredSet = new Set(filteredSelection);
   if (lines.length) {

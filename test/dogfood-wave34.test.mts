@@ -346,6 +346,15 @@ test('explain handles shared-site mutants, real mutant.tests, selector wrapping,
       input: JSON.stringify(r), encoding: 'utf8', stdio: 'pipe',
     }), (error: any) => error.status > 0 && error.stderr.includes('Ambiguous prefix') &&
       order.every(m => error.stderr.includes(m.id + ' ')));
+    assert.throws(() => renderExplain(r, 'tmt-src/calc'), /Did you mean mutant ID "src\/calc"/);
+    const named = { ...boundaryMutant, id: 'x.ts:5:10', location: { file: 'tmt-x.ts', line: 5, column: 10 } };
+    assert.match(renderExplain({ ...r, mutants: [named] }, 'tmt-x.ts:5'), /Location: tmt-x.ts:5:10/);
+    const short = { ...r, mutants: order.map((m, i) => ({ ...m, id: 'abcdef' + i })) };
+    assert.throws(() => renderExplain(short, 'abcdef'), /src\/calc.ts:5:10.*src\/calc.ts:5:10.*finding ID \(tmt-/);
+    for (const key of ['line', 'column']) {
+      const malformed = short.mutants.map(m => ({ ...m, location: { ...m.location, [key]: '5\nforged' } }));
+      assert.throws(() => renderExplain({ ...short, mutants: malformed }, 'abcdef'), e => e instanceof Error && /Ambiguous prefix/.test(e.message) && !e.message.includes('forged'));
+    }
     // Exact boundary id === site.id resolves unambiguously to boundaryMutant.
     const outBoundary = renderExplain(r, sharedSite);
     assert.match(outBoundary, /Rule: comparison-boundary\/v1/);

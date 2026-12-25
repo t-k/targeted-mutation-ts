@@ -13,7 +13,7 @@ import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { analyzePlaywrightSession } from './playwright.mjs';
 import { selectScope } from './scope.mjs';
-import { computeShardSelection } from './shard.mjs';
+import { computeShardSelection, noSitesHint } from './shard.mjs';
 import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, mergeHookTrials, shareAfterFailedTrialTracker } from './standard-plan.mjs';
 import { failedTests } from './vitest-reporter.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
@@ -1005,6 +1005,8 @@ export async function analyzeOperators(
   const finalize = (report: SessionReport): SessionReport => {
     let out: SessionReport = shardSelection?.meta ? { ...report, shard: shardSelection.meta } : report;
     out = { ...out, timings: { ...(out.timings as Record<string, number> | undefined), totalMs: Date.now() - startedAt } };
+    const hint = out.evaluation === 'no_sites' && noSitesHint(project, files, runOptions);
+    if (hint) out.noSitesHint = hint;
     if (runOptions.audit && !out.audit) {
       out.audit = { reexecuted: out.mutants.filter(m => (m.evidence === 'reexecuted' && m.status !== 'unevaluated') || m.auditStatus !== undefined).length };
     }

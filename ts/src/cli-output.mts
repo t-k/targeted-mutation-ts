@@ -195,6 +195,7 @@ export interface RenderableReport {
   unevaluatedCount?: number;
   unloadedFiles?: unknown;
   noSitesReason?: unknown;
+  noSitesHint?: string;
   scannedFiles?: number;
   sessionFailure?: { reason?: unknown; activeMutants?: Array<{ id?: string; file?: string; line?: number }>; [key: string]: unknown };
   shard?: { index: number; total: number };
@@ -969,16 +970,27 @@ const plural = (count: number, singular: string, pluralForm = singular + 's'): s
 export function summarizeReport(report: RenderableReport | null | undefined): { edits: number; gaps: number; otherSurvivors: number } {
   const mutants = report?.mutants ?? [];
   const gaps = report?.diagnostics ?? [];
-  const gapSites = new Set(gaps.map(gap => gap.site).filter(Boolean));
+  const { otherSurvivors } = survivorCounts(report, annotateFindingIds(gaps as AnnotatableGaps) as ReportedGap[]);
+  return { edits: mutants.length, gaps: gaps.length, otherSurvivors };
+}
+
+function survivorCounts(report: RenderableReport | null | undefined, gaps: ReportedGap[]) {
+  const mutants = report?.mutants ?? [];
+  const gapSites = new Set<unknown>(gaps.map(gap => gap.site).filter(Boolean));
+  const findingIds = new Set<unknown>(gaps.map(gap => gap.findingId).filter(Boolean));
+  const covered = new Set(mutants.filter(m => m.status === 'survived' && m.coveredBy &&
+    (gapSites.has(m.coveredBy.site) || findingIds.has(m.coveredBy.findingId)))
+    .map(m => m.id ?? m.site ?? m));
   const otherSurvivors = report?.mutators === 'full'
     ? mutants.filter(mutant =>
       mutant.status === 'survived' &&
+      !covered.has(mutant.id ?? mutant.site ?? mutant) &&
       !gapSites.has(mutant.id ?? mutant.site) &&
       !(mutant.sharedWith && gapSites.has(mutant.sharedWith)) &&
       !String(mutant.mutatorName ?? mutant.rule ?? '').includes('/'))
       .length
     : 0;
-  return { edits: mutants.length, gaps: gaps.length, otherSurvivors };
+  return { covered: covered.size, otherSurvivors };
 }
 
 export function formatSessionFailure({ runnerLabel = 'Session', events = [], run = {} }: { runnerLabel?: string; events?: readonly SessionLogEvent[]; run?: SessionProcessResult } = {}) {
@@ -1177,6 +1189,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     } else {
       lines.push('No edit sites in the selected scope.');
     }
+    if (report.noSitesHint) lines.push(flattenLines(report.noSitesHint).replaceAll('\t', ' '));
     return lines.join('\n');
   }
   const tally = formatTally(mutants);
@@ -1186,9 +1199,10 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     : size === undefined ? '' : `, ${plural(size, 'baseline test')}`;
   const ckptApplied = report.checkpoint?.applied ?? (report.checkpoint?.resumed ? report.checkpoint.reused : 0);
   const ckptNote = ckptApplied! > 0 ? `, reused ${ckptApplied} from checkpoint` : '';
-  const { otherSurvivors } = summarizeReport(report);
+  const { otherSurvivors, covered } = survivorCounts(report, gaps);
   const likelyEqCount = renderedGaps.filter(isLikelyEquivalentDiagnostic).length;
   const eqNote = likelyEqCount > 0 ? ` (${likelyEqCount} likely-equivalent)` : '';
+  const coveredNote = covered > 0 ? ` (+${covered} covered by another gap)` : '';
   const gapSummary = otherSurvivors > 0
     ? `${plural(renderedGaps.length, 'targeted gap')}${eqNote} (${plural(otherSurvivors, 'other survivor')})`
     : `${plural(renderedGaps.length, 'test gap')}${eqNote}`;
@@ -1289,7 +1303,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
   }
   const editUnit = hasDynamicSeedNote ? 'static seed edit' : 'edit';
   lines.push(`${report.runner}${baselineLabel}: ` +
-    `${plural(mutants.length, editUnit)} (${tally}), ${gapSummary}` +
+    `${plural(mutants.length, editUnit)} (${tally}), ${gapSummary}${coveredNote}` +
     ckptNote +
     (report.suppressed?.baseline ? `, ${report.suppressed.baseline} suppressed by baseline` : '') +
     (report.shard ? `, shard ${report.shard.index}/${report.shard.total}` : '') +
@@ -1359,20 +1373,17 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
   if (report.evaluation === 'no_sites') {
     if (report.noSitesReason === 'no-changed-lines') {
       lines.push('', 'No edit sites in the selected scope (no changed lines matched --since).');
-      return lines.join('\n');
-    }
-    if (report.noSitesReason === 'no-editable-expressions-in-changed-lines') {
+    } else if (report.noSitesReason === 'no-editable-expressions-in-changed-lines') {
       lines.push('', noEditableLines(report.mutators));
-      return lines.join('\n');
-    }
-    if (report.noSitesReason === 'no-source-files') {
+    } else if (report.noSitesReason === 'no-source-files') {
       lines.push('', 'No edit sites in the selected scope (no JavaScript/TypeScript source files matched).');
-      return lines.join('\n');
-    }
-    if (Number.isInteger(report.scannedFiles) && report.scannedFiles! > 0) {
+    } else if (Number.isInteger(report.scannedFiles) && report.scannedFiles! > 0) {
       lines.push('', `No edit sites in the selected scope (scanned ${plural(report.scannedFiles!, 'file')}).`);
-      return lines.join('\n');
+    } else {
+      lines.push('', 'No edit sites in the selected scope.');
     }
+    if (report.noSitesHint) lines.push('', flattenLines(report.noSitesHint).replaceAll('\t', ' '));
+    return lines.join('\n');
   }
   const mutants = report.mutants ?? [];
   const renderedGaps = dedupeRenderedGaps(annotateFindingIds((report.diagnostics ?? []) as AnnotatableGaps) as ReportedGap[]);

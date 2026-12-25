@@ -59,9 +59,10 @@ function defaultIgnoreSelector(mutant: ReportedMutant | null, diagnostic: Report
 
 function locationLabel(loc: Partial<SourceLocation> | null | undefined): string {
   if (!loc?.file) return '<unknown>';
-  if (loc.line !== undefined && loc.column !== undefined) return `${printable(loc.file)}:${loc.line}:${loc.column}`;
-  if (loc.line !== undefined) return `${printable(loc.file)}:${loc.line}`;
-  return printable(loc.file);
+  const file = printable(loc.file);
+  if (!Number.isSafeInteger(loc.line) || loc.line! < 1) return file;
+  if (!Number.isSafeInteger(loc.column) || loc.column! < 1) return `${file}:${loc.line}`;
+  return `${file}:${loc.line}:${loc.column}`;
 }
 
 function matchesDiagMutation(mutant: ReportedMutant | null | undefined, diagMut: ReportedMutation | null | undefined): boolean {
@@ -149,13 +150,14 @@ function collectExplainIndexes(report: RenderableReport | null | undefined): { f
 function describeCandidateEntry(entry: ExplainEntry): string {
   const diag = entry.diagnostics?.[0]?.diag;
   const fid = entry.diagnostics?.[0]?.findingId;
+  const location = locationLabel(entry.mutant?.location ?? diag?.location);
   const rule = diag?.rule ?? entry.mutant?.rule ?? entry.mutant?.mutatorName ?? 'unknown';
   if (entry.kind === 'mutant' && entry.mutantId) {
     const idLabel = fid && fid !== entry.mutantId ? `${printable(entry.mutantId)} / ${printable(fid)}` : printable(entry.mutantId);
-    return `${idLabel} (${printable(rule)})`;
+    return `${idLabel} (${printable(rule)}) ${location}`;
   }
   const idLabel = fid ?? entry.primaryId;
-  return `${printable(idLabel)} (${printable(rule)})`;
+  return `${printable(idLabel)} (${printable(rule)}) ${location}`;
 }
 
 function parseLocationQuery(query: string): LocationQuery | null {
@@ -217,9 +219,11 @@ export function resolveExplainTarget(report: RenderableReport | null | undefined
   if (prefixMatches.length > 1) {
     const preview = prefixMatches.slice(0, 5).map(describeCandidateEntry).join(', ');
     const more = prefixMatches.length > 5 ? `, +${prefixMatches.length - 5} more` : '';
-    throw new Error(`Ambiguous prefix "${printable(trimmed)}" matched ${prefixMatches.length} entries: ${preview}${more}. Pass a longer prefix or full finding ID.`);
+    const advice = prefixMatches.some(entry => entry.diagnostics.some(d => d.findingId?.startsWith('tmt-')))
+      ? 'Pass a longer prefix or a finding ID (tmt-...).'
+      : 'Pass a longer prefix.';
+    throw new Error(`Ambiguous prefix "${printable(trimmed)}" matched ${prefixMatches.length} entries: ${preview}${more}. ${advice}`);
   }
-
   // 5. Location lookup (`file:line` or `file:line:col`).
   const locQuery = parseLocationQuery(trimmed);
   if (locQuery) {
@@ -233,6 +237,10 @@ export function resolveExplainTarget(report: RenderableReport | null | undefined
       throw new Error(`Multiple entries at ${printable(trimmed)}: ${preview}${more}. Pass a specific finding ID or mutant ID.`);
     }
   }
+  if (trimmed.startsWith('tmt-') && trimmed.length > 4 && mutantEntries.some(entry => entry.mutantId?.startsWith(trimmed.slice(4)))) {
+    throw new Error(`No finding matched "${printable(trimmed)}". Did you mean mutant ID "${printable(trimmed.slice(4))}" (without the "tmt-" prefix)?`);
+  }
+
   throw new Error(`No mutant or finding matched "${printable(trimmed)}".`);
 }
 

@@ -54,6 +54,7 @@ test('runner and cache errors cannot kill an edit', () => {
   }
   const error = parseE2eReport(encode({ status: 'error', exitCode: 2, errors: [{ code: 'APP_UNREACHABLE', message: 'server' }], results: [] }));
   assert.match(error.errors.join(), /APP_UNREACHABLE.*server/);
+  assert.match(error.hints.join(), /app\.command\.log.*app\.command\.startupTimeout/);
   assert.equal(error.status, 'error');
   assert.equal(parseE2eReport('{', encode({ status: 'passed', exitCode: 0, results: [row] })).status, 'error');
 });
@@ -150,6 +151,7 @@ test('doctor and source rewrite CLI', t => {
   const broken = run(1);
   assert.equal(broken.evaluation, 'baseline_error');
   assert.equal(broken.baseline.status, 'error');
+  assert.match(broken.baseline.hints.join(), /app\.command\.log.*app\.command\.startupTimeout/);
   assert.deepEqual(broken.baseline.errors, ['infrastructure: APP_UNREACHABLE: startup expired']);
   const passed = encode({ status: 'passed', exitCode: 0, results: [row, { ...row, id: 'skip', status: 'skipped' }] });
   put('node_modules/e2e/cli.mjs', `if (process.argv.includes('--max-failures')) { ${abort} } console.log(${JSON.stringify(passed)});`);
@@ -191,6 +193,7 @@ test('doctor and source rewrite CLI', t => {
   assert.match(stderr, /timed out.*dev server/i);
   assert.match(stderr, /line-14/);
   assert.equal(timeout.output.split('\n').length, 15);
+  assert.equal(timeout.hints.filter(h => /app\.command\.log.*app\.command\.startupTimeout/.test(h)).length, 1);
   assert.match(timeout.hints.join(), /next dev --webpack/);
   assert.doesNotMatch(timeout.hints.join(), /--test /);
   assert.match(timeout.errors.join(), /line-14/);
@@ -232,6 +235,11 @@ test('timeout distinguishes startup logs from a stdout report', async t => {
   const root = mkdtempSync(join(tmpdir(), 'tmt-timeout-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const binary = join(root, 'cli.mjs');
+  const started = encode({ status: 'failed', exitCode: 1, results: [{ ...row, status: 'timed-out' }] });
+  writeFileSync(binary, `console.log(${JSON.stringify(started)}); process.exitCode = 124`);
+  const baseline = await runE2eTrial(root, root, binary, { timeout: 5000, bail: false, isBaseline: true }, false);
+  assert.equal(baseline.status, 'timeout');
+  assert.doesNotMatch(baseline.hints.join(), /app\.command\.log/);
   for (const log of ['config { port: 3000 }', '{"level":"info"}', '{"schemaVersion":', encode({ results: [], errors: [{ code: 'APP_UNREACHABLE' }] })]) {
     writeFileSync(binary, `console.log(${JSON.stringify(log)}); process.exitCode = 124`);
     const result = await runE2eTrial(root, root, binary, { timeout: 5000, bail: true }, false);

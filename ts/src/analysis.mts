@@ -20,7 +20,7 @@ import { canonicalPath, inside, checkRunnerBeforeCopy, runVitest, runVitestAsync
 import { createProbePreloadCheck, freshProbeBinding, instrument, installProbe, rewrite } from './probe.mjs';
 import { createE2eRunner } from './e2e.mjs';
 import { playwrightTrialSource, runPlaywright, runPlaywrightAsync } from './playwright.mjs';
-import { selectScope } from './scope.mjs';
+import { frontendExtension, selectScope, supportedExtensions } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { checkReplay } from './lean-replay.mjs';
 import { ignoredSwaps, renderBuiltinSwitches } from './builtin-switches.mjs';
@@ -555,6 +555,13 @@ export function collectComparisons(root: string, files: string[] | undefined, op
     })
     : null;
   for (const { file, selected } of scoped) {
+    const extension = file.match(frontendExtension)?.[0];
+    if (extension) {
+      extraction.push({ file, path: 'diagnostic', reason: 'unsupported-extension', diagnostics: [
+        { severity: 'error', message: `Unsupported extension ${extension}. ${supportedExtensions}`, start: 0, end: 0 },
+      ] });
+      continue;
+    }
     const input = readFileSync(inside(root, file));
     const { path, fallback, reason, candidates: comparisons, diagnostics } = extract(input, { file, mode: options.mode, dialect: options.dialect, logical: options.runner === 'playwright' });
     extraction.push({ file, path, reason, diagnostics, ...(fallback === undefined ? {} : { fallback }) });

@@ -4,6 +4,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { listCandidates } from '../src/shard.mjs';
 
 const cli = (...args) => spawnSync(process.execPath, ['bin/tmt.mjs', ...args], { encoding: 'utf8', timeout: 120_000 });
 const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -178,3 +179,34 @@ test('unknown options suggest aliases and close spellings', () => {
   assert.doesNotMatch(cli('analyze', '--foo').stderr, /Did you mean/);
   assert.doesNotMatch(cli('analyze', '--isolated-xxxals').stderr, /Did you mean/);
 });
+
+test('no sites suggests supported extensions and nearest edit lines', () => withProject(project => {
+  const dir = mkdtempSync(join(project, 'pages'));
+  writeFileSync(join(dir, 'home.astro'), '<p>Hello</p>');
+  const analyze = (...args) => {
+    const run = cli('analyze', project, '--format', 'text', ...args);
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout;
+  };
+  writeFileSync(join(dir, 'empty.ts'), '// empty');
+  assert.equal(Object.hasOwn(listCandidates(dir, ['empty.ts']), 'noSitesHint'), false);
+  for (const files of [[join(dir, 'home.astro')], [join(dir, 'empty.ts'), join(dir, 'home.astro')], ['**/*.astro']]) {
+    const run = cli('analyze', project, '--format', 'json', ...files);
+    assert.equal(run.status, 1, run.stderr);
+    const entry = JSON.parse(run.stdout).extraction.find(e => e.file.endsWith('.astro'));
+    assert.equal(entry.path, 'diagnostic');
+    assert.match(entry.diagnostics[0].message, /Supported extensions/);
+  }
+  assert.match(cli('analyze', dir, '--format', 'text').stdout, /Found 1 unsupported file/);
+  assert.match(analyze(dir), /Found 1 unsupported file.*\.astro.*Supported extensions: .ts, .tsx, .mts, .cts, .js, .jsx, .mjs, .cjs/);
+  writeFileSync(join(dir, 'App.vue'), '<template>hi</template>');
+  writeFileSync(join(dir, 'Page.svelte'), '<p>hello</p>');
+  const listed = cli('analyze', dir, '--list', '--format', 'json', 'App.vue');
+  assert.equal(listed.status, 1, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout).mutants, []);
+  assert.match(analyze('--list', dir), /Found 3 unsupported file.*\.astro, \.svelte, \.vue/);
+  writeFileSync(join(project, 'near.ts'), '// header\nexport const check = (x: number) => x >= 1;\n');
+  assert.match(analyze('--list', '--lines', 'near.ts:2', '--shard', '99/100'), /another shard/);
+  assert.match(analyze('--list', '--lines', 'near.ts:1'), /Nearest edit site.*near.ts: lines 2\./);
+  assert.match(analyze('--lines', 'near.ts:1'), /Nearest edit site.*near.ts: lines 2\./);
+}));

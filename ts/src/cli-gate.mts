@@ -19,6 +19,7 @@ export interface AnalyzeGateInput {
 }
 
 export interface AnalyzeGateSummary {
+  passed: boolean;
   failOnGaps: boolean;
   requireExercised: boolean;
   ignoreLikelyEquivalent: boolean;
@@ -68,12 +69,13 @@ export function evaluateAnalyzeGate(input: AnalyzeGateInput): AnalyzeGateDecisio
   } else if (!input.list && input.failOnGaps && input.gateGapCount > 0) {
     exitCode = 2;
     gateReason = 'fail-on-gaps';
-  } else if (gateActive) {
-    gateReason = 'passed';
+  } else if (!input.list) {
+    gateReason = gateActive ? 'passed' : 'fail-on-gaps-disabled';
   }
 
-  const gate: AnalyzeGateSummary | null = gateActive
+  const gate: AnalyzeGateSummary | null = !input.list
     ? {
+        passed: exitCode === 0,
         failOnGaps: input.failOnGaps,
         requireExercised: input.requireExercised,
         ignoreLikelyEquivalent: input.ignoreLikelyEquivalent,

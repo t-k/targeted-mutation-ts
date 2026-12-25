@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { collectComparisons, matchComparisonSiteIgnore } from './analysis.mjs';
 import { matchPriorKilled, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { selectScope } from './scope.mjs';
+import { frontendExtension, selectScope, supportedExtensions, unsupportedSources } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 import { candidateKey } from './candidate-key.mjs';
@@ -49,6 +49,7 @@ interface CandidateListing {
   diagnostics: DiagnosticRecord[];
   evaluation: string;
   noSitesReason?: string;
+  noSitesHint?: string;
   scannedFiles?: number;
   selection: Record<string, unknown>;
   dynamicEditsPossible?: boolean;
@@ -127,9 +128,34 @@ export function candidateOrder(a: CandidateLike, b: CandidateLike): number {
     compareText(String(a.replacement ?? ''), String(b.replacement ?? ''));
 }
 
+export function noSitesHint(project: string, files: string[] | undefined, options: ListOptions): string | undefined {
+  const unsupported = files && unsupportedSources.get(files);
+  if (unsupported?.length && (!Array.isArray(options.lines) || !options.lines.length) && !options.since) {
+    const extensions = [...new Set(unsupported.map(file => file.match(frontendExtension)![0].toLowerCase()))].sort();
+    return `Found ${unsupported.length} unsupported file(s) (${extensions.join(', ')}). ${supportedExtensions}`;
+  }
+  if (!Array.isArray(options.lines) || !options.lines.length || options.since) return;
+  const root = canonicalPath(project);
+  let nearest: string | undefined;
+  for (const spec of options.lines) {
+    const match = /^(.*):(\d+)(?:-(\d+))?$/.exec(spec);
+    if (!match) continue;
+    const file = match[1];
+    const from = Number(match[2]), to = Number(match[3] ?? from);
+    const listing = listCandidates(root, [file], { ...options, lines: undefined, shard: undefined });
+    const lines = [...new Set(listing.mutants.filter(m => m.status === 'listed').map(m => m.location.line))];
+    const distance = (line: number) => Math.max(from - line, line - to, 0);
+    lines.sort((a, b) => distance(a) - distance(b) || a - b);
+    if (options.shard && lines.some(line => distance(line) === 0)) return 'Edit sites on the requested lines are assigned to another shard.';
+    if (lines.length) nearest ??= `Nearest edit site(s) in ${file}: lines ${lines.slice(0, 2).join(', ')}.`;
+  }
+  return nearest;
+}
+
 // Preview all scoped mutation candidates without executing any test runner.
 export function listCandidates(project: string, files: string[] | undefined, options: ListOptions = {}): CandidateListing {
   const root = canonicalPath(project);
+  files ??= [];
   const profile = options.mutators ?? 'targeted';
   const shard = parseShard(options.shard);
   const strategy = parseShardingStrategy(options.sharding);
@@ -173,7 +199,8 @@ export function listCandidates(project: string, files: string[] | undefined, opt
     }
   }
 
-  const targets = selectScope(root, files, options).map(subject => ({
+  const scoped = selectScope(root, files, options);
+  const targets = scoped.filter(subject => !frontendExtension.test(subject.file)).map(subject => ({
     ...subject,
     input: readFileSync(inside(root, subject.file)),
   }));
@@ -226,8 +253,8 @@ export function listCandidates(project: string, files: string[] | undefined, opt
     mutants: annotatedSelected,
     diagnostics: [],
     evaluation: isNoSites ? 'no_sites' : 'listed',
-    ...(isNoSites && targets.length === 0 ? { noSitesReason: 'no-source-files' } : {}),
-    ...(isNoSites && targets.length > 0 && nonDiagnosticCount > 0 ? { scannedFiles: nonDiagnosticCount } : {}),
+    ...(isNoSites && scoped.length === 0 ? { noSitesReason: 'no-source-files' } : {}),
+    ...(isNoSites && scoped.length > 0 && nonDiagnosticCount > 0 ? { scannedFiles: nonDiagnosticCount } : {}),
     selection: {
       config: options.config,
       tests: options.test,
@@ -245,6 +272,8 @@ export function listCandidates(project: string, files: string[] | undefined, opt
       configurable: true,
     });
   }
+  const hint = isNoSites && noSitesHint(root, files, options);
+  if (hint) out.noSitesHint = hint;
   return out;
 }
 

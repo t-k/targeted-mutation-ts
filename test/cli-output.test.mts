@@ -340,3 +340,22 @@ test('Playwright audit separates inconclusive edits from confirmed results', () 
   assert.match(renderText({ ...report, audit: { reexecuted: 1, inconclusive: 1 } }), /Audit: 1 edit reexecuted, 1 inconclusive\./);
   assert.match(renderText({ ...report, audit: { reexecuted: 2 } }), /Audit: 2 edits reexecuted\./);
 });
+
+test('summary counts distinct survivors only when the covering gap is visible', () => {
+  const gap = { ...reports.Gaps.diagnostics[0], findingId: 'tmt-visible' };
+  const other = { ...survivor, id: 'b', rule: 'BooleanLiteral' };
+  for (const coveredBy of [{ site: 'a' }, { findingId: gap.findingId }]) {
+    const extra = { ...other, coveredBy };
+    const report = { ...reports.Gaps, mutators: 'full', mutants: [survivor, extra, extra], diagnostics: [gap, gap] };
+    assert.match(renderText(report), /1 test gap \(\+1 covered by another gap\)/);
+    assert.doesNotMatch(renderText({ ...report, diagnostics: [] }), /covered by another gap/);
+    assert.doesNotMatch(renderText({ ...report, mutants: [survivor, other] }), /covered by another gap/);
+  }
+});
+
+test('no-sites hints occupy one line in both formats', () => {
+  for (const render of [renderText, renderMarkdown]) {
+    const output = render({ ...reports.NoSites, scannedFiles: 1, noSitesHint: 'Nearest\nsite\u2028here' });
+    assert.match(output, /Nearest site here/);
+  }
+});

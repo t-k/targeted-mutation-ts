@@ -59,7 +59,11 @@ describe('exit codes of analyze', { concurrency: 3 }, () => {
       const report = JSON.parse(run.stdout);
       if (!args.includes('--list')) assert.ok(report.diagnostics.length > 0);
       assert.deepEqual(report.gate && [report.gate.failOnGaps, report.gate.exitCode, report.gate.reason],
-        expected === 2 ? [true, 2, 'fail-on-gaps'] : undefined);
+        expected === 2 ? [true, 2, 'fail-on-gaps'] : args.includes('--list') ? undefined : [false, 0, 'fail-on-gaps-disabled']);
+      if (!expected && !args.includes('--list')) {
+        assert.equal(report.gate.passed, true);
+        assert.equal(report.gate.gapCount, report.diagnostics.length);
+      }
     }));
   }
 
