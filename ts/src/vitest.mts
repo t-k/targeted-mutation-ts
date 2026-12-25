@@ -351,15 +351,18 @@ const MODULE_CACHE_DIRECTORIES = new Set(['.vite', '.cache']);
 function linkInstalledModules(source: string, root: string, projectModules: string | null, installed: string, tools: { name: string; target: string; type: string }[], ancestorModulesList: string[] = []): void {
   const mergedDirectories = new Set(tools.map(({ name }) => dirname(name)));
   const seenNames = new Set(tools.map(({ name }) => name));
+  const cacheDirectories = new Set(MODULE_CACHE_DIRECTORIES);
   const rawEntries: ModuleEntry[] = [];
   for (const dir of [projectModules, ...ancestorModulesList].filter((d): d is string => Boolean(d))) {
     for (const item of collectModuleEntries(dir, mergedDirectories)) {
       if (seenNames.has(item.name)) continue;
       seenNames.add(item.name);
-      rawEntries.push(item);
+      // pnpm 12 refuses to use a symlink for its versioned task run state.
+      if (/^\.pnpm-task-run-state(?:-|$)/.test(item.name)) cacheDirectories.add(item.name);
+      if (!cacheDirectories.has(item.name)) rawEntries.push(item);
     }
   }
-  const modules = rawEntries.filter(({ name }) => !MODULE_CACHE_DIRECTORIES.has(name)).map(({ entry, name, baseDir }) => {
+  const modules = rawEntries.map(({ entry, name, baseDir }) => {
     const original = resolve(baseDir, name);
     const target = entry.isSymbolicLink() && existsSync(original) ? canonicalPath(original) : null;
     const within = target === null ? '..' : relative(source, target);
@@ -371,7 +374,7 @@ function linkInstalledModules(source: string, root: string, projectModules: stri
   linkModules(installed, [...modules, ...tools]);
   // Always give the copy its own cache directories so a dev server or bundler never creates or rewrites
   // `.vite` or `.cache` inside the original checkout, even when those directories do not exist yet.
-  for (const name of MODULE_CACHE_DIRECTORIES) mkdirSync(resolve(installed, name), { recursive: true });
+  for (const name of cacheDirectories) mkdirSync(resolve(installed, name), { recursive: true });
 }
 
 function linkModules(installed: string, modules: { name: string; target: string; type: string }[]): void {

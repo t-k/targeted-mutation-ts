@@ -203,7 +203,12 @@ test('the CI check reads the configuration that --config names, and each configu
 const cacheState = (directory: string) => readdirSync(directory, { recursive: true }).map(String).sort()
   .map(path => { const st = statSync(join(directory, path)); return [path, st.mtimeMs, st.isFile() ? readFileSync(join(directory, path), 'utf8') : null]; });
 
-for (const [place, cache] of [['project', 'node_modules/.vite'], ['project', 'node_modules/.cache'], ['workspace package', 'packages/app/node_modules/.vite']]) {
+for (const [place, cache] of [
+  ['project', 'node_modules/.vite'],
+  ['project', 'node_modules/.cache'],
+  ['project', 'node_modules/.pnpm-task-run-state-v1'],
+  ['workspace package', 'packages/app/node_modules/.vite'],
+]) {
   test(`a copy has its own empty ${cache} (${place})`, () => project({
     'package.json': '{}',
     'node_modules/dep/index.js': 'module.exports = 1;',
@@ -231,10 +236,14 @@ for (const [place, cache] of [['project', 'node_modules/.vite'], ['project', 'no
 
 test('a cache hoisted above the project is not shared with the copy either', () => project({
   'node_modules/.vite/deps/react.js': 'prebundled',
+  'node_modules/.pnpm-task-run-state-v1/state': 'original',
   'node_modules/dep/index.js': '',
   'app/package.json': '{}',
 }, root => withCopy(join(root, 'app'), workspace => {
   assert.deepEqual(readdirSync(join(workspace, 'node_modules/.vite')), []);
+  const state = join(workspace, 'node_modules/.pnpm-task-run-state-v1');
+  assert.ok(lstatSync(state).isDirectory());
+  assert.deepEqual(readdirSync(state), []);
   assert.equal(existsSync(join(workspace, 'node_modules/dep/index.js')), true);
 })));
 

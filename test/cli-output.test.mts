@@ -58,7 +58,13 @@ test('text output neutralizes control sequences from the analyzed project', () =
   const text = renderText({ ...reports.BaselineFailed, baseline: { status: 'failed',
     failedTests: [{ file: 'a.test.ts', name: 'x\u001b[2Jy\u0000', failures: ['\u009b31m boom'] }] } });
   assert.doesNotMatch(text, /[\u0000\u001b\u009b]/);
-  assert.match(text, /x\?\[2Jy\?/);
+  assert.match(text, /xy\?/);
+});
+
+test('baseline output strips ANSI styling and replaces standalone controls', () => {
+  const text = renderText({ runner: 'e2e', evaluation: 'baseline_error',
+    baseline: { status: 'error', output: '[WebServer] \x1b[31mError\x1b[39m: \x1b[2mfailed\x1b[0m controls: \x07\x85\x1b' } });
+  assert.match(text, /\[WebServer\] Error: failed controls: \?\?\?/);
 });
 
 test('text output covers source rewrites, witnesses, parse failures and a silent baseline error', () => {

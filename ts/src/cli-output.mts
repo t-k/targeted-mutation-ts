@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { inventoryPrefix } from './test-inventory.mjs';
 import { onlyUnstableVerdicts } from './cli-gate.mjs';
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
@@ -379,7 +380,7 @@ export function chooseFormat(requested: string | undefined, terminal: boolean): 
 }
 
 // Test names and runner output come from the analyzed project and can carry terminal control sequences.
-const printable = (value: unknown): string => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
+const printable = (value: unknown): string => stripVTControlCharacters(String(value)).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
 const noEditableLines = (profile = 'targeted') =>
   `The changed lines contain no editable expressions for --mutators ${profile}.` +
   (profile === 'full' ? '' : ' Try --mutators full to include more expression types.');
