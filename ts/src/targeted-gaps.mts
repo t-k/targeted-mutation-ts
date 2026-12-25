@@ -15,6 +15,7 @@ interface TargetedMeta {
   rightText?: string;
   differsFor?: string;
   subject?: string;
+  pureOperands?: boolean;
   pureRight?: boolean;
   rightFalsy?: string;
   possibleFalsy?: string[];
@@ -311,6 +312,7 @@ export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDi
       logicalOperator: mutant.targeted.operator,
     } : {}),
     ...(mutant.mutatorName === 'equality-constant/v1' && (mutant.targeted?.form === 'true' || mutant.targeted?.form === 'false') ? {
+      ...(mutant.targeted.pureOperands === true ? { pureOperands: true } : {}),
       constantForm: mutant.targeted.form as 'true' | 'false',
     } : {}),
     ...(useEquivalenceHint ? {

@@ -281,3 +281,41 @@ for (const source of [
     }
   });
 }
+
+test('only active full equality constants replace built-in condition edits', () => {
+  const source = 'if (a === b) work();';
+  const full = { targeted: true };
+  const edits = (options, text = source) => collectMutations(text, 'a.ts', options);
+  const conditions = mutations => mutations.filter(m => m.name === 'ConditionalExpression').map(m => m.replacement);
+  assert.deepEqual(conditions(edits({ targeted: false })), ['true', 'false']);
+  assert.deepEqual(conditions(edits({ ...full, excludeRules: ['equality-constant/v1'] })), ['true', 'false']);
+  const ignored = edits(full, source + ' // tmt:ignore[equality-constant] intentional');
+  assert.equal(ignored.filter(m => m.name === 'equality-constant/v1' && m.ignored !== undefined).length, 2);
+  assert.deepEqual(conditions(ignored), ['true', 'false']);
+  for (const form of ['true', 'false']) {
+    assert.deepEqual(conditions(edits(full, source + ` // tmt:ignore[equality-constant:${form}] intentional`)), [form]);
+  }
+  const active = edits(full);
+  assert.deepEqual(active.filter(m => m.name === 'equality-constant/v1').map(m => m.targeted.form), ['true', 'false']);
+  assert.deepEqual(conditions(active), []);
+});
+
+test('full only deduplicates equality conditions with pure operands', () => {
+  for (const [pure, expressions] of [
+    [true, ['a === b', 'a === 1', '(this) === null', 'true === false', '(-1) === +2']],
+    [false, ['next() === 1', 'q.shift() === x', 'user.name === "x"', 'a === (next())', 'a === +1n', 'a === -x']],
+  ] as const) for (const expression of expressions) {
+    const edits = collectMutations(`if (${expression}) work();`, 'a.ts', { targeted: true });
+    assert.deepEqual(edits.filter(m => m.name === 'equality-constant/v1').map(m => m.targeted?.pureOperands === true),
+      [pure, pure], expression);
+    assert.deepEqual(edits.filter(m => m.name === 'ConditionalExpression').map(m => m.replacement),
+      pure ? [] : ['true', 'false'], expression);
+  }
+});
+
+test('deduplicated conditions still count against statement removal', () => {
+  const removals = (targeted: boolean) => collectMutations('// Stryker disable EqualityOperator\nfoo(a === b);', 'a.ts', { targeted })
+    .filter(m => m.name === 'CallExpression').map(m => m.replacement);
+  assert.deepEqual(removals(false), []);
+  assert.deepEqual(removals(true), removals(false));
+});

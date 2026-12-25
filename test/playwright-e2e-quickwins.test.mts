@@ -206,6 +206,7 @@ const cacheState = (directory: string) => readdirSync(directory, { recursive: tr
   .map(path => { const st = statSync(join(directory, path)); return [path, st.mtimeMs, st.isFile() ? readFileSync(join(directory, path), 'utf8') : null]; });
 
 for (const [place, cache] of [
+  ['project', 'node_modules/.slidev'],
   ['project', 'node_modules/.vite'],
   ['project', 'node_modules/.cache'],
   ['project', 'node_modules/.pnpm-task-run-state-v1'],
@@ -237,8 +238,32 @@ for (const [place, cache] of [
   }));
 }
 
+test('tool caches are private while runtime directories and metadata stay linked', () => {
+  const caches = ['.vite-temp', '.nuxt', '.docusaurus', '.turbo', '.parcel-cache', '.vitest', '.rspack',
+    '.rsbuild', '.rollup.cache', '.swc', '.esbuild', '.next'];
+  const dirs = ['.pnpm', '.pnpm-store', '.yarn', '.prisma'];
+  const files = ['.modules.yaml', '.package-lock.json', '.yarn-integrity', '.astro'];
+  return project({
+    'package.json': '{}',
+    ...Object.fromEntries([...caches, ...dirs].map(name => [`node_modules/${name}/data`, 'original'])),
+    ...Object.fromEntries(files.map(name => [`node_modules/${name}`, 'original'])),
+  }, root => withCopy(root, workspace => {
+    for (const name of caches) {
+      const path = join(workspace, 'node_modules', name);
+      assert.ok(lstatSync(path).isDirectory(), name);
+      assert.deepEqual(readdirSync(path), []);
+    }
+    for (const name of [...dirs, ...files]) {
+      const path = join(workspace, 'node_modules', name);
+      assert.ok(lstatSync(path).isSymbolicLink(), name);
+      assert.equal(realpathSync(path), realpathSync(join(root, 'node_modules', name)));
+    }
+  }));
+});
+
 test('a cache hoisted above the project is not shared with the copy either', () => project({
   'node_modules/.vite/deps/react.js': 'prebundled',
+  'node_modules/.astro/data': 'original',
   'node_modules/.bin/hoisted': 'shim',
   'node_modules/.pnpm-task-run-state-v1/state': 'original',
   'node_modules/dep/index.js': '',
@@ -246,6 +271,8 @@ test('a cache hoisted above the project is not shared with the copy either', () 
 }, root => withCopy(join(root, 'app'), workspace => {
   assert.ok(lstatSync(join(workspace, 'node_modules/.bin')).isDirectory());
   assert.ok(lstatSync(join(workspace, 'node_modules/.bin/hoisted')).isFile());
+  assert.ok(lstatSync(join(workspace, 'node_modules/.astro')).isDirectory());
+  assert.deepEqual(readdirSync(join(workspace, 'node_modules/.astro')), []);
   assert.deepEqual(readdirSync(join(workspace, 'node_modules/.vite')), []);
   const state = join(workspace, 'node_modules/.pnpm-task-run-state-v1');
   assert.ok(lstatSync(state).isDirectory());
@@ -752,3 +779,19 @@ test('Linux process inspection uses exe and falls back to comm across unusual pa
     assert.equal(serverRuntimeFallback(44, table), 'non-node-server-runtime');
   });
 });
+
+test('optional cache links tolerate missing and cyclic targets', { skip: process.platform === 'win32' }, () => project({
+  'package.json': '{}',
+  'node_modules/data/file': 'original',
+}, root => {
+  const modules = join(root, 'node_modules');
+  symlinkSync('data', join(modules, '.nuxt'));
+  symlinkSync('missing', join(modules, '.turbo'));
+  symlinkSync('.next', join(modules, '.next'));
+  return withCopy(root, workspace => {
+    const copy = join(workspace, 'node_modules');
+    assert.ok(lstatSync(join(copy, '.nuxt')).isDirectory());
+    assert.deepEqual(readdirSync(join(copy, '.nuxt')), []);
+    for (const name of ['.turbo', '.next']) assert.ok(lstatSync(join(copy, name)).isSymbolicLink());
+  });
+}));

@@ -553,6 +553,8 @@ export function collectMutations(
     return true;
   }
 
+  // Targeted edits run before condition edits on the same node.
+  const activeConstants = new Set<string>();
   function add(name: string, node: TsNode, replacement: string, placement?: PlacementInfo, extra?: MutationExtra, from?: StrykerDirectiveRule | null): void {
     if (excludedRuleSet.has(name)) return;
     const start = begin(node);
@@ -618,6 +620,8 @@ export function collectMutations(
     }
     // A shift switch is not a mutation of the set, so it does not count for the rules about statement removals.
     if (ignored === undefined && extra?.shift === undefined && extra?.targeted === undefined) live++;
+    if (ignored === undefined && targeted && name === 'ConditionalExpression' && (replacement === 'true' || replacement === 'false') &&
+      activeConstants.has(`${start}:${node.end}:${replacement}`)) return;
     candidates++;
     if (extra?.selectionSpan || name !== 'BlockStatement') {
       const [selStart, selEnd] = extra?.selectionSpan ?? [start, node.end];
@@ -628,6 +632,9 @@ export function collectMutations(
       }
       if (!inSelected) return;
     } else if (!fullySelected(node)) return;
+    if (name === targetedRules.constant && ignored === undefined && extra?.targeted?.pureOperands === true) {
+      activeConstants.add(`${start}:${node.end}:${extra?.targeted?.form}`);
+    }
     mutations.push({ name, start, end: node.end, replacement, ...(placement ?? expressionPlacement(node, replacement)), ...extra,
       ...(ignored === undefined ? {} : { ignored }),
       ...(ignoredSourceLine === undefined ? {} : { ignoredSourceLine }) });
@@ -736,6 +743,18 @@ export function collectMutations(
       else if (inner.name && ts.isComputedPropertyName(inner.name)) look(inner.name);
     })(node);
     return found;
+  }
+
+  // A condition replacement skips both operands. Equality constants still evaluate them.
+  function pureEqualityOperand(node: TsNode): boolean {
+    const inner = strip(node);
+    if (ts.isIdentifier(inner) || inner.kind === K.ThisKeyword) return true;
+    if (!ts.isPrefixUnaryExpression(inner)) return written(inner);
+    if (inner.operator !== K.PlusToken && inner.operator !== K.MinusToken) return false;
+    const operand = strip(inner.operand);
+    // Unary plus throws on BigInt.
+    return !ts.isIdentifier(operand) && !ts.isPrefixUnaryExpression(operand) && written(operand) &&
+      !(inner.operator === K.PlusToken && ts.isBigIntLiteral(operand));
   }
 
   // A written value: evaluating it has no effect and always gives the same.
@@ -1263,8 +1282,9 @@ export function collectMutations(
       return;
     }
     if (isBinary(node) && ['===', '!==', '==', '!='].includes(operator)) {
-      edit(targetedRules.constant, 'true', `(${left}, ${right}, true)`);
-      edit(targetedRules.constant, 'false', `(${left}, ${right}, false)`);
+      const meta = pureEqualityOperand(node.left) && pureEqualityOperand(node.right) ? { pureOperands: true } : undefined;
+      edit(targetedRules.constant, 'true', `(${left}, ${right}, true)`, meta);
+      edit(targetedRules.constant, 'false', `(${left}, ${right}, false)`, meta);
       const written = [nullishLiteral(node.left), nullishLiteral(node.right)];
       // Beside a written null or undefined, the strict and the loose comparison differ for the other of the two.
       if ((written[0] === undefined) === (written[1] === undefined)) return;

@@ -347,6 +347,10 @@ function collectModuleEntries(modulesDir: string, mergedDirectories: Set<string>
 // Directories a tool writes into below `node_modules`. Vite keeps its prebundled dependencies there under a hash that
 // includes the project root: in a copy the hash never matches, and Vite deletes the directory before it writes its own.
 const MODULE_CACHE_DIRECTORIES = new Set(['.vite', '.cache']);
+const OPTIONAL_MODULE_CACHES = new Set([
+  '.vite-temp', '.slidev', '.astro', '.nuxt', '.docusaurus', '.turbo', '.parcel-cache', '.vitest',
+  '.rspack', '.rsbuild', '.rollup.cache', '.swc', '.esbuild', '.next',
+]);
 
 function copyBinFile(original: string, destination: string, root: string): void {
   // A standalone package copy may omit the workspace store used by a pnpm shim.
@@ -391,6 +395,16 @@ function linkInstalledModules(source: string, root: string, projectModules: stri
     for (const item of collectModuleEntries(dir, mergedDirectories)) {
       if (item.name === '.bin' || seenNames.has(item.name)) continue;
       seenNames.add(item.name);
+      if (OPTIONAL_MODULE_CACHES.has(item.name)) {
+        if (item.entry.isDirectory()) cacheDirectories.add(item.name);
+        else if (item.entry.isSymbolicLink()) {
+          try {
+            if (statSync(resolve(dir, item.name), { throwIfNoEntry: false })?.isDirectory()) cacheDirectories.add(item.name);
+          } catch {
+            // Preserve inaccessible or cyclic links like other unresolved module entries.
+          }
+        }
+      }
       // pnpm 12 refuses to use a symlink for its versioned task run state.
       if (item.name === '.pnpm-task-run-state' || item.name.startsWith('.pnpm-task-run-state-')) cacheDirectories.add(item.name);
       if (!cacheDirectories.has(item.name)) rawEntries.push(item);

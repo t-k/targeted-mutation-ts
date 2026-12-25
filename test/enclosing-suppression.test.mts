@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { suppressEnclosingDiagnostics } from '../src/enclosing-suppression.mjs';
+import { targetedGap } from '../src/targeted-gaps.mjs';
 import { renderText } from '../src/cli-output.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from '../src/builtin-switches.mjs';
 
@@ -135,4 +136,40 @@ describe('enclosing-site duplicate suppression', () => {
     assert.ok(leftDrop?.targeted?.leftSpan, 'expected AST leftSpan on left-drop ignored-operand/v1');
     assert.deepEqual(leftDrop.targeted.leftSpan, [eqStudent.location.start, eqStudent.location.end]);
   });
+});
+
+it('links only matching boolean conditions to equality constants', () => {
+  for (const kind of ['INPUT GAP', 'ASSERTION GAP']) for (const form of ['true', 'false']) {
+    const location = { file: 'a.ts', start: 4, end: 11 };
+    const constant = { pureOperands: true, kind, location, rule: 'equality-constant/v1', site: 'eq', findingId: 'finding',
+      mutations: [{ replacement: `(a, b, ${form})` }] };
+    const condition = { kind, location, rule: 'ConditionalExpression', site: 'cond', mutations: [{ replacement: form }] };
+    const { pureOperands: _pure, ...unknown } = constant;
+    for (const unsafe of [unknown, { ...constant, pureOperands: false }]) {
+      assert.deepEqual(suppressEnclosingDiagnostics([condition, unsafe]), [condition, unsafe]);
+    }
+    const mutant = { site: 'cond' };
+    assert.deepEqual(suppressEnclosingDiagnostics([condition, constant], [mutant]), [constant]);
+    assert.deepEqual(mutant, { site: 'cond', coveredBy: { site: 'eq', rule: constant.rule, findingId: 'finding' } });
+    for (const other of [
+      { ...condition, kind: kind === 'INPUT GAP' ? 'ASSERTION GAP' : 'INPUT GAP' },
+      { ...condition, mutations: [{ replacement: form === 'true' ? 'false' : 'true' }] },
+      { ...condition, location: { ...location, end: 12 } },
+      { ...condition, location: { ...location, file: 'b.ts' } },
+    ]) assert.deepEqual(suppressEnclosingDiagnostics([other, constant]), [other, constant]);
+  }
+});
+
+it('carries operand purity from prepared equality edits into diagnostics', () => {
+  for (const expression of ['a === b', 'next() === 1', 'q.shift() === x', 'user.name === "x"']) {
+    const { mutants } = prepareBuiltinSwitches(
+      [{ file: 'a.ts', input: Buffer.from(`if (${expression}) work();`), selected: () => true }],
+      { dialect: 'ts', targeted: true, keep: targetedOrBoundary },
+    );
+    const equality = mutants.find(m => m.mutatorName === 'equality-constant/v1' && m.targeted?.form === 'true');
+    assert.ok(equality);
+    const gap = targetedGap({ ...equality, status: 'survived' }, { agreeing: 1, differing: [] });
+    assert.ok(gap);
+    assert.equal(gap.pureOperands === true, expression === 'a === b', expression);
+  }
 });

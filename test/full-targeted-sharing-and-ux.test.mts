@@ -14,10 +14,11 @@ import { indexAgreement, indexCoverage } from '../src/standard-plan.mjs';
 import { fullBuiltinGap, targetedGap } from '../src/targeted-gaps.mjs';
 import { withCopy } from '../src/vitest.mjs';
 
-function evalInstrumented(sourceText, file, runFn, { phase = 'baseline', testId = 't1', activeMutant = undefined, shift = 0 }: any = {}) {
+function evalInstrumented(sourceText, file, runFn, { phase = 'baseline', testId = 't1', activeMutant = undefined, shift = 0, excludeRules = [] }: any = {}) {
   const rendered = renderBuiltinSwitches(Buffer.from(sourceText), file, () => true, {
     dialect: 'ts',
     targeted: true,
+    excludeRules,
     shifts: true,
     recordComparisons: true,
   });
@@ -200,7 +201,7 @@ test('PICT full-targeted-sharing matrix covers overlap sharing, side-effect safe
         ? 'let c = 0; export const fn = (x: number) => { if (++c === x) return 1; return 0; };\n'
         : 'export const fn = (x: number) => { if (x === 1) return 1; return 0; };\n';
       const inputVal = testOutcome === 'AgreesAllInputs' ? 1 : 2;
-      const { rendered, ns } = evalInstrumented(code, 'src/cond.ts', exports => exports.fn(inputVal));
+      const { rendered, ns } = evalInstrumented(code, 'src/cond.ts', exports => exports.fn(inputVal), { excludeRules: ['equality-constant/v1'] });
       const trueMut = rendered.mutants.find(m => m.mutatorName === 'ConditionalExpression' && m.replacement === 'true');
       assert.ok(trueMut, line);
       if (sideEffect === 'Impure') {
@@ -596,7 +597,7 @@ test('Codex Round 2 regressions: `(a?.b).every(...)` overlap, `o.m<T>?.()`, lazy
     Buffer.from('function f(o, x) { with (o) { if (x === 1) return 1; } return 0; }\n'),
     'src/wc.js',
     () => true,
-    { targeted: true },
+    { targeted: true, excludeRules: ['equality-constant/v1'] },
   );
   const withCondMut = withCondRendered.mutants.find(m => m.mutatorName === 'ConditionalExpression' && m.replacement === 'true');
   assert.equal(withCondMut.fullDiagnostic.pureBoolean, false);

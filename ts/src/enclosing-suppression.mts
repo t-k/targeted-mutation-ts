@@ -38,10 +38,8 @@ function strictlyEncloses(outer: DiagnosticWithSpan, inner: DiagnosticWithSpan):
     (outer.location.start < inner.location.start || inner.location.end < outer.location.end);
 }
 
-function isConstantInnerGap(diagnostic: DiagnosticRecord | null | undefined): boolean {
-  if (diagnostic?.kind !== 'INPUT GAP') return false;
-  const rule = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
-  return rule === 'equality-constant/v1';
+function isEqualityConstant(diagnostic: DiagnosticRecord | null | undefined): boolean {
+  return (diagnostic?.rule ?? diagnostic?.mutations?.[0]?.rule) === targetedRules.constant;
 }
 
 function isRedundantOuterGap(diagnostic: DiagnosticRecord | null | undefined): boolean {
@@ -102,21 +100,19 @@ function isSameGuard(gap: DiagnosticWithSpan, guard: DiagnosticWithSpan): boolea
 }
 
 const isGuardGap = (diagnostic: DiagnosticRecord): boolean => diagnostic.rule === targetedRules.guardOutcome;
-const isConditionHeldFalse = (diagnostic: DiagnosticRecord): boolean =>
-  diagnostic.rule === 'ConditionalExpression' && diagnostic.mutations?.[0]?.replacement === 'false';
 
 // Suppress duplicate outer `ignored-operand/v1` (left-drop) INPUT GAP when its direct left operand
-// is already reported as an `equality-constant/v1` INPUT GAP with the same input obligation, and a condition held at
-// `false` that a `guard-outcome/v1` finding covers.
+// is already reported as an `equality-constant/v1` INPUT GAP with the same input obligation, and conditions already covered
+// by an equality constant or a false guard outcome.
 // When `mutants` is passed, records a JSON-serializable `coveredBy` link on the suppressed mutant
 // so reports and `explain` remain traceable without exposing a bare `survived` line in default text output.
 export function suppressEnclosingDiagnostics<D extends DiagnosticRecord>(reported: D[], mutants: SuppressibleMutant[] | null = null): D[] {
   if (!Array.isArray(reported)) return reported;
   const diagnostics = settleInapplicable(reported, mutants);
   if (diagnostics.length < 2) return diagnostics;
-  const innerConstantGaps = diagnostics.filter((d): d is D & DiagnosticWithSpan => isConstantInnerGap(d) && hasSpan(d));
+  const constants = diagnostics.filter((d): d is D & DiagnosticWithSpan => isEqualityConstant(d) && hasSpan(d));
   const guardGaps = diagnostics.filter((d): d is D & DiagnosticWithSpan => isGuardGap(d) && hasSpan(d));
-  if (!innerConstantGaps.length && !guardGaps.length) return diagnostics;
+  if (!constants.length && !guardGaps.length) return diagnostics;
 
   const mutantsBySite = Array.isArray(mutants) ? new Map<string, SuppressibleMutant[]>() : null;
   if (mutantsBySite && mutants) {
@@ -132,8 +128,14 @@ export function suppressEnclosingDiagnostics<D extends DiagnosticRecord>(reporte
 
   return diagnostics.filter(outer => {
     if (!hasSpan(outer)) return true;
-    const covering = isRedundantOuterGap(outer) ? innerConstantGaps.find(inner => matchesDirectLeftObligation(outer, inner))
-      : isConditionHeldFalse(outer) ? guardGaps.find(guard => isSameGuard(outer, guard)) : undefined;
+    const form = outer.rule === 'ConditionalExpression' ? outer.mutations?.[0]?.replacement : undefined;
+    let covering;
+    if (isRedundantOuterGap(outer)) {
+      covering = constants.find(inner => inner.kind === 'INPUT GAP' && matchesDirectLeftObligation(outer, inner));
+    } else if (form === 'true' || form === 'false') {
+      covering = constants.find(inner => inner.pureOperands === true && isSameGuard(outer, inner) && inferConstantForm(inner) === form);
+      if (!covering && form === 'false') covering = guardGaps.find(guard => isSameGuard(outer, guard));
+    }
     if (!covering) return true;
     const outerSite = typeof outer.site === 'string' ? outer.site : undefined;
     if (mutantsBySite && outerSite) {

@@ -44,6 +44,7 @@ export interface DiagnosticRecord {
   message?: string;
   leftSpan?: ByteSpan;
   logicalOperator?: string;
+  pureOperands?: boolean;
   constantForm?: 'true' | 'false';
   mutations?: Array<{
     id?: string;
