@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -237,10 +238,13 @@ for (const [place, cache] of [
 
 test('a cache hoisted above the project is not shared with the copy either', () => project({
   'node_modules/.vite/deps/react.js': 'prebundled',
+  'node_modules/.bin/hoisted': 'shim',
   'node_modules/.pnpm-task-run-state-v1/state': 'original',
   'node_modules/dep/index.js': '',
   'app/package.json': '{}',
 }, root => withCopy(join(root, 'app'), workspace => {
+  assert.ok(lstatSync(join(workspace, 'node_modules/.bin')).isDirectory());
+  assert.ok(lstatSync(join(workspace, 'node_modules/.bin/hoisted')).isFile());
   assert.deepEqual(readdirSync(join(workspace, 'node_modules/.vite')), []);
   const state = join(workspace, 'node_modules/.pnpm-task-run-state-v1');
   assert.ok(lstatSync(state).isDirectory());
@@ -313,7 +317,7 @@ test('failed Playwright baseline publishes elapsed time only in timings and omit
 });
 
 test('Playwright audit measures both phases, reports each edit once and diagnoses Next startup failures', async () => {
-  const { analyze } = await import('../src/analysis.mjs');
+  const { analyzeOperators: analyze } = await import('../src/operator-analysis.mjs');
   await project({
     'package.json': JSON.stringify({ dependencies: { next: '16' } }),
     'playwright.config.js': 'module.exports = {};',
@@ -328,12 +332,18 @@ test('Playwright audit measures both phases, reports each edit once and diagnose
       }));
     `,
   }, async root => {
+    const runs = join(root, 'runs');
+    const cli = join(root, 'node_modules/@playwright/test/cli.js');
+    writeFileSync(cli, `require('fs').appendFileSync(${JSON.stringify(runs)}, 'x');` + readFileSync(cli, 'utf8'));
     const messages: string[] = [];
     const run = () => analyze(root, ['age.js'], { runner: 'playwright', audit: true, onProgress: message => messages.push(message) });
     const result = await run();
     assert.equal(result.evaluation, 'evaluated', JSON.stringify(result.baseline));
     assert.ok(result.timings!.baselineMs > 0 && result.timings!.trialsMs > 0);
     assert.ok(result.mutants.length > 0);
+    assert.equal(readFileSync(runs, 'utf8').length, 1 + result.mutants.length);
+    assert.equal(result.audit?.reexecuted, result.mutants.length);
+    for (const mutant of result.mutants) assert.equal((mutant.audit as { status?: string } | undefined)?.status, 'reexecuted');
     assert.equal(messages.filter(message => message.startsWith('Trials:')).length, result.mutants.length);
     writeFileSync(join(root, 'node_modules/@playwright/test/cli.js'), 'process.exit(1)');
     assert.doesNotMatch(JSON.stringify((await run()).baseline), /next dev --webpack/);
@@ -491,5 +501,102 @@ test('Playwright preserves existing output, stderr and abnormal session terminat
     assert.ok(baseline?.errors?.includes('load error'));
     assert.ok(baseline?.errors?.includes('worker crashed'));
     assert.match(String(baseline?.errors), /exit 3|SIGTERM/);
+  }
+});
+
+for (const kind of ['file', 'dangling symlink']) {
+  test(`workspace copy ignores a .bin that is a ${kind}`, { skip: kind === 'dangling symlink' && process.platform === 'win32' }, () => project({
+    'package.json': '{}',
+    'node_modules/dep/index.js': '',
+  }, root => {
+    const bin = join(root, 'node_modules/.bin');
+    if (kind === 'file') writeFileSync(bin, 'invalid');
+    else symlinkSync('missing', bin);
+    withCopy(root, copy => assert.ok(lstatSync(join(copy, 'node_modules/.bin')).isDirectory()));
+  }));
+}
+
+test('workspace copy merges local and ancestor commands', () => project({
+  'app/package.json': '{}',
+  'app/node_modules/.bin/vite': 'local',
+  'node_modules/.bin/tsc': 'ancestor',
+}, root => withCopy(join(root, 'app'), copy => {
+  const bin = join(copy, 'node_modules/.bin');
+  assert.equal(readFileSync(join(bin, 'vite'), 'utf8'), 'local');
+  assert.equal(readFileSync(join(bin, 'tsc'), 'utf8'), 'ancestor');
+})));
+
+test('workspace npm links and pnpm shims run the copied CLI', { skip: process.platform === 'win32' }, () => project({
+  'package.json': '{}',
+  'packages/app/package.json': '{}',
+  'packages/tool/cli.js': 'console.log("original")',
+}, root => {
+  const paths = ['node_modules', 'packages/app/node_modules'];
+  for (const path of paths) {
+    const modules = join(root, path);
+    mkdirSync(join(modules, '.bin'), { recursive: true });
+    symlinkSync(join(root, 'packages/tool'), join(modules, 'tool'));
+    symlinkSync('../tool/cli.js', join(modules, '.bin/npm-cli'));
+    const shim = join(modules, '.bin/pnpm-cli');
+    writeFileSync(shim, '#!/bin/sh\nexec node "$(dirname "$0")/../tool/cli.js"\n');
+    chmodSync(shim, 0o755);
+  }
+  withCopy(root, copy => {
+    const cli = join(copy, 'packages/tool/cli.js');
+    writeFileSync(cli, 'console.log("copy")');
+    for (const path of paths) {
+      const bin = join(copy, path, '.bin');
+      assert.ok(lstatSync(bin).isDirectory());
+      assert.equal(realpathSync(join(bin, 'npm-cli')), realpathSync(cli));
+      assert.ok(lstatSync(join(bin, 'pnpm-cli')).isFile());
+      assert.equal(execFileSync(join(bin, 'pnpm-cli'), { encoding: 'utf8' }).trim(), 'copy');
+    }
+  });
+  assert.equal(readFileSync(join(root, 'packages/tool/cli.js'), 'utf8'), 'console.log("original")');
+}));
+
+test('pnpm shims use the original only when the workspace store is outside the copy', { skip: process.platform === 'win32' }, () => project({
+  'package.json': '{}',
+  'packages/app/package.json': '{}',
+  'node_modules/.pnpm/tool/cli.js': 'console.log(JSON.stringify(process.argv.slice(2)))',
+  'packages/app/node_modules/.bin/tool': `#!/bin/sh
+basedir=$(dirname "$0")
+export PATH="$basedir/../bin:$PATH"
+exec node "$basedir/../../../../node_modules/.pnpm/tool/cli.js" "$basedir" "$@"
+`,
+}, root => {
+  const app = join(root, 'packages/app');
+  const bin = 'node_modules/.bin/tool';
+  chmodSync(join(app, bin), 0o755);
+  const check = (command: string, expected: string) => {
+    const output = execFileSync(command, ['two words'], { encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(output), [dirname(expected), 'two words']);
+  };
+  withCopy(app, copy => check(join(copy, bin), join(app, bin)));
+  withCopy(root, copy => {
+    const command = join(copy, 'packages/app', bin);
+    check(command, command);
+  });
+}));
+
+test('warm controls tolerate render jitter but reject reachability changes and failures', async () => {
+  const { verifyPlaywrightControl } = await import('../src/playwright-plan.mjs');
+  const check = (b: number, c: number, status = 'passed', dependency = 'passed') => verifyPlaywrightControl({
+    status: 'passed', tests: [{ id: 'a', status: 'passed' }, { id: 'b', status }, { id: 'c', status: 'passed' }, { id: 'setup', status: dependency }],
+    records: [{ coverage: { perTest: { a: { sw: 68 }, b: { sw: b }, c: { sw: c } } } }],
+  }, ['a', 'b', 'c'], 'sw', { a: 57, b: 52, c: 0 });
+  assert.equal(check(54, 0), true);
+  assert.equal(check(0, 0), false);
+  assert.equal(check(54, 1), false);
+  assert.equal(check(54, 0, 'failed'), false);
+  assert.equal(check(54, 0, 'skipped'), false);
+  assert.equal(check(54, 0, 'passed', 'skipped'), true);
+  for (const status of ['failed', 'timedOut', 'unstable']) assert.equal(check(54, 0, 'passed', status), false);
+});
+
+test('server restart exhaustion explains why all edits ran isolated', () => {
+  const report = pullRequestReport({ trials: { workers: 1, inWorker: 0, isolated: 2, fallbackReasons: { 'server-restart-limit': 2 } } });
+  for (const output of [renderText(report as any), renderMarkdown(report as any)]) {
+    assert.match(output, /2 server-restart-limit\. Use --isolated-trials/);
   }
 });

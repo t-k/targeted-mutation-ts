@@ -1321,7 +1321,7 @@ function describeIsolatedFallback(trials: ReportedTrials | undefined): string | 
   const breakdown = reasons
     .map(([reason, count]) => `${count} ${printable(reason)}${reason === 'worker-stopped' && stops ? ` (${stops})` : ''}`)
     .join(', ');
-  const hint = trials.inWorker === 0 && reasons.some(([reason]) => ['cannot-run-again', 'control-differs', 'worker-stopped'].includes(reason))
+  const hint = trials.inWorker === 0 && reasons.some(([reason]) => ['cannot-run-again', 'control-differs', 'worker-stopped', 'server-restart-limit'].includes(reason))
     ? ' Use --isolated-trials to skip warm attempts.' : '';
   return `Isolated fallback (${plural(trials.isolated, 'edit')}): ${breakdown}.${hint}`;
 }

@@ -225,8 +225,7 @@ function failuresReachingEdit(pass: PlaywrightPass, { reaching, activeId, passed
   return { failed, reaching: failed.filter(t => reached.has(t.id!)).map(({ id, project, file, name }) => ({ id, project, file, name })) };
 }
 
-// Verify post-trial control pass: every expected test must pass AND each individual test's switch hit count
-// must match its baseline `perTestHits` (preventing cross-test hit redistribution like [1, 1] -> [2, 0]).
+// Rendering can change hit counts. For each expected test, check only whether it reached the target switch as in the baseline.
 export function verifyPlaywrightControl(
   controlPass: PlaywrightPass | null | undefined,
   expectedTestIds: string[],
@@ -235,7 +234,13 @@ export function verifyPlaywrightControl(
 ): boolean {
   if (!controlPass || controlPass.status !== 'passed') return false;
   if (controlPass.errors?.length || controlPass.timedOut || controlPass.unstable) return false;
-  const passedIds = new Set(controlPass.tests!.filter(t => t.status === 'passed').map(t => t.id));
+  if (!controlPass.tests) return false;
+  const passedIds = new Set<string>();
+  for (const test of controlPass.tests) {
+    if (test.status === 'skipped' && !expectedTestIds.includes(test.id ?? '')) continue;
+    if (test.status !== 'passed') return false;
+    if (test.id) passedIds.add(test.id);
+  }
   if (!expectedTestIds.every(id => passedIds.has(id))) return false;
   const actualByTest = perTestSwitchHitsMap(controlPass.records, switchId);
   for (const testId of expectedTestIds) {
@@ -243,7 +248,7 @@ export function verifyPlaywrightControl(
       ? (baselinePerTestHits.get(testId) ?? 0)
       : Number(baselinePerTestHits?.[testId] ?? 0);
     const actual = actualByTest.get(testId) ?? 0;
-    if (actual !== expected) return false;
+    if ((actual > 0) !== (expected > 0)) return false;
   }
   return true;
 }

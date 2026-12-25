@@ -964,6 +964,7 @@ async function runSession() {
   record({ plan: { baselineSettled: completedCount, pendingTrials: pending.length, ...(reachedMs === undefined ? {} : { reachedMs }) } });
 
   let serverRestarts = 0;
+  let unavailableReason = 'worker-stopped';
   const MAX_SERVER_RESTARTS = 4;
   const totals: {
     inWorker: number;
@@ -1189,7 +1190,7 @@ async function runSession() {
       for (const item of items) {
         const { mutant, plan } = item;
         if (plan.serverStatic || !plan.orderedTestIds.length || !serverRunning || serverRestarts > MAX_SERVER_RESTARTS) {
-          fallbackQueue.push({ ...item, reason: plan.serverStatic ? 'server-static' : 'worker-stopped' });
+          fallbackQueue.push({ ...item, reason: plan.serverStatic ? 'server-static' : unavailableReason });
           continue;
         }
         const activeId = mutant.active ?? mutant.id;
@@ -1257,6 +1258,7 @@ async function runSession() {
         } else {
           if (classified.needsServerRestart) {
             serverRestarts++;
+            if (serverRestarts > MAX_SERVER_RESTARTS) unavailableReason = 'server-restart-limit';
             const stoppedOk = await stopManagedServer();
             if (stoppedOk && serverRestarts <= MAX_SERVER_RESTARTS) {
               setSessionMode({ phase: 'control' });
@@ -1271,7 +1273,7 @@ async function runSession() {
       }
     } else {
       for (const item of items) {
-        fallbackQueue.push({ ...item, reason: isolatedTrials ? 'isolated-trials' : 'worker-stopped' });
+        fallbackQueue.push({ ...item, reason: isolatedTrials ? 'isolated-trials' : unavailableReason });
       }
     }
 

@@ -348,28 +348,55 @@ function collectModuleEntries(modulesDir: string, mergedDirectories: Set<string>
 // includes the project root: in a copy the hash never matches, and Vite deletes the directory before it writes its own.
 const MODULE_CACHE_DIRECTORIES = new Set(['.vite', '.cache']);
 
+function copyBinFile(original: string, destination: string, root: string): void {
+  // A standalone package copy may omit the workspace store used by a pnpm shim.
+  if (statSync(original).size <= 64 * 1024) {
+    const script = readFileSync(original, 'utf8');
+    if (script.startsWith('#!')) {
+      for (const [, path] of script.matchAll(/\$basedir\/([^\s"':;]+)/g)) {
+        const target = resolve(dirname(destination), path);
+        const rel = relative(root, target);
+        if (isAbsolute(rel) || rel === '..' || rel.startsWith('..' + sep)) {
+          const escaped = original.replaceAll("'", "'\\''");
+          writeFileSync(destination, `#!/bin/sh\nexec '${escaped}' "$@"\n`, { mode: 0o755 });
+          return;
+        }
+      }
+    }
+  }
+  copyFileSync(original, destination);
+}
+
 function linkInstalledModules(source: string, root: string, projectModules: string | null, installed: string, tools: { name: string; target: string; type: string }[], ancestorModulesList: string[] = []): void {
   const mergedDirectories = new Set(tools.map(({ name }) => dirname(name)));
+  mergedDirectories.add('.bin');
+  mkdirSync(resolve(installed, '.bin'), { recursive: true });
   const seenNames = new Set(tools.map(({ name }) => name));
   const cacheDirectories = new Set(MODULE_CACHE_DIRECTORIES);
   const rawEntries: ModuleEntry[] = [];
   for (const dir of [projectModules, ...ancestorModulesList].filter((d): d is string => Boolean(d))) {
     for (const item of collectModuleEntries(dir, mergedDirectories)) {
-      if (seenNames.has(item.name)) continue;
+      if (item.name === '.bin' || seenNames.has(item.name)) continue;
       seenNames.add(item.name);
       // pnpm 12 refuses to use a symlink for its versioned task run state.
       if (item.name === '.pnpm-task-run-state' || item.name.startsWith('.pnpm-task-run-state-')) cacheDirectories.add(item.name);
       if (!cacheDirectories.has(item.name)) rawEntries.push(item);
     }
   }
-  const modules = rawEntries.map(({ entry, name, baseDir }) => {
+  const modules = rawEntries.flatMap(({ entry, name, baseDir }) => {
     const original = resolve(baseDir, name);
+    const bin = dirname(name) === '.bin';
+    // pnpm shims locate the package relative to the script directory.
+    if (bin && entry.isFile()) {
+      copyBinFile(original, resolve(installed, name), root);
+      return [];
+    }
     const target = entry.isSymbolicLink() && existsSync(original) ? canonicalPath(original) : null;
     const within = target === null ? '..' : relative(source, target);
     const local = within !== '..' && !within.startsWith('..' + sep) && !isAbsolute(within) &&
       !within.split(sep).includes('node_modules');
-    const linkType = entry.isFile() ? 'file' : 'dir';
-    return { name, target: local ? resolve(root, within) : original, local, type: linkType };
+    const linkType = bin || entry.isFile() ? 'file' : 'dir';
+    return { name, target: local ? resolve(root, within) : (bin && target) || original, local, type: linkType };
   });
   linkModules(installed, [...modules, ...tools]);
   // Always give the copy its own cache directories so a dev server or bundler never creates or rewrites

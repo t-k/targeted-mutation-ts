@@ -50,7 +50,7 @@ test('isolated Playwright rewrites reveal an age boundary and a pending submissi
     const boundary = full.mutants.find(trial => trial.rule === 'comparison-boundary/v1');
     const dropped = full.mutants.find(trial => trial.rule === 'jsx-disabled-drop-left/v1');
     assert.deepEqual([[boundary.operator, boundary.status, boundary.audit.status], [dropped.operator, dropped.status, dropped.audit.status]], [
-      ['<', 'survived', 'agreed'], ['||', 'survived', 'agreed'],
+      ['<', 'survived', 'reexecuted'], ['||', 'survived', 'reexecuted'],
     ]);
     assert.deepEqual(full.diagnostics.map(gap => gap.verification), [
       { baselineWithWitness: 'passed', rewriteWithWitness: 'failed' },
@@ -1406,9 +1406,9 @@ for (const title of ['first', 'second']) {
       { encoding: 'utf8', timeout: 300_000, env: { ...process.env, TMT_TEST_STATE: join(outside, 'state'), TMT_TEST_RUNS: runs } });
     assert.equal(child.status, 0, child.stderr + child.stdout);
     const report = JSON.parse(child.stdout);
-    assert.deepEqual(report.mutants.map(m => [m.status, m.audit?.status]), [['killed', 'agreed']], child.stdout);
-    // Two baseline tests, then one failing test for the trial and one for its replay.
-    assert.deepEqual(readFileSync(runs, 'utf8').trim().split('\n'), ['first', 'second', 'first', 'first']);
+    assert.deepEqual(report.mutants.map(m => [m.status, m.audit?.status]), [['killed', 'reexecuted']], child.stdout);
+    // Two baseline tests, then one failing test for the audited rewrite.
+    assert.deepEqual(readFileSync(runs, 'utf8').trim().split('\n'), ['first', 'second', 'first']);
     assert.equal(child.stderr.match(/starts a different webServer when CI is set/g)?.length, 1, child.stderr);
   } finally {
     rmSync(root, { recursive: true, force: true });

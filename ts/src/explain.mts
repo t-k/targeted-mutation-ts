@@ -215,9 +215,6 @@ export function resolveExplainTarget(report: RenderableReport | null | undefined
   ];
   if (prefixMatches.length === 1) return prefixMatches[0];
   if (prefixMatches.length > 1) {
-    const parents = prefixMatches.filter(entry => entry.mutantId &&
-      prefixMatches.every(other => other === entry || other.mutantId?.startsWith(entry.mutantId + ':')));
-    if (parents.length === 1) return parents[0];
     const preview = prefixMatches.slice(0, 5).map(describeCandidateEntry).join(', ');
     const more = prefixMatches.length > 5 ? `, +${prefixMatches.length - 5} more` : '';
     throw new Error(`Ambiguous prefix "${printable(trimmed)}" matched ${prefixMatches.length} entries: ${preview}${more}. Pass a longer prefix or full finding ID.`);

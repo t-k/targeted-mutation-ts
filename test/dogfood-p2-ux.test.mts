@@ -422,8 +422,9 @@ describe('O-6: explain accepts a finding hash without its tmt- prefix', () => {
   });
 });
 
-it('explain resolves a parent and its derived thresholds as one prefix family', () => {
+it('explain requires a full parent ID when derived thresholds share its prefix', () => {
   const mutants = ['abcd1234', 'abcd1234:comparison-threshold/v1:+1'].map(id => ({ id, site: 'abcd1234' }));
-  for (const query of ['abcd', 'abcd1234']) assert.equal(resolveExplainTarget({ mutants }, query).primaryId, 'abcd1234');
+  assert.equal(resolveExplainTarget({ mutants }, 'abcd1234').primaryId, 'abcd1234');
+  assert.throws(() => resolveExplainTarget({ mutants }, 'abcd'), /Ambiguous prefix.*abcd1234 .*abcd1234:comparison-threshold/);
   assert.throws(() => resolveExplainTarget({ mutants: [...mutants, { id: 'abcd5678' }] }, 'abcd'), /Ambiguous/);
 });

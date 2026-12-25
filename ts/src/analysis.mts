@@ -1724,7 +1724,13 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       ...(item.sampledPrior ? { priorKilled: priorProvenance(item.sampledPrior) } : {}),
     };
     if (result.status === 'killed') result.tests = mutant!.tests!.filter((test) => test.status === 'failed').map(testcase);
-    if (options.audit) {
+    if (options.audit && report.runner === 'playwright') {
+      // The trial itself is the fresh source rewrite requested by --audit.
+      result.audit = {
+        status: ['killed', 'survived'].includes(actualStatus) ? 'reexecuted' : 'inconclusive',
+        source: actualStatus, run: result.run,
+      };
+    } else if (options.audit) {
       const replay = options.signal?.aborted ? null : await attempt({ trial });
       if (cutBySignal(options.signal, replay)) {
         result.audit = { status: 'inconclusive', source: 'unevaluated' };

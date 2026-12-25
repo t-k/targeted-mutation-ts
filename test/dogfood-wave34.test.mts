@@ -301,7 +301,7 @@ test('explain handles shared-site mutants, real mutant.tests, selector wrapping,
   assert.match(byFinding, /Gap: INPUT GAP/);
   assert.match(byFinding, /Comparison: x >= 10/);
   assert.match(byFinding, /Witness operands: \(10, 10\)/);
-  assert.match(byFinding, /Ignore selector: \/\/ tmt:ignore\[comparison-boundary@10\?\[31m\] <reason>/);
+  assert.match(byFinding, /Ignore selector: \/\/ tmt:ignore\[comparison-boundary@10\] <reason>/);
   assert.doesNotMatch(byFinding, /\x1b/);
   assert.doesNotMatch(byFinding, /\[object Object\]/);
   const todos = renderTodos(report);
@@ -342,6 +342,10 @@ test('explain handles shared-site mutants, real mutant.tests, selector wrapping,
   };
   for (const order of [[boundaryMutant, thresholdMutant], [thresholdMutant, boundaryMutant]]) {
     const r = { schemaVersion: 1, runner: 'vitest', evaluation: 'evaluated', mutants: order, diagnostics: [thresholdDiag] };
+    assert.throws(() => execFileSync(process.execPath, [BIN, 'explain', 'src/calc.ts:5:10:c'], {
+      input: JSON.stringify(r), encoding: 'utf8', stdio: 'pipe',
+    }), (error: any) => error.status > 0 && error.stderr.includes('Ambiguous prefix') &&
+      order.every(m => error.stderr.includes(m.id + ' ')));
     // Exact boundary id === site.id resolves unambiguously to boundaryMutant.
     const outBoundary = renderExplain(r, sharedSite);
     assert.match(outBoundary, /Rule: comparison-boundary\/v1/);
