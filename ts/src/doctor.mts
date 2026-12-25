@@ -665,26 +665,64 @@ function testImportsSource(root: string | undefined, test: string, source: strin
   let targets = cache.get(test);
   if (!targets) {
     targets = new Set<string>();
-    for (const [, , specifier] of readText(resolve(root, test)).matchAll(IMPORT_SPECIFIER)) {
-      if (!specifier.startsWith('.')) continue;
-      const target = posix(relative(root, resolve(root, dirname(test), specifier)));
-      if (target.startsWith('../')) continue;
-      targets.add(stripScriptExt(target).replace(/\/index$/, ''));
+    const text = readText(resolve(root, test));
+    if (text.includes('import') || text.includes('require')) {
+      const ts: typeof import('typescript') = loadTypeScript();
+      const tree = ts.createSourceFile(test, text, ts.ScriptTarget.Latest);
+      const add = (specifier: string): void => {
+        if (!specifier.startsWith('.')) return;
+        const target = posix(relative(root, resolve(root, dirname(test), specifier)));
+        if (target.startsWith('../')) return;
+        const stripped = stripScriptExt(target);
+        targets!.add('exact:' + stripped);
+        if (stripped === target) targets!.add('dir:' + target.replace(/\/index$/, ''));
+      };
+      const visit = (node: import('typescript').Node): void => {
+        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+          const clause = node.importClause;
+          const allNamedTypeOnly = Boolean(
+            clause && !clause.name && clause.namedBindings &&
+            ts.isNamedImports(clause.namedBindings) &&
+            clause.namedBindings.elements.length > 0 &&
+            clause.namedBindings.elements.every(el => el.isTypeOnly),
+          );
+          if (!clause?.isTypeOnly && !allNamedTypeOnly) add(node.moduleSpecifier.text);
+        } else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly &&
+            ts.isExternalModuleReference(node.moduleReference) &&
+            ts.isStringLiteral(node.moduleReference.expression)) {
+          add(node.moduleReference.expression.text);
+        } else if (ts.isCallExpression(node) &&
+            (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+              (ts.isIdentifier(node.expression) && node.expression.text === 'require')) &&
+            node.arguments.length > 0 && ts.isStringLiteralLike(node.arguments[0])) {
+          add(node.arguments[0].text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(tree);
     }
     cache.set(test, targets);
   }
-  return targets.has(stripScriptExt(source).replace(/\/index$/, ''));
+  const sourceNoExt = stripScriptExt(source);
+  return targets.has('exact:' + sourceNoExt) || (sourceNoExt.endsWith('/index') && targets.has('dir:' + sourceNoExt.slice(0, -6)));
 }
 
+export function matchingTest(source: string, tests: string[], priority: Map<string, number>, root?: string): string | undefined;
+export function matchingTest(source: string, tests: string[], priority: Map<string, number>, root: string | undefined, cache: Map<string, Set<string>>, suiteDir?: string): { test: string; imported: boolean; sameName: boolean } | undefined;
 export function matchingTest(
   source: string,
   tests: string[],
   priority: Map<string, number>,
   root?: string,
-  importCache: Map<string, Set<string>> = new Map(),
+  importCache?: Map<string, Set<string>>,
   suiteDir?: string,
-): string | undefined {
+): string | { test: string; imported: boolean; sameName: boolean } | undefined {
+  const cache = importCache ?? new Map<string, Set<string>>();
   const stem = basename(source).replace(/\.[^.]+$/, '');
+  const matchesName = (test: string): boolean => {
+    const name = basename(test).replace(/\.[^.]+$/, '');
+    return name.replace(/\.(?:test|spec|e2e)$/, '') === stem || (priority.has(test) && name === stem + '-test');
+  };
   const shared = (test: string): number => {
     const [a, b] = [source.split('/'), test.split('/')];
     let depth = 0;
@@ -692,21 +730,20 @@ export function matchingTest(
     return depth;
   };
   const candidates = tests
-    .filter(test => {
-      const name = basename(test).replace(/\.[^.]+$/, '');
-      return name.replace(/\.(?:test|spec|e2e)$/, '') === stem || (priority.has(test) && name === stem + '-test');
-    })
-    .map(test => ({ test, imported: testImportsSource(root, test, source, importCache) }))
+    .map(test => ({ test, imported: testImportsSource(root, test, source, cache), sameName: matchesName(test) }))
+    .filter(({ imported, sameName }) => imported || sameName)
     .filter(({ test, imported }) => {
       if (imported || isCompatibleTestHierarchy(source, test)) return true;
       // A nested Playwright config explicitly selects its own suite for root sources.
       return suiteDir && !source.startsWith('packages/') && test.startsWith(suiteDir)
         && isCompatibleTestHierarchy(source, test.slice(suiteDir.length));
     });
-  return candidates.sort((a, b) =>
-    (priority.get(b.test) ?? 0) - (priority.get(a.test) ?? 0) ||
+  const best = candidates.sort((a, b) =>
     Number(b.imported) - Number(a.imported) ||
-    shared(b.test) - shared(a.test))[0]?.test;
+    (priority.get(b.test) ?? 0) - (priority.get(a.test) ?? 0) ||
+    Number(b.sameName) - Number(a.sameName) ||
+    shared(b.test) - shared(a.test))[0];
+  return importCache ? best : best?.test;
 }
 
 function scopePath(pkgRel: string | undefined, file: string, workspaceRoot?: string): string {
@@ -736,7 +773,7 @@ interface RecommendationInput {
   pkgRel?: string;
 }
 
-function recommend({ root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel }: RecommendationInput): DoctorReport['recommended'] {
+function recommend({ root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel }: RecommendationInput): DoctorReport['recommended'] & { selectedTest?: string } {
   const runnerFlags = runner === 'vitest' || runner === 'unknown' ? [] : ['--runner', runner];
   const rootTests = runner === 'node' ? tests.filter(file => ROOT_TEST.test(file)) : [];
   const pinned = !explicitTests && rootTests.length === tests.length ? rootTests : [];
@@ -751,8 +788,21 @@ function recommend({ root, testPriority, project, runner, tests, requested, esti
     return { command: command('analyze', project, ...(requested.length ? requested.map(scopedPath) : pkgRel ? [pkgRel] : []), ...runnerFlags, ...selection, '--list'),
       reason: withWorkspaceNote(runner === 'unknown' ? 'No supported test runner was found; --list shows the edits without running tests.' : 'No edit was found in the scope; --list shows what was looked at.') };
   }
+  const distance = ({ edits }: FileEdits): number => Math.abs(edits - FIRST_FILE_EDITS);
+  const config = runner === 'playwright' && selection[0] === '--config' ? selection[1] : undefined;
+  const suiteDir = config && !pkgRel && dirname(config) !== '.' ? posix(dirname(config)) + '/' : undefined;
+  const pickBest = (entries: FileEdits[]) => {
+    const importCache = new Map<string, Set<string>>();
+    const matches = entries.map(entry => ({ ...entry, test: matchingTest(entry.file, tests, testPriority, root, importCache, suiteDir) }));
+    const withTest = matches.filter(entry => entry.test);
+    const imports = withTest.filter(entry => entry.test?.imported);
+    return (imports.length ? imports : withTest.length ? withTest : matches).sort((a, b) =>
+      (testPriority.get(b.test?.test ?? '') ?? 0) - (testPriority.get(a.test?.test ?? '') ?? 0) || distance(a) - distance(b) || (a.file < b.file ? -1 : 1))[0];
+  };
   if (requested.length) {
+    const first = pickBest(estimate.perFile.length ? estimate.perFile : requested.map(file => ({ file, edits: 0 })));
     return {
+      selectedTest: first?.test?.test,
       command: command('analyze', project, ...requested.map(scopedPath), ...runnerFlags, ...(runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tail),
       reason: withWorkspaceNote('Runs the scope you named.'),
     };
@@ -763,19 +813,14 @@ function recommend({ root, testPriority, project, runner, tests, requested, esti
       reason: withWorkspaceNote(`The project is small enough to analyze as a whole: ${plural(estimate.edits, 'edit')}.`),
     };
   }
-  const distance = ({ edits }: FileEdits): number => Math.abs(edits - FIRST_FILE_EDITS);
   const production = estimate.perFile.filter(entry => !isInside(entry.file, NON_PRODUCTION_DIRECTORIES));
-  const importCache = new Map<string, Set<string>>();
-  const config = runner === 'playwright' && selection[0] === '--config' ? selection[1] : undefined;
-  const suiteDir = config && !pkgRel && dirname(config) !== '.' ? posix(dirname(config)) + '/' : undefined;
-  const matches = (production.length ? production : estimate.perFile).map(entry => ({ ...entry, test: matchingTest(entry.file, tests, testPriority, root, importCache, suiteDir) }));
-  const withTest = matches.filter(entry => entry.test);
-  const [first] = [...(withTest.length ? withTest : matches)].sort((a, b) =>
-    (testPriority.get(b.test ?? '') ?? 0) - (testPriority.get(a.test ?? '') ?? 0) || distance(a) - distance(b) || (a.file < b.file ? -1 : 1));
-  const test = first.test;
+  const first = pickBest(production.length ? production : estimate.perFile);
+  const test = first.test?.test;
+  const evidence = test ? first.test?.imported ? ` that ${printable(test)} tests` : ` whose name matches ${printable(test)}` : '';
   return {
+    selectedTest: test,
     command: command('analyze', project, scopedPath(first.file), ...runnerFlags, ...(explicitTests ? [] : runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', scopedPath(test)] : []), ...tail),
-    reason: withWorkspaceNote(`Starts with one file of ${plural(first.edits, 'edit')}${test ? ` that ${printable(test)} tests` : ''}. Widen the scope once this works.`),
+    reason: withWorkspaceNote(`Starts with one file of ${plural(first.edits, 'edit')}${evidence}. Widen the scope once this works.`),
   };
 }
 
@@ -979,6 +1024,9 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   ];
   const recommendedCopy = largeCopy && ignored.length
     ? copyFlags.map((arg, i) => copyFlags[i - 1] === '--copy-include' ? scoped(arg) : arg) : [];
+  const { selectedTest = tests[0], ...recommended } = recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel });
+  const nextTest = runner.name === 'node' && tests.length > LARGE_SUITE_FILES && !testArgs.length && !options.test?.length
+    ? ['--test', scoped(selectedTest)] : [];
   return {
     schemaVersion: 1,
     command: 'doctor',
@@ -987,9 +1035,11 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     size: { sourceFiles: sources.length, testFiles: tests.length, copy },
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
-    recommended: recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel }),
-    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', projectArg, ...(pkgRel && !workspaceSuite ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...selection, ...(pkgRel ? recommendedCopy : [])),
-      reason: `Later: only the lines changed since ${printable(git.base)}.` } } : {}),
+    recommended,
+    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', projectArg, ...(pkgRel && !workspaceSuite ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...selection, ...nextTest, ...(pkgRel ? recommendedCopy : [])),
+      reason: nextTest.length
+        ? `Later: only the lines changed since ${printable(git.base)} (adjust --test to match the files you change).`
+        : `Later: only the lines changed since ${printable(git.base)}.` } } : {}),
   };
 }
 

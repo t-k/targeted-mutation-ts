@@ -112,6 +112,7 @@ export interface RenderedMutant {
 }
 
 interface BuiltinSwitchOptions {
+  keepShard?: (mutation: MutationRecord, file: string, bytes: Uint32Array) => boolean;
   keep?: (mutation: MutationRecord, text: string) => boolean;
   auditIgnores?: boolean;
   // Note what the functions around targeted edits return, for a session that compares it.
@@ -990,12 +991,13 @@ function asStatementStart(mutant: IdentifiedMutant, text: string): string {
 export function renderBuiltinSwitches(input: Buffer | string, file: string, selected: (line: number) => boolean = () => true, options: BuiltinSwitchOptions = {}): { output: string; mutants: RenderedMutant[]; returnSites?: Map<string, ReturnSite> } {
   const text = input.toString();
   const all = collectMutations(text, file, { ...options, selected }) as unknown as MutationRecord[];
-  const found = options.keep ? all.filter((mutation) => options.keep!(mutation, text)) : all;
+  const bytes = byteOffsets(text);
+  const found = all.filter(mutation => (!options.keep || options.keep(mutation, text)) &&
+    (!options.keepShard || options.keepShard(mutation, file, bytes)));
   const returnSites = new Map<string, ReturnSite>();
   if (!found.length) return { output: text, mutants: [] };
   const shouldAuditIgnore = (mutation: MutationRecord): boolean => Boolean(options.auditIgnores && mutation.ignored !== undefined && mutation.ignoredSourceLine !== undefined);
   const live = found.filter((mutation) => mutation.ignored === undefined || shouldAuditIgnore(mutation));
-  const bytes = byteOffsets(text);
   const lineStarts = [0];
   for (const match of text.matchAll(/\r\n|[\n\r\u2028\u2029]/g)) lineStarts.push(match.index! + match[0].length);
   const lineOf = (offset: number): number => {

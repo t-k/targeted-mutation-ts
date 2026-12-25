@@ -633,8 +633,8 @@ export function browserBaselineSummary(baseline: ReportedBaseline = {}): string 
   const reason = (firstLine(failed?.failures?.[0] ?? baseline.errors?.[0] ?? baseline.statusReason ?? baseline.output ?? '') || baseline.status || 'unknown error').slice(0, 500);
   if (failed) return `Baseline failed: ${firstLine(failed.name)} — ${reason}`;
   const detail = firstLine(baseline.output?.split('\n').findLast(line => /[\p{L}\p{N}]/u.test(line)) ?? '');
-  const hints = (baseline.hints ?? []).map(hint => firstLine(hint));
-  if (baseline.status === 'timeout') hints.push('Try --baseline-timeout <seconds>.');
+  const hints = [...new Set((baseline.hints ?? []).map(hint => firstLine(hint)))];
+  if (baseline.status === 'timeout' && !hints.some(hint => hint.includes('--baseline-timeout'))) hints.push('Try --baseline-timeout <seconds>.');
   return [`Baseline failed: ${reason}`, ...(detail && !reason.endsWith(detail) ? [detail.slice(-500)] : []), ...hints].join(' ');
 }
 
@@ -647,7 +647,7 @@ function describeBaseline(baseline: ReportedBaseline = {}, runner?: string): str
     const lines = [
       `The baseline test suite timed out${limit} before any edit.`,
       ...(collectedLine ? [collectedLine] : []),
-      ...(runner === 'e2e' || runner === 'playwright'
+      ...(runner === 'e2e' || runner === 'playwright' || runner === 'node'
         ? [...errors.map(error => `  ${firstLine(error)}`),
           '  Try increasing the limit with --baseline-timeout <seconds> (or --timeout <seconds>).' +
           (startup ? '' : ' You can also narrow the suite with --test <file|glob>.')]
@@ -656,7 +656,9 @@ function describeBaseline(baseline: ReportedBaseline = {}, runner?: string): str
     if (baseline.output?.trim()) {
       lines.push(...printable(baseline.output.replace(/\r\n/g, '\n')).trim().split('\n').slice(runner === 'e2e' ? -15 : -10).map(line => `  ${line}`).filter(line => runner !== 'e2e' || !lines.includes(line)));
     }
-    for (const hint of baseline.hints ?? []) lines.push(`  Hint: ${printable(hint)}`);
+    for (const hint of new Set(baseline.hints)) {
+      if (!String(hint).includes('--baseline-timeout')) lines.push(`  Hint: ${printable(hint)}`);
+    }
     return lines;
   }
   const lines = [`The test suite did not pass before any edit (baseline ${baseline.status ?? 'unknown'}). Fix it and run again.`];
@@ -1110,6 +1112,16 @@ function formatReachedHint(reachedTests: unknown): string {
   return `  (reached by: ${shown.join('; ')}${more > 0 ? `, +${more} more` : ''})`;
 }
 
+const unloadedAdvice = (runner?: string): string => runner === 'node'
+  ? 'The selected tests did not load any target file. Check --test or whether tests import built output instead of source files.'
+  : 'The selected tests did not load any target file. Check --test and --config.';
+
+function allTargetsUnloaded(report: RenderableReport): boolean {
+  if (!report.mutants?.length || !Array.isArray(report.unloadedFiles)) return false;
+  const unloaded = new Set(report.unloadedFiles);
+  return report.mutants.every(m => m.status === 'unreached' && unloaded.has(m.location?.file));
+}
+
 export function renderText(report: RenderableReport, { verbose = false, onlyGaps = false }: { verbose?: boolean; onlyGaps?: boolean } = {}): string {
   const lines: string[] = [];
   if (report.audit) {
@@ -1303,13 +1315,15 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
   if (hasDynamicSeedNote) {
     lines.push('Note: integer threshold and margin edits synthesized from runtime observations are added during analysis.');
   }
-  if (report.runner === 'playwright' && !isListed && report.sourceApplication === 'unconfirmed') {
+  if (!isListed && allTargetsUnloaded(report)) {
+    lines.push(`Note: ${unloadedAdvice(report.runner)}`);
+  } else if (report.runner === 'playwright' && !isListed && report.sourceApplication === 'unconfirmed') {
     lines.push(`Warning: ${UNCONFIRMED_SOURCE_NOTE}`);
   } else if (report.runner === 'playwright' && !isListed && mutants.length > 0 && mutants.every(m => m.status === 'unreached')) {
     lines.push("Note: no test reached any selected edit. If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.");
   } else if (!isListed && mutants.length > 0 && mutants.every(m => m.status === 'unreached')) {
     lines.push(`Note: no test reached any of the ${plural(mutants.length, 'selected edit')}; the selected tests never run this code. ` +
-      'Select tests that do (--config, --test), or evaluate them in a second run with --skip-killed-from.');
+      `Select tests that do (${report.runner === 'node' ? '--test' : '--config, --test'}), or evaluate them in a second run with --skip-killed-from.`);
   }
   if (report.evaluation === 'incomplete' && hasUnevaluatedSurvivor(mutants)) lines.push('Evaluation incomplete: ' + survivorReason);
   if (report.evaluation === 'incomplete' && !report.interrupted && onlyUnstableVerdicts(mutants)) {
@@ -1447,7 +1461,8 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
   const evalNote = report.evaluation === 'incomplete' ? ', evaluation incomplete' : '';
   lines.push('', `${printable(report.runner ?? 'runner')}${mdBaselineLabel}: ${plural(mutants.length, 'edit')} (${tally}), ${plural(renderedGaps.length, 'test gap')}${mdEqNote}${mdCkptNote}${suppressedNote}${evalNote}.`);
   if (report.evaluation !== 'listed') {
-    if (report.runner === 'playwright' && report.sourceApplication === 'unconfirmed') {
+    if (allTargetsUnloaded(report)) lines.push('', `> **Warning:** ${unloadedAdvice(report.runner)}`);
+    else if (report.runner === 'playwright' && report.sourceApplication === 'unconfirmed') {
       lines.push('', `> **Warning:** ${UNCONFIRMED_SOURCE_NOTE[0].toUpperCase()}${UNCONFIRMED_SOURCE_NOTE.slice(1)}`);
     }
     const warmServer = describeWarmServerSurvivors(mutants);

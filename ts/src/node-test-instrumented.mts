@@ -122,6 +122,7 @@ interface NodeInstrumentedOptions {
     record: (key: string, outcome: Record<string, unknown>, diagnostic?: DiagnosticRecord) => boolean;
   };
   shardKeys?: Set<string>;
+  shardBoundaryKeys?: Set<string>;
   derivedShardKeys?: Set<string>;
   concurrency?: number;
   'after-failed-trial'?: string;
@@ -327,6 +328,27 @@ export function withLoadProbe(input: Buffer, statement: string): Buffer {
 // How long an unmarked target holds up the suite: clearly longer than the suite takes without it.
 export function loadCheckStallMs(suiteMs: number, timeoutMs: number): number {
   return Math.max(suiteMs + 1_000, Math.min(Math.max(5_000, suiteMs * 3), timeoutMs));
+}
+
+// Boundary switches edit an expression, but the corresponding shard key identifies its operator.
+export function nodeShardFilter(root: string, files: string[], options: NodeInstrumentedOptions): NonNullable<Parameters<typeof prepareBuiltinSwitches>[1]>['keepShard'] {
+  const { shardKeys, shardBoundaryKeys, derivedShardKeys } = options;
+  if (!shardKeys) return undefined;
+  const shifts = new Set<string>();
+  for (const subject of collectComparisons(root, files, { ...options, runner: 'node', mutators: undefined }).subjects) {
+    for (const site of subject.sites) {
+      const key = candidateKey(site);
+      if (shardKeys.has(key) || derivedShardKeys?.has(key)) shifts.add(`${subject.file}:${site.edit[0]}`);
+    }
+  }
+  return (mutation, file, bytes) => {
+    if (mutation.shift !== undefined) return shifts.has(`${file}:${bytes[mutation.shift]}`);
+    if (mutation.operator && shardBoundaryKeys?.has(`${file}:${bytes[mutation.operator[0]]}:${mutation.operator[1]}`)) return true;
+    return shardKeys.has(candidateKey({
+      location: { file, start: bytes[mutation.start], end: bytes[mutation.end] },
+      rule: mutation.name, replacement: mutation.replacement,
+    }));
+  };
 }
 
 function nodeSelection(options: NodeInstrumentedOptions) {
@@ -576,6 +598,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const { sources, mutants: rawPrepared } = prepareBuiltinSwitches(targets, {
     dialect: options.dialect,
     shifts: true,
+    keepShard: nodeShardFilter(root, files, options),
     recordComparisons: true,
     trackLoadedFile: true,
     trackWorkerSnapshots: true,
@@ -615,10 +638,12 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   if (baseline.status !== 'passed' || !hasCompleteNodeObservations(baseline.files, baseline.observations)) {
     return analyzeWithoutInstrumentation(project, files, options, extraction, targets, describeInstrumentedFailure(baseline));
   }
+  const instrumentedFiles = new Set(sources.map(({ file }) => file));
+  const instrumentedTargets = targets.filter(t => instrumentedFiles.has(t.file));
   const observations = baseline.observations as NodeObservationRecord[];
   const hasUntrackedChild = observations.some((rec) => rec?.untrackedChildSpawned === true);
 
-  const undecided = hasUntrackedChild ? new Set<string>() : await findUndecidedTargets(root, targets, observations, options, suiteMs, baselineTimeoutMs);
+  const undecided = hasUntrackedChild ? new Set<string>() : await findUndecidedTargets(root, instrumentedTargets, observations, options, suiteMs, baselineTimeoutMs);
   // Where the recording may have missed the code, having no hits does not make an edit unreached.
   const mayMissHits = (file: string) => hasUntrackedChild || undecided.has(file);
 
@@ -1051,7 +1076,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   );
 
   const loadedFileSet = new Set(normalized.flatMap((n) => n.loadedFiles ?? []));
-  const unloadedFiles = hasUntrackedChild ? [] : targets.map((t) => t.file).filter((f) => !loadedFileSet.has(f) && !undecided.has(f));
+  const unloadedFiles = hasUntrackedChild ? [] : instrumentedTargets.map((t) => t.file).filter((f) => !loadedFileSet.has(f) && !undecided.has(f));
   const interrupted = Boolean(options.signal?.aborted);
   const hasIncomplete = interrupted || completedFocused.evaluation === 'incomplete' ||
     mergedMutants.some((m) => m.status === 'error' || m.status === 'unevaluated' || m.auditStatus === 'error');

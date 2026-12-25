@@ -889,7 +889,8 @@ try {
         const mergedHints = [...new Set([...(result.baseline?.hints ?? []), ...hints])];
         result = { ...result, baseline: { status: result.baseline?.status ?? 'error', tests: result.baseline?.tests ?? 0, ...result.baseline, hints: mergedHints } };
       }
-      if (runValues.runner === 'e2e' || runValues.runner === 'playwright') {
+      const timeoutInReport = result.baseline?.status === 'timeout' && (format === 'text' || format === 'markdown');
+      if (!timeoutInReport && (runValues.runner === 'e2e' || runValues.runner === 'playwright')) {
         process.stderr.write(`[tmt] ${browserBaselineSummary(result.baseline)}\n`);
       }
     }
