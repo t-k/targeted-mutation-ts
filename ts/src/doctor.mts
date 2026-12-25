@@ -550,8 +550,8 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   if (runner.name === 'playwright' || runner.name === 'e2e') {
     const local = options.config ? readManifest(dirname(resolve(root, options.config))) : manifest;
     const next = local.dependencies?.next ?? local.devDependencies?.next ?? manifest.dependencies?.next ?? manifest.devDependencies?.next;
-    const localScripts = local === manifest ? [] : Object.values(local.scripts ?? {}).filter(script => typeof script === 'string');
-    if (usesTurbopack(next, [scriptText, ...localScripts].join('\n'), configText)) {
+    const dirs = options.config ? [dirname(resolve(root, options.config)), root] : [root];
+    if (usesTurbopack(next, { ...manifest.scripts, ...local.scripts }, configText, false, dirs)) {
       warnings.push({ code: 'next-turbopack', level: 'warning', message: turbopackWarning, suggestion: turbopackWorkaround });
     }
   }

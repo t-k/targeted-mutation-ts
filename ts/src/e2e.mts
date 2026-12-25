@@ -38,13 +38,14 @@ function lastObject(stdout: string) {
   }
 }
 
-export function parseE2eReport(json?: string, stdout = '', bail = false, workspace?: string, projectRoot = workspace) {
+export function parseE2eReport(json?: string, stdout = '', bail = false, workspace?: string, projectRoot = workspace, mutation = false) {
   const tests: { id: string; file: string; name: string; project?: string; failures?: string[]; status: string }[] = [];
   const errors: string[] = [];
+  const aliases = new Set<string>();
   const hints: string[] = [];
   const finish = (status: string) => ({
-    status, tests, errors, hints, output: stdout, bailed: bail && status === 'failed',
-    ...(status === 'error' ? { statusReason: errors[0] ?? 'Invalid or incomplete e2e report' } : {}),
+    status, tests, errors: [...new Set(errors)].filter(message => !aliases.has(message)), hints, output: stdout, bailed: bail && status === 'failed',
+    ...(status === 'error' || status === 'timeout' ? { statusReason: errors.find(message => !aliases.has(message)) ?? 'Invalid or incomplete e2e report' } : {}),
   });
   try {
     const span = lastObject(stdout);
@@ -64,6 +65,8 @@ export function parseE2eReport(json?: string, stdout = '', bail = false, workspa
     if (!Array.isArray(report.errors)) throw new Error('Invalid e2e run.errors');
     function record(error: { category?: string; code?: string; message?: string }) {
       if ((error.code === 'REPLAY_MISSING' || error.code === 'REPLAY_STALE') && !hints.length) hints.push(cacheHint);
+      if (error.message && (error.category || error.code)) aliases.add(error.message);
+      if (error.category && error.code && error.message) aliases.add(error.code + ': ' + error.message);
       errors.push([error.category, error.code, error.message].filter(Boolean).join(': ') || 'e2e error');
     }
     for (const error of report.errors) record(error);
@@ -88,7 +91,11 @@ export function parseE2eReport(json?: string, stdout = '', bail = false, workspa
         ...(errors.length > before ? { failures: errors.slice(before) } : {}),
         name: result.titlePath.join(' > '), project: result.targetId, status: result.status === 'timed-out' ? 'failed' : result.status });
     }
-    if (report.errors.length || hints.length) return finish('error');
+    if (report.errors.length || hints.length) {
+      const unreachable = mutation && !hints.length && report.errors.length &&
+        report.errors.every((error: { code?: string }) => error.code === 'APP_UNREACHABLE');
+      return finish(unreachable ? 'timeout' : 'error');
+    }
     if (bail && tests.some(t => t.status === 'failed')) {
       for (const test of tests) if (test.status === 'interrupted') test.status = 'skipped';
     }
@@ -131,12 +138,12 @@ export function runE2eTrial(workspace: string, temp: string, binary: string, set
   const outcome = ({ status, stdout, stderr, error }: { status: number | null; stdout: string; stderr: string; error?: Error }) => {
     const path = resolve(output, 'report.json');
     const json = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-    const result = parseE2eReport(json, stdout, bail, workspace, projectRoot);
+    const result = parseE2eReport(json, stdout, bail, workspace, projectRoot, !settings.isBaseline);
     // The parser removes only successfully decoded schema envelopes from stdout.
     const missing = json === undefined && result.output === stdout;
     const logs = [result.output, stderr].filter(Boolean);
     result.output = logs.join('\n');
-    const timedOut = status === 124 || (error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
+    const timedOut = result.status === 'timeout' || status === 124 || (error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
     if (timedOut || result.status === 'error') {
       const startupTimeout = timedOut && (missing || result.statusReason === noTests);
       if (timedOut && missing) result.errors = [];
@@ -148,7 +155,12 @@ export function runE2eTrial(workspace: string, temp: string, binary: string, set
       result.output = tail.join('\n');
       if (result.errors[0] !== reason) result.errors.unshift(reason);
       if (error) result.errors.push(error.message);
-      result.errors.push(...tail.filter(Boolean));
+      for (const line of tail) {
+        const message = line.trim();
+        if (message && !result.errors.some(existing => existing === message || existing.endsWith(': ' + message) || message.endsWith(': ' + existing))) {
+          result.errors.push(message);
+        }
+      }
       return { ...result, status: timedOut ? 'timeout' : 'error', statusReason: reason };
     }
     if (error || status !== (result.status === 'passed' ? 0 : 1)) {

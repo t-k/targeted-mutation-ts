@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { chooseFormat, renderText, usage } from '../src/cli-output.mjs';
+import { chooseFormat, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 
 const scenarios = readFileSync(new URL('../verification/pict/report-format.tsv', import.meta.url), 'utf8')
   .trim().split(/\r?\n/).slice(1).map(row => row.split('\t'));
@@ -306,4 +306,14 @@ test('browser timeouts retain the baseline limit and runner reason', () => {
     assert.ok(text.includes(statusReason));
     assert.match(text, /--baseline-timeout <seconds>/);
   }
+});
+
+test('browser summary skips trailing JSON delimiters', async () => {
+  const { browserBaselineSummary } = await import('../src/cli-output.mjs');
+  assert.equal(browserBaselineSummary({ errors: ['startup'], output: 'bad config\n  ]\n}' }), 'Baseline failed: startup bad config');
+});
+
+test('e2e baseline counts exclude skipped cases', () => {
+  const report = { runner: 'e2e', evaluation: 'evaluated', baseline: { status: 'passed', tests: [{ status: 'passed' }, { status: 'skipped' }] } };
+  for (const render of [renderText, renderMarkdown]) assert.match(render(report), /1 baseline test\b/);
 });

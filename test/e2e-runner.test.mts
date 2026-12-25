@@ -140,6 +140,25 @@ test('doctor and source rewrite CLI', t => {
   assert.partialDeepStrictEqual(report.capabilities, { operandRecording: false, reachability: false });
   assert.equal(report.mutators, 'targeted');
   for (const status of ['killed', 'survived']) assert.ok(report.mutants.some((m: { status: string }) => m.status === status));
+  const original = readFileSync(join(root, 'node_modules/e2e/cli.mjs'), 'utf8');
+  const unreachable = encode({ results: [], errors: [{ category: 'infrastructure', code: 'APP_UNREACHABLE', message: 'startup expired' }] });
+  const abort = `console.error('APP_UNREACHABLE: startup expired'); console.log(${JSON.stringify(unreachable)}); process.exit(2);`;
+  put('node_modules/e2e/cli.mjs', abort);
+  const broken = run(1);
+  assert.equal(broken.evaluation, 'baseline_error');
+  assert.equal(broken.baseline.status, 'error');
+  assert.deepEqual(broken.baseline.errors, ['infrastructure: APP_UNREACHABLE: startup expired']);
+  const passed = encode({ status: 'passed', exitCode: 0, results: [row, { ...row, id: 'skip', status: 'skipped' }] });
+  put('node_modules/e2e/cli.mjs', `if (process.argv.includes('--max-failures')) { ${abort} } console.log(${JSON.stringify(passed)});`);
+  const timed = run(0, '--progress');
+  assert.equal(timed.evaluation, 'evaluated');
+  assert.match(stderr, /Baseline passed \(1 test/);
+  assert.ok(timed.mutants.length);
+  for (const mutant of timed.mutants) {
+    assert.equal(mutant.status, 'timeout');
+    assert.equal(mutant.statusReason, 'infrastructure: APP_UNREACHABLE: startup expired');
+  }
+  put('node_modules/e2e/cli.mjs', original);
   put('missing.e2e.ts', '');
   assert.match(run(1, '--test', 'missing.e2e.ts').baseline.errors.join(), /--test.*missing.e2e.ts.*or all its tests were skipped/);
   mkdirSync(join(root, 'nested'));
@@ -216,5 +235,13 @@ test('timeout distinguishes startup logs from a stdout report', async t => {
     assert.equal(result.status, 'timeout');
     assert.match(result.errors[0], log.includes('APP_UNREACHABLE') ? /APP_UNREACHABLE/ : /timed out before any tests ran/);
     assert.doesNotMatch(result.errors.join(), /Invalid e2e JSON/);
+  }
+});
+
+test('e2e errors retain one diagnostic across reporter prefixes', () => {
+  for (const code of ['CONFIG_LOAD_FAILED', 'UNKNOWN_TARGET', 'APP_ALREADY_RUNNING']) {
+    const message = 'cannot start';
+    const report = parseE2eReport(encode({ results: [], errors: [{ category: 'configuration', code, message }, { code, message }, { message }] }));
+    assert.deepEqual(report.errors, [`configuration: ${code}: ${message}`]);
   }
 });

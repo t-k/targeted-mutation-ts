@@ -668,6 +668,11 @@ function buildTogetherTrials(needsTogether: Set<string>, fileHunks: Map<string, 
 const reusableBaseline = ({ existingBaseline }: UndoOptions): UndoRunResult | undefined =>
   (existingBaseline?.plain === true && existingBaseline.status === 'passed' && Array.isArray(existingBaseline.tests) ? existingBaseline : undefined);
 
+function baselineTestCount(baseline: UndoRunResult, runner: string) {
+  const tests = baseline.tests ?? [];
+  return runner === 'e2e' ? tests.filter(test => test.status !== 'skipped').length : tests.length;
+}
+
 // A file the suite runs as a test is not the program: its assertions stay as they are in every trial. A `node:test`
 // test names the module that registered it as its `file`, which can be a helper, and the file that ran as `testFile`.
 function testFilesOf(baseline: UndoRunResult): (file: string) => boolean {
@@ -704,7 +709,7 @@ export function analyzeUndoneChanges(project: string, files: string[], options: 
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: {
       status: baseline.status,
-      tests: baseline.tests?.length ?? 0,
+      tests: baselineTestCount(baseline, report.runner),
       ...(baseline.files?.length ? { files: baseline.files } : {}),
       ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
       ...(baseline.hints ? { hints: baseline.hints } : {}),
@@ -761,7 +766,7 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
   if (baseline.status !== 'passed') {
     return { ...report, evaluation: 'baseline_error', baseline: {
       status: baseline.status,
-      tests: baseline.tests?.length ?? 0,
+      tests: baselineTestCount(baseline, report.runner),
       ...(baseline.files?.length ? { files: baseline.files } : {}),
       ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
       ...(baseline.hints ? { hints: baseline.hints } : {}),

@@ -228,20 +228,32 @@ for (const project of config.projects?.length ? config.projects : [config]) {
 }
 const allowedOrigins = new Set();
 const harvestOriginsList = [];
-const seenHarvest = new Set();
-const servers = settings.map(server => {
-  const hasExplicitUrl = server.url !== undefined && server.url !== null && String(server.url).trim() !== '';
-  const url = new URL(hasExplicitUrl ? server.url : ('http://localhost:' + server.port));
+const addOrigin = origin => {
+  if (!allowedOrigins.has(origin)) {
+    allowedOrigins.add(origin);
+    harvestOriginsList.push(origin);
+  }
+};
+const checkLoopback = url => {
   if (!loopback.has(url.hostname) || !['http:', 'https:'].includes(url.protocol)) {
     throw new Error('The managed webServer must listen on loopback');
   }
-  if (typeof server.command !== 'string' ||
-      (process.env.TMT_ORIGINAL && server.command.includes(process.env.TMT_ORIGINAL))) {
-    throw new Error('The managed webServer command must run the trial workspace');
+};
+const registerServer = server => {
+  const hasExplicitUrl = server.url !== undefined && server.url !== null && String(server.url).trim() !== '';
+  if (!hasExplicitUrl && !String(server.port ?? '').trim()) {
+    const hasWait = Boolean(server.wait && typeof server.wait === 'object' && (server.wait.stdout != null || server.wait.stderr != null));
+    if (!hasWait) throw new Error('Playwright webServer must set url, port, or wait');
+    for (const base of configuredBaseUrls) {
+      checkLoopback(base);
+      addOrigin(base.origin);
+    }
+    return;
   }
-  let primaryOrigin = url.origin;
+  const url = new URL(hasExplicitUrl ? server.url : ('http://localhost:' + server.port));
+  checkLoopback(url);
   if (hasExplicitUrl) {
-    allowedOrigins.add(url.origin);
+    addOrigin(url.origin);
   } else {
     const matchingBases = [...new Set(
       configuredBaseUrls
@@ -251,12 +263,14 @@ const servers = settings.map(server => {
     if (matchingBases.length > 1) {
       throw new Error('Playwright projects target multiple loopback hosts on webServer.port (' + server.port + '); set webServer.url explicitly');
     }
-    primaryOrigin = matchingBases[0] ?? url.origin;
-    allowedOrigins.add(primaryOrigin);
+    addOrigin(matchingBases[0] ?? url.origin);
   }
-  if (!seenHarvest.has(primaryOrigin)) {
-    seenHarvest.add(primaryOrigin);
-    harvestOriginsList.push(primaryOrigin);
+};
+const servers = settings.map(server => {
+  registerServer(server);
+  if (typeof server.command !== 'string' ||
+      (process.env.TMT_ORIGINAL && server.command.includes(process.env.TMT_ORIGINAL))) {
+    throw new Error('The managed webServer command must run the trial workspace');
   }
   const baseEnv = server.env ?? {};
   const mergedEnv = srvPreload ? {

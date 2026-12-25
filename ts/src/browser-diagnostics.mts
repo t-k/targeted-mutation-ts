@@ -1,3 +1,4 @@
+import { loadTypeScript } from './typescript-compiler.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -8,10 +9,58 @@ function devCommands(text: string) {
   return text.match(/\bnext[ \t]+dev\b[^\n;&|"'\x60]*/g) ?? [];
 }
 
-export function usesTurbopack(next: unknown, scripts: string, config = '', errorEvidence = false): boolean {
+function hasTurbopackRoot(dir: string) {
+  for (const ext of ['js', 'mjs', 'cjs', 'ts']) {
+    const file = resolve(dir, 'next.config.' + ext);
+    if (!existsSync(file)) continue;
+    let source;
+    try { source = readFileSync(file, 'utf8'); } catch { continue; }
+    const ts: typeof import('typescript') = loadTypeScript();
+    function property(value: import('typescript').Expression | undefined, key: string) {
+      if (!value || !ts.isObjectLiteralExpression(value)) return;
+      for (const member of [...value.properties].reverse()) {
+        if (!member.name || ts.isComputedPropertyName(member.name)) return;
+        if (member.name.getText().replace(/['"]/g, '') === key) {
+          return ts.isPropertyAssignment(member) ? member.initializer : undefined;
+        }
+      }
+    }
+    const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    for (const statement of parsed.statements) {
+      const expr = ts.isExpressionStatement(statement) ? statement.expression : undefined;
+      const config = ts.isExportAssignment(statement) ? statement.expression
+        : expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          expr.left.getText() === 'module.exports' ? expr.right : undefined;
+      const root = property(property(config, 'turbopack'), 'root');
+      if (root && ts.isStringLiteral(root) && root.text === '/') return true;
+    }
+  }
+  return false;
+}
+
+export function usesTurbopack(next: unknown, scripts: Record<string, unknown> | string, config = '', errorEvidence = false, dirs: string[] = []): boolean {
   const major = Number(String(next).match(/\d+/)?.[0]);
-  const configured = devCommands(config);
-  const commands = configured.length ? configured : devCommands(scripts);
+  const normalized = config.replace(/\[\s*(?:['"`][^'"`]*['"`]\s*(?:,\s*)?)+\]/g, array =>
+    '"' + [...array.matchAll(/['"`]([^'"`]*)['"`]/g)].map(match => match[1]).join(' ') + '"')
+    .replace(/\bcommand['"]?\s*:\s*['"`]([^'"`]+)['"`]\s*,\s*['"]?args['"]?\s*:\s*"([^"]*)"/g, '"$1 $2"');
+  function expand(text: string, visiting = new Set<string>()): string[] {
+    const commands = [...devCommands(text)];
+    if (typeof scripts === 'string') return commands;
+    for (const [, name, args] of text.matchAll(/\b(?:npm|pnpm|yarn|bun)\s+(?:--filter(?:=|\s+)\S+\s+)?(?:run\s+)?([\w:.-]+)([^\n;&|"'\x60]*)/g)) {
+      const script = scripts[name];
+      if (typeof script !== 'string' || visiting.has(name)) continue;
+      visiting.add(name);
+      commands.push(...expand(script + args, visiting));
+      visiting.delete(name);
+    }
+    return commands;
+  }
+  const commands = expand(normalized);
+  if (!commands.length) {
+    const fallback = typeof scripts === 'string' ? scripts : Object.values(scripts).filter(value => typeof value === 'string').join('\n');
+    commands.push(...devCommands(fallback));
+  }
+  if (!errorEvidence && dirs.some(hasTurbopackRoot)) return false;
   const byDefault = major >= 16 || errorEvidence;
   if (!commands.length) return byDefault;
   return commands.some(command => !/\s--webpack\b/.test(command) &&
@@ -37,15 +86,16 @@ export function browserStartupHints(root: string, project: string, output: strin
   if (!startupTimeout && !errorEvidence) return [];
   const hint = [`${turbopackWarning} ${turbopackWorkaround}`];
   let next;
-  const scripts: string[] = [];
-  for (const dir of new Set([project, root])) {
+  const scripts: Record<string, unknown> = {};
+  const dirs = [...new Set([project, root])];
+  for (const dir of dirs) {
     try {
       const manifest = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8'));
       next ??= manifest.dependencies?.next ?? manifest.devDependencies?.next;
-      scripts.push(...Object.values(manifest.scripts ?? {}).filter(value => typeof value === 'string'));
+      for (const [name, script] of Object.entries(manifest.scripts ?? {})) scripts[name] ??= script;
     } catch {
       // A workspace package may rely on the root manifest.
     }
   }
-  return usesTurbopack(next, scripts.join('\n'), runnerConfig(root, project, selection), errorEvidence) ? hint : [];
+  return usesTurbopack(next, scripts, runnerConfig(root, project, selection), errorEvidence, dirs) ? hint : [];
 }

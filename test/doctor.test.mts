@@ -513,3 +513,55 @@ test('startup hints distinguish Turbopack errors from banners and project paths'
     assert.equal(browserStartupHints(root, root, '/project/src: Module not found\n' + error).length, 1);
   }
 });
+
+test('Next diagnostics respect argument arrays and selected scripts', async t => {
+  const { browserStartupHints } = await import('../src/browser-diagnostics.mjs');
+  for (const [command, dev, expected] of [
+    ["args: ['next', 'dev', '--webpack', '--port', '3100']", 'next dev', false],
+    ["command: 'npm run dev:e2e'", 'next dev --webpack', false],
+    ["command: 'pnpm', args: ['run', 'dev:e2e']", 'next dev --webpack', false],
+    ["command: 'yarn dev:e2e'", 'next dev', true],
+  ] as const) {
+    const root = makeProject(t, {
+      'e2e.config.ts': `export default { ${command} }`,
+    }, { dependencies: { next: '16' }, scripts: { dev: expected ? 'next dev --webpack' : 'next dev', 'dev:e2e': dev } });
+    assert.equal(codes(diagnoseProject(root, [], { runner: 'e2e' })).includes('next-turbopack'), expected, command);
+    assert.equal(browserStartupHints(root, root, '', true).length > 0, expected, command);
+  }
+});
+
+test('only an exported filesystem root suppresses speculative Turbopack warnings', async t => {
+  const { browserStartupHints } = await import('../src/browser-diagnostics.mjs');
+  for (const [config, warn] of [
+    ["export default { turbopack: { root: '/' } }", false],
+    ["module.exports = { turbopack: { root: '/' } }", false],
+    ['export default { turbopack: { root: process.cwd() } }', true],
+    ['export default { turbopack: { root: __dirname } }', true],
+    ['export default { turbopack: { root: undefined } }', true],
+    ["const unused = { turbopack: { root: '/' } }; export default {}", true],
+  ] as const) {
+    const root = makeProject(t, { 'next.config.js': config }, { dependencies: { next: '16' } });
+    assert.equal(codes(diagnoseProject(root, [], { runner: 'e2e' })).includes('next-turbopack'), warn, config);
+    assert.equal(browserStartupHints(root, root, '', true).length > 0, warn, config);
+    assert.equal(browserStartupHints(root, root, 'Turbopack build failed').length, 1, config);
+  }
+});
+
+test('Next dev follows nested scripts and forwarded arguments and handles cycles', async () => {
+  const { usesTurbopack } = await import('../src/browser-diagnostics.mjs');
+  for (const major of [15, 16]) for (const [command, dev, expected] of [
+    ["command: 'npm run dev:e2e'", 'next dev --turbopack', true],
+    ["command: 'npm run dev:e2e'", 'next dev --webpack', false],
+    ["command: 'npm run dev -- --turbopack'", 'next dev', true],
+    ["command: 'bun run dev:e2e'", 'next dev --webpack', false],
+    ["command: 'pnpm --filter web dev:e2e'", 'next dev --webpack', false],
+    ["command: 'yarn dev:e2e'", 'next dev --webpack', false],
+    ["command: 'npm run dev -- --webpack'", 'next dev', false],
+    ["command: 'npm run dev:e2e -- --turbopack'", 'next dev', true],
+    ["command: 'next', args: ['dev', '--webpack']", 'next dev --turbo', false],
+    ["command: 'npm run dev:e2e'", 'npm run dev:e2e', true],
+  ] as const) {
+    const scripts = { 'dev:e2e': 'npm run dev', dev, other: 'next dev --turbo' };
+    assert.equal(usesTurbopack(major, scripts, command), expected, major + ' ' + command + ' ' + dev);
+  }
+});

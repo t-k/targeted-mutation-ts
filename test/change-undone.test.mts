@@ -333,6 +333,11 @@ test('analyzeUndoneChangesAsync runs hunks concurrently in deterministic order w
     const current = 'export const a = 10;\nexport const keep1 = 0;\nexport const b = 20;\nexport const keep2 = 0;\nexport const c = 30;\n';
     writeFileSync(join(root, 'subject.js'), current);
     const loaded = [{ file: 'subject.test.js', name: 'runs', status: 'passed' }];
+    const failedRun = { sourceTrials: () => () => ({ status: 'failed', tests: [...loaded, { status: 'skipped' }] }) };
+    for (const analyze of [analyzeUndoneChanges, analyzeUndoneChangesAsync]) {
+      const failed = await analyze(root, ['subject.js'], { since: 'HEAD', runner: 'e2e' }, failedRun);
+      assert.equal(failed.baseline?.tests, 1);
+    }
     let baselineCalls = 0;
     const run = {
       sourceTrialsAsync: () => async settings => {

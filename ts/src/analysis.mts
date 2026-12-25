@@ -1643,7 +1643,8 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
     }
     if (baseline.status === 'passed') {
       const eta = formatInitialEta(baselineMs, runnableCount, 1);
-      options.onProgress?.(`Baseline passed (${baseline.tests!.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
+      const count = report.runner === 'e2e' ? baseline.tests!.filter(test => test.status !== 'skipped').length : baseline.tests!.length;
+      options.onProgress?.(`Baseline passed (${count} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
       Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
     }
   } else {

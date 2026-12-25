@@ -410,3 +410,25 @@ test('a failed config probe cannot reuse a previous result in the same temp dire
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /^Warning: playwright\.config\.ts starts/);
 });
+
+test('wait-only webServer accepts managed loopback origins and requires readiness', async () => {
+  for (const [baseURL, wait, error] of [
+    ['http://localhost:3100/path', true, null],
+    ['https://example.org', true, /loopback/],
+    ['ftp://localhost', true, /loopback/],
+    ['http://localhost', 'empty', /Playwright webServer must set url, port, or wait/],
+    ['http://localhost', false, /Playwright webServer must set url, port, or wait/],
+  ] as const) await project({
+    'package.json': '{"type":"module"}',
+    'playwright.config.ts': `export default { use: { baseURL: '${baseURL}' }, webServer: { command: 'node s.mjs', reuseExistingServer: true, ${wait === 'empty' ? 'wait: {}' : wait ? 'wait: { stdout: /ready/ }' : ''} } };`,
+  }, root => withEnvironment({ TMT_WORKSPACE: root, TMT_ORIGINAL: undefined }, async () => {
+    const originsFile = join(root, 'origins.json');
+    const wrapped = import(pathToFileURL(createPlaywrightConfigWrapper(root, undefined, { originsFile })).href);
+    if (error) return assert.rejects(wrapped, error);
+    const { default: { webServer } } = await wrapped;
+    assert.equal(webServer.reuseExistingServer, false);
+    assert.equal(webServer.stderr, 'pipe');
+    assert.deepEqual(webServer.wait.stdout, /ready/);
+    assert.deepEqual(JSON.parse(readFileSync(originsFile, 'utf8')), ['http://localhost:3100']);
+  }));
+});

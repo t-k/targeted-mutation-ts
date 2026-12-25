@@ -598,11 +598,17 @@ function formatCollectedFiles(files: unknown, limit = 10): string | null {
   return `  Collected test files (${files.length}): ${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}`;
 }
 
+function baselineTestCount(report: RenderableReport) {
+  const tests = report.baseline?.tests;
+  if (!Array.isArray(tests)) return tests;
+  return report.runner === 'e2e' ? tests.filter(test => (test as { status?: string } | null)?.status !== 'skipped').length : tests.length;
+}
+
 export function browserBaselineSummary(baseline: ReportedBaseline = {}): string {
   const failed = baseline.status === 'failed' ? baseline.failedTests?.[0] : undefined;
   const reason = firstLine(failed?.failures?.[0] ?? baseline.errors?.[0] ?? baseline.statusReason ?? baseline.output ?? '') || baseline.status || 'unknown error';
   if (failed) return `Baseline failed: ${firstLine(failed.name)} — ${reason.slice(0, 500)}`;
-  const detail = firstLine(baseline.output?.trim().split('\n').at(-1) ?? '');
+  const detail = firstLine(baseline.output?.split('\n').findLast(line => /[\p{L}\p{N}]/u.test(line)) ?? '');
   const hints = (baseline.hints ?? []).map(hint => firstLine(hint));
   if (baseline.status === 'timeout') hints.push('Try --baseline-timeout <seconds>.');
   return [`Baseline failed: ${reason.slice(0, 500)}`, ...(detail && detail !== reason ? [detail.slice(-500)] : []), ...hints].join(' ');
@@ -1163,8 +1169,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     return lines.join('\n');
   }
   const tally = formatTally(mutants);
-  const tests = report.baseline?.tests;
-  const size = Array.isArray(tests) ? tests.length : tests;
+  const size = baselineTestCount(report);
   const baselineLabel = report.baseline?.status === 'skipped'
     ? `, baseline skipped (${printable(report.baseline.reason ?? 'cached')})`
     : size === undefined ? '' : `, ${plural(size, 'baseline test')}`;
@@ -1357,8 +1362,7 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
   }
   const mutants = report.mutants ?? [];
   const renderedGaps = dedupeRenderedGaps(annotateFindingIds((report.diagnostics ?? []) as AnnotatableGaps) as ReportedGap[]);
-  const tests = report.baseline?.tests;
-  const size = Array.isArray(tests) ? tests.length : tests;
+  const size = baselineTestCount(report);
   const mdBaselineLabel = report.baseline?.status === 'skipped'
     ? `, baseline skipped (${printable(report.baseline.reason ?? 'cached')})`
     : size !== undefined ? `, ${plural(size, 'baseline test')}` : '';
