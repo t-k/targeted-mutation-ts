@@ -128,6 +128,8 @@ test('each change since a revision is put back alone, and a change the tests pas
   assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
   assert.equal(readFileSync(join(root, 'subject.ts'), 'utf8'), changed);
+  assert.ok(report.timings.undoChangesMs > 0);
+  assert.ok(report.timings.totalMs >= report.timings.undoChangesMs);
   const undone = report.mutants.filter(mutant => mutant.rule === 'change-undone/v1');
   // The two changed lines are one change next to each other. The comment and the new file are not tried.
   assert.deepEqual(undone.map(mutant => [mutant.location.line, mutant.status, mutant.replacement]), [

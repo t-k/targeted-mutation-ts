@@ -7,7 +7,7 @@ import { defaultVitestConfig, filterExcludedFiles, isPackageOutputDirectory, lis
 import { listCandidates } from './shard.mjs';
 import {
   canonicalPath, copyPathIsExcluded, DEFAULT_LARGE_COPY_BYTES, DEFAULT_LARGE_COPY_FILES, formatBytes, isLinkedWorktree,
-  nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions, runnerPackage, vitestVersionString,
+  nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions, runnerPackage, typecheckAdvice, vitestVersionString,
 } from './vitest.mjs';
 
 // Looks at a project before its first analysis: which runner it uses, how much there is to copy and to try, what is
@@ -196,16 +196,16 @@ function externalTsconfig(root: string): boolean {
   return paths.some(path => typeof path === 'string' && relative(root, resolve(root, path)).split(sep)[0] === '..');
 }
 
-function browserEnabled(file: string): boolean {
+function optionEnabled(file: string, option: 'browser' | 'typecheck'): boolean {
   const text = readText(file);
-  if (!text.includes('browser')) return false;
+  if (!text.includes(option)) return false;
   const ts: typeof import('typescript') = loadTypeScript();
   const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
   function property(node: import('typescript').Node, name: string): node is import('typescript').PropertyAssignment {
     return ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === name;
   }
   function visit(node: import('typescript').Node): boolean {
-    if (property(node, 'browser') && ts.isObjectLiteralExpression(node.initializer) &&
+    if (property(node, option) && ts.isObjectLiteralExpression(node.initializer) &&
         node.initializer.properties.some(p => property(p, 'enabled') && p.initializer.kind === ts.SyntaxKind.TrueKeyword)) return true;
     return Boolean(ts.forEachChild(node, visit));
   }
@@ -214,6 +214,7 @@ function browserEnabled(file: string): boolean {
 
 interface ProjectFiles {
   browser: boolean;
+  typecheck: boolean;
   tests: string[];
   copy: DoctorReport['size']['copy'];
 }
@@ -227,7 +228,8 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   const activeConfig = options.config ?? defaultVitestConfig(runner.configFiles);
   const workspaceConfigs = !options.config ? runner.configFiles.filter(file => /^vitest\.workspace\.[cm]?[jt]s$/i.test(file)) : [];
   const configs = [...(activeConfig ? [activeConfig] : []), ...workspaceConfigs];
-  let browser = runner.name === 'vitest' && configs.some(file => browserEnabled(resolve(root, file)));
+  let browser = runner.name === 'vitest' && configs.some(file => optionEnabled(resolve(root, file), 'browser'));
+  let typecheck = runner.name === 'vitest' && configs.some(file => optionEnabled(resolve(root, file), 'typecheck'));
   const projects: string[] = [];
   const rootTests: string[] = [];
   const nodeCandidates: string[] = [];
@@ -253,8 +255,11 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
         total.files++;
         byTop.set(top, total);
         if (output) continue;
-        if (!browser && runner.name === 'vitest' && SCRIPT_FILE.test(file) &&
-            projects.some(pattern => matchesGlob(path, pattern) || VITEST_CONFIG.test(entry.name) && matchesGlob(dir, pattern))) browser = browserEnabled(path);
+        if ((!browser || !typecheck) && runner.name === 'vitest' && SCRIPT_FILE.test(file) &&
+            projects.some(pattern => matchesGlob(path, pattern) || VITEST_CONFIG.test(entry.name) && matchesGlob(dir, pattern))) {
+          browser ||= optionEnabled(path, 'browser');
+          typecheck ||= optionEnabled(path, 'typecheck');
+        }
         if (ROOT_TEST.test(file) && importsNodeTest(root, file)) {
           rootTests.push(file);
           continue;
@@ -278,7 +283,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   if (runner.name === 'node') tests.push(...rootTests, ...nodeCandidates);
   const byBytes = bytes >= DEFAULT_LARGE_COPY_BYTES || files < DEFAULT_LARGE_COPY_FILES;
   const largest = [...byTop.values()].sort((a, b) => (byBytes ? b.bytes - a.bytes : b.files - a.files)).slice(0, 3);
-  return { browser, tests: tests.sort(), copy: { files, bytes, largest } };
+  return { browser, typecheck, tests: tests.sort(), copy: { files, bytes, largest } };
 }
 
 // Counts the edits of the targeted profile, file by file, until the time is used up. Large projects are sampled evenly.
@@ -435,7 +440,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const git = gitBase(root);
   const ignored = git.repository ? gitignoredCopyExclusions(root) : [];
   const appliedGitignore = options['copy-exclude-gitignore'] ? ignored : [];
-  const { tests: found, copy, browser } = surveyFiles(root, options, runner, appliedGitignore);
+  const { tests: found, copy, browser, typecheck } = surveyFiles(root, options, runner, appliedGitignore);
   const tests = options.test?.length ? options.test.map(posix) : found;
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...appliedGitignore]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
@@ -468,6 +473,9 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     message: `Found ${unsupported}. --runner node supports node:test and cannot interpret ${unsupported} assertions individually.`,
     suggestion: 'Use --list or select node:test files with --test.' });
   if (runner.name === 'vitest') {
+    if (typecheck && (!runner.version || /^[45]\./.test(runner.version))) warnings.push({ code: 'vitest-typecheck', level: 'warning',
+      message: 'Vitest typecheck.enabled prevents warm sessions. Analysis falls back to slower source-rewrite trials.',
+      suggestion: typecheckAdvice });
     warnings.push(...vitestWarnings(runner, configText, scriptText, browser));
     if (/^3\./.test(runner.version ?? '') && estimate.edits > SMALL_SCOPE_EDITS) {
       warnings.push({ code: 'vitest-large-scope', level: 'info', message: `Vitest ${printable(runner.version)} starts a fresh suite for each of ${plural(estimate.edits, 'edit')}.`,
@@ -483,7 +491,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
         suggestion: 'Build the package before running the tests.' });
     }
     warnings.push({ code: 'tests-load-build', level: 'warning',
-      message: `${plural(built.length, 'test file')} ${built.length === 1 ? 'loads' : 'load'} built output, such as ${printable(built[0])}. Edits of the sources do not reach what these tests run, and are reported as unreached.`,
+      message: `${plural(built.length, 'test file')} ${built.length === 1 ? 'loads' : 'load'} built output, such as ${built.slice(0, 3).map(printable).join(', ')}${built.length > 3 ? ` +${built.length - 3} more` : ''}. Edits of the sources do not reach what these tests run, and are reported as unreached.`,
       suggestion: 'Let the tests import the sources, or analyze files whose tests do.' });
   }
   if (tests.length > LARGE_SUITE_FILES) {

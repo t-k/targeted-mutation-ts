@@ -220,6 +220,7 @@ const maxEditRuns = 24;
 // it is the one that came closest to a suggestion, or says that the finding was not checked to the end.
 const unsuggestedMessages = {
   'already-suggested': 'the finding already has a suggested test',
+  'needs-new-input': 'all reaching tests agreed on the edit; add a new input rather than strengthening an assertion',
   'unnamed-reaching-tests': 'tests reached the edit but their names were not recorded',
   'no-reaching-test': 'the finding names no test that reached the edit',
   'no-replayable-edit': 'the finding has no edit that can be run again',
@@ -1581,7 +1582,8 @@ export async function strengthenAssertions(root: string, report: AssertionReport
     const tests = gap.tests?.length ? gap.tests : gap.reachedTests;
     if (!tests?.length || !mutation || gap.suggestedTest || !gap.location?.file) {
       outcomes.set(gap, gap.suggestedTest ? 'already-suggested' : tests?.length ? 'no-replayable-edit'
-        : gap.reachedBy ? 'unnamed-reaching-tests' : 'no-reaching-test');
+        : !gap.reachedBy ? 'no-reaching-test'
+        : gap.kind === 'INPUT GAP' && !gap.uncertain && !gap.equivalenceHint ? 'needs-new-input' : 'unnamed-reaching-tests');
       continue;
     }
     let subject = subjectsByFile.get(gap.location.file);

@@ -1047,6 +1047,8 @@ export function resolveVitestRunnerEntry(vitestManifestPath: string): string {
   return pathToFileURL(canonicalPath(resolved)).href;
 }
 
+export const typecheckAdvice = 'Use --config extending your config with test: { typecheck: { enabled: false } } for a warm session, or --test to narrow source-rewrite.';
+
 export function classifyVitestSessionSupport(version: unknown, projectConfigs: readonly unknown[] = [], { allowGlobalSetup = true, rootGlobalSetup }: { allowGlobalSetup?: boolean; rootGlobalSetup?: string | readonly unknown[] } = {}) {
   if (typeof version !== 'string' || !/^[45]\./.test(version)) {
     return { supported: false, supportsIds: false, reason: `The Vitest session requires Vitest 4 or 5, found ${version}` };
@@ -1060,7 +1062,10 @@ export function classifyVitestSessionSupport(version: unknown, projectConfigs: r
     };
   }
   for (const config of projectConfigs as readonly SessionProjectConfig[]) {
-    if (config?.browser?.enabled || config?.typecheck?.enabled || config?.runner ||
+    if (config?.typecheck?.enabled) {
+      return { supported: false, supportsIds, reason: `Vitest typecheck.enabled prevents warm sessions. ${typecheckAdvice}` };
+    }
+    if (config?.browser?.enabled || config?.runner ||
         config?.experimental?.viteModuleRunner === false) {
       return {
         supported: false,

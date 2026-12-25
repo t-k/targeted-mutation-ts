@@ -103,3 +103,18 @@ test('directory hints select existing tests or stay generic', t => {
     });
   }
 });
+
+test('type checking fallback and exclusion help give actionable examples', async () => {
+  const { usage } = await import('../src/cli-output.mjs');
+  assert.ok(usage.includes("--test 'test/**/*.test.ts' --test '!test/slow/**'"));
+  const { classifyVitestSessionSupport } = await import('../src/vitest.mjs');
+  assert.match(classifyVitestSessionSupport('4.0.0', [{ typecheck: { enabled: true } }]).reason ?? '', /warm session.*--config.*enabled: false.*--test.*source-rewrite/);
+});
+
+test('interrupted trials retain elapsed time unless a final duration was reported', async () => {
+  const { sessionTrialsMs } = await import('../src/conventional.mjs');
+  assert.equal(sessionTrialsMs([{ trialsStartedAt: 100 }, { error: 'timeout' }], 825), 725);
+  assert.equal(sessionTrialsMs([{ trialsStartedAt: 100 }, { trialsMs: 30, trials: {} }], 825), 30);
+  assert.equal(sessionTrialsMs([{ baselinePassedAt: 50 }, { error: 'teardown overran' }], 825), undefined);
+  assert.equal(sessionTrialsMs([], 825), undefined);
+});

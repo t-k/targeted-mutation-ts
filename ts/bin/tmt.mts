@@ -804,8 +804,12 @@ try {
       const { analyzeUndoneChangesAsync, withUndoneChanges } = await import('../src/change-undone.mjs');
       const { baselineRunSymbol } = await import('../src/analysis.mjs');
       if (result.evaluation !== 'baseline_error' && !result.sessionFailure) {
+        const started = Date.now();
         const existingBaseline = (result as Record<PropertyKey, unknown>)[baselineRunSymbol] as Parameters<typeof analyzeUndoneChangesAsync>[2]['existingBaseline'];
         result = withUndoneChanges(result, await analyzeUndoneChangesAsync(project, files, { ...runValues, existingBaseline }));
+        const undoChangesMs = Date.now() - started;
+        const timings = result.timings as Record<string, number> | undefined;
+        result.timings = { ...timings, undoChangesMs, totalMs: (timings?.totalMs ?? 0) + undoChangesMs };
       }
     }
     if (runValues.since && !runValues.list && !runValues.witnesses && !interruption.signal && result.evaluation === 'evaluated') {

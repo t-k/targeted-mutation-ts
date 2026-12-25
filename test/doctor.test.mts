@@ -324,9 +324,29 @@ test('doctor limits browser warnings to selected configs and referenced projects
 
 test('doctor identifies missing reporter support before Vitest 3', t => {
   for (const version of ['0.34.6', '1.6.1', '2.1.9', '3.2.0']) {
-    const root = makeProject(t, { 'node_modules/vitest/package.json': JSON.stringify({ version }) }, vitestManifest, { modules: false });
+    const root = makeProject(t, { 'node_modules/vitest/package.json': JSON.stringify({ version }),
+      'vitest.config.ts': 'export default { test: { typecheck: { enabled: true } } }' }, vitestManifest, { modules: false });
+    assert.ok(!codes(diagnoseProject(root)).includes('vitest-typecheck'));
     const output = renderDoctor(diagnoseProject(root));
     assert.equal(/onTestRunEnd/.test(output), !version.startsWith('3.'));
     if (!version.startsWith('3.')) assert.match(output, /Upgrade to Vitest 3/);
   }
+});
+
+test('doctor reports type checking only for the selected Vitest config', t => {
+  for (const file of ['vitest.config.ts', 'vite.config.js']) {
+    const root = makeProject(t, { ...vitestProject, [file]: 'export default { test: { "typecheck": { enabled: true } } }',
+      'quick.ts': 'export default { test: { typecheck: { enabled: false } } } // typecheck: { enabled: true }' });
+    const warning = diagnoseProject(root).warnings.find(w => w.code === 'vitest-typecheck');
+    assert.match(warning?.message ?? '', /source-rewrite/);
+    assert.match(warning?.suggestion ?? '', /--config.*enabled: false.*--test/);
+    assert.ok(!codes(diagnoseProject(root, [], { config: 'quick.ts' })).includes('vitest-typecheck'));
+  }
+});
+
+test('doctor names three build consumers and counts the rest', t => {
+  const root = makeProject(t, Object.fromEntries(['a', 'b', 'c', 'd'].map(n => [n + '.test.ts', "import './dist/lib.js'"])));
+  const message = diagnoseProject(root).warnings.find(w => w.code === 'tests-load-build')?.message ?? '';
+  assert.match(message, /4 test files.*a\.test\.ts.*b\.test\.ts.*c\.test\.ts.*\+1 more/);
+  assert.doesNotMatch(message, /d\.test\.ts/);
 });

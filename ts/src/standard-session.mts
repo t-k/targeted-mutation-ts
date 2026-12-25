@@ -605,14 +605,19 @@ try {
         errors.push('No tests were collected.');
       }
     }
-    record({ baseline: { status: 'error',
-      ...(baseline.snapshot.modules?.length ? { files: baseline.snapshot.modules } : {}),
-      ...(baseline.snapshot.fileErrors?.length ? { fileErrors: baseline.snapshot.fileErrors } : {}),
-      errors,
-      output: baseline.snapshot.tests.flatMap((test) => test.failures).join('\n'),
-      failedTests: failed } });
+    record({
+      failedTestCount: baseline.snapshot.tests.filter(test => test.status === 'failed').length,
+      baseline: {
+        status: 'error',
+        ...(baseline.snapshot.modules?.length ? { files: baseline.snapshot.modules } : {}),
+        ...(baseline.snapshot.fileErrors?.length ? { fileErrors: baseline.snapshot.fileErrors } : {}),
+        errors,
+        output: baseline.snapshot.tests.flatMap((test) => test.failures).join('\n'),
+        failedTests: failed,
+      },
+    });
   } else {
-    record({ baseline: { status: 'passed', tests: baseline.snapshot.tests.length, elapsedMs: baselineTime } });
+    record({ baselinePassedAt: Date.now(), baseline: { status: 'passed', tests: baseline.snapshot.tests.length, elapsedMs: baselineTime } });
     // The baseline is on record before its lane is replaced: a teardown that overruns then ends the session as an
     // error after a passing baseline, not as a baseline that never ran.
     if (distinctBaselineLane) {
@@ -1104,6 +1109,7 @@ try {
       totals.inWorkerUsed ||= plans !== null;
     };
     const trialsStarted = Date.now();
+    record({ trialsStartedAt: trialsStarted });
     await decide(pending, (mutant, result) => record({ id: mutant.id, ...result }), true);
     if (awaitsExtras && !abortSession) {
       // Threshold edits of the focused analysis: each names a comparison and how far its right side moves.

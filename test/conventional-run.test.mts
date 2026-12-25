@@ -46,6 +46,7 @@ test('refuses mutations following a failing baseline', () => temporaryProject(ro
   const { status, report } = analyze(root);
   assert.equal(status, 1);
   assert.equal(report.evaluation, 'baseline_error');
+  assert.ok(!('failedTestCount' in report.baseline));
   assert.equal(report.mutants.length, 0);
   assert.deepEqual(report.baseline.failedTests.map(failed => [failed.file, failed.name]), [['subject.test.ts', 'fails']]);
   assert.match(report.baseline.failedTests[0].failures[0], /expected true to be false/);

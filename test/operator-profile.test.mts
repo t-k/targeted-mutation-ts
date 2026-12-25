@@ -357,3 +357,21 @@ for (const status of ['failed', 'timeout']) {
     }
   });
 }
+
+test('warm fallback identifies failing cases before long error output', async () => {
+  const failedTests = [1, 2, 3, 4].map(n => ({ file: n + '.test.ts', name: 'size ' + n }));
+  const messages: string[] = [];
+  await analyzeOperators('.', [], { ...options, onProgress: m => messages.push(m) }, runners(focusedReport,
+    { ...sessionReport, evaluation: 'baseline_error', baseline: { status: 'error', failedTests, output: 'x'.repeat(500) } }));
+  assert.match(messages.join('\n'), /source-rewrite.*1.test.ts.*size 1.*2.test.ts.*size 2.*3.test.ts.*size 3.*\+1 more/);
+});
+
+test('warm fallback preserves the cause alongside three long test names', async () => {
+  const failedTests = [1, 2, 3].map(n => ({ file: 'a'.repeat(50) + '.test.ts', name: 'case ' + n + 'x'.repeat(100) }));
+  const messages: string[] = [];
+  await analyzeOperators('.', [], { ...options, onProgress: m => messages.push(m) }, runners(focusedReport,
+    { ...sessionReport, evaluation: 'baseline_error', baseline: { status: 'error', failedTests, output: 'process.chdir is not supported in workers' } }));
+  const message = messages.find(m => m.includes('source-rewrite')) ?? '';
+  assert.match(message, /is not supported in workers/);
+  assert.match(message, /case 1.*case 2.*case 3/);
+});

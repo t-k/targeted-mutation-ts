@@ -306,7 +306,7 @@ Runner (analyze):
                                 Test runner (default: vitest).
   --config FILE                 Vitest or Playwright config file inside the project (e.g. playwright.config.ts).
   --test FILE                   Run only this test file or glob. Repeatable. With --related, narrows related tests.
-                                '!PATTERN' leaves test files out of the selection (e.g. --test '!test/slow/**').
+                                '!PATTERN' leaves test files out of the selection (e.g. --test 'test/**/*.test.ts' --test '!test/slow/**').
   --related                     Select only Vitest test files related to the target source files (Vitest only).
                                 --since does this by itself, and runs every test file when the related ones do
                                 not reach an edit (not with --test, --checkpoint, --undo-changes or --audit).

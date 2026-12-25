@@ -8,7 +8,7 @@ import type { AnalysisReport, ByteSpan, DiagnosticRecord, ExtractionRecord, Muta
 import { analyzeNodeInstrumentedAsync } from './node-test-instrumented.mjs';
 import { isSampledPriorMutant, matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol, computeCampaignContextDetails, openCheckpoint, type CheckpointOutcome } from './checkpoint.mjs';
-import { analyzeConventional } from './conventional.mjs';
+import { analyzeConventional, failedTestCountSymbol } from './conventional.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { comparisonRecordsToTrace } from './playwright-bridge.mjs';
 import { analyzePlaywrightSession } from './playwright.mjs';
@@ -1086,11 +1086,21 @@ export async function analyzeOperators(
     // Tests can fail only inside the session, whose worker threads differ from the project's own pool (`process.env.TZ`,
     // a native module). Running the failed files alone tells, without the time the whole suite takes.
     const suspects = plainBaselinePassed ? [] : suspectTestFiles(session);
-    if (!suspects.length) return rewriting(String(session.baseline?.output || session.sessionFailure?.reason || 'the warm baseline did not pass'));
+    const fallback = (reason: string) => {
+      const baseline = session.baseline as { failedTests?: { file?: string; name?: string }[] } | undefined;
+      const failures = baseline?.failedTests ?? [];
+      if (!failures.length) return rewriting(reason);
+      const names = failures.slice(0, 3).map(({ file, name }) =>
+        [file?.slice(-18), name?.slice(0, 18)].filter(Boolean).join(' > ').replace(/\s+/g, ' '));
+      const more = ((session[failedTestCountSymbol] as number | undefined) ?? failures.length) - names.length;
+      const cause = reason.trim().split(/[\r\n]/)[0].slice(0, 90);
+      return rewriting(`${cause}. Failed: ${names.join(', ')}${more > 0 ? ` +${more} more` : ''}`);
+    };
+    if (!suspects.length) return fallback(String(session.baseline?.output || session.sessionFailure?.reason || 'the warm baseline did not pass'));
     (options.onProgress as ((msg: string) => void) | undefined)?.(`Baseline tests failed in the session; running ${suspects.length} test file(s) again outside it...`);
     const plain = await (run.runPlainTests ?? runPlainTests)(project, suspects, runOptions);
     const failed = failedTests(plain as Parameters<typeof failedTests>[0]);
-    if (!failed.length && !['failed', 'timeout'].includes(plain.status)) return rewriting('baseline failures did not reproduce outside the session');
+    if (!failed.length && !['failed', 'timeout'].includes(plain.status)) return fallback('baseline failures did not reproduce outside the session');
     return carryBaseline(finalize({
       ...session,
       mutators: profile,

@@ -20,7 +20,11 @@ import { warnAfterFailedTrialFailureOnce } from './standard-plan.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, copyEnvironment, inside, runnerPackage, withCopy, workerEnvGiven } from './vitest.mjs';
 
+// Keep the uncapped count for progress messages only.
+export const failedTestCountSymbol = Symbol('failedTestCount');
+
 interface SessionEvent {
+  failedTestCount?: number;
   baseline?: { status: string; tests?: number; elapsedMs?: number; output?: string; [key: string]: unknown };
   plan?: { pendingTrials?: number; reachedMs?: number };
   observed?: Record<string, unknown>;
@@ -32,10 +36,18 @@ interface SessionEvent {
   error?: string;
   progress?: { completed?: number; stage?: string; reason?: string; trialTimeoutSeconds?: number };
   loadedFiles?: string[];
+  baselinePassedAt?: number;
+  trialsStartedAt?: number;
   trialsMs?: number;
   trials?: { afterFailedTrialFailures?: number; [key: string]: unknown };
   extra?: unknown;
   [key: string]: unknown;
+}
+
+export function sessionTrialsMs(events: SessionEvent[], endedAt: number): number | undefined {
+  const start = events.find(event => event.trialsStartedAt !== undefined)?.trialsStartedAt;
+  if (start === undefined) return undefined;
+  return events.find(event => event.trials)?.trialsMs ?? Math.max(0, endedAt - start);
 }
 
 interface EffectEntry {
@@ -495,6 +507,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     if (extrasError) throw extrasError;
     if (checkpointError) throw checkpointError;
     const events = readEvents(output);
+    const trialsMs = sessionTrialsMs(events, Date.now());
     const interrupted = Boolean(options.signal?.aborted);
     const completed = !interrupted && run.status === 0 && events.at(-1)?.complete === true;
     const sessionFailure = completed ? undefined : formatSessionFailure({ runnerLabel: 'Vitest', events, run });
@@ -503,7 +516,8 @@ export async function analyzeConventional(project: string, files: string[], opti
     if (sessionFailure && oom) sessionFailure.reason = oom;
     const baselineErrorText = oom || (eventError ?? run.error?.message ??
       (run.stderr?.trim() || `Vitest session stopped (exit ${run.status ?? run.signal})`));
-    const baseline = events.find(event => event.baseline)?.baseline ?? { status: 'error', output: baselineErrorText };
+    const baselineEvent = events.find(event => event.baseline);
+    const baseline = baselineEvent?.baseline ?? { status: 'error', output: baselineErrorText };
     if (baseline.status !== 'passed') {
       if (interrupted) {
         const reason = `Interrupted by signal (${options.signal?.reason || 'SIGTERM'})`;
@@ -521,7 +535,7 @@ export async function analyzeConventional(project: string, files: string[], opti
           diagnostics: [],
         };
       }
-      return { ...report, evaluation: 'baseline_error', baseline };
+      return { ...report, evaluation: 'baseline_error', baseline, [failedTestCountSymbol]: baselineEvent?.failedTestCount };
     }
     const results = new Map(events.filter(event => event.id !== undefined).map(event => [event.id, event]));
     const observed = events.find(event => event.observed)?.observed ?? {};
@@ -617,7 +631,7 @@ export async function analyzeConventional(project: string, files: string[], opti
       timings: {
         copyMs,
         ...(_baselineElapsedMs === undefined ? {} : { baselineMs: _baselineElapsedMs }),
-        ...(trialEvent?.trialsMs === undefined ? {} : { trialsMs: trialEvent.trialsMs }),
+        ...(trialsMs === undefined ? {} : { trialsMs }),
       },
       ...report, baseline: reportedBaseline, evaluation: completed ? 'evaluated' : 'incomplete', trials: sessionTrials,
       ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),

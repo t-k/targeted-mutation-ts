@@ -174,6 +174,10 @@ test('the runs are shared and bounded: one for a call as it is, one more before 
   assert.deepEqual(seen, [['subject.test.ts', 'as it is', true, true], ['subject.test.ts', ' (cents + rate) ', true, true],
     ['subject.test.ts', ' (cents / rate) ', true, true], ['subject.test.ts', 'as it is', true, true]]);
   assert.deepEqual(report.diagnostics.map(entry => entry.suggestedTest), ['expect(fee(200, 3)).toBe(600)', 'expect(fee(200, 3)).toBe(600)', undefined, undefined]);
+  const input = gap('(cents + rate)');
+  const reached = { ...input, kind: 'INPUT GAP', reachedBy: 1, reachedTests: input.tests, tests: [] };
+  await strengthenAssertions(root, { diagnostics: [reached] }, {}, run);
+  assert.equal(reached.suggestedTest, 'expect(fee(200, 3)).toBe(600)');
   // Plain object/array return values suggest `toStrictEqual`.
   Object.assign(values, { original: '"{ total: 600 }"', edited: '"{ total: 203 }"' });
   const objReport = { diagnostics: [gap('(cents + rate)')] };
@@ -506,3 +510,11 @@ test('Vitest project flag is rejected before running an unfiltered suite', () =>
   assert.equal(run.status, 1);
   assert.match(run.stderr, /--project.*Playwright/i);
 }));
+
+test('only confirmed input gaps advise a new input for unnamed reach', async () => {
+  for (const flags of [{}, { uncertain: true }, { equivalenceHint: 'equivalent' }]) {
+    const report: any = { diagnostics: [{ kind: 'INPUT GAP', ...flags, tests: [], reachedBy: 2 }] };
+    await strengthenAssertions('.', report, {});
+    assert.equal(report.assertionSuggestions.unsuggested[0].reason, Object.keys(flags).length ? 'unnamed-reaching-tests' : 'needs-new-input');
+  }
+});
