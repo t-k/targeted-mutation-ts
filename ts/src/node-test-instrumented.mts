@@ -19,7 +19,7 @@ import { applyAfterFailedTrialTotals, indexAgreement, indexCoverage, recordAfter
 import { fullBuiltinGap, targetedGap } from './targeted-gaps.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
 import type { ByteSpan, DiagnosticRecord, ExtractionRecord, MutantRecord, PriorKilledEntry, ScopeSubject, SourceLocation, TestCaseResult, TrialRunResult } from './types.mjs';
-import { canonicalPath, inside, lastCopyEnvironment, withCopy, workerEnvGiven } from './vitest.mjs';
+import { canonicalPath, inside, lastCopyEnvironment, RewriteLane, withCopy, workerEnvGiven } from './vitest.mjs';
 
 interface NodeTestCase extends TestCaseResult {
   id: string;
@@ -273,8 +273,10 @@ function buildNamedAgreement(entry: NodeAgreementEntry | null | undefined, passe
 
 // Seconds one trial may take. Without `--timeout` it follows the baseline, so that an endless edit of a fast suite
 // does not wait for the general limit of 60 s; it never exceeds that limit.
-export function adaptiveTrialTimeoutSeconds(explicit: number | undefined, baselineMs: number): number {
-  return explicit ?? Math.max(5, Math.min(60, Math.ceil(baselineMs * 10 / 1000)));
+export function adaptiveTrialTimeoutSeconds(explicit: number | undefined, baselineMs: number, reachedMs = Number.POSITIVE_INFINITY): number {
+  const suite = Math.max(5, Math.min(60, Math.ceil(baselineMs * 10 / 1000)));
+  if (Number.isFinite(explicit)) return explicit!;
+  return Math.min(suite, Math.max(5, Math.ceil((5 * reachedMs + 1000) / 1000)));
 }
 
 interface InstrumentedFailure {
@@ -691,11 +693,14 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const attempt = sourceTrialsAsync(root, allSubjects.map((s) => ({
     ...s,
     digest: s.digest ?? createHashDigest(s.input),
-  })), { ...options, runner: 'node', timeout: adaptiveTrialTimeoutSeconds(options.timeout, suiteMs) }) as (args: { trial?: unknown; reachingTestFiles?: string[] }) => Promise<TrialRunResult & { copyEnv?: NodeJS.ProcessEnv; tests?: NodeTestCase[] }>;
+  })), { ...options, runner: 'node', timeout: adaptiveTrialTimeoutSeconds(options.timeout, suiteMs) }) as (args: { lane?: RewriteLane; trialTimeout?: number; trial?: unknown; reachingTestFiles?: string[] }) => Promise<TrialRunResult & { copyEnv?: NodeJS.ProcessEnv; tests?: NodeTestCase[] }>;
   const reachingFilesOf = indexReachingTestFiles(observations, baseline);
   // One run and its verdict. The reset command follows a run that did not pass before anything else starts.
-  const settle = async (request: { trial?: unknown; reachingTestFiles?: string[] }, mutantId: string) => {
-    let runResult = await attempt(request);
+  const settle = async (request: { trial?: unknown; reachingTestFiles?: string[] }, mutantId: string, lane?: RewriteLane) => {
+    const durations = request.reachingTestFiles?.map(file => baseline.fileDurations?.[file]);
+    const reachedMs = request.trial && durations?.length && durations.every(ms => ms !== undefined && Number.isFinite(ms))
+      ? durations.reduce<number>((total, ms) => total + ms!, 0) : undefined;
+    let runResult = await attempt({ ...request, lane, trialTimeout: adaptiveTrialTimeoutSeconds(options.timeout, suiteMs, reachedMs) });
     let expected: { tests?: NodeTestCase[] } = baseline as { tests: NodeTestCase[] };
     if (request.reachingTestFiles) {
       const { tests, baselineTests } = alignNodeTrial(runResult, baseline);
@@ -752,18 +757,18 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     // The other files let the edit pass, so only these are left to run.
     return { rest: 'declined' in answer ? files : answer.rest };
   };
-  const executeTrial = async (trial: Parameters<typeof switchOf>[0], switchId: string | undefined, mutantId: string): Promise<{ runResult: TrialRunResult & { tests?: NodeTestCase[] }; status: string }> => {
+  const executeTrial = async (trial: Parameters<typeof switchOf>[0], switchId: string | undefined, mutantId: string, lane?: RewriteLane): Promise<{ runResult: TrialRunResult & { tests?: NodeTestCase[] }; status: string }> => {
     const reaching = switchId === undefined ? undefined : reachingFilesOf(switchId);
     const { answer, rest: reachingTestFiles } = await tryPersistent(switchOf(trial, switchId, sharedSwitches), reaching);
     if (answer) return { runResult: answer.run as TrialRunResult & { tests?: NodeTestCase[] }, status: answer.status };
-    if (!reachingTestFiles || controls.isKnownToFail(reachingTestFiles)) return settle({ trial }, mutantId);
-    const narrowed = await settle({ trial, reachingTestFiles }, mutantId);
+    if (!reachingTestFiles || controls.isKnownToFail(reachingTestFiles)) return settle({ trial }, mutantId, lane);
+    const narrowed = await settle({ trial, reachingTestFiles }, mutantId, lane);
     if (narrowed.status === 'survived' || cutBySignal(options.signal, narrowed.runResult)) return narrowed;
     // The run ended with the first file that failed; the files after it had no part in the verdict.
     const started = new Set((narrowed.runResult as { files?: string[] }).files ?? []);
     const last = reachingTestFiles.findLastIndex(file => started.has(file));
     if (await controls.passes(last < 0 ? reachingTestFiles : reachingTestFiles.slice(0, last + 1))) return narrowed;
-    return settle({ trial }, mutantId);
+    return settle({ trial }, mutantId, lane);
   };
 
   const runTrial = async (...args: Parameters<typeof executeTrial>) => {
@@ -946,9 +951,9 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${totalActive} reached trial(s)${eta}...`);
   let done = 0;
 
-  const runFocused = async ({ index, trial, cov, switchId }: (typeof focusedTasks)[number]) => {
+  const runFocused = async ({ index, trial, cov, switchId }: (typeof focusedTasks)[number], lane?: RewriteLane) => {
     if (options.signal?.aborted) return;
-    const { runResult, status, durationMs } = await runTrial(trial, switchId, trial.site.id ?? '');
+    const { runResult, status, durationMs } = await runTrial(trial, switchId, trial.site.id ?? '', lane);
     // A runner the signal stopped did not finish its tests; a trial that completed keeps its verdict.
     if (cutBySignal(options.signal, runResult)) return;
     const reachedTests = cov ? [...cov.covered].map(id => passedTests.get(id)).filter((t): t is NodeTestCase => Boolean(t)).map(testcase) : [];
@@ -965,7 +970,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
   };
 
-  const runNonComparison = async ({ mutant, cov, isAuditIgnore }: (typeof nonCompTasks)[number]) => {
+  const runNonComparison = async ({ mutant, cov, isAuditIgnore }: (typeof nonCompTasks)[number], lane?: RewriteLane) => {
     if (options.signal?.aborted) {
       nonCompResults.set(mutant.id, {
         ...mutant,
@@ -976,7 +981,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       return;
     }
     const trial = { site: { location: mutant.location } as NodeTrialLike['site'], edit: mutant.edit, replacement: mutant.replacement, source: mutant.source };
-    const { runResult, status, durationMs } = await runTrial(trial, mutant.id, mutant.id);
+    const { runResult, status, durationMs } = await runTrial(trial, mutant.id, mutant.id, lane);
     if (cutBySignal(options.signal, runResult)) {
       nonCompResults.set(mutant.id, {
         ...mutant,
@@ -1018,16 +1023,19 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
 
   // One queue, so that no lane waits for the last comparison trial before the other edits start.
   const queue = [
-    ...focusedTasks.map(task => () => runFocused(task)),
-    ...nonCompTasks.map(task => () => runNonComparison(task)),
+    ...focusedTasks.map(task => (lane?: RewriteLane) => runFocused(task, lane)),
+    ...nonCompTasks.map(task => (lane?: RewriteLane) => runNonComparison(task, lane)),
   ];
   const trialsStartedAt = Date.now();
+  const lanes: RewriteLane[] = [];
   const stopWorkers = () => { void persistent?.close(); };
   options.signal?.addEventListener('abort', stopWorkers, { once: true });
   try {
-    await inParallel(queue, concurrency, run => run());
+    await inParallel(queue, concurrency, (run, _, worker) =>
+      run(options['after-failed-trial'] ? undefined : lanes[worker] ??= new RewriteLane()));
   } finally {
     options.signal?.removeEventListener('abort', stopWorkers);
+    for (const lane of lanes) lane?.dispose();
     await persistent?.close();
   }
   const trialsMs = Date.now() - trialsStartedAt;

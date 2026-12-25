@@ -15,6 +15,7 @@ const cache = process.env.VITEST_FS_MODULE_CACHE_PATH;
 const { createVitest } = await import(pathToFileURL(createRequire(manifest).resolve('vitest/node')).href);
 const reporter = new TmtReporter();
 const vitest = await createVitest('test', {
+  ...(testProjects?.length ? { project: testProjects } : {}),
   root: workspace, config: config === undefined ? undefined : inside(workspace, config),
   watch: false, api: false, ui: false, maxWorkers: workers, maxConcurrency: 1,
   ...(bail ? { bail: 1 } : {}),
@@ -36,7 +37,7 @@ try {
     const files = [...new Set(testSpecs.map((spec: { file: string }) => spec.file))];
     specs = selectVitestSpecs(workspace, await vitest.globTestSpecifications(files), testSpecs);
   } else if (testFiles?.length) {
-    specs = selectExactVitestFiles(workspace, await vitest.globTestSpecifications(testFiles), testFiles, testProjects);
+    specs = selectExactVitestFiles(workspace, await vitest.globTestSpecifications(testFiles), testFiles);
   } else {
     specs = await vitest.globTestSpecifications();
   }

@@ -79,6 +79,7 @@ interface ConventionalOptions {
   'audit-ignores'?: boolean;
   config?: string;
   test?: string[];
+  project?: string[];
   testSpecs?: Array<{ project: string; file: string }>;
   'copy-exclude'?: string[];
   'copy-include'?: string[];
@@ -375,6 +376,7 @@ export async function analyzeConventional(project: string, files: string[], opti
       ...(options.progressIntervalMs !== undefined ? { progressIntervalMs: options.progressIntervalMs } : {}),
       config: options.config === undefined ? undefined : inside(workspace, options.config),
       files: [...new Set((options.test ?? []).map((file: string) => inside(workspace, file)))],
+      project: options.project,
       ...(options.testSpecs?.length ? { selectedSpecs: options.testSpecs.map(({ project, file }: { project: string; file: string }) => ({ project, file: inside(workspace, file) })) } : {}),
     }));
     // The supervising spawn adds five seconds to this limit for its own timer. The session extends both by the

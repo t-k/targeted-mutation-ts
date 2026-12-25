@@ -53,6 +53,7 @@ export interface DoctorReport {
 }
 
 export interface DoctorOptions {
+  project?: string[];
   runner?: string;
   exclude?: string[];
   test?: string[];
@@ -222,7 +223,7 @@ function externalTsconfig(root: string): boolean {
   return paths.some(path => typeof path === 'string' && relative(root, resolve(root, path)).split(sep)[0] === '..');
 }
 
-function optionEnabled(file: string, option: 'browser' | 'typecheck'): boolean {
+function configuredOptionEnabled(file: string, option: 'browser' | 'typecheck', projects?: string[]): boolean {
   const text = readText(file);
   if (!text.includes(option)) return false;
   const ts: typeof import('typescript') = loadTypeScript();
@@ -231,6 +232,27 @@ function optionEnabled(file: string, option: 'browser' | 'typecheck'): boolean {
     return ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === name;
   }
   function visit(node: import('typescript').Node): boolean {
+    if (projects?.length && ts.isObjectLiteralExpression(node)) {
+      // Only skip a locally named project. Computed names remain candidates.
+      for (const field of node.properties) {
+        if (!property(field, 'name')) continue;
+        if (!ts.isStringLiteral(field.initializer)) continue;
+        const name = field.initializer.text;
+        const matches = (pattern: string) => {
+          const parts = pattern.split('*');
+          const expression = parts.map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+          return new RegExp('^' + expression + '$', 'i').test(name);
+        };
+        const positive = projects.filter(pattern => !pattern.startsWith('!'));
+        const excluded = projects.some(pattern => pattern.startsWith('!') && matches(pattern.slice(1)));
+        if (!excluded && (!positive.length || positive.some(matches))) continue;
+        // Browser instances can be selected independently of their parent.
+        return node.properties.some(p => {
+          if (!property(p, option)) return visit(p);
+          return option === 'browser' && p.getText(tree).includes('instances') && visit(p);
+        });
+      }
+    }
     if (property(node, option) && ts.isObjectLiteralExpression(node.initializer) &&
         node.initializer.properties.some(p => property(p, 'enabled') && p.initializer.kind === ts.SyntaxKind.TrueKeyword)) return true;
     return Boolean(ts.forEachChild(node, visit));
@@ -568,6 +590,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   const configs = [...(activeConfig ? [activeConfig] : []), ...workspaceConfigs];
   let missingWebServer: string | undefined;
   let ciChannel = false;
+  const optionEnabled = (path: string, option: 'browser' | 'typecheck') => configuredOptionEnabled(path, option, options.project);
   let browser = runner.name === 'vitest' && configs.some(file => optionEnabled(resolve(root, file), 'browser'));
   let typecheck = runner.name === 'vitest' && configs.some(file => optionEnabled(resolve(root, file), 'typecheck'));
   const projects: string[] = [];
@@ -1228,7 +1251,9 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     ? options.test
     : (options.testArguments ?? options.test ?? []);
   const exclusionsOnly = runner.name === 'vitest' && testArgs.length > 0 && testArgs.every(file => file.startsWith('!'));
+  const { project: selectedProjects = [] } = options;
   const selection = [
+    ...selectedProjects.flatMap(name => ['--project', name]),
     ...(exclusionsOnly ? ['--related'] : []),
     ...(selectedConfig ? ['--config', scoped(selectedConfig)] : []),
     ...testArgs.flatMap(file => ['--test', scoped(file)]),

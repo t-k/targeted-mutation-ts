@@ -8,7 +8,7 @@ import { canonicalPath, classifyVitestSessionSupport, disableProjectFsModuleCach
 // Warm Vitest 4/5 child process for `--suggest-assertions`: runs with `cwd: workspace` in an isolated process
 // communicating over a dedicated Node IPC channel (so config stdout cannot corrupt protocol messages, Vitest's
 // `process.exitCode` mutations never leak to the CLI, and timeouts can terminate the entire process group).
-const [, , rawWorkspace, configArg] = process.argv;
+const [, , rawWorkspace, configArg, ...project] = process.argv;
 const applyEdit = (input: Buffer, [start, end]: [number, number], replacement: string): Buffer => Buffer.concat([input.subarray(0, start), Buffer.from(replacement), input.subarray(end)]);
 
 interface VitestProjectLike {
@@ -73,6 +73,7 @@ try {
   const fsModuleCacheDir = process.env.VITEST_FS_MODULE_CACHE_PATH;
   const { createVitest } = await import(pathToFileURL(req.resolve('vitest/node')).href);
   const instance: VitestInstanceLike = await createVitest('test', {
+    ...(project.length ? { project } : {}),
     root: workspace, config, watch: false, api: false, ui: false,
     ...vitestServerCacheOptions(version, fsModuleCacheDir),
     pool: 'threads', isolate: true, maxConcurrency: 1, maxWorkers: 1, fileParallelism: false,

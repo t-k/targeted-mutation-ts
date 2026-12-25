@@ -809,6 +809,33 @@
       "module": "WorkerSlots.tla",
       "expect": "pass",
       "deadlock": true
+    },
+    {
+      "cfg": "CopyReuse.cfg",
+      "module": "CopyReuse.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "CopyReuseUnsafe.cfg",
+      "module": "CopyReuse.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "CleanLease"
+    },
+    {
+      "cfg": "CopyReuseDouble.cfg",
+      "module": "CopyReuse.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SingleLease"
+    },
+    {
+      "cfg": "CopyReuseLeak.cfg",
+      "module": "CopyReuse.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "NoLeak"
     }
   ]
 }

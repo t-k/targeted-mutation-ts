@@ -3,7 +3,7 @@ import { workspaceName } from './vitest-reporter.mjs';
 import { trialNodeOptions, oomReason } from './trial-memory.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -75,6 +75,7 @@ interface InvalidatableVitest {
 }
 
 export interface VitestRunSettings {
+  project?: string[];
   trace?: string;
   config?: string;
   testFiles?: string[];
@@ -128,6 +129,7 @@ export interface SupervisedResult {
 }
 
 interface RelatedTestsOptions {
+  project?: string[];
   config?: string;
   copyExclude?: string[];
   copyInclude?: string[];
@@ -347,9 +349,9 @@ function collectModuleEntries(modulesDir: string, mergedDirectories: Set<string>
 
 // Directories a tool writes into below `node_modules`. Vite keeps its prebundled dependencies there under a hash that
 // includes the project root: in a copy the hash never matches, and Vite deletes the directory before it writes its own.
-const MODULE_CACHE_DIRECTORIES = new Set(['.vite', '.cache']);
+const MODULE_CACHE_DIRECTORIES = new Set(['.vite', '.cache', '.vite-temp']);
 const OPTIONAL_MODULE_CACHES = new Set([
-  '.vite-temp', '.slidev', '.astro', '.nuxt', '.docusaurus', '.turbo', '.parcel-cache', '.vitest',
+  '.slidev', '.astro', '.nuxt', '.docusaurus', '.turbo', '.parcel-cache', '.vitest',
   '.rspack', '.rsbuild', '.rollup.cache', '.swc', '.esbuild', '.next',
 ]);
 
@@ -500,6 +502,27 @@ function stopCopyProcesses(dir: string): void {
   }
 }
 
+function restoreDirectoryPermissions(path: string) {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info?.isDirectory() || (process.getuid && info.uid !== process.getuid())) return;
+  chmodSync(path, 0o700);
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (entry.isDirectory()) restoreDirectoryPermissions(resolve(path, entry.name));
+  }
+}
+
+function removeCopy(dir: string, retryDelay = 100) {
+  const remove = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay });
+  try {
+    remove();
+  } catch (error) {
+    // Node can report ENOTEMPTY on the parent when a nested directory denies deletion.
+    if (!['EACCES', 'EPERM', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    restoreDirectoryPermissions(dir);
+    remove();
+  }
+}
+
 function cleanupActiveCopies() {
   for (const [dir, onBeforeCleanup] of [...activeCopies.entries()]) {
     activeCopies.delete(dir);
@@ -512,7 +535,7 @@ function cleanupActiveCopies() {
       }
     }
     try {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      removeCopy(dir, 50);
     } catch {
       // Best-effort cleanup during shutdown.
     }
@@ -593,10 +616,18 @@ function unregisterActiveCopy(dir: string): void {
   }
 }
 
-// Every copy alive at the same time holds a distinct worker index, the lowest one free, so that suites which
+// Every active copy holds a distinct worker index, the lowest one free, so that suites which
 // bind fixed ports or shared resources can tell concurrently running copies apart (TMT_WORKER_INDEX).
 const copySlots = new Map<string, number>();
 let workerEnvTemplates: Array<[string, string]> = [];
+
+function releaseCopySlot(temp: string) {
+  try {
+    if (copySlots.has(temp)) lastCopyEnv = hookEnvironment(temp);
+  } finally {
+    copySlots.delete(temp);
+  }
+}
 
 function acquireCopySlot(temp: string): number {
   const used = new Set(copySlots.values());
@@ -738,23 +769,20 @@ function largeCopyWarningKey(source: string, exclusions: string[], inclusions: s
   ]);
 }
 
+function workspaceSignature(st: import('node:fs').BigIntStats): string {
+  return st.isDirectory() ? `d:${st.mode}:${st.ino}` : `${st.mode}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+}
+
 function snapshotWorkspaceTree(root: string): Map<string, string> {
   const entries = new Map<string, string>();
-  const walk = (dir: string, insideNodeModules = false): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = resolve(dir, entry.name);
-      const rel = relative(root, full);
+  entries.set('', workspaceSignature(lstatSync(root, { bigint: true })));
+  const walk = (dir: string): void => {
+    for (const name of readdirSync(dir)) {
+      const full = resolve(dir, name);
       const st = lstatSync(full, { bigint: true });
-      const kind = st.isSymbolicLink() ? 'l' : st.isDirectory() ? 'd' : 'f';
-      entries.set(rel, kind === 'd' ? `d:${st.mode}` : `${kind}:${st.mode}:${st.size}:${st.mtimeNs}`);
-      if (kind === 'd') {
-        if (entry.name === 'node_modules') {
-          // Only inspect real (copied/synthesized) node_modules entries without following symlinks into shared installs.
-          walk(full, true);
-        } else if (!insideNodeModules || entry.name.startsWith('@') || entry.name === '.bin') {
-          walk(full, insideNodeModules);
-        }
-      }
+      entries.set(relative(root, full), workspaceSignature(st));
+      // Include private module caches but never descend into linked dependencies.
+      if (st.isDirectory()) walk(full);
     }
   };
   walk(root);
@@ -834,12 +862,14 @@ export function createCopy(project: string, {
   let busy = false;
   const dispose = () => {
     if (removed) return;
-    removed = true;
-    busy = false;
-    unregisterActiveCopy(temp);
-    lastCopyEnv = hookEnvironment(temp);
-    copySlots.delete(temp);
-    rmSync(temp, { recursive: true, force: true });
+    try {
+      removeCopy(temp);
+      removed = true;
+      busy = false;
+      unregisterActiveCopy(temp);
+    } finally {
+      releaseCopySlot(temp);
+    }
   };
   const claim = () => {
     if (claimed || removed || busy) return false;
@@ -948,6 +978,7 @@ export function createCopy(project: string, {
         linkInstalledModules(source, root, null, resolve(root, 'node_modules'), tools, ancestorModulesList);
       } else {
         linkModules(resolve(root, 'node_modules'), tools);
+        for (const name of MODULE_CACHE_DIRECTORIES) mkdirSync(resolve(root, 'node_modules', name), { recursive: true });
       }
     }
     return { root, temp, dispose, claim, beginUse, endUse };
@@ -1194,7 +1225,7 @@ export function selectExactVitestFiles<T>(
 }
 
 // How one Vitest run is started, shared by the blocking and the concurrent form.
-function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, trial = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1, concurrency = 1, bail = false }: VitestRunSettings = {}) {
+function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], project, testProjects = project ?? [], testSpecs, product = false, trial = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1, concurrency = 1, bail = false }: VitestRunSettings = {}) {
   const manifestPath = runnerPackage(root, 'vitest', config);
   const vitest = resolve(dirname(manifestPath), 'vitest.mjs');
   const vitestVersion = vitestVersionString(manifestPath);
@@ -1368,7 +1399,7 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
   return status === 'error' ? { ...runnerError('unexpected JSON report result'), tests } : { status, tests, output: result.stderr + result.stdout };
 }
 
-export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: RelatedTestsOptions = {}): Promise<{ tests: string[]; specs: TestSpecSelection[]; total?: number }> {
+export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, project: projects, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: RelatedTestsOptions = {}): Promise<{ tests: string[]; specs: TestSpecSelection[]; total?: number }> {
   const root = canonicalPath(project);
   const relTargets = [...new Set(targetFiles.map(file => relative(root, inside(root, file))))];
   if (!relTargets.length) return { tests: [], specs: [] };
@@ -1384,6 +1415,7 @@ export async function resolveRelatedVitestSpecs(project: string, targetFiles: st
     writeFileSync(manifestPath, JSON.stringify({
       workspace,
       config,
+      project: projects,
       targets: relTargets,
       output: outputPath,
     }), 'utf8');
@@ -1526,4 +1558,72 @@ export function runSupervisedCommand(command: SupervisedCommand, abortSignal: Ab
         error: failure ?? (signal && status === null ? Object.assign(new Error(label + ' did not finish in time'), { code: 'ETIMEDOUT' }) : undefined) });
     });
   });
+}
+
+// Only one outstanding attempt per lane. A changed tree, broken runner or lost copy is never lent again.
+export class RewriteLane {
+  private copy?: ProjectCopy;
+  private clean?: Map<string, string>;
+
+  dispose() {
+    const copy = this.copy;
+    this.copy = undefined;
+    this.clean = undefined;
+    try {
+      copy?.dispose();
+    } catch {
+      // Disposal retries transient errors. Leave a stubborn directory registered for exit cleanup.
+    }
+  }
+
+  async run<T extends { status: string; suiteTimedOut?: boolean }>(project: string, options: CopyOptions, file: string,
+    execute: (root: string, temp: string, fresh: boolean) => T | Promise<T>): Promise<T> {
+    const fresh = !this.copy;
+    const copy = this.copy ??= createCopy(project, options);
+    // createCopy already acquired the first lease.
+    if (!fresh) acquireCopySlot(copy.temp);
+    let restore: (() => boolean) | undefined;
+    let result: T | undefined;
+    try {
+      restore = this.prepareRestore(copy, file);
+      result = await execute(copy.root, copy.temp, fresh);
+      return result;
+    } finally {
+      let reusable = false;
+      try {
+        if (result && !result.suiteTimedOut && ['passed', 'failed'].includes(result.status) && restore?.()) {
+          reusable = this.reset(copy);
+        }
+      } catch {
+        // Missing files or failed scratch cleanup invalidate the copy, not the verdict.
+      }
+      if (reusable) releaseCopySlot(copy.temp);
+      else this.dispose();
+    }
+  }
+
+  private prepareRestore(copy: ProjectCopy, file: string) {
+    const path = inside(copy.root, file);
+    const original = readFileSync(path);
+    const identity = lstatSync(path, { bigint: true });
+    const clean = this.clean ??= snapshotWorkspaceTree(copy.root);
+    return () => {
+      // Never follow a replacement link when restoring the source.
+      const current = lstatSync(path, { bigint: true });
+      if (current.ino !== identity.ino || current.dev !== identity.dev || current.nlink !== 1n ||
+          current.mode !== identity.mode || canonicalPath(path) !== path) return false;
+      writeFileSync(path, original);
+      clean.set(relative(copy.root, path), workspaceSignature(lstatSync(path, { bigint: true })));
+      return true;
+    };
+  }
+
+  private reset(copy: ProjectCopy) {
+    if (workspaceTreeChanged(this.clean!, copy.root)) return false;
+    for (const name of readdirSync(copy.temp)) {
+      if (name !== 'project') rmSync(resolve(copy.temp, name), { recursive: true, force: true });
+    }
+    mkdirSync(resolve(copy.temp, 'tmp'));
+    return true;
+  }
 }

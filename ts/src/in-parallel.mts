@@ -11,13 +11,13 @@ export interface InParallelOptions<T, R> {
 export async function inParallel<T, R>(
   items: T[],
   limit: number,
-  task: (item: T, index: number) => Promise<R> | R,
+  task: (item: T, index: number, lane: number) => Promise<R> | R,
   { signal, skip }: InParallelOptions<T, R> = {},
 ): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let next = 0;
   let failure: { error: unknown } | undefined;
-  const lanes = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+  const lanes = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async (_, lane) => {
     while (next < items.length && !failure) {
       const index = next++;
       // Read in the same synchronous step that would start the task, so an abort is never missed.
@@ -26,7 +26,7 @@ export async function inParallel<T, R>(
         continue;
       }
       try {
-        results[index] = await task(items[index], index);
+        results[index] = await task(items[index], index, lane);
       } catch (error) {
         failure ??= { error };
       }

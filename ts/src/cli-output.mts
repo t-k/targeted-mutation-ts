@@ -347,7 +347,7 @@ Runner (analyze):
   --baseline-timeout SECONDS    Time limit for the baseline suite run (defaults to --timeout).
   --baseline-workers N          Vitest workers for the baseline run (default: 1 for focused trace; --concurrency for session).
   --after-failed-trial CMD      Shell command run after a failed/timed-out/errored trial (before control) to reset external state.
-  --project NAME                Playwright project or e2e target. Repeatable.
+  --project NAME                Vitest or Playwright project or e2e target. Repeatable.
   --worker-env NAME=VALUE       Set NAME for the tests in every temporary copy. {worker} is the copy's worker
                                 index, {worker*STEP+BASE} a value from it (e.g. PORT={worker*10+19900}), and
                                 {tmpdir} the copy's own temporary directory (e.g. TMPDIR={tmpdir}).

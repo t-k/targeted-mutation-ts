@@ -17,9 +17,9 @@ import { shiftedReplacement, tightenComparison } from './displacement.mjs';
 import { inParallel } from './in-parallel.mjs';
 import { runNodeTest, runNodeTestAsync } from './node-test.mjs';
 import { failedTests } from './vitest-reporter.mjs';
-import { canonicalPath, inside, checkRunnerBeforeCopy, runVitest, runVitestAsync, hookEnvironment, lastCopyEnvironment, withCopy } from './vitest.mjs';
+import { canonicalPath, inside, checkRunnerBeforeCopy, runVitest, runVitestAsync, hookEnvironment, lastCopyEnvironment, RewriteLane, withCopy } from './vitest.mjs';
 import { createProbePreloadCheck, freshProbeBinding, instrument, installProbe, rewrite } from './probe.mjs';
-import { createE2eRunner } from './e2e.mjs';
+import { createE2eRunner, e2eTrialEstimate } from './e2e.mjs';
 import { playwrightTrialSource, runPlaywright, runPlaywrightAsync } from './playwright.mjs';
 import { frontendExtension, selectScope, supportedExtensions } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
@@ -363,6 +363,8 @@ interface WitnessPlacement {
 }
 
 interface AttemptSettings {
+  trialTimeout?: number;
+  lane?: RewriteLane;
   playwright?: boolean;
   onCopy?: (ms: number) => void;
   testFiles?: string[];
@@ -754,8 +756,8 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
   const { tracing = false, activate, trial, witness, coverageSites, synchronousTrace, collect, isBaseline = false, bail = false, signal } = settings;
   if (signal?.aborted) return abortedAttempt();
   const startedAt = performance.now();
-  const attempt = withCopy(root, (workspace: string, temp: string) => {
-    settings.onCopy?.(Math.max(0, Math.round(performance.now() - startedAt)));
+  const execute = (workspace: string, temp: string, fresh = true) => {
+    if (fresh) settings.onCopy?.(Math.max(0, Math.round(performance.now() - startedAt)));
     const trace = tracing ? resolve(temp, 'trace.jsonl') : undefined;
     if (trace) mkdirSync(pendingTraceDirectory(trace));
     const files = subjects.map(subject => ({ subject, file: inside(workspace, subject.file) }));
@@ -764,6 +766,15 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
     const probePreload = tracing ? installProbe(workspace, binding) : undefined;
     for (const entry of files) {
       const { subject, file } = entry;
+      if (!fresh) {
+        let original: Buffer;
+        try {
+          original = readFileSync(inside(root, subject.file));
+        } catch (cause) {
+          throw new Error(`Source changed during analysis: ${subject.file}`, { cause });
+        }
+        if (!original.equals(subject.input)) throw new Error(`Source changed during analysis: ${subject.file}`);
+      }
       if (sha(readFileSync(file)) !== subject.digest) throw new Error(`Source changed during analysis: ${subject.file}`);
       const observable = tracing ? subject.sites.filter((site) => !site.unobserved) : [];
       if (observable.length) writeFileSync(file, instrument(workspace, subject.file, subject.input, observable as Parameters<typeof instrument>[3],
@@ -801,7 +812,11 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
       const { rows, overlap } = inspectTrace(trace!);
       return { ...completed, trace: rows as TraceRow[] | null, overlap, synchronousTrace };
     });
-  }, { exclude: copyExclude, include: copyInclude, requiredFiles: settings.testFiles });
+  };
+  const copyOptions = { exclude: copyExclude, include: copyInclude, requiredFiles: settings.testFiles };
+  const attempt = settings.lane && trial && !tracing && !witness
+    ? settings.lane.run(root, copyOptions, trial.site.location.file, execute)
+    : withCopy(root, execute, copyOptions);
   return afterResult(attempt, (result: RunResult) => {
     const reset = signal?.aborted ? undefined : afterRun?.(result, settings);
     return afterResult(reset, () => {
@@ -821,15 +836,15 @@ export function trackCopyTime(report: { timings?: Record<string, number> }) {
   };
 }
 
-// Runs of the suite against plain source edits, each in a fresh copy of the project.
+// Plain source edits may share a clean copy within one serial lane.
 function plainTrials(root: string, subjects: AnalysisSubject[], options: AnalysisOptions, asynchronous: boolean) {
   const e2e = options.runner === 'e2e' ? createE2eRunner(root, asynchronous, options.config) : undefined;
   const playwright = asynchronous ? runPlaywrightAsync : runPlaywright;
   const node = asynchronous ? runNodeTestAsync : runNodeTest;
   const vitest = asynchronous ? runVitestAsync : runVitest;
-  const runnerFor = ({ trial, witness, reachingTestFiles }: AttemptSettings) => (workspace: string, temp: string, settings: RunnerSettings) => {
+  const runnerFor = ({ trial, witness, reachingTestFiles, trialTimeout }: AttemptSettings) => (workspace: string, temp: string, settings: RunnerSettings) => {
     const { isBaseline, witnessFile, signal } = settings;
-    const timeout = ((isBaseline ? options['baseline-timeout'] : undefined) ?? options.timeout ?? 60) * 1000;
+    const timeout = (trialTimeout ?? (isBaseline ? options['baseline-timeout'] : undefined) ?? options.timeout ?? 60) * 1000;
     if (e2e) return e2e(workspace, temp, { isBaseline, tests: options.test, projects: options.project, config: options.config, timeout, signal: signal as AbortSignal | undefined, bail: trial !== undefined && !witness });
     if (options.runner === 'playwright') {
       const tests = options.test?.length && witnessFile ? [...options.test, witnessFile] : options.test;
@@ -847,7 +862,7 @@ function plainTrials(root: string, subjects: AnalysisSubject[], options: Analysi
       });
     }
     return vitest(workspace, temp, {
-      ...settings, concurrency: isBaseline ? 1 : options.concurrency, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs, timeout,
+      ...settings, concurrency: isBaseline ? 1 : options.concurrency, config: options.config, testFiles: options.test, project: options.project, testProjects: options.testProjects, testSpecs: options.testSpecs, timeout,
     });
   };
   let checked = false;
@@ -1854,7 +1869,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       } };
     }
     if (baseline.status === 'passed') {
-      const eta = formatInitialEta(baselineMs, runnableCount, 1);
+      const eta = formatInitialEta(options.runner === 'e2e' ? e2eTrialEstimate(baselineMs) : baselineMs, runnableCount, 1);
       const count = report.runner === 'e2e' ? baseline.tests!.filter(test => test.status !== 'skipped').length : baseline.tests!.length;
       options.onProgress?.(`Baseline passed (${count} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
       Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
@@ -2381,7 +2396,8 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
   const trialsStartedAt = Date.now();
   let executed = 0;
   const indexedEntries = entries.map((entry, idx) => ({ ...entry, idx }));
-  const outcomes = await inParallel(indexedEntries, concurrency, async ({ site, trial, ignored, idx }): Promise<SiteOutcome> => {
+  const lanes: RewriteLane[] = [];
+  const outcomes = await inParallel(indexedEntries, concurrency, async ({ site, trial, ignored, idx }, _, worker): Promise<SiteOutcome> => {
     if (ignored !== undefined && !options['audit-ignores']) {
       done++;
       return ignoredSiteResult(site, ignored);
@@ -2417,7 +2433,8 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
       done++;
       return interruptedSiteResult(site, options.signal!);
     }
-    const mutant = await attempt({ trial });
+    const lane = options['after-failed-trial'] ? undefined : lanes[worker] ??= new RewriteLane();
+    const mutant = await attempt({ trial, lane });
     // A runner the signal stopped mid-trial did not finish its tests; a trial that completed keeps its verdict.
     if (cutBySignal(options.signal, mutant)) {
       done++;
@@ -2461,7 +2478,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
     done++;
     options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, ++executed, runnableCount)}`);
     return built;
-  });
+  }).finally(() => { for (const lane of lanes) lane?.dispose(); });
   report.timings = { ...report.timings, baselineMs, trialsMs: Date.now() - trialsStartedAt };
   for (const { result, diagnostic } of outcomes) {
     report.mutants.push(result);
@@ -2535,7 +2552,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     concurrency: settings.isBaseline ? 1 : options.concurrency,
     config: options.config,
     testFiles: options.test,
-    testProjects: options.testProjects,
+    project: options.project, testProjects: options.testProjects,
     testSpecs: options.testSpecs,
     timeout: (settings?.isBaseline ? baselineTimeoutSeconds : (options.timeout ?? 60)) * 1000,
     ...(settings?.isBaseline && baselineWorkers > 1 ? { workers: baselineWorkers } : {}),
@@ -2750,7 +2767,17 @@ type CheckedPreparation<T> = T & {
   [K in keyof T as string extends K ? never : K extends string ? Exclude<K, keyof CompletionInput> : never]: never;
 };
 export async function completeAnalysis<Prepared extends CompletionInput>(prepared: CheckedPreparation<Prepared>, settled?: (trial: never) => object | null | undefined): Promise<AnalysisReportState>;
-export async function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, sitesWithoutReliableCoverage, unloadedFiles, observationsIncomplete = false }: PreparedTrials, settled: (trial: never) => object | null | undefined = () => undefined): Promise<AnalysisReportState> {
+export async function completeAnalysis(prepared: PreparedTrials, settled?: (trial: never) => object | null | undefined): Promise<AnalysisReportState> {
+  if (prepared.options['after-failed-trial'] || prepared.report.runner !== 'vitest') return finishTrials(prepared, settled);
+  const lane = new RewriteLane();
+  try {
+    return await finishTrials({ ...prepared, attempt: settings => prepared.attempt({ ...settings, lane }) }, settled);
+  } finally {
+    lane.dispose();
+  }
+}
+
+async function finishTrials({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, sitesWithoutReliableCoverage, unloadedFiles, observationsIncomplete = false }: PreparedTrials, settled: (trial: never) => object | null | undefined = () => undefined): Promise<AnalysisReportState> {
   report.evaluation = 'evaluated';
   let plainFallbackBaseline: RunResult | null = null;
   const inputByFile = new Map<string, Buffer>((subjects ?? []).map((subject) => [subject.file, subject.input]));
