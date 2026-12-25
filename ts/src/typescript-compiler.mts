@@ -7,6 +7,9 @@ import type ts from 'typescript';
 export type TypeScriptApi = typeof ts;
 
 const require = createRequire(import.meta.url);
+const bundled = fileURLToPath(new URL('../build/typescript/', import.meta.url));
+const compiler = existsSync(bundled + 'package.json') ? bundled : 'typescript';
+const compilerManifest = compiler === bundled ? bundled + 'package.json' : 'typescript/package.json';
 const cacheRoot = new URL('../build/typescript-cache/', import.meta.url);
 const bytecode = fileURLToPath(new URL('bytecode/', cacheRoot));
 const syntaxPath = fileURLToPath(new URL('../build/typescript-syntax/typescript-syntax.cjs', import.meta.url));
@@ -25,7 +28,7 @@ export function enablePreparedTypeScript() {
 }
 
 function activateCompileCache() {
-  if (!existsSync(bytecode) || getCompileCacheDir() || require.cache[require.resolve('typescript')]) return;
+  if (!existsSync(bytecode) || getCompileCacheDir() || require.cache[require.resolve(compiler)]) return;
   let metadata: { node?: string } | undefined;
   try {
     metadata = JSON.parse(readFileSync(new URL('engine.json', cacheRoot), 'utf8'));
@@ -38,15 +41,14 @@ function activateCompileCache() {
 
 // An unbundled installation can resolve the project's TypeScript 7 package root, which only exports its version.
 function requireCompilerApi() {
-  const ts = require('typescript');
+  const ts = require(compiler);
   if (typeof ts.createSourceFile === 'function') return ts;
   // Every TypeScript release, 7 included, exports its package.json.
-  const { version } = require('typescript/package.json');
-  const location = dirname(require.resolve('typescript/package.json'));
+  const { version } = require(compilerManifest);
+  const location = dirname(require.resolve(compilerManifest));
   throw new Error(`targeted-mutation needs the JavaScript API of TypeScript 5.9 or 6, but its \`typescript\` dependency ` +
     `resolved to typescript@${version} at ${location}, which does not provide that API. Your project can keep ` +
-    'TypeScript 7. Reinstall the npm package to restore the bundled TypeScript 6 compiler. Exempt targeted-mutation ' +
-    'from any override of `typescript` (see "TypeScript 7" in the README).');
+    'TypeScript 7. Reinstall the npm package to restore the bundled TypeScript 6 compiler.');
 }
 
 export function loadTypeScript() {
@@ -59,12 +61,12 @@ export function loadTypeScript() {
 
 // A caller can declare its own structural view of the compiler as `Api`.
 export function withTypeScriptSyntax<T, Api = TypeScriptApi>(read: (ts: Api) => T): T {
-  compilerPath ??= require.resolve('typescript');
+  compilerPath ??= require.resolve(compiler);
   if (!require.cache[compilerPath]) {
     try {
       if (projected === undefined) {
         const parser = existsSync(syntaxPath) ? require(syntaxPath) : null;
-        projected = parser?.version === require('typescript/package.json').version ? parser : null;
+        projected = parser?.version === require(compilerManifest).version ? parser : null;
       }
       if (projected) return read(projected as Api);
     } catch (error) {

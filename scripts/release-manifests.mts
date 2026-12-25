@@ -15,11 +15,12 @@ export interface PublishedEntry {
 
 // The checkout manifest stays private. Only these generated manifests are published.
 export function mainManifest(root: PackageManifest): PackageManifest & { files: string[] } {
-  const { private: _private, scripts: _scripts, devDependencies: _development, overrides: _overrides, ...published } = root;
+  const { private: _private, scripts: _scripts, devDependencies: _development, overrides: _overrides, dependencies, ...published } = root;
+  const { typescript: _compiler, ...runtime } = (dependencies ?? {}) as Record<string, string>;
   return {
     ...published,
-    files: Array.isArray(root.files) ? root.files : [],
-    bundleDependencies: ['typescript'],
+    files: [...(root.files ?? []), 'build/typescript/'],
+    ...(Object.keys(runtime).length ? { dependencies: runtime } : {}),
     optionalDependencies: Object.fromEntries(supportedTargets.map((target: string) => {
       const [platform, arch] = target.split('-');
       return [platformPackage(platform, arch), root.version];

@@ -450,8 +450,8 @@ async function besideSession(project: string, files: string[], options: AnyRecor
   listExtras(listed);
   if (ended && stopsSession(ended)) {
     stop.abort();
-    await started;
-    return { prepared, ended, stopped: true, extras: listed, derivedSampledPriorKeys };
+    const outcome = await started;
+    return { prepared, ended, stopped: true, extras: listed, derivedSampledPriorKeys, ...outcome };
   }
   return { prepared, ended, extras: listed, derivedSampledPriorKeys, ...await started };
 }
@@ -1056,6 +1056,26 @@ export async function analyzeOperators(
   }
   const { prepared, ended, stopped, extras, derivedSampledPriorKeys, report: session, error } = await besideSession(project, files, runOptions, run, profile,
     report => report.evaluation === 'baseline_error' || (report.extraction ?? []).some((file) => file.path === 'diagnostic'));
+  // The focused recording can time out after the parallel session has already evaluated edits.
+  if (stopped && ended?.evaluation === 'baseline_error' && ended.baseline?.status === 'timeout' &&
+      session?.baseline?.status === 'passed') {
+    const internalStop = session.interrupted && !signal?.aborted;
+    const reason = 'Focused recording timed out after the session baseline passed';
+    const report = { ...session };
+    if (internalStop) delete report.interrupted;
+    return carryBaseline(finalize({
+      ...report,
+      operatorExecution: 'session',
+      mutators: profile,
+      evaluation: 'incomplete',
+      sessionFailure: internalStop ? { ...session.sessionFailure, reason } : session.sessionFailure ?? { reason },
+      mutants: session.mutants.map(mutant => {
+        const edit = fromSession(mutant, profile);
+        if (internalStop && edit.status === 'unevaluated') edit.statusReason = reason;
+        return edit;
+      }),
+    }), session);
+  }
   if (stopped && ended) return carryBaseline(finalize({ ...ended, mutators: profile }), ended);
   if (error) throw error;
   if (!session) return rewriting('the runner returned no session report');

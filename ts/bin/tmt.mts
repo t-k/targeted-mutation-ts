@@ -789,7 +789,7 @@ try {
     if (runValues['undo-changes'] && !runValues.list && !interruption.signal) {
       const { analyzeUndoneChangesAsync, withUndoneChanges } = await import('../src/change-undone.mjs');
       const { baselineRunSymbol } = await import('../src/analysis.mjs');
-      if (result.evaluation !== 'baseline_error' && !result.sessionFailure?.teardownOverran) {
+      if (result.evaluation !== 'baseline_error' && !result.sessionFailure) {
         const existingBaseline = (result as Record<PropertyKey, unknown>)[baselineRunSymbol] as Parameters<typeof analyzeUndoneChangesAsync>[2]['existingBaseline'];
         result = withUndoneChanges(result, await analyzeUndoneChangesAsync(project, files, { ...runValues, existingBaseline }));
       }

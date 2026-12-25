@@ -22,8 +22,9 @@ test('the main manifest is public and depends on every platform package at its o
     '@targeted-mutation/tmt-linux-arm64': root.version, '@targeted-mutation/tmt-linux-x64': root.version,
     '@targeted-mutation/tmt-win32-x64': root.version,
   });
-  assert.deepEqual(main.dependencies, root.dependencies);
-  assert.deepEqual(main.bundleDependencies, ['typescript']);
+  assert.equal(main.dependencies, undefined);
+  assert.equal(main.bundleDependencies, undefined);
+  assert.ok(main.files.includes('build/typescript/'));
   // An exact optional peer would still conflict with a project that has another instrumenter version installed.
   assert.equal(main.peerDependencies, undefined);
   assert.ok(main.files.includes('LICENSE') && main.files.includes('NOTICE'));

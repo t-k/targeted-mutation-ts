@@ -48,9 +48,13 @@ try {
     run(npm, ['install', ...packages, '--no-audit', '--no-fund']);
     if (portable && existsSync(platformPackage)) rmSync(platformPackage, { recursive: true, force: true });
   };
-  // The syntax projection is generated from this compiler release. Other releases use the full compiler.
+  install('--save-exact', 'typescript@7.1.2');
+  install('./main-runtime.tgz');
+  assert.equal(run(process.execPath, ['-p', "require('typescript/package.json').version"]).trim(), '7.1.2');
+  assert.equal(run(process.execPath, ['--input-type=module', '-e', "import { loadTypeScript } from './node_modules/targeted-mutation/src/typescript-compiler.mjs'; console.log(loadTypeScript().version)"]).trim(), '6.0.3');
   run(npm, ['install', './main-runtime.tgz', 'typescript@6.0.3', '--no-audit', '--no-fund', ...(portable ? ['--omit=optional'] : [])]);
   const installed = join(cwd, 'node_modules/targeted-mutation');
+  assert.match(readFileSync(join(installed, 'NOTICE'), 'utf8'), /build\/typescript\/ and build\/typescript-syntax\//);
   const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
   let platformManifest = null;
   if (!portable) {
@@ -85,12 +89,13 @@ try {
     platformManifest = JSON.parse(readFileSync(join(platformPackage, 'package.json'), 'utf8'));
     assert.equal(manifest.optionalDependencies[platformManifest.name], version);
   }
-  assert.deepEqual(manifest.dependencies, { typescript: '>=5.9.3 <7' });
-  assert.deepEqual(manifest.bundleDependencies, ['typescript']);
-  const bundledCompiler = join(installed, 'node_modules/typescript');
+  assert.equal(manifest.dependencies, undefined);
+  assert.equal(manifest.bundleDependencies, undefined);
+  const bundledCompiler = join(installed, 'build/typescript');
+  const bundledVersion = () => JSON.parse(readFileSync(join(bundledCompiler, 'package.json'), 'utf8')).version;
   // Use a fresh module cache after each install, including when the version changes at the same path.
   const compilerVersion = (dir: string) => run(process.execPath, ['-p', "require('typescript/package.json').version"], { cwd: dir }).trim();
-  assert.equal(compilerVersion(installed), '6.0.3');
+  assert.equal(bundledVersion(), '6.0.3');
   assert.equal(manifest.private, undefined);
   assert.equal(manifest.license, 'Apache-2.0');
   assert.match(readFileSync(join(installed, 'LICENSE'), 'utf8'), /Apache License/);
@@ -109,9 +114,7 @@ try {
   const expectedInstalled = portable
     ? ['node_modules/targeted-mutation', 'node_modules/typescript']
     : [`node_modules/${platformName}`, 'node_modules/targeted-mutation', 'node_modules/typescript'];
-  const compilerPath = 'node_modules/targeted-mutation/node_modules/typescript';
-  assert.equal(lock.packages[compilerPath]?.inBundle, true);
-  expectedInstalled.push(compilerPath);
+  assert.equal(lock.packages['node_modules/targeted-mutation/node_modules/typescript'], undefined);
   assert.deepEqual(Object.keys(lock.packages).filter(path => path.startsWith('node_modules/') && existsSync(join(cwd, path))).sort(),
     expectedInstalled.sort());
   if (!portable) {
@@ -255,7 +258,7 @@ registerHooks({ load(url, context, next) {
   };
   install('typescript@5.9.3');
   assert.equal(compilerVersion(cwd), '5.9.3');
-  assert.equal(compilerVersion(installed), '6.0.3');
+  assert.equal(bundledVersion(), '6.0.3');
   withoutBundle(() => {
     const older = JSON.parse(run(process.execPath, [entry, 'extract', 'broad.ts']));
     assert.equal(older.fallback, 'typescript');
@@ -294,7 +297,7 @@ registerHooks({ load(url, context, next) {
   const checkVersions = (version: string, other: string) => {
     assert.equal(compilerVersion(cwd), version);
     assert.equal(tsc('--version'), `Version ${version}`);
-    assert.equal(compilerVersion(installed), '6.0.3');
+    assert.equal(bundledVersion(), '6.0.3');
     assert.equal(compilerVersion(dependency), other);
     assert.deepEqual([nullishEdits(), nullishEdits('--no-type-check')], [0, 1]);
   };
@@ -314,7 +317,8 @@ registerHooks({ load(url, context, next) {
     assert.equal(forced.status, 1, forced.stdout + forced.stderr);
     assert.match(forced.stderr, /needs the JavaScript API of TypeScript 5\.9 or 6, but its `typescript` dependency resolved to typescript@7\.0\.2 at /);
     assert.ok(forced.stderr.includes(`at ${realpathSync(join(cwd, 'node_modules/typescript'))}, which does not provide that API.`), forced.stderr);
-    assert.match(forced.stderr, /Exempt targeted-mutation from any override of `typescript` \(see "TypeScript 7" in the README\)\./);
+    assert.match(forced.stderr, /Reinstall the npm package to restore the bundled TypeScript 6 compiler\./);
+    assert.doesNotMatch(forced.stderr, /override/);
   });
   // Existing projects can retain the exemption from previous releases.
   withOverrides({ typescript: '$typescript', 'targeted-mutation': { typescript: '^6.0.3' } });

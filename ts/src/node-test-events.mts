@@ -1,3 +1,4 @@
+import { workspaceName } from './vitest-reporter.mjs';
 import { realpathSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 
@@ -75,10 +76,11 @@ function serializeError(error: unknown): SerializedError | undefined {
 export const isTestEvent = (type: string): boolean => type === 'test:start' || type === 'test:pass' || type === 'test:fail';
 
 export function serializeTestEvent(workspace: string, type: string, data: NodeTestEventData): RunnerEventEntry {
+  const name = String(data.name ?? '');
   const entry: RunnerEventEntry = {
     type,
     file: normalizeFile(workspace, data.file),
-    name: String(data.name ?? ''),
+    name: /[\\/]/.test(name) ? workspaceName(name, workspace, canonicalPath(workspace)) : name,
     nesting: Number(data.nesting ?? 0),
     testNumber: data.testNumber,
     line: data.line,
