@@ -199,7 +199,13 @@ export interface RenderableReport {
   capabilities?: { operandRecording?: unknown; [key: string]: unknown };
   checkpoint?: { applied?: number; resumed?: unknown; reused?: number };
   functionSummary?: unknown;
-  instrumented?: { hint?: unknown; [key: string]: unknown };
+  instrumented?: {
+    status?: unknown;
+    hint?: unknown;
+    failedTests?: Array<{ file?: unknown; name?: unknown } | string>;
+    failedTestCount?: number;
+    [key: string]: unknown;
+  };
   interrupted?: boolean;
   interruptedSignal?: unknown;
   unevaluatedCount?: number;
@@ -1064,6 +1070,30 @@ export function formatBaselineElapsed(ms: number): string {
   return `, ${(ms / 1000).toFixed(1)}s`;
 }
 
+export const instrumentedLine = (value: unknown): string =>
+  stripVTControlCharacters(String(value)).split(/[\r\n\u2028\u2029]/, 1)[0].replace(/\p{Cc}/gu, '?').trim();
+
+const instrumentedMarkdown = (value: string): string =>
+  value.replace(/[\\`*_{}[\]<>|~!&]/g, '\\$&');
+
+export function formatInstrumentedFailure(instrumented: RenderableReport['instrumented']): string | null {
+  const failed = instrumented?.failedTests;
+  if (!Array.isArray(failed) || !failed.length) return null;
+  const shown = failed
+    .slice(0, 5)
+    .map(entry => typeof entry === 'string'
+      ? instrumentedLine(entry)
+      : [entry?.file, entry?.name].filter(v => v != null).map(instrumentedLine).filter(Boolean).join(' > '))
+    .filter(Boolean);
+  const rawCount = instrumented?.failedTestCount;
+  const total = Math.max(failed.length, Number.isInteger(rawCount) ? rawCount! : 0);
+  const omitted = total - shown.length;
+  const more = omitted > 0 ? ` (+${omitted} more)` : '';
+  return shown.length
+    ? `Instrumented recording failed (${plural(total, 'test')}): ${shown.join('; ')}${more}.`
+    : `Instrumented recording failed (${plural(total, 'test')}).`;
+}
+
 export function formatProgressSummary(report: RenderableReport): string {
   const { edits, gaps, otherSurvivors } = summarizeReport(report);
   const gapPart = otherSurvivors > 0
@@ -1288,8 +1318,12 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     const example = unstable.find(m => typeof m.statusReason === 'string' && m.statusReason.startsWith(inventoryPrefix))?.statusReason;
     lines.push(`Evaluation incomplete: ${count} ${count === 1 ? 'edit was' : 'edits were'} unstable and no edit in this run reached a stable verdict. ${example ? firstLine(example) : 'Test names may change between runs.'}`);
   }
+  const instrumentedFailure = formatInstrumentedFailure(report.instrumented);
+  if (instrumentedFailure) {
+    lines.push(instrumentedFailure);
+  }
   if (report.instrumented?.hint) {
-    lines.push(`Note: ${firstLine(report.instrumented.hint)}`);
+    lines.push(`Note: ${instrumentedLine(report.instrumented.hint)}`);
   }
   if (!isListed && report.capabilities && report.capabilities.operandRecording === false) {
     const missing = report.capabilities.reachability === false
@@ -1428,6 +1462,13 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
   }
   if (report.sessionFailure?.reason) {
     lines.push('', `> **Session failure:** ${firstLine(report.sessionFailure.reason)}`);
+  }
+  const mdInstrumentedFailure = formatInstrumentedFailure(report.instrumented);
+  if (mdInstrumentedFailure) {
+    lines.push('', `> **Warning:** ${instrumentedMarkdown(mdInstrumentedFailure)}`);
+  }
+  if (report.instrumented?.hint) {
+    lines.push('', `> **Note:** ${instrumentedMarkdown(instrumentedLine(report.instrumented.hint))}`);
   }
   if (!report.interrupted && report.weakened && report.weakened.unchecked > 0) {
     const limit = report.weakened.limit ?? report.weakened.checked;

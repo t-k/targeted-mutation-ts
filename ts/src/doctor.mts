@@ -3,7 +3,7 @@ import { usesTurbopack, turbopackWarning, turbopackWorkaround } from './browser-
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, matchesGlob, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, matchesGlob, relative, resolve, sep } from 'node:path';
 import { gitignoredCopyExclusions, nodeTestScript } from './project-config.mjs';
 import { defaultVitestConfig, filterExcludedFiles, isPackageOutputDirectory, listSource, vitestIncludes, withoutTestFiles } from './scope.mjs';
 import { listCandidates } from './shard.mjs';
@@ -559,7 +559,58 @@ function vitestWarnings(runner: DoctorReport['runner'], config: string, scripts:
   return warnings;
 }
 
-function matchingTest(source: string, tests: string[], priority: Map<string, number>): string | undefined {
+const NON_PRODUCTION_DIRECTORIES = new Set(['test-utils', 'benchmarks', 'bench', 'benchmark', '__benchmarks__']);
+const stripScriptExt = (file: string): string => file.replace(/\.(?:[cm]?[jt]s|[jt]sx)$/i, '');
+
+function findWorkspaceRoot(root: string): string | undefined {
+  let cursor = dirname(root);
+  while (cursor !== dirname(cursor)) {
+    if (statSync(resolve(cursor, 'pnpm-workspace.yaml'), { throwIfNoEntry: false })?.isFile()) return cursor;
+    if (readManifest(cursor).workspaces) return cursor;
+    cursor = dirname(cursor);
+  }
+  return undefined;
+}
+
+const WORKSPACE_CONTAINERS = new Set(['packages', 'apps', 'libs', 'services', 'modules', 'workspaces']);
+
+export function isCompatibleTestHierarchy(source: string, test: string, _isPlaywright = false): boolean {
+  const packagePath = (path: string): string | undefined => {
+    const parts = path.split('/');
+    if (parts.length < 3 || !WORKSPACE_CONTAINERS.has(parts[0])) return undefined;
+    if (parts[1].startsWith('@') && parts.length >= 4) return `${parts[0]}/${parts[1]}/${parts[2]}/`;
+    return `${parts[0]}/${parts[1]}/`;
+  };
+  if (packagePath(source) !== packagePath(test)) return false;
+  const versions = (path: string) => path.split('/').slice(0, -1).filter(part => /^v\d+$/.test(part)).join('/');
+  const testVersions = versions(test);
+  return !testVersions || testVersions === versions(source);
+}
+
+function testImportsSource(root: string | undefined, test: string, source: string, cache: Map<string, Set<string>>): boolean {
+  if (!root) return false;
+  let targets = cache.get(test);
+  if (!targets) {
+    targets = new Set<string>();
+    for (const [, , specifier] of readText(resolve(root, test)).matchAll(IMPORT_SPECIFIER)) {
+      if (!specifier.startsWith('.')) continue;
+      const target = posix(relative(root, resolve(root, dirname(test), specifier)));
+      if (target.startsWith('../')) continue;
+      targets.add(stripScriptExt(target).replace(/\/index$/, ''));
+    }
+    cache.set(test, targets);
+  }
+  return targets.has(stripScriptExt(source).replace(/\/index$/, ''));
+}
+
+export function matchingTest(
+  source: string,
+  tests: string[],
+  priority: Map<string, number>,
+  root?: string,
+  importCache: Map<string, Set<string>> = new Map(),
+  suiteDir?: string,
+): string | undefined {
   const stem = basename(source).replace(/\.[^.]+$/, '');
   const shared = (test: string): number => {
     const [a, b] = [source.split('/'), test.split('/')];
@@ -567,13 +618,38 @@ function matchingTest(source: string, tests: string[], priority: Map<string, num
     while (depth < a.length && a[depth] === b[depth]) depth++;
     return depth;
   };
-  return tests.filter(test => {
-    const name = basename(test).replace(/\.[^.]+$/, '');
-    return name.replace(/\.(?:test|spec|e2e)$/, '') === stem || (priority.has(test) && name === stem + '-test');
-  }).sort((a, b) => (priority.get(b) ?? 0) - (priority.get(a) ?? 0) || shared(b) - shared(a))[0];
+  const candidates = tests
+    .filter(test => {
+      const name = basename(test).replace(/\.[^.]+$/, '');
+      return name.replace(/\.(?:test|spec|e2e)$/, '') === stem || (priority.has(test) && name === stem + '-test');
+    })
+    .map(test => ({ test, imported: testImportsSource(root, test, source, importCache) }))
+    .filter(({ test, imported }) => {
+      if (imported || isCompatibleTestHierarchy(source, test)) return true;
+      // A nested Playwright config explicitly selects its own suite for root sources.
+      return suiteDir && !source.startsWith('packages/') && test.startsWith(suiteDir)
+        && isCompatibleTestHierarchy(source, test.slice(suiteDir.length));
+    });
+  return candidates.sort((a, b) =>
+    (priority.get(b.test) ?? 0) - (priority.get(a.test) ?? 0) ||
+    Number(b.imported) - Number(a.imported) ||
+    shared(b.test) - shared(a.test))[0]?.test;
+}
+
+function scopePath(pkgRel: string | undefined, file: string, workspaceRoot?: string): string {
+  if (!pkgRel) return file;
+  const negated = file.startsWith('!');
+  const inner = negated ? file.slice(1) : file;
+  if (isAbsolute(inner)) {
+    const rel = workspaceRoot ? posix(relative(workspaceRoot, inner)) : inner;
+    const mapped = workspaceRoot && rel && !rel.startsWith('../') && !isAbsolute(rel) ? rel : inner;
+    return negated ? `!${mapped}` : mapped;
+  }
+  return negated ? `!${pkgRel}/${inner}` : `${pkgRel}/${inner}`;
 }
 
 interface RecommendationInput {
+  root?: string;
   testPriority: Map<string, number>;
   project: string;
   runner: RunnerName;
@@ -583,33 +659,50 @@ interface RecommendationInput {
   copyFlags: string[];
   selection: string[];
   explicitTests: boolean;
+  externalTsconfig?: boolean;
+  pkgRel?: string;
 }
 
-function recommend({ testPriority, project, runner, tests, requested, estimate, copyFlags, selection, explicitTests }: RecommendationInput): DoctorReport['recommended'] {
+function recommend({ root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel }: RecommendationInput): DoctorReport['recommended'] {
   const runnerFlags = runner === 'vitest' || runner === 'unknown' ? [] : ['--runner', runner];
   const rootTests = runner === 'node' ? tests.filter(file => ROOT_TEST.test(file)) : [];
   const pinned = !explicitTests && rootTests.length === tests.length ? rootTests : [];
-  const tail = [...selection, ...pinned.flatMap(file => ['--test', file]), ...copyFlags, '--progress'];
+  const scopedPath = (file: string): string => scopePath(pkgRel, file);
+  const tail = [...selection, ...pinned.flatMap(file => ['--test', scopedPath(file)]), ...copyFlags, '--progress'];
+  const withWorkspaceNote = (reason: string): string => {
+    if (!hasExternalTsconfig) return reason;
+    if (pkgRel) return `Run from the workspace root (tsconfig.json references paths outside ${printable(pkgRel)}). ${reason}`;
+    return `${reason} Note: tsconfig.json references paths outside this directory; run from the workspace root so the trial copy includes them.`;
+  };
   if (runner === 'unknown' || !estimate.perFile.length) {
-    return { command: command('analyze', project, ...requested, ...runnerFlags, ...selection, '--list'),
-      reason: runner === 'unknown' ? 'No supported test runner was found; --list shows the edits without running tests.' : 'No edit was found in the scope; --list shows what was looked at.' };
+    return { command: command('analyze', project, ...(requested.length ? requested.map(scopedPath) : pkgRel ? [pkgRel] : []), ...runnerFlags, ...selection, '--list'),
+      reason: withWorkspaceNote(runner === 'unknown' ? 'No supported test runner was found; --list shows the edits without running tests.' : 'No edit was found in the scope; --list shows what was looked at.') };
   }
   if (requested.length) {
-    return { command: command('analyze', project, ...requested, ...runnerFlags, ...(runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tail), reason: 'Runs the scope you named.' };
+    return {
+      command: command('analyze', project, ...requested.map(scopedPath), ...runnerFlags, ...(runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tail),
+      reason: withWorkspaceNote('Runs the scope you named.'),
+    };
   }
   if (tests.length <= SMALL_SUITE_FILES && estimate.edits <= SMALL_SCOPE_EDITS && !copyFlags.length) {
-    return { command: command('analyze', project, ...runnerFlags, ...tail), reason: `The project is small enough to analyze as a whole: ${plural(estimate.edits, 'edit')}.` };
+    return {
+      command: command('analyze', project, ...(pkgRel ? [pkgRel] : []), ...runnerFlags, ...(pkgRel && runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tail),
+      reason: withWorkspaceNote(`The project is small enough to analyze as a whole: ${plural(estimate.edits, 'edit')}.`),
+    };
   }
   const distance = ({ edits }: FileEdits): number => Math.abs(edits - FIRST_FILE_EDITS);
-  const production = estimate.perFile.filter(entry => !entry.file.split('/').includes('test-utils'));
-  const matches = (production.length ? production : estimate.perFile).map(entry => ({ ...entry, test: matchingTest(entry.file, tests, testPriority) }));
+  const production = estimate.perFile.filter(entry => !isInside(entry.file, NON_PRODUCTION_DIRECTORIES));
+  const importCache = new Map<string, Set<string>>();
+  const config = runner === 'playwright' && selection[0] === '--config' ? selection[1] : undefined;
+  const suiteDir = config && !pkgRel && dirname(config) !== '.' ? posix(dirname(config)) + '/' : undefined;
+  const matches = (production.length ? production : estimate.perFile).map(entry => ({ ...entry, test: matchingTest(entry.file, tests, testPriority, root, importCache, suiteDir) }));
   const withTest = matches.filter(entry => entry.test);
   const [first] = [...(withTest.length ? withTest : matches)].sort((a, b) =>
     (testPriority.get(b.test ?? '') ?? 0) - (testPriority.get(a.test ?? '') ?? 0) || distance(a) - distance(b) || (a.file < b.file ? -1 : 1));
   const test = first.test;
   return {
-    command: command('analyze', project, first.file, ...runnerFlags, ...(explicitTests ? [] : runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', test] : []), ...tail),
-    reason: `Starts with one file of ${plural(first.edits, 'edit')}${test ? ` that ${printable(test)} tests` : ''}. Widen the scope once this works.`,
+    command: command('analyze', project, scopedPath(first.file), ...runnerFlags, ...(explicitTests ? [] : runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', scopedPath(test)] : []), ...tail),
+    reason: withWorkspaceNote(`Starts with one file of ${plural(first.edits, 'edit')}${test ? ` that ${printable(test)} tests` : ''}. Widen the scope once this works.`),
   };
 }
 
@@ -663,7 +756,6 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
         suggestion: 'Upgrade @playwright/test to 1.65 or later.' });
     }
   }
-  const selection = [...(selectedConfig ? ['--config', selectedConfig] : []), ...(options.testArguments ?? options.test ?? []).flatMap(file => ['--test', file])];
   const cache = posix(relative(root, resolve(root, options.config ? dirname(options.config) : '.', '.e2e/cache')));
   const ignoredCache = runner.name === 'e2e' && git.repository && (
     ignored.some(path => path.startsWith(cache + '/')) ||
@@ -689,9 +781,19 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     warnings.push({ code: 'e2e-agent', level: 'warning', message: 'Agent assertions, waits and extraction can vary between mutation trials.',
       suggestion: 'Use deterministic locators or agent.act with a replay recorded for --strict-cache.' + example });
   }
-  if (externalTsconfig(root)) warnings.push({ code: 'tsconfig-outside-root', level: 'warning',
-    message: 'tsconfig.json extends or references a path outside the trial copy.',
-    suggestion: 'Run from the monorepo root so the copy includes the referenced packages and configurations.' });
+  const hasExternalTsconfig = externalTsconfig(root);
+  const workspaceRoot = hasExternalTsconfig ? findWorkspaceRoot(root) : undefined;
+  const pkgRel = workspaceRoot ? posix(relative(workspaceRoot, root)) : undefined;
+  if (hasExternalTsconfig) {
+    warnings.push({
+      code: 'tsconfig-outside-root',
+      level: 'warning',
+      message: 'tsconfig.json extends or references a path outside the trial copy.',
+      suggestion: pkgRel
+        ? `Run from the workspace root (${printable(workspaceRoot)}) targeting ${shellArgument(printable(pkgRel))} so the trial copy includes the referenced packages and configurations.`
+        : 'Run from the monorepo root so the copy includes the referenced packages and configurations.',
+    });
+  }
   if (runner.name === 'unknown') {
     warnings.push({ code: 'runner-unknown', level: 'warning', message: 'No Vitest, node:test, e2e or Playwright setup was found in this directory.',
       suggestion: manifest.workspaces ? 'This looks like a workspace root: run doctor on the package that holds the tests.' : 'Pass --runner vitest|node|playwright|e2e if the project uses one of them.' });
@@ -775,6 +877,24 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   }
   if (!git.repository) warnings.push({ code: 'no-git', level: 'info', message: 'This is not a Git work tree, so --since is not available.' });
 
+  const projectArg = pkgRel ? '.' : argument;
+  if (pkgRel && runner.name !== 'node') {
+    selectedConfig ??= options.config ?? (runner.name === 'vitest' ? defaultVitestConfig(runner.configFiles)
+      : runner.configFiles.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)));
+  }
+  const scoped = (file: string) => scopePath(pkgRel, file, workspaceRoot);
+  const testArgs = (pkgRel && !options.testArguments?.length && options.test?.length)
+    ? options.test
+    : (options.testArguments ?? options.test ?? []);
+  const exclusionsOnly = runner.name === 'vitest' && testArgs.length > 0 && testArgs.every(file => file.startsWith('!'));
+  const selection = [
+    ...(exclusionsOnly ? ['--related'] : []),
+    ...(selectedConfig ? ['--config', scoped(selectedConfig)] : []),
+    ...testArgs.flatMap(file => ['--test', scoped(file)]),
+    ...(pkgRel ? (options['copy-include'] ?? []).flatMap(file => ['--copy-include', scoped(file)]) : []),
+  ];
+  const recommendedCopy = largeCopy && ignored.length
+    ? copyFlags.map((arg, i) => copyFlags[i - 1] === '--copy-include' ? scoped(arg) : arg) : [];
   return {
     schemaVersion: 1,
     command: 'doctor',
@@ -783,8 +903,8 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     size: { sourceFiles: sources.length, testFiles: tests.length, copy },
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
-    recommended: recommend({ testPriority, project: argument, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: Boolean(options.test?.length), copyFlags: largeCopy && ignored.length ? copyFlags : [] }),
-    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', argument, '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...selection),
+    recommended: recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel }),
+    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', projectArg, ...(pkgRel ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...selection, ...(pkgRel ? recommendedCopy : [])),
       reason: `Later: only the lines changed since ${printable(git.base)}.` } } : {}),
   };
 }

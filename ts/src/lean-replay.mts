@@ -12,6 +12,11 @@ interface ReplayRequest {
 let executable: string | undefined;
 const boundaryFlips = new Map([['<', '<='], ['<=', '<'], ['>', '>='], ['>=', '>']]);
 
+export function hasDecisionBinary(): boolean {
+  executable ??= binaryPath('tmt-decide') ?? '';
+  return Boolean(executable);
+}
+
 export function runDecisionBatch(requests: unknown[], args: ['thresholds' | 'margins']): (ThresholdGapResult | null)[] | null;
 export function runDecisionBatch(requests: unknown[], args?: string[]): unknown[] | null;
 export function runDecisionBatch(requests: unknown[], args: string[] = []): unknown[] | null {

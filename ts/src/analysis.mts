@@ -10,7 +10,7 @@ import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, subjectReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { sanitizeText } from './config-schema.mjs';
-import { formatTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
+import { formatTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatInstrumentedFailure } from './cli-output.mjs';
 import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, recordAfterFailedTrialResult, runAfterFailedTrialHook, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
@@ -23,7 +23,7 @@ import { createE2eRunner } from './e2e.mjs';
 import { playwrightTrialSource, runPlaywright, runPlaywrightAsync } from './playwright.mjs';
 import { frontendExtension, selectScope, supportedExtensions } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
-import { checkReplay } from './lean-replay.mjs';
+import { checkReplay, hasDecisionBinary } from './lean-replay.mjs';
 import { ignoredSwaps, renderBuiltinSwitches } from './builtin-switches.mjs';
 import { inspectTrace, pendingTraceDirectory, sameObservations } from './trace-buffer.mjs';
 import type { ReachabilityConstraint, ThresholdGapLike } from './reachability.mjs';
@@ -302,6 +302,7 @@ export interface AnalysisOptions {
   tsconfig?: string;
   spec?: string;
   test?: string[];
+  related?: boolean;
   project?: string[];
   testProjects?: string[];
   testSpecs?: readonly unknown[];
@@ -1256,6 +1257,115 @@ export function matchesFocusedCoverage(observed: Map<string, unknown[]>, counts:
     if (observed.get(test as string)?.length !== hits) return false;
   }
   return true;
+}
+
+const deterministicWarnedSymbol = Symbol('targeted-mutation-ts/deterministic-binary-warned');
+
+export function warnIfDecisionBinaryUnavailable(
+  options: { deterministic?: boolean; runner?: string; [key: string]: unknown },
+  available: () => boolean = hasDecisionBinary,
+  write: (message: string) => void = (message) => { process.stderr.write(message); },
+): boolean {
+  if (!options.deterministic || options.runner === 'node' || options.runner === 'e2e') return false;
+  if ((options as Record<symbol, unknown>)[deterministicWarnedSymbol]) return false;
+  if (available()) return false;
+  (options as Record<symbol, unknown>)[deterministicWarnedSymbol] = true;
+  write('Warning: --deterministic requested, but the Lean decision binary (tmt-decide) is unavailable; deterministic skips that depend on the Lean decision binary are disabled.\n');
+  return true;
+}
+
+const INSTRUMENTED_FAILED_TEST_LIMIT = 5;
+const INSTRUMENTED_HINT_FILE_LIMIT = 3;
+
+export interface InstrumentedFailedTest {
+  file?: string;
+  name?: string;
+}
+
+export interface InstrumentedSummary {
+  status: string;
+  timeoutSeconds?: number;
+  failedTests?: InstrumentedFailedTest[];
+  failedTestCount?: number;
+  differingTests?: { missing?: string[]; extra?: string[] };
+  hint?: string;
+  [key: string]: unknown;
+}
+
+export function summarizeInstrumentedRun(
+  tracedStatus: string,
+  traced: Pick<RunResult, 'status' | 'tests'> | null | undefined,
+  baseline: { tests?: TestCaseInfo[] } | null | undefined,
+  baselineTimeoutSeconds: number,
+  selection: Pick<AnalysisOptions, 'related' | 'test'> = {},
+): InstrumentedSummary {
+  const summary: InstrumentedSummary = { status: tracedStatus === 'survived' ? 'passed' : tracedStatus };
+  if (tracedStatus === 'survived') return summary;
+  if (traced?.status === 'timeout') {
+    summary.timeoutSeconds = baselineTimeoutSeconds;
+    return summary;
+  }
+  const tracedTests = Array.isArray(traced?.tests) ? traced.tests : [];
+  const failedEntries = tracedTests.filter((t) => t.status === 'failed');
+  if (failedEntries.length > 0) {
+    summary.failedTests = failedEntries.slice(0, INSTRUMENTED_FAILED_TEST_LIMIT).map((t) => ({
+      ...(t.file !== undefined ? { file: t.file } : {}),
+      ...(t.name !== undefined ? { name: t.name } : {}),
+    }));
+    summary.failedTestCount = failedEntries.length;
+    const failedFiles = [...new Set(
+      failedEntries
+        .map((t) => (typeof t.file === 'string' && !/[\p{Cc}\u2028\u2029]/u.test(t.file) ? t.file : ''))
+        .filter(Boolean),
+    )];
+    if (failedFiles.length > 0) {
+      const shownFiles = failedFiles.slice(0, INSTRUMENTED_HINT_FILE_LIMIT);
+      const related = selection.related || selection.test?.some(file => !file.startsWith('!')) ? '' : '--related ';
+      const excludeFlags = shownFiles
+        .map((file) => `--test '!${file.replaceAll("'", "'\\''")}'`)
+        .join(' ');
+      const extraFiles = failedFiles.length > shownFiles.length ? ` (+${failedFiles.length - shownFiles.length} more)` : '';
+      summary.hint = `Instrumented recording failed in ${shownFiles.join(', ')}${extraFiles}; exclude ${failedFiles.length === 1 ? 'it' : 'them'} with ${related}${excludeFlags}`;
+    } else {
+      summary.hint = 'Instrumented recording failed; review the failed tests before retrying.';
+    }
+  }
+  if (Array.isArray(traced?.tests) && Array.isArray(baseline?.tests)) {
+    const baseMap = new Map<string, TestCaseInfo>(baseline.tests.map((t) => [identity(t), t]));
+    const tracedMap = new Map<string, TestCaseInfo>(traced.tests.map((t) => [identity(t), t]));
+    const missingEntries = [...baseMap].filter(([k]) => !tracedMap.has(k)).map(([, t]) => t);
+    const extraEntries = [...tracedMap].filter(([k]) => !baseMap.has(k)).map(([, t]) => t);
+    const missingTests = missingEntries.map((t) => `${t.file} > ${t.name}`).slice(0, 5);
+    const extraTests = extraEntries.map((t) => `${t.file} > ${t.name}`).slice(0, 5);
+    if (missingTests.length || extraTests.length) {
+      summary.differingTests = {
+        ...(missingTests.length ? { missing: missingTests } : {}),
+        ...(extraTests.length ? { extra: extraTests } : {}),
+      };
+      if (!summary.hint) {
+        const byGroup = new Map<string, { missing: string[]; extra: string[] }>();
+        for (const t of missingEntries) {
+          const gk = JSON.stringify([t.project ?? '', t.file ?? '']);
+          const entry = byGroup.get(gk) ?? { missing: [], extra: [] };
+          entry.missing.push(t.name ?? '');
+          byGroup.set(gk, entry);
+        }
+        for (const t of extraEntries) {
+          const gk = JSON.stringify([t.project ?? '', t.file ?? '']);
+          const entry = byGroup.get(gk);
+          if (entry) entry.extra.push(t.name ?? '');
+        }
+        for (const { missing, extra } of byGroup.values()) {
+          const dynamicHint = detectRunSpecificTestNameHint(missing, extra);
+          if (dynamicHint) {
+            summary.hint = dynamicHint;
+            break;
+          }
+        }
+      }
+    }
+  }
+  return summary;
 }
 
 function leanSkips(trials: FocusedTrial[], baseline: { tests: TestCaseInfo[] }, deterministic: boolean, coverage: Map<string, Map<string | null, number>>): Set<number> {
@@ -2376,44 +2486,10 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     options.onProgress?.(`Recording completed (${recordElapsed}s).`);
   }
   const tracedStatus = verdict(traced, baseline);
-  const instrumentedSummary: Record<string, unknown> = { status: tracedStatus === 'survived' ? 'passed' : tracedStatus };
-  if (tracedStatus !== 'survived') {
-    if (traced?.status === 'timeout') {
-      instrumentedSummary.timeoutSeconds = baselineTimeoutSeconds;
-    } else if (Array.isArray(traced?.tests) && Array.isArray(baseline?.tests)) {
-      const baseMap = new Map<string, TestCaseInfo>(baseline.tests.map((t) => [identity(t), t]));
-      const tracedMap = new Map<string, TestCaseInfo>(traced.tests.map((t) => [identity(t), t]));
-      const missingEntries = [...baseMap].filter(([k]) => !tracedMap.has(k)).map(([, t]) => t);
-      const extraEntries = [...tracedMap].filter(([k]) => !baseMap.has(k)).map(([, t]) => t);
-      const missingTests = missingEntries.map(t => `${t.file} > ${t.name}`).slice(0, 5);
-      const extraTests = extraEntries.map(t => `${t.file} > ${t.name}`).slice(0, 5);
-      if (missingTests.length || extraTests.length) {
-        instrumentedSummary.differingTests = {
-          ...(missingTests.length ? { missing: missingTests } : {}),
-          ...(extraTests.length ? { extra: extraTests } : {}),
-        };
-        const byGroup = new Map<string, { missing: string[]; extra: string[] }>();
-        for (const t of missingEntries) {
-          const gk = JSON.stringify([t.project ?? '', t.file ?? '']);
-          const entry = byGroup.get(gk) ?? { missing: [], extra: [] };
-          entry.missing.push(t.name ?? '');
-          byGroup.set(gk, entry);
-        }
-        for (const t of extraEntries) {
-          const gk = JSON.stringify([t.project ?? '', t.file ?? '']);
-          const entry = byGroup.get(gk);
-          if (entry) entry.extra.push(t.name ?? '');
-        }
-        for (const { missing, extra } of byGroup.values()) {
-          const dynamicHint = detectRunSpecificTestNameHint(missing, extra);
-          if (dynamicHint) {
-            instrumentedSummary.hint = dynamicHint;
-            break;
-          }
-        }
-      }
-    }
-  }
+  const instrumentedSummary = summarizeInstrumentedRun(tracedStatus, traced, baseline, baselineTimeoutSeconds, options);
+  const instrumentedFailure = formatInstrumentedFailure(instrumentedSummary);
+  if (instrumentedFailure) options.onProgress?.(instrumentedFailure);
+  if (typeof instrumentedSummary.hint === 'string') options.onProgress?.(`Hint: ${instrumentedSummary.hint}`);
   report.instrumented = instrumentedSummary;
   let trace = tracedStatus === 'survived' ? traced.trace! : null;
   let coverage = new Map<string, Map<string | null, number>>();
@@ -2440,6 +2516,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
         : (options.shardKeys!.has(parentKey) || Boolean(options.derivedShardKeys?.has(parentKey)));
     })
     : rawTrials) as Array<FocusedTrial & PlannedTrial>;
+  warnIfDecisionBinaryUnavailable(options);
   const skips = leanSkips(trials, baseline, !!options.deterministic, coverage);
   // Each observation already accounts for load markers and hits at sibling sites in the file.
   const unloadedFiles = new Set<string>();
@@ -2551,6 +2628,7 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
     (overflowSites.has(trial.site.id) || sitesWithoutReliableCoverage.has(trial.site.id))
       ? { ...trial, observation: { ...trial.observation, complete: false } }
       : trial);
+  warnIfDecisionBinaryUnavailable(options);
   const skips = leanSkips(eligibleTrials, baseline, !!(options.deterministic && deterministicStable && !observationsIncomplete), coverage);
   return { root, report, options, attempt, baseline, traced: { status: 'passed', trace }, trace, trials, skips, subjects, specification, sitesWithoutReliableCoverage, unloadedFiles, observationsIncomplete };
 }

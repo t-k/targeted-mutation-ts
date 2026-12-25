@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { browserBaselineSummary, chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
+import { browserBaselineSummary, chooseFormat, countGateGaps, formatInstrumentedFailure, instrumentedLine, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 import type { AnalysisReport, DiagnosticRecord, ExtractionRecord, MutantRecord, WeakenedSummary } from '../src/types.mjs';
 import { evaluateAnalyzeGate, signalExitCode } from '../src/cli-gate.mjs';
@@ -350,6 +350,9 @@ try {
     // findings differently from the baseline (see `partialRunSelection`).
     const { createScopeDigest, partialRunSelection } = await import('../src/baseline.mjs');
     const partialSelection = partialRunSelection(runValues, { exclude: configSourcedKeys, suite: true });
+    if (runValues.witnesses && runValues.list) {
+      throw new Error('--list cannot be used with --witnesses');
+    }
     if (runValues.witnesses && (runValues.shard !== undefined || runValues.checkpoint !== undefined)) {
       throw new Error('--witnesses does not support --shard or --checkpoint');
     }
@@ -758,6 +761,8 @@ try {
         const { analyzeWitnesses } = await import('../src/witness-analysis.mjs');
         result = await analyzeWitnesses(project, files, runValues);
       } else {
+        const { warnIfDecisionBinaryUnavailable } = await import('../src/analysis.mjs');
+        warnIfDecisionBinaryUnavailable(runValues);
         logProgress(`Analyzing ${files.length ? `${files.length} file(s)` : 'project'} (${runValues.mutators ?? 'targeted'})...`);
         const { analyzeOperators } = await import('../src/operator-analysis.mjs');
         const analyzeWith = async (selection: Record<string, unknown>): Promise<CliReport> => analyzeOperators(project, files, {
@@ -989,6 +994,16 @@ try {
       }
     }
     if (result.evaluation !== 'baseline_error') {
+      if (runValues.runner !== 'node' && !runValues.list && !runValues.progress) {
+        const instrumentedFailure = formatInstrumentedFailure(result.instrumented as Parameters<typeof formatInstrumentedFailure>[0]);
+        if (instrumentedFailure) {
+          process.stderr.write(`Warning: ${instrumentedFailure}\n`);
+          const instHint = (result.instrumented as { hint?: unknown } | undefined)?.hint;
+          if (typeof instHint === 'string' && instHint.trim()) {
+            process.stderr.write(`Note: ${instrumentedLine(instHint)}\n`);
+          }
+        }
+      }
       const extractedFiles = [...new Set<string>((result.extraction ?? []).filter((entry) => entry.path !== 'diagnostic' && entry.file).map((entry) => entry.file).filter((f): f is string => Boolean(f)))];
       const fileTexts: Array<[string, string]> = [];
       const uncheckedSql: Array<{ file: string; line: number }> = [];
