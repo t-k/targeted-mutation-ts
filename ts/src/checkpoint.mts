@@ -354,7 +354,7 @@ export function computeCampaignContextDetails(
     since: options.since ?? null,
     shard: options.shard ?? null,
     sharding: options.sharding ?? 'slice',
-    deterministic: !!options.deterministic,
+    deterministic: options.runner !== 'node' && !!options.deterministic,
     ...(options.audit ? { audit: true } : {}),
     ...(options.spec ? { spec: options.spec } : {}),
     displaceThresholds: !!options['displace-thresholds'],

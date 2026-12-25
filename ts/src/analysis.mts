@@ -45,6 +45,8 @@ interface TestCaseInfo {
   project?: unknown;
   file?: string;
   name?: string;
+  nodeAncestorIds?: string[];
+  nodeAncestors?: string[];
   browser?: string;
   worker?: unknown;
   status?: string;
@@ -68,6 +70,7 @@ interface TraceRow {
 }
 
 interface RunResult {
+  suiteTimedOut?: boolean;
   durationMs?: number;
   status: string;
   tests?: TestCaseInfo[];
@@ -703,7 +706,7 @@ function trialInventory(run: RunResult, baseline: { tests?: TestCaseInfo[] }) {
 export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): string {
   if (!['passed', 'failed'].includes(run.status)) return run.status;
   const { runTests, baselineTests, failedTest, bailed, partialAfterError } = trialInventory(run, baseline);
-  if (!bailed && !partialAfterError && runTests.length !== baselineTests.size) return 'unstable';
+  const failedParents: TestCaseInfo[] = [];
   // A title can include a value computed by the edit. Only tolerate changes with a real
   // failure and a complete inventory, even when the runner was configured to bail.
   const allowRenames = failedTest && !run.failedLoadFiles?.length &&
@@ -711,7 +714,6 @@ export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): s
   let renamed = false;
   let skippedAfterPass = false;
   let pendingAfterPass = false;
-  let failedBaselineTest = false;
   for (const test of runTests) {
     const id = identity(test);
     const original = baselineTests.get(id);
@@ -721,14 +723,21 @@ export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): s
       if (!allowRenames || !test.id || !test.file) return 'unstable';
       renamed = true;
     }
-    if (original.status === 'passed' && test.status === 'failed') failedBaselineTest = true;
+    if (original.status === 'passed' && test.status === 'failed') failedParents.push(original);
     if (test.status === 'pending' && failedTest) {
       if (original.status === 'passed') pendingAfterPass = true;
     } else if (original.status === 'passed' && test.status === 'skipped' && bailed) skippedAfterPass = true;
     else if (original.status === 'passed' ? !['failed', 'passed'].includes(test.status ?? '') : original.status !== test.status) return 'unstable';
   }
+  // A failing Node test may never reach the calls that register its subtests.
+  if (!bailed && !partialAfterError) {
+    for (const missing of baselineTests.values()) {
+      if (!failedTest || !missing.testFile || !failedParents.some(parent => parent.testFile === missing.testFile &&
+        (missing.nodeAncestorIds?.includes(parent.id!) ?? missing.nodeAncestors?.includes(parent.name!) ?? missing.name?.startsWith(parent.name + ' > ')))) return 'unstable';
+    }
+  }
   if (renamed && (skippedAfterPass || pendingAfterPass)) return 'unstable';
-  if (failedTest && !failedBaselineTest) return 'unstable';
+  if (failedTest && !failedParents.length) return 'unstable';
   return run.status === 'passed' ? 'survived' : 'killed';
 }
 
@@ -1874,13 +1883,16 @@ function finishRewrites(report: AnalysisReportState, options: AnalysisOptions) {
   return applyAfterFailedTrialTotals(report, options);
 }
 
-function nodeBaselineError(baseline: RunResult, timeoutSeconds: number) {
+export function nodeBaselineError(baseline: RunResult, timeoutSeconds: number) {
   const errors = baseline.errors?.length
     ? baseline.errors
     : (baseline.statusReason ? [baseline.statusReason] : []);
   return {
     status: baseline.status,
-    ...(baseline.status === 'timeout' ? { timeoutSeconds } : {}),
+    ...(baseline.status === 'timeout' ? baseline.suiteTimedOut
+      ? { timeoutSeconds, hints: ['Increase --baseline-timeout <seconds> or narrow the suite with --test <file|glob>.'] }
+      : { suiteTimedOut: false, hints: ['An individual test timed out. Check its timeout setting in node:test.'] }
+      : {}),
     ...(baseline.statusReason ? { statusReason: baseline.statusReason } : {}),
     ...(baseline.files?.length ? { files: baseline.files } : {}),
     ...(baseline.fileErrors?.length ? { fileErrors: baseline.fileErrors } : {}),
@@ -2090,7 +2102,8 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
       ...(options.exclude?.length ? { exclude: options.exclude } : {}),
     };
   }
-  if (!subjects.length) return report;
+  const entries = collectSourceSites(subjects, options);
+  if (!subjects.length || (options.shardKeys && !entries.length)) return report;
 
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   const attempt = sourceTrialsAsync(root, subjects, { ...options, onCopy: trackCopyTime(report) });
@@ -2100,7 +2113,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
   const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
   if (baseline.status !== 'passed' && options.signal?.aborted) {
     // A baseline the signal stopped says nothing about the project: the run is interrupted, not failing.
-    const mutants = collectSourceSites(subjects, options)
+    const mutants = entries
       .map(({ site, ignored }) => (ignored !== undefined ? ignoredSiteResult(site, ignored) : interruptedSiteResult(site, options.signal!)).result);
     return {
       ...report, evaluation: 'incomplete', interrupted: true, mutants,
@@ -2115,7 +2128,6 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
   report.capabilities = { operandRecording: false, thresholdSynthesis: false, reachability: false };
   Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
 
-  const entries = collectSourceSites(subjects, options);
   const nodePriorMatches: Array<{ id: number; sortKey: string; hit: PriorKilledEntry }> = [];
   if (!options.audit && options.skipKilledMap?.size) {
     for (const [idx, { site, ignored }] of entries.entries()) {

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { analyzeNodeAsync, baselineRunSymbol, completeAnalysis, cutBySignal, defaultNodeConcurrency, prepareAnalysisFromTrace, sourceTrialsAsync, trialReason, verdict, type AnalysisOptions } from './analysis.mjs';
+import { analyzeNodeAsync, collectComparisons, nodeBaselineError, baselineRunSymbol, completeAnalysis, cutBySignal, defaultNodeConcurrency, prepareAnalysisFromTrace, sourceTrialsAsync, trialReason, verdict, type AnalysisOptions } from './analysis.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
@@ -97,6 +97,7 @@ interface NodeObservationRecord {
 }
 
 interface NodeInstrumentedOptions {
+  deterministic?: boolean;
   audit?: boolean;
   mutators?: string;
   mode?: string;
@@ -121,6 +122,7 @@ interface NodeInstrumentedOptions {
     record: (key: string, outcome: Record<string, unknown>, diagnostic?: DiagnosticRecord) => boolean;
   };
   shardKeys?: Set<string>;
+  derivedShardKeys?: Set<string>;
   concurrency?: number;
   'after-failed-trial'?: string;
   'isolated-trials'?: boolean;
@@ -327,7 +329,30 @@ export function loadCheckStallMs(suiteMs: number, timeoutMs: number): number {
   return Math.max(suiteMs + 1_000, Math.min(Math.max(5_000, suiteMs * 3), timeoutMs));
 }
 
+function nodeSelection(options: NodeInstrumentedOptions) {
+  return {
+    ...(options.test?.length || options['copy-exclude']?.length || options['copy-include']?.length || options.exclude?.length ? {
+      selection: {
+        tests: options.test,
+        copyExclude: options['copy-exclude'],
+        ...(options['copy-include']?.length ? { copyInclude: options['copy-include'] } : {}),
+        ...(options.exclude?.length ? { exclude: options.exclude } : {}),
+      },
+    } : {}),
+  };
+}
+
+function suiteTimeoutReport(options: NodeInstrumentedOptions, extraction: ExtractionRecord[], baseline: NodeTestOutcome, baselineMs: number) {
+  return {
+    schemaVersion: 1, runner: 'node', mutators: options.mutators ?? 'targeted', extraction, mutants: [], diagnostics: [],
+    evaluation: 'baseline_error', baseline: nodeBaselineError(baseline, options['baseline-timeout'] ?? options.timeout ?? 60),
+    ...nodeSelection(options),
+    timings: { baselineMs },
+  };
+}
+
 interface LoadCheck {
+  baseline: NodeTestOutcome;
   // Whether the suite passed with the markers in place; nothing is known about the targets otherwise.
   passed: boolean;
   suiteMs: number;
@@ -347,7 +372,7 @@ export const stallStatement = (stallMs: number): string =>
 // other target are tried as usual.
 async function checkLoadedTargets(root: string, targets: NodeTarget[], options: NodeInstrumentedOptions, timeout: number): Promise<LoadCheck> {
   const marked = await runWithLoadProbes(root, targets, options, timeout, marker => `try{globalThis.process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(marker)},"")}catch{}`);
-  const result: LoadCheck = { passed: marked.passed, suiteMs: marked.suiteMs, unloaded: new Set() };
+  const result: LoadCheck = { baseline: marked.baseline, passed: marked.passed, suiteMs: marked.suiteMs, unloaded: new Set() };
   if (!marked.passed || !marked.unmarked.length || options.signal?.aborted) return result;
   if (await passesWhileStalled(root, marked.unmarked, options, marked.suiteMs, timeout)) result.unloaded = new Set(marked.unmarked.map(target => target.file));
   return result;
@@ -372,7 +397,7 @@ function runWithLoadProbes(root: string, edited: NodeTarget[], options: NodeInst
       ...(options.signal ? { signal: options.signal } : {}),
     });
     const suiteMs = Date.now() - startedAt;
-    return { passed: run.status === 'passed', suiteMs, unmarked: edited.filter((_, index) => !existsSync(resolve(markers, String(index)))) };
+    return { baseline: run, passed: run.status === 'passed', suiteMs, unmarked: edited.filter((_, index) => !existsSync(resolve(markers, String(index)))) };
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
 }
 
@@ -420,12 +445,16 @@ function warnUnloaded(unloaded: Set<string>): void {
 
 // Plain source rewrites on request (`--audit`). Without the load check, every edit of a target that no test loads
 // would survive and be reported as a gap.
-async function analyzeAudit(project: string, files: string[], options: NodeInstrumentedOptions, targets: Array<{ file: string; input: Buffer }>): Promise<Record<string, unknown>> {
+async function analyzeAudit(project: string, files: string[], options: NodeInstrumentedOptions, extraction: ExtractionRecord[], targets: NodeTarget[]): Promise<Record<string, unknown>> {
   const auditOptions = { ...options, runner: 'node' } as AnalysisOptions;
   if (options.signal?.aborted) return analyzePlain(project, files, auditOptions);
 
   options.onProgress?.('Checking which targets the tests load...');
-  const { unloaded } = await checkLoadedTargets(canonicalPath(project), targets, options, (options['baseline-timeout'] ?? options.timeout ?? 60) * 1000);
+  const loadCheck = await checkLoadedTargets(canonicalPath(project), targets, options, (options['baseline-timeout'] ?? options.timeout ?? 60) * 1000);
+  if (loadCheck.baseline.suiteTimedOut && !options.signal?.aborted) {
+    return suiteTimeoutReport(options, extraction, loadCheck.baseline, loadCheck.suiteMs);
+  }
+  const { unloaded } = loadCheck;
   if (!unloaded.size) return analyzePlain(project, files, auditOptions);
 
   warnUnloaded(unloaded);
@@ -443,13 +472,16 @@ async function analyzeAudit(project: string, files: string[], options: NodeInstr
 }
 
 // Plain source rewrites, for a project whose instrumented baseline cannot be used. The report says why.
-async function analyzeWithoutInstrumentation(project: string, files: string[], options: NodeInstrumentedOptions, targets: Array<{ file: string; input: Buffer }>, failure: InstrumentedFailure): Promise<Record<string, unknown>> {
+async function analyzeWithoutInstrumentation(project: string, files: string[], options: NodeInstrumentedOptions, extraction: ExtractionRecord[], targets: NodeTarget[], failure: InstrumentedFailure): Promise<Record<string, unknown>> {
   const plainOptions = { ...options, runner: 'node' } as AnalysisOptions;
   if (options.signal?.aborted) return analyzePlain(project, files, plainOptions);
 
   const baselineTimeout = options['baseline-timeout'] ?? options.timeout ?? 60;
   options.onProgress?.('Checking which targets the tests load...');
   const loadCheck = await checkLoadedTargets(canonicalPath(project), targets, options, baselineTimeout * 1000);
+  if (loadCheck.baseline.suiteTimedOut && !options.signal?.aborted) {
+    return suiteTimeoutReport(options, extraction, loadCheck.baseline, loadCheck.suiteMs);
+  }
   const { unloaded } = loadCheck;
   const warn = () => {
     process.stderr.write(`Warning: the instrumented baseline could not be used (${failure.status}): ${failure.reason}. Continuing with plain source rewrites, without reachability or operand recording.\n`);
@@ -501,6 +533,10 @@ function setUnreached(report: Awaited<ReturnType<typeof analyzeNodeAsync>>, unlo
 export async function analyzeNodeInstrumentedAsync(project: string, files: string[], options: NodeInstrumentedOptions): Promise<Record<string, unknown> | null> {
   const startedAt = Date.now();
   const root = canonicalPath(project);
+  if (options.deterministic) {
+    process.stderr.write('Warning: --deterministic is unsupported with --runner node and will be ignored.\n');
+    options = { ...options, deterministic: false };
+  }
   const profile = options.mutators ?? 'targeted';
   const targets = selectScope(root, files, options).map((subject) => ({
     ...subject,
@@ -517,9 +553,13 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   if (unparsed.length === targets.length) return null;
   const unparsedFiles = new Set(unparsed.map(entry => entry.file));
   const parsed = targets.filter(({ file }) => !unparsedFiles.has(file));
-  if (options.audit) return analyzeAudit(project, files, options, parsed);
+  if (options.shardKeys?.size === 0 && !options.derivedShardKeys?.size) return null;
+  const hasSites = () => collectComparisons(root, files, { ...options, runner: 'node', mutators: profile }).subjects.some(subject =>
+    subject.sites.some(site => !options.shardKeys || options.shardKeys.has(candidateKey(site)) || options.derivedShardKeys?.has(candidateKey(site))));
+  if ((options.audit || unparsed.length) && !hasSites()) return null;
+  if (options.audit) return analyzeAudit(project, files, options, extraction, parsed);
   if (unparsed.length) {
-    return analyzeWithoutInstrumentation(project, files, options, parsed, {
+    return analyzeWithoutInstrumentation(project, files, options, extraction, parsed, {
       status: 'skipped',
       reason: listSome(unparsed.map(({ file, reason }) => `${oneLine(file)}: ${oneLine(reason ?? 'not analyzed')}`)),
     });
@@ -546,6 +586,8 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
   const prepared = rawPrepared as NodeMutant[];
+  // Some comparisons are eligible only for source rewrites.
+  if (!prepared.length && !hasSites()) return null;
 
   const baselineTimeoutMs = ((options['baseline-timeout'] ?? options.timeout) ?? 60) * 1000;
   const baselineStartedAt = Date.now();
@@ -567,8 +609,11 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   }, { exclude: options['copy-exclude'], include: options['copy-include'] });
   const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
 
+  if (baseline.suiteTimedOut && !options.signal?.aborted) {
+    return suiteTimeoutReport(options, extraction, baseline, baselineMs);
+  }
   if (baseline.status !== 'passed' || !hasCompleteNodeObservations(baseline.files, baseline.observations)) {
-    return analyzeWithoutInstrumentation(project, files, options, targets, describeInstrumentedFailure(baseline));
+    return analyzeWithoutInstrumentation(project, files, options, extraction, targets, describeInstrumentedFailure(baseline));
   }
   const observations = baseline.observations as NodeObservationRecord[];
   const hasUntrackedChild = observations.some((rec) => rec?.untrackedChildSpawned === true);
@@ -781,7 +826,9 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       : shiftSwitchByKey.get(`${file}:${opAt}`);
     const cov = switchId !== undefined ? coverageOf(switchId) : null;
     if (!mayMissHits(file) && cov && cov.hits === 0 && (trial.observation?.rows?.length ?? 0) === 0) {
-      focusedVerdicts.set(index, { status: 'unreached', evidence: 'coverage' });
+      const entry = { status: 'unreached', evidence: 'coverage' };
+      focusedVerdicts.set(index, entry);
+      if (!isAuditIgnore) options.checkpointStore?.record(checkpointKeyForTrial(trial), entry);
       continue;
     }
     focusedTasks.push({ index, trial, cov, switchId });
@@ -853,7 +900,9 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       if (isAuditIgnore) {
         nonCompResults.set(mutant.id, { ...mutant, status: 'ignored', statusReason: mutant.auditIgnoreReason, evidence: 'ignored', auditStatus: 'unreached' });
       } else {
-        nonCompResults.set(mutant.id, { ...mutant, status: 'unreached', evidence: 'coverage' });
+        const result = { ...mutant, status: 'unreached', evidence: 'coverage' };
+        nonCompResults.set(mutant.id, result);
+        options.checkpointStore?.record(checkpointKeyForTrial(mutant), result);
       }
       continue;
     }
@@ -886,6 +935,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       ...(reachedTests.length ? { reachedTests } : {}),
     };
     focusedVerdicts.set(index, entry);
+    if (trial.ignored === undefined) options.checkpointStore?.record(checkpointKeyForTrial(trial), entry);
     done++;
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
   };
@@ -925,7 +975,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     } else {
       const reachedTests = [...cov.covered].map(id => passedTests.get(id)).filter((t): t is NodeTestCase => Boolean(t)).map(testcase);
       const sampledPrior = sampledNonCompPriorById.get(mutant.id);
-      nonCompResults.set(mutant.id, {
+      const result = {
         ...mutant,
         durationMs, status,
         evidence: 'reexecuted',
@@ -933,7 +983,9 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
         ...(failedList ? { tests: failedList } : {}),
         ...(reachedTests.length ? { reachedTests } : {}),
         ...(sampledPrior ? { priorKilled: priorProvenance(sampledPrior) } : {}),
-      });
+      };
+      nonCompResults.set(mutant.id, result);
+      options.checkpointStore?.record(checkpointKeyForTrial(mutant), result);
     }
     done++;
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
@@ -962,8 +1014,9 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     ...focusedPrep,
     sitesWithoutReliableCoverage: new Set([...(focusedPrep.sitesWithoutReliableCoverage ?? []), ...undecidedSites]),
   } satisfies Parameters<typeof completeAnalysis>[0] : focusedPrep;
-  const focusedPrepWithSampling = standingPrep.options && sampledPriorKeys.size
-    ? { ...standingPrep, options: { ...standingPrep.options, sampledPriorKeys } }
+  // The queue has already consulted and updated the checkpoint for every settled trial.
+  const focusedPrepWithSampling = standingPrep.options
+    ? { ...standingPrep, options: { ...standingPrep.options, checkpointStore: undefined, sampledPriorKeys } }
     : standingPrep;
   const completedFocused = (focusedPrepWithSampling.trials
     ? await completeAnalysis(focusedPrepWithSampling, (trial: NodeTrialLike) => focusedVerdicts.get(trialIndexMap.get(trial)!))
@@ -988,9 +1041,6 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
           mutations: [{ rule: res.mutatorName ?? res.rule, edit: res.edit, replacement: res.replacement, evidence: res.evidence }],
         });
       }
-    }
-    if (options.checkpointStore && !res[checkpointRestoredSymbol] && res.evidence !== 'prior-report' && res.status !== 'ignored') {
-      options.checkpointStore.record(checkpointKeyForTrial(res), res);
     }
   }
 
@@ -1022,14 +1072,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     ...(!mergedMutants.length && targets.length > 0 && nonDiagnosticCount > 0 ? { scannedFiles: nonDiagnosticCount } : {}),
     ...(interrupted ? { interrupted: true, unevaluatedCount: mergedMutants.filter((m) => m.status === 'unevaluated').length } : {}),
     ...(unloadedFiles.length ? { unloadedFiles } : {}),
-    ...(options.test?.length || options['copy-exclude']?.length || options['copy-include']?.length || options.exclude?.length ? {
-      selection: {
-        tests: options.test,
-        copyExclude: options['copy-exclude'],
-        ...(options['copy-include']?.length ? { copyInclude: options['copy-include'] } : {}),
-        ...(options.exclude?.length ? { exclude: options.exclude } : {}),
-      },
-    } : {}),
+    ...nodeSelection(options),
     ...(totalActive ? { trials: {
       workers: persistent?.stats().workers ?? 0,
       inWorker,

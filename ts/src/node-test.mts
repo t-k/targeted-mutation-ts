@@ -1,5 +1,5 @@
 import { trialNodeOptions, oomReason } from './trial-memory.mjs';
-import { environmentError, type SerializedError } from './node-test-events.mjs';
+import { environmentError, lateTestError, type SerializedError } from './node-test-events.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
@@ -43,6 +43,7 @@ function extractStderrDetail(stderrText: unknown): string {
 
 // What `node-test-runner.mts` writes: the `node:test` events it kept, and the final summary.
 export interface NodeTestEvent {
+  message?: string;
   type?: string;
   file?: unknown;
   name?: unknown;
@@ -76,6 +77,7 @@ export type NodeTestCaseOutcome = {
   timeout: boolean;
   // The selected test file whose process ran the test. `file` names the helper when a helper registered it.
   testFile?: string;
+  nodeAncestorIds?: string[];
 };
 
 // One snapshot of the preload (`node-test-preload.mts`), or the mark a Worker without one left behind.
@@ -96,6 +98,7 @@ export type NodeObservation = {
 };
 
 export type NodeTestOutcome = {
+  suiteTimedOut?: boolean;
   status: string;
   statusReason?: string;
   tests: NodeTestCaseOutcome[];
@@ -153,6 +156,7 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
   const moduleErrors: string[] = [];
   const failedLoadFiles: string[] = [];
   const runtimeFailures: string[] = [];
+  const lateErrors = new Map<string, string>();
   const fileDurations: Record<string, number> = {};
   const fileErrors: Array<{ file: string; message: string }> = [];
   const tests: NodeTestCaseOutcome[] = [];
@@ -165,8 +169,7 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
   }
   // Because `concurrency: 1` runs one test file at a time, a single nesting stack keeps
   // helper-registered subtests attached to their enclosing suite even when `data.file` points to the helper.
-  let stack: Array<{ name: string; nesting: number; hasChildren: boolean }> = [];
-  const occurrences = new Map<string, number>();
+  let stack: Array<{ name: string; nesting: number; firstChild: number; hasChildren: boolean }> = [];
   let timedOut = false;
   // Tests seen since the last file summary: they belong to the file that the next one names.
   let unowned: NodeTestCaseOutcome[] = [];
@@ -175,6 +178,18 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
 
   for (const event of report.events) {
     const file = event.file ? String(event.file) : '';
+    if (event.type === 'test:diagnostic') {
+      if (file && event.message && lateTestError.test(event.message)) {
+        lateErrors.set(file, event.message);
+        const exception = /This activity created the error "([\s\S]*)" (?:and would have|which triggered)/.exec(event.message)?.[1];
+        if (exception && environmentError.test(exception)) {
+          environmentFiles.add(file);
+          errors.push(event.message);
+          fileErrors.push({ file, message: event.message });
+        }
+      }
+      continue;
+    }
     if (event.type === 'test:file-summary') {
       if (file) {
         executedFiles.add(file);
@@ -191,7 +206,7 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
     if (event.type === 'test:start') {
       while (stack.length && stack.at(-1)!.nesting >= nesting) stack.pop();
       if (stack.length) stack.at(-1)!.hasChildren = true;
-      stack.push({ name: String(event.name ?? ''), nesting, hasChildren: false });
+      stack.push({ name: String(event.name ?? ''), nesting, firstChild: tests.length, hasChildren: false });
       continue;
     }
 
@@ -229,6 +244,12 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
       const trialFailure = trial && exitCode === 1 && report.summary?.success === false &&
         failureType === 'testCodeFailure' && !event.error?.signal && Number.isInteger(event.error?.exitCode) &&
         event.error?.exitCode !== 0 && !environmentStderr && !environmentError.test(diagnostic);
+      // The file failed after its tests finished. Keep the entire test inventory for verdict().
+      const lateError = lateErrors.get(file);
+      if (trialFailure && lateError && tests.some(test => test.testFile === file)) {
+        runtimeFailures.push(lateError);
+        continue;
+      }
       const errorHeadings = [...diagnostic.matchAll(/^\s*((?:\w*Error|ERR_\w+)(?: \[[^\]]+\])?:.*)$/gm)].map(m => m[1]);
       const terminalError = errorHeadings.at(-1) ?? '';
       if (trialFailure && /^(?:Type|Range|Reference|Assertion|URI|Eval|Aggregate)Error(?: \[ERR_ASSERTION\])?:/.test(terminalError)) {
@@ -289,24 +310,31 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
       : event.todo !== undefined ? 'todo'
         : event.type === 'test:pass' ? 'passed'
           : 'failed';
-    const isExecuted = status !== 'skipped' && status !== 'todo';
-    const occKey = isExecuted ? JSON.stringify([file, fullName]) : JSON.stringify([file, fullName, status]);
-    const occurrence = occurrences.get(occKey) ?? 0;
-    occurrences.set(occKey, occurrence + 1);
-
     const outcome: NodeTestCaseOutcome = {
-      id: isExecuted ? JSON.stringify([file, fullName, occurrence]) : JSON.stringify([file, fullName, status, occurrence]),
+      // Temporary references until all enclosing tests have finished.
+      id: String(tests.length),
       project: '',
       file,
       name: fullName,
+      nodeAncestorIds: [],
       status,
       failures: status === 'failed' ? [errorMessage || 'Test failed'] : [],
       timeout: failureType === 'testTimeoutFailure',
     };
+    // Children finish before the parent gets its occurrence-specific ID.
+    if (frame) {
+      for (let i = frame.firstChild; i < tests.length; i++) tests[i].nodeAncestorIds!.push(outcome.id);
+    }
     tests.push(outcome);
     // A file that registered no test is reported as one test named after it, without a file summary.
     if (isNamedAfterFile && event.line === 1 && event.column === 1) outcome.testFile = file;
     else unowned.push(outcome);
+  }
+
+  const ids = inventoryIds(tests, false);
+  for (const test of tests) {
+    test.id = ids.get(test.id)!;
+    test.nodeAncestorIds = test.nodeAncestorIds!.map(id => ids.get(id)!);
   }
 
   const effectiveFiles = executedFiles.size > 0 ? executedFiles : registeredFiles;
@@ -364,17 +392,32 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
   };
 }
 
-// Each test by the file that ran it, its name and its occurrence there. Unlike a test ID, this does not depend on
-// which other files ran, or in what order.
-function keyedByTestFile(tests: NodeTestCaseOutcome[]): Array<[string, NodeTestCaseOutcome]> {
+// Count siblings within their actual parent registration. The temporary parent reference is
+// local to this run, so replace it with the ancestor path before comparing inventories.
+function inventoryIds(tests: NodeTestCaseOutcome[], byTestFile: boolean): Map<string, string> {
   const occurrences = new Map<string, number>();
-  return tests.map(test => {
-    const kind = test.status === 'skipped' || test.status === 'todo' ? test.status : 'executed';
-    const key = JSON.stringify([test.testFile, test.file, test.name, kind]);
+  const segments = new Map<string, (string | number)[]>();
+  for (const test of tests) {
+    const segment = [test.file, test.name];
+    if (byTestFile) segment.unshift(test.testFile ?? '');
+    if (test.status === 'skipped' || test.status === 'todo') segment.push(test.status);
+    const key = JSON.stringify([test.nodeAncestorIds?.[0], segment]);
     const occurrence = occurrences.get(key) ?? 0;
     occurrences.set(key, occurrence + 1);
-    return [`${key}#${occurrence}`, test];
-  });
+    segments.set(test.id, [...segment, occurrence]);
+  }
+  const ids = new Map<string, string>();
+  for (const test of tests) {
+    const segment = segments.get(test.id)!;
+    const ancestors = test.nodeAncestorIds ?? [];
+    ids.set(test.id, JSON.stringify(ancestors.length ? [segment, ...ancestors.map(id => segments.get(id))] : segment));
+  }
+  return ids;
+}
+
+function keyedByTestFile(tests: NodeTestCaseOutcome[]): Array<[string, NodeTestCaseOutcome]> {
+  const ids = inventoryIds(tests, true);
+  return tests.map(test => [ids.get(test.id)!, test]);
 }
 
 // A trial that ran only some of the test files, in its own order, against the baseline of all of them: the trial's
@@ -411,7 +454,8 @@ export function nodeTestCommand(
     workspace: root,
     files: testsToRun,
     report,
-    timeout: Math.max(100, timeout - 1_000),
+    // Only the supervisor enforces the baseline budget. Explicit test timeouts remain local.
+    ...(trial ? { timeout: Math.max(100, timeout - 1_000) } : {}),
     ...(bail ? { bail } : {}),
     ...(recordObservations ? { execArgv: ['--import', preloadScriptUrl] } : {}),
   }), 'utf8');
@@ -477,6 +521,7 @@ function nodeTestOutcome(
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
     return {
       status: 'timeout',
+      suiteTimedOut: true,
       statusReason: `Node test runner timed out after ${Math.round(timeout / 1000)}s`,
       output,
       tests: [],

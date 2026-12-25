@@ -1,6 +1,26 @@
 {
   "models": [
     {
+      "cfg": "NodeProgress.cfg",
+      "module": "NodeProgress.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "NodeProgressDeferred.cfg",
+      "module": "NodeProgress.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "Durable"
+    },
+    {
+      "cfg": "NodeProgressRetry.cfg",
+      "module": "NodeProgress.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SingleAttempt"
+    },
+    {
       "cfg": "ArrayAssignmentTarget.cfg",
       "module": "ArrayAssignmentTarget.tla",
       "expect": "pass",

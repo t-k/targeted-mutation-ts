@@ -94,5 +94,8 @@ export function serializeTestEvent(workspace: string, type: string, data: NodeTe
   return entry;
 }
 
+// Node reports exceptions after a test has ended through a diagnostic and a separate file failure.
+export const lateTestError = /triggered an (?:uncaughtException|unhandledRejection) event(?:, caught by the test runner)?\.$/;
+
 // Check every chunk before the runner discards the middle of long diagnostics.
 export const environmentError = /\b(?:EADDRINUSE|EADDRNOTAVAIL|ECONNREFUSED|ECONNRESET|ECONNABORTED|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|EMFILE|ENFILE|ENOSPC|ENOMEM|EAGAIN|ENOENT|EACCES|EPERM|EROFS|EIO|ERR_UNKNOWN_BUILTIN_MODULE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PACKAGE_[A-Z_]+|ERR_UNSUPPORTED_DIR_IMPORT|ERR_UNKNOWN_FILE_EXTENSION|Cannot find (?:module|package)|SyntaxError|socket hang up|out of memory)\b/i;

@@ -154,6 +154,7 @@ interface ReportedBaseline {
   reason?: unknown;
   tests?: number | unknown[];
   timeoutSeconds?: number;
+  suiteTimedOut?: boolean;
   output?: string;
   files?: unknown;
   failedTests?: Array<{ file?: unknown; name?: unknown; failures?: unknown[] }>;
@@ -633,7 +634,7 @@ export function browserBaselineSummary(baseline: ReportedBaseline = {}): string 
 
 function describeBaseline(baseline: ReportedBaseline = {}, runner?: string): string[] {
   const collectedLine = formatCollectedFiles(baseline.files);
-  if (baseline.status === 'timeout') {
+  if (baseline.status === 'timeout' && baseline.suiteTimedOut !== false) {
     const limit = baseline.timeoutSeconds !== undefined ? ` after ${baseline.timeoutSeconds}s` : '';
     const errors = baseline.errors?.length ? baseline.errors : baseline.statusReason ? [baseline.statusReason] : [];
     const startup = baseline.startedTests === 0 || /before any tests ran|No tests ran/i.test(String(errors[0]));

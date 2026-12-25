@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { run } from 'node:test';
-import { canonicalPath, environmentError, isTestEvent, normalizeFile, serializeTestEvent, type RunnerEventEntry } from './node-test-events.mjs';
+import { canonicalPath, environmentError, lateTestError, isTestEvent, normalizeFile, serializeTestEvent, type RunnerEventEntry } from './node-test-events.mjs';
 
 const manifestPath = process.argv[2];
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -35,6 +35,10 @@ async function runFiles(selected: string[]): Promise<{ summary: RunSummary | nul
     ...(execArgv ? { execArgv } : {}),
   });
   for await (const { type, data } of stream) {
+    if (type === 'test:diagnostic' && lateTestError.test(data.message)) {
+      events.push({ type, file: normalizeFile(workspace, data.file), message: data.message });
+      continue;
+    }
     if (type === 'test:stderr') {
       const file = normalizeFile(workspace, data.file) ?? '';
       const current = stderrByFile.get(file) ?? '';

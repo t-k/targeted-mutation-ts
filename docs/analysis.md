@@ -67,6 +67,10 @@ If an edit survived a source rewrite but remains `unevaluated`, the evaluation i
 
 In a Playwright session, a managed web server that does not stop or start for an isolated trial is such a breakdown: the trial is `error`, the session is reported with `sessionFailure`, and the evaluation is `incomplete`. When each trial is one source rewrite (`--runner playwright --audit`, or a session that fell back), the run does not record which edits the tests reached, so `--require-exercised` counts only kills there. A survivor that `--spec` does not name is reported like any other. A server that does not stop after a trial makes the trial an `error` unless a test had already failed; the kill is then checked without the edit like any other isolated kill, and the session is still reported incomplete.
 
+With `--runner node`, an empty edit selection skips the baseline. A timed-out instrumented baseline stops the analysis. Increase `--baseline-timeout` or select fewer files with `--test`. The runner warns once and ignores `--deterministic`. Each completed reusable trial is appended to `--checkpoint` before progress is reported.
+
+A failed Node test can prevent registration of its subtests. Missing descendants of a previously passing test that now fails are allowed within the same test file. Other missing tests still make the inventory unstable. When Node reports an exception after a test ends, the runner matches the diagnostic to the failed file and checks the individual tests against the baseline.
+
 On `--runner node`, a trial that fails through an `uncaughtException`, an `unhandledRejection` or a failed hook is a kill: the baseline passed, so the suite reacted to the edit. A recognized runtime exception such as a `TypeError` during loading or a nonzero exit from a file-only test also counts as a kill. Signals, syntax errors, missing modules and environment failures remain errors. These failures in the baseline are baseline errors.
 
 When an unstable trial has a different test inventory, `statusReason` shows up to three missing, extra or renamed tests and counts any remaining differences. A rename requires a matching test ID.
