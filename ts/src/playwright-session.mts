@@ -820,8 +820,9 @@ async function runSession() {
       replayIndexed = indexPlaywrightBaseline(replayPass.records, passedTests, [], timingByTest);
       const t1 = comparisonRecordsToTrace(indexed.normalized, passedTests, []);
       const t2 = comparisonRecordsToTrace(replayIndexed.normalized, passedTests, []);
+      const observationRows = (rows: typeof t1.rows) => rows.filter(row => !('loadedFiles' in row));
       deterministicStable = JSON.stringify(indexed.normalized.map(r => r.comparisons)) ===
-        JSON.stringify(replayIndexed.normalized.map(r => r.comparisons)) && sameObservations(t1.rows, t2.rows);
+        JSON.stringify(replayIndexed.normalized.map(r => r.comparisons)) && sameObservations(observationRows(t1.rows), observationRows(t2.rows));
       if (deterministicStable) {
         // Record independent `__tmtCover` per-test switch hits from the 2nd replay pass for `matchesFocusedCoverage`.
         deterministicCoverageByKey = {};
@@ -875,6 +876,7 @@ async function runSession() {
     comparisonRecords: indexed.normalized.map(r => ({
       comparisons: r.comparisons,
       loadedComparisons: r.loadedComparisons,
+      loadedFiles: r.loadedFiles,
     })),
     ...(serverStaticComparisonKeys.length ? { serverStaticComparisonKeys } : {}),
     ...(deterministicStable !== undefined ? { deterministicStable } : {}),

@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,7 +42,7 @@ describe('dogfood issues 001-007 and review regressions', () => {
     try {
       globalThis.__stryker__ = { currentTestId: 't1' };
       globalThis[sessionSym] = { phase: 'baseline' };
-      const fn = new Function(rendered.output.replace('export function wrap()', 'function wrap()') + '\nreturn wrap();');
+      const fn = new Function(stripTypeScriptTypes(rendered.output).replace('export function wrap()', 'function wrap()') + '\nreturn wrap();');
       const result = fn();
       assert.equal(Object.getPrototypeOf(result), Object.prototype);
       const observed = globalThis.__stryker__.observed?.[copyMutant.id];

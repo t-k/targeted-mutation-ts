@@ -62,7 +62,7 @@ test('a single line selects the same site as a one-line range', () => {
   for (const malformed of ['src/eligibility.ts', 'src/eligibility.ts:0', 'src/eligibility.ts:2-1', 'src/eligibility.ts:1-']) {
     const run = cli('analyze', 'fixtures/eligibility', '--lines', malformed);
     assert.equal(run.status, 1);
-    assert.equal(run.stderr, 'Expected --lines FILE:FROM-TO\n');
+    assert.equal(run.stderr, `Invalid --lines ${JSON.stringify(malformed)}: expected FILE:N or FILE:FROM-TO\n`);
   }
 });
 

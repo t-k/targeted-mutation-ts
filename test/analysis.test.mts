@@ -291,3 +291,38 @@ test('comparison gaps preserve observed operands for assertion suggestions', () 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a sibling comparison proves file load without proving reach', async () => {
+  const { planFocusedTrials } = await import('../src/analysis.mjs');
+  const { extract } = await import('../src/extract.mjs');
+  const input = Buffer.from('export function check(i, count) { return i >= 0 && i < count }');
+  const subjects = ['a.ts', 'b.ts'].map(file => ({
+    file, input, sites: extract(input, { file, mode: 'module' }).candidates.map((site, i) => ({ ...site, id: file + i })),
+  }));
+  const identity = { id: 't', file: 'test.ts', project: '', status: 'passed' };
+  for (const row of [{ loaded: ['a.ts0'] }, { site: 'a.ts0', identity, operands: [1, 0] as [number, number], result: true, operator: '>=' }]) {
+    const trials = planFocusedTrials(subjects, [row], { tests: [identity] }, {}, false);
+    for (const file of ['a.ts', 'b.ts']) {
+      const trial = trials.find(t => t.site.id === file + '1')!;
+      assert.equal(trial.observation.rows.length, 0);
+      assert.equal(trial.observation.loaded, file === 'a.ts');
+    }
+  }
+});
+
+test('file load evidence distinguishes an unreached comparison from an unloaded file', async () => {
+  const { prepareAnalysisFromTrace, completeAnalysis } = await import('../src/analysis.mjs');
+  const { comparisonRecordsToTrace } = await import('../src/playwright-bridge.mjs');
+  const file = 'src/eligibility.ts';
+  const baseline = { status: 'passed', tests: [] };
+  const prepare = (trace: ReturnType<typeof comparisonRecordsToTrace>['rows']) =>
+    prepareAnalysisFromTrace('fixtures/eligibility', [file], { runner: 'node' }, { baseline, trace });
+  const { subjects } = prepare([]);
+  for (const loaded of [true, false]) {
+    const { rows } = comparisonRecordsToTrace([{ loadedFiles: [loaded ? file : 'other.ts'] }], new Map(), subjects);
+    const report = await completeAnalysis(prepare(rows), () => ({ status: 'survived' }));
+    const [mutant] = report.mutants;
+    assert.equal(mutant.status, loaded ? 'unreached' : 'unevaluated');
+    assert.equal(mutant.statusReason, loaded ? undefined : 'Source file was not loaded by the baseline tests');
+  }
+});

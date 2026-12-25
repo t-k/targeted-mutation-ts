@@ -367,6 +367,7 @@ test('Playwright doctor keeps explicit selections and suggests only the nested b
   assert.ok(codes(auto).includes('playwright-config'));
   assert.ok(codes(auto).includes('playwright-version'));
   const explicit = diagnoseProject(root, ['src/age.ts'], { runner, config: 'pkg/playwright.config.ts', test: ['pkg/checks/1.spec.ts', 'pkg/checks/2.spec.ts'] });
+  assert.ok(!codes(explicit).includes('playwright-config'));
   assert.match(explicit.recommended.command, /--config pkg\/playwright.config.ts --test pkg\/checks\/1.spec.ts --test pkg\/checks\/2.spec.ts/);
 });
 

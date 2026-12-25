@@ -284,3 +284,38 @@ test('a shift switch compares against the right side moved by the active amount,
     }
   }
 });
+
+test('warm comparison switches typecheck strictly and leave JavaScript parseable', () => {
+  const ts = loadTypeScript();
+  const options = { strict: true, noImplicitAny: true, noEmit: true, target: ts.ScriptTarget.ESNext, types: [], jsx: ts.JsxEmit.Preserve };
+  const host = ts.createCompilerHost(options);
+  const read = host.readFile;
+  const files = new Map<string, string>();
+  for (const ext of ['ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs']) {
+    const file = 'check.' + ext;
+    const typed = ext.includes('t');
+    const source = ext === 'tsx'
+      ? 'const globalThis = {}; export function check(a: number, b: number, c: boolean) { return <>{!(a > 1 && b < 2) || c}</>; }'
+      : typed ? 'export function check(i: number, count: number) { return i < count && i === 1; }' : 'function check(i, count) { return i < count && i === 1; }';
+    const { output } = renderBuiltinSwitches(source, file, undefined, { shifts: true, trackLoadedFile: true, recordComparisons: true, targeted: true, returns: true });
+    assert.match(output, /loadedComparisons/);
+    if (ext === 'tsx') assert.match(output, /__tmtVal/);
+    if (typed) files.set(file, output);
+    else new vm.Script(output);
+  }
+  host.readFile = file => files.get(file) ?? read(file);
+  const program = ts.createProgram([...files.keys()], options, host);
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d => [d.code, d.messageText]), []);
+});
+
+test('a strict ES2019 module can register switches when globalThis is shadowed', () => {
+  const ts = loadTypeScript();
+  const source = 'const globalThis = {}; export const check = (i: number) => i < 2;';
+  const { output } = renderBuiltinSwitches(source, 'shadow.ts', undefined, { trackLoadedFile: true });
+  const { outputText } = ts.transpileModule(output, {
+    compilerOptions: { target: ts.ScriptTarget.ES2019, module: ts.ModuleKind.CommonJS },
+  });
+  const state = { loadedFiles: [] };
+  vm.runInNewContext(outputText, { exports: {}, __stryker__: state });
+  assert.deepEqual(state.loadedFiles, ['shadow.ts']);
+});

@@ -47,7 +47,7 @@ type CliReport = Omit<Partial<AnalysisReport>, 'diagnostics' | 'extraction' | 'm
   };
   suppressed?: {
     ambiguous?: Array<{ id?: string; file?: string; line?: number; baselineLine?: number }>;
-    mismatched?: Array<{ id?: string; file?: string; expectedComparison?: string; actualComparison?: string }>;
+    mismatched?: Array<{ id?: string; file?: string; expectedComparison?: string; actualComparison?: string; expectedReplacement?: string; actualReplacement?: string }>;
     migrated?: unknown[];
   };
   [key: string]: unknown;
@@ -955,10 +955,16 @@ try {
       }
       if (result.suppressed?.mismatched?.length) {
         for (const item of result.suppressed.mismatched) {
-          const expected = item.expectedComparison ? `expected "${item.expectedComparison}"` : 'different baseline metadata';
-          const actual = item.actualComparison ? `found "${item.actualComparison}"` : 'current finding differed';
+          let difference = 'baseline metadata differed';
+          if (item.expectedComparison !== item.actualComparison) {
+            const expected = item.expectedComparison ? `expected "${item.expectedComparison}"` : 'different baseline metadata';
+            const actual = item.actualComparison ? `found "${item.actualComparison}"` : 'current finding differed';
+            difference = `${expected}, ${actual}`;
+          } else if (item.expectedReplacement !== undefined) {
+            difference = `expected replacement ${JSON.stringify(item.expectedReplacement)}, found ${JSON.stringify(item.actualReplacement)}`;
+          }
           process.stderr.write(
-            `Warning: Baseline entry ${item.id} (${item.file || 'unknown file'}) was not applied because ${expected}, ${actual}. Re-generate the baseline with --write-baseline to review and update suppressed entries.\n`,
+            `Warning: Baseline entry ${item.id} (${item.file || 'unknown file'}) was not applied because ${difference}. Re-generate the baseline with --write-baseline to review and update suppressed entries.\n`,
           );
         }
       }

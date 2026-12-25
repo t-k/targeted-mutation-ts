@@ -60,6 +60,7 @@ interface TraceRow {
   identity?: TestCaseInfo;
   concurrent?: boolean;
   loaded?: string[];
+  loadedFiles?: string[];
   hit?: string;
   [key: string]: unknown;
 }
@@ -186,6 +187,7 @@ interface IndexedObservations {
   tests: Map<string, TestCaseInfo>;
   bySite: Map<string, TraceRow[]>;
   loaded: Set<string>;
+  loadedFiles: Set<string>;
 }
 
 interface MatchedObservations {
@@ -821,6 +823,7 @@ function indexObservations(trace: TraceRow[] | null | undefined, baseline: { tes
   const tests = new Map<string, TestCaseInfo>(baseline.tests.filter((test) => test.status === 'passed').map((test) => [identity(test), test]));
   const bySite = new Map<string, TraceRow[]>();
   const loaded = new Set<string>();
+  const loadedFiles = new Set<string>();
   for (const row of trace ?? []) {
     if (typeof row?.site === 'string') {
       let rows = bySite.get(row.site);
@@ -828,8 +831,9 @@ function indexObservations(trace: TraceRow[] | null | undefined, baseline: { tes
       rows.push(row);
     }
     if (Array.isArray(row?.loaded)) for (const site of row.loaded) loaded.add(site);
+    if (Array.isArray(row?.loadedFiles)) for (const file of row.loadedFiles) loadedFiles.add(file);
   }
-  return { tests, bySite, loaded };
+  return { tests, bySite, loaded, loadedFiles };
 }
 
 function validComparisonRow(site: CandidateSite, row: TraceRow): boolean {
@@ -852,7 +856,7 @@ function integerBoundaryPinned({ site, observation }: { site: CandidateSite; obs
   return false;
 }
 
-function matchObservations(site: CandidateSite, { tests, bySite, loaded }: IndexedObservations): MatchedObservations {
+function matchObservations(site: CandidateSite, { tests, bySite, loaded }: IndexedObservations, fileLoaded = loaded.has(site.id)): MatchedObservations {
   const rows = bySite.get(site.id) ?? [];
   const observed = new Map<string, [number, number][]>();
   let complete = rows.length > 0;
@@ -867,7 +871,7 @@ function matchObservations(site: CandidateSite, { tests, bySite, loaded }: Index
     }
   }
   const values = complete ? undefined : comparedValues(site, rows, tests);
-  return { observed, rows, complete, tests, loaded: loaded.has(site.id), ...(values ? { values } : {}) };
+  return { observed, rows, complete, tests, loaded: fileLoaded, ...(values ? { values } : {}) };
 }
 
 // Every evaluation of the comparison with the values it compared, or nothing when one of them cannot be read back:
@@ -1044,12 +1048,15 @@ export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyA
   const marginRequests: VariableMarginInfo[] = [];
   const observations = indexObservations(trace as TraceRow[] | null | undefined, baseline);
   for (const subject of subjects as AnalysisSubject[]) {
+    // A trace can omit the load marker for an individual comparison.
+    const fileLoaded = observations.loadedFiles.has(subject.file) ||
+      subject.sites.some(({ id }) => observations.loaded.has(id) || observations.bySite.has(id));
     const lookupThreshold = thresholdLookup(subject);
     const lookupReachability = subjectReachability(subject.file, subject.input);
     const isConstantAt = constantThresholdLookup(subject.file, subject.input);
     const charsBefore = (byte: number): number => subject.input.subarray(0, byte).toString('utf8').length;
     for (const site of subject.sites) {
-      const observation = matchObservations(site, observations);
+      const observation = matchObservations(site, observations, fileLoaded);
       const tightened = observationsIncomplete ? null : tightenComparison(subject.input, site, observation, Boolean(displaceThresholds)) as Partial<FocusedTrial> | null;
       const callable = observationsIncomplete ? null : callableThreshold(subject, site, observation, specification, lookupThreshold);
       const constant = observationsIncomplete ? null : constantThreshold(site, observation, callable);

@@ -142,6 +142,7 @@ export type BridgeTraceRow = {
   operator?: string;
   concurrent?: boolean;
   loaded?: string[];
+  loadedFiles?: string[];
 };
 
 export function createEmptyBucket(): RealmBucket {
@@ -426,10 +427,12 @@ export function comparisonRecordsToTrace(
   }
   const rows: BridgeTraceRow[] = [];
   const loadedIds = new Set<string>();
+  const loadedFiles = new Set<string>();
   const overflowSites = new Set<string>();
 
   // Records come from worker files and session events, and each caller has its own type for them.
   for (const record of (records ?? []) as Array<WorkerRecord | null | undefined>) {
+    for (const file of record?.loadedFiles ?? []) loadedFiles.add(file);
     for (const cmpKey of record?.loadedComparisons ?? []) {
       for (const site of sitesByKey.get(cmpKey) ?? []) loadedIds.add(site.id);
     }
@@ -464,6 +467,7 @@ export function comparisonRecordsToTrace(
       }
     }
   }
+  if (loadedFiles.size) rows.unshift({ loadedFiles: [...loadedFiles] });
   if (loadedIds.size) rows.unshift({ loaded: [...loadedIds] });
   return { rows, overflowSites };
 }

@@ -1615,7 +1615,17 @@ export function applyBaseline(report: BaselineReport, baseline: Set<string> | Pa
   const matches = new Map<AnnotatedBaselineDiagnostic, string>();
   const consumedIds = new Set<string>();
   const migrated: Array<{ from: string; to: string; file: string; comparison: string | undefined }> = [];
-  const mismatched: Array<{ id: string; findingId: string; file: string; expectedComparison?: string; actualComparison?: string }> = [];
+  const mismatched: ReturnType<typeof mismatchDetails>[] = [];
+  function mismatchDetails(id: string, entry: BaselineEntry, diagnostic: AnnotatedBaselineDiagnostic) {
+    const replacement = diagnostic.mutations?.[0]?.replacement;
+    return {
+      id, findingId: diagnostic.findingId, file: normalizePosixPath(diagnostic.location?.file),
+      ...(entry.comparison ? { expectedComparison: entry.comparison } : {}),
+      ...(diagnostic.comparison?.expression ? { actualComparison: diagnostic.comparison.expression } : {}),
+      ...(entry.replacement !== undefined && replacement !== undefined && entry.replacement !== String(replacement)
+        ? { expectedReplacement: entry.replacement, actualReplacement: String(replacement) } : {}),
+    };
+  }
   const ambiguous: Array<{ id: string; file: string; line?: number; baselineLine?: number }> = [];
   const unambiguous = partialScope ? createPartialScopeGuard(baselineEntries, scope) : () => true;
   function reserve(diagnostic: AnnotatedBaselineDiagnostic, matchedId: string | null): void {
@@ -1666,13 +1676,7 @@ export function applyBaseline(report: BaselineReport, baseline: Set<string> | Pa
       if (!entry || baselineEntryMatchesDiagnostic(entry, diagnostic)) {
         matchedId = diagnostic.findingId;
       } else {
-        mismatched.push({
-          id: diagnostic.findingId,
-          findingId: diagnostic.findingId,
-          file: normalizePosixPath(diagnostic.location?.file),
-          ...(entry.comparison ? { expectedComparison: entry.comparison } : {}),
-          ...(diagnostic.comparison?.expression ? { actualComparison: diagnostic.comparison.expression } : {}),
-        });
+        mismatched.push(mismatchDetails(diagnostic.findingId, entry, diagnostic));
       }
     }
     if (!matchedId && legacyNullishId && diagnostic.kind === 'INPUT GAP' && baselineIds.has(legacyNullishId) && !consumedIds.has(legacyNullishId)) {
@@ -1708,13 +1712,7 @@ export function applyBaseline(report: BaselineReport, baseline: Set<string> | Pa
       } else if (candidateLegacyIds.length) {
         const entry = entriesById.get(candidateLegacyIds[0]);
         if (entry && baselineEntryHasMetadata(entry)) {
-          mismatched.push({
-            id: candidateLegacyIds[0],
-            findingId: diagnostic.findingId,
-            file: normalizePosixPath(diagnostic.location?.file),
-            ...(entry.comparison ? { expectedComparison: entry.comparison } : {}),
-            ...(diagnostic.comparison?.expression ? { actualComparison: diagnostic.comparison.expression } : {}),
-          });
+          mismatched.push(mismatchDetails(candidateLegacyIds[0], entry, diagnostic));
         }
       }
     }

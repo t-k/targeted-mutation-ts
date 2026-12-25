@@ -353,6 +353,9 @@ test('scoped baselines match implicit and explicit defaults for repeated compari
     }
     const legacyPath = join(dir, 'legacy.json');
     const saved = JSON.parse(readFileSync(join(dir, 'implicit.json'), 'utf8'));
+    writeFileSync(legacyPath, JSON.stringify({ ...saved, findings: saved.findings.map(entry => ({ ...entry, replacement: '<=' })) }));
+    const mismatch = analyze('--baseline', legacyPath);
+    assert.match(mismatch.stderr, /expected replacement "<=", found ">="/);
     writeFileSync(join(dir, 'test/b.test.mjs'), readFileSync(join(dir, 'test/a.test.mjs')));
     // Frozen v0.17.1 digests for omitted defaults and explicit --mutators targeted.
     for (const [digest, flags] of [

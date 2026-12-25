@@ -590,10 +590,10 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   }
   let selectedConfig = runner.name === 'node' || options.configFromProject ? undefined : options.config;
   if (runner.name === 'playwright') {
-    if (!runner.configFiles.some(file => /^playwright\.config\.[cm]?[jt]s$/.test(file))) {
-      if (!options.config && runner.configFiles.length === 1) selectedConfig = runner.configFiles[0];
+    if (!options.config && !runner.configFiles.some(file => /^playwright\.config\.[cm]?[jt]s$/.test(file))) {
+      if (runner.configFiles.length === 1) selectedConfig = runner.configFiles[0];
       warnings.push({ code: 'playwright-config', level: 'warning', message: 'No default Playwright configuration found at the project root.',
-        suggestion: options.config ? 'Using --config ' + shellArgument(printable(options.config)) : runner.configFiles.length ? runner.configFiles.map(file => '--config ' + shellArgument(printable(file))).join(' or ') : 'Pass --config <path> to select the browser suite.' });
+        suggestion: runner.configFiles.length ? runner.configFiles.map(file => '--config ' + shellArgument(printable(file))).join(' or ') : 'Pass --config <path> to select the browser suite.' });
     }
     const version = runner.version?.match(/^(\d+)\.(\d+)/);
     if (version && (+version[1] < 1 || (+version[1] === 1 && +version[2] < 65))) {

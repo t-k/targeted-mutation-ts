@@ -464,7 +464,7 @@ export function selectScope(rawRoot: string, files: string[] = [], { config, run
     const match = /^(.*):(\d+)(?:-(\d+))?$/.exec(entry);
     if (match) match[3] ??= match[2];
     if (!match || !Number.isSafeInteger(+match[2]) || !Number.isSafeInteger(+match[3]) || +match[2] < 1 || +match[2] > +match[3]) {
-      throw new Error('Expected --lines FILE:FROM-TO');
+      throw new Error(`Invalid --lines ${JSON.stringify(entry)}: expected FILE:N or FILE:FROM-TO`);
     }
     const file = sourceFile(match[1]);
     const fromLine = +match[2];

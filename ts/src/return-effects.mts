@@ -74,8 +74,8 @@ export function returnFinding(effect: Omit<Extract<ReturnEffect, { status: 'chan
 
 // The helper a rendered file calls with every value a watched function returns or throws. It records only where the
 // session asked for it, runs no getter, trap or method of the value, and gives the value back.
-export const returnHelper = (name: string, scope: string): string => `
-function ${name}(key, value, args, thrown) {
+export const returnHelper = (name: string, scope: string, { params, annotation }: { params: (names: string) => string; annotation: string }): string => `
+function ${name}(${params('key, value, args, thrown')}) {
   var scope = ${scope}, ns = scope.__stryker__;
   if (!ns || !ns.returned || !ns.currentTestId) return value;
   try {
@@ -84,7 +84,7 @@ function ${name}(key, value, args, thrown) {
     if (entry.over || ++entry.n > 1000) { entry.over = true; return value; }
     var types = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:util').types : null;
     var left = 100, unknown = {}, own = scope.Object.getOwnPropertyDescriptor;
-    var primitive = function (v) {
+    var primitive = function (${params('v')}) {
       if (v === null) return 'null';
       var type = typeof v;
       if (type === 'number') return v === 0 && 1 / v < 0 ? '-0' : '' + v;
@@ -93,7 +93,7 @@ function ${name}(key, value, args, thrown) {
       if (type === 'string' && v.length <= 1000) return scope.JSON.stringify(v);
       throw unknown;
     };
-    var describe = function (v, depth) {
+    var describe = function (${params('v, depth')})${annotation} {
       if (v === null || typeof v !== 'object') return primitive(v);
       if (!types || types.isProxy(v) || --left < 0 || depth > 4) throw unknown;
       var proto = scope.Object.getPrototypeOf(v), isList = scope.Array.isArray(v), parts = [], i, d;

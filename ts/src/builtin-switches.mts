@@ -140,19 +140,24 @@ interface PreparedSource {
 // Runtime switches for the built-in mutation set. Expressions become `on(id) ? mutated : (cover(id), original)`;
 // blocks, case clauses and removable statements become `if (on(id)) mutated else { cover(id); original }`.
 // The helpers speak the test session's protocol: one active mutation and per-test hit counts.
-const helpers = (on: string, cover: string, shift: string, scope: string, cmp: string, loadedComparisons: string[] = [], fileId: string = '', opt: string = '', cond: string = '', rel: string = '', prop: string = '', mark: string = '', path: string = '', handler: string = '', option: string = '') => `
-function ${shift}(value) {
+interface HelperSyntax {
+  params: (names: string) => string;
+  dynamic: (name: string) => string;
+  annotation: string;
+}
+const helpers = ({ params, dynamic, annotation }: HelperSyntax, on: string, cover: string, shift: string, scope: string, cmp: string, loadedComparisons: string[] = [], fileId: string = '', opt: string = '', cond: string = '', rel: string = '', prop: string = '', mark: string = '', path: string = '', handler: string = '', option: string = '') => `
+function ${shift}(${params('value')}) {
   var scope = ${scope}, by = (scope.__stryker__ && scope.__stryker__.shift) || 0;
   if (typeof by !== 'object') return value + by;
   return by.to[0] === 'string' ? by.to[1] : by.to[0] === 'bigint' ? scope.BigInt(by.to[1]) : +by.to[1];
 }
-function ${on}(id) {
+function ${on}(${params('id')}) {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
   if (ns.activeMutant !== id) return false;
   if (ns.hitCount !== void 0 && ++ns.hitCount > ns.hitLimit) throw new Error('Mutation hit limit reached (' + ns.hitCount + ')');
   return true;
 }
-function ${cover}() {
+function ${cover}(${annotation ? '..._ids: string[]' : ''}) {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
   ${mark}
   var coverage = ns.mutantCoverage || (ns.mutantCoverage = { static: {}, perTest: {} });
@@ -173,13 +178,13 @@ function ${cover}() {
     if (lf.indexOf(fid) < 0) lf.push(fid);
   }
 })();
-${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
+${loadedComparisons.length ? `function ${cmp}(${params('site, op, lhs, rhs')}) {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
   var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
   var rec = state && (state.phase === 'baseline' || state.phase === 'boot');
   var safe = rec && typeof lhs === 'number' && typeof rhs === 'number' && lhs % 1 === 0 && rhs % 1 === 0 &&
     lhs >= -9007199254740991 && lhs <= 9007199254740991 && rhs >= -9007199254740991 && rhs <= 9007199254740991;
-  function diffCmp(a1, b1, a2, b2) {
+  function diffCmp(${params('a1, b1, a2, b2')}) {
     var r1 = ((a1 % 4) + 4) % 4, q1 = (a1 - r1) / 4;
     var s1 = ((b1 % 4) + 4) % 4, p1 = (b1 - s1) / 4;
     var dq1 = q1 - p1, dr1 = r1 - s1;
@@ -191,7 +196,7 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
     return dq1 < dq2 ? -1 : dq1 > dq2 ? 1 : dr1 < dr2 ? -1 : dr1 > dr2 ? 1 : 0;
   }
   // A value that is no safe integer is kept as text, a Date by its own time: valueOf is not called again.
-  function keep(value) {
+  function keep(${params('value')}) {
     var type = typeof value;
     if (type === 'number' || type === 'bigint') return [type, scope.String(value)];
     if (type === 'string') return value.length > 256 ? null : [type, value];
@@ -241,7 +246,7 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
   var items = ${JSON.stringify(loadedComparisons)};
   for (var i = 0; i < items.length; i++) if (loaded.indexOf(items[i]) < 0) loaded.push(items[i]);
 })();
-` : ''}${opt ? `function ${opt}(id, val, isInner, hasOuter) {
+` : ''}${opt ? `function ${opt}(${params('id, val, isInner, hasOuter')}) {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
   if (isInner && ns.__optShort) {
     if (!hasOuter) ns.__optShort = 0;
@@ -267,7 +272,7 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
   } catch (ignoreOptErr) {}
   return val;
 }
-` : ''}${cond ? `function ${cond}(tId, fId, truthMode, val) {
+` : ''}${cond ? `function ${cond}(${params('tId, fId, truthMode, val')}) {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
   try {
     var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
@@ -302,19 +307,19 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
   } catch (ignoreCondErr) {}
   return val;
 }
-` : ''}${rel ? `function ${rel}(op, a, b) {
+` : ''}${rel ? `function ${rel}(${params('op, a, b')}) {
   var ta = typeof a, tb = typeof b;
   var pa = a === null || a === void 0 || ta === 'number' || ta === 'string' || ta === 'boolean' || ta === 'bigint';
   var pb = b === null || b === void 0 || tb === 'number' || tb === 'string' || tb === 'boolean' || tb === 'bigint';
   if (!pa || !pb) throw { __tmtRelAbort: 1 };
   return op === '<' ? a < b : op === '<=' ? a <= b : op === '>' ? a > b : a >= b;
 }
-` : ''}${prop ? `function ${prop}(obj, key) {
+` : ''}${prop ? `function ${prop}(${params('obj, key')}) {
   var scope = ${scope};
   if (obj === null || obj === void 0) throw { __tmtPropAbort: 1 };
   var t = typeof obj;
   if (t !== 'object' && t !== 'function') throw { __tmtPropAbort: 1 };
-  var ut = ${prop}.u !== void 0 ? ${prop}.u : (${prop}.u = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:util').types : null);
+  var ut = ${dynamic(prop)}.u !== void 0 ? ${dynamic(prop)}.u : (${dynamic(prop)}.u = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:util').types : null);
   var isProxy = ut ? ut.isProxy : null;
   if (!isProxy || isProxy(obj)) throw { __tmtPropAbort: 1 };
   var d = scope.Object.getOwnPropertyDescriptor(obj, key);
@@ -329,10 +334,10 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
   if ('value' in d) return d.value;
   throw { __tmtPropAbort: 1 };
 }
-` : ''}${path ? `function ${path}(id, failed, error, startedIn) {
+` : ''}${path ? `function ${path}(${params('id, failed, error, startedIn')}) {
   // Which tests start the protected code (failed is 0) and in which of them its error path runs (1).
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
-  function kindOf(value) {
+  function kindOf(${params('value')}) {
     if (value === null || typeof value !== 'object') return value === null ? 'null' : typeof value;
     var types = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:util').types : null;
     if (!types || !types.isNativeError(value)) return 'object';
@@ -355,19 +360,19 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
     if (failed && !entry.differ) entry.differ = [kindOf(error)];
   } catch (ignorePathErr) {}
 }
-` : ''}${handler ? `function ${handler}(id, fn) {
+` : ''}${handler ? `function ${handler}(${params('id, fn')}) {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
   var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
   if (typeof fn !== 'function' || !state || state.phase !== 'baseline') return fn;
   // The handler runs later, maybe while another test is the current one.
   var startedIn = ns.currentTestId || '';
   ${path}(id, 0, void 0, startedIn);
-  return function (error) {
+  return function (${annotation ? 'this: any, error: any' : 'error'}) {
     ${path}(id, 1, error, startedIn);
     return scope.Reflect.apply(fn, this, arguments);
   };
 }
-` : ''}${option ? `function ${option}(dropped, options) {
+` : ''}${option ? `function ${option}(${params('dropped, options')}) {
   // Whether each option had a value. Text is named by its type alone: an option can hold a token.
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
   try {
@@ -393,45 +398,45 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
 // function, and returns what the expression gives: with the active edit when one of the site's edits is on. While
 // the baseline is recorded it also notes, for every edit of the site and per test, whether the edit would have
 // given the same value after evaluating the same operands.
-const probe = (see: string, table: string, cover: string, scope: string, rows: ProbeRow[], mark: string) => `
-function ${table}(i) {
-  return (${table}.rows || (${table}.rows = ${JSON.stringify(rows)}))[i];
+const probe = ({ params, dynamic, annotation }: HelperSyntax, see: string, table: string, cover: string, scope: string, rows: ProbeRow[], mark: string) => `
+function ${table}(${params('i')}) {
+  return (${dynamic(table)}.rows || (${dynamic(table)}.rows = ${JSON.stringify(rows)}))[i];
 }
-function ${see}(i, l, r, r2, g) {
+function ${see}(${params('i, l, r, r2, g')}) {
   var site = ${table}(i), op = site[0], edits = site[2], kind = site[6], scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
-  var utilTypes = ${table}.u !== void 0 ? ${table}.u : (${table}.u = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:util').types : null);
+  var utilTypes = ${dynamic(table)}.u !== void 0 ? ${dynamic(table)}.u : (${dynamic(table)}.u = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:util').types : null);
   var isProxy = utilTypes ? utilTypes.isProxy : null;
   var isTypedArray = utilTypes ? utilTypes.isTypedArray : null;
-  function safeProtoMethod(proto, name) {
+  function safeProtoMethod(${params('proto, name')}) {
     var d = scope.Object.getOwnPropertyDescriptor(proto, name);
     return d && 'value' in d && typeof d.value === 'function' ? d.value : null;
   }
-  var strMethods = ${table}.s || (${table}.s = { indexOf: safeProtoMethod(scope.String.prototype, 'indexOf'), lastIndexOf: safeProtoMethod(scope.String.prototype, 'lastIndexOf'), includes: safeProtoMethod(scope.String.prototype, 'includes'), replace: safeProtoMethod(scope.String.prototype, 'replace'), replaceAll: safeProtoMethod(scope.String.prototype, 'replaceAll') });
-  var arrMethods = ${table}.a || (${table}.a = { includes: safeProtoMethod(scope.Array.prototype, 'includes'), every: safeProtoMethod(scope.Array.prototype, 'every'), some: safeProtoMethod(scope.Array.prototype, 'some'),
+  var strMethods = ${dynamic(table)}.s || (${dynamic(table)}.s = { indexOf: safeProtoMethod(scope.String.prototype, 'indexOf'), lastIndexOf: safeProtoMethod(scope.String.prototype, 'lastIndexOf'), includes: safeProtoMethod(scope.String.prototype, 'includes'), replace: safeProtoMethod(scope.String.prototype, 'replace'), replaceAll: safeProtoMethod(scope.String.prototype, 'replaceAll') });
+  var arrMethods = ${dynamic(table)}.a || (${dynamic(table)}.a = { includes: safeProtoMethod(scope.Array.prototype, 'includes'), every: safeProtoMethod(scope.Array.prototype, 'every'), some: safeProtoMethod(scope.Array.prototype, 'some'),
     find: safeProtoMethod(scope.Array.prototype, 'find'), findLast: safeProtoMethod(scope.Array.prototype, 'findLast'), findIndex: safeProtoMethod(scope.Array.prototype, 'findIndex'), findLastIndex: safeProtoMethod(scope.Array.prototype, 'findLastIndex') });
-  function isNativeFn(fn) {
+  function isNativeFn(${params('fn')}) {
     try { return typeof fn === 'function' && scope.Function.prototype.toString.call(fn).indexOf('[native code]') >= 0; } catch (e) { return false; }
   }
   function getMathMethods() {
-    if (${table}.m !== void 0) return ${table}.m;
+    if (${dynamic(table)}.m !== void 0) return ${dynamic(table)}.m;
     try {
       var m = scope.Math;
-      if (!m || typeof m !== 'object' || (isProxy && isProxy(m))) return (${table}.m = { min: null, max: null });
+      if (!m || typeof m !== 'object' || (isProxy && isProxy(m))) return (${dynamic(table)}.m = { min: null, max: null });
       var mn = safeProtoMethod(m, 'min'), mx = safeProtoMethod(m, 'max');
-      function validMathFn(fn, expectedName) {
+      function validMathFn(${params('fn, expectedName')}) {
         if (!fn || (isProxy && isProxy(fn)) || !isNativeFn(fn)) return false;
         var nd = scope.Object.getOwnPropertyDescriptor(fn, 'name');
         var ld = scope.Object.getOwnPropertyDescriptor(fn, 'length');
         return Boolean(nd && 'value' in nd && nd.value === expectedName && ld && 'value' in ld && ld.value === 2);
       }
-      return (${table}.m = { min: validMathFn(mn, 'min') ? mn : null, max: validMathFn(mx, 'max') ? mx : null });
+      return (${dynamic(table)}.m = { min: validMathFn(mn, 'min') ? mn : null, max: validMathFn(mx, 'max') ? mx : null });
     } catch (e) {
-      return (${table}.m = { min: null, max: null });
+      return (${dynamic(table)}.m = { min: null, max: null });
     }
   }
-  function numMin(a, b) { return a !== a || b !== b ? NaN : (a === 0 && b === 0 ? (1 / a < 0 || 1 / b < 0 ? -0 : 0) : a < b ? a : b); }
-  function numMax(a, b) { return a !== a || b !== b ? NaN : (a === 0 && b === 0 ? (1 / a > 0 || 1 / b > 0 ? 0 : -0) : a > b ? a : b); }
-  function isPlainDataObj(v) {
+  function numMin(${params('a, b')}) { return a !== a || b !== b ? NaN : (a === 0 && b === 0 ? (1 / a < 0 || 1 / b < 0 ? -0 : 0) : a < b ? a : b); }
+  function numMax(${params('a, b')}) { return a !== a || b !== b ? NaN : (a === 0 && b === 0 ? (1 / a > 0 || 1 / b > 0 ? 0 : -0) : a > b ? a : b); }
+  function isPlainDataObj(${params('v')}) {
     if (v === null || v === void 0) return true;
     if (typeof v !== 'object' || (isProxy && isProxy(v))) return false;
     try {
@@ -443,36 +448,36 @@ function ${see}(i, l, r, r2, g) {
       return true;
     } catch (e) { return false; }
   }
-  function isRegExp(v) {
+  function isRegExp(${params('v')}) {
     if (utilTypes) return utilTypes.isRegExp(v);
     try { return v instanceof scope.RegExp; } catch (e) { return false; }
   }
-  function isMap(v) {
+  function isMap(${params('v')}) {
     if (utilTypes) return utilTypes.isMap(v);
     try { return v instanceof scope.Map; } catch (e) { return false; }
   }
   // Whether the property a caller asks for with in could be an inherited one: not on an object without a
   // prototype, and not for an index. Unknown (true) where a Proxy would answer.
-  function mayInherit(key, object) {
+  function mayInherit(${params('key, object')}) {
     if (typeof key === 'number') return false;
     if (object === null || (typeof object !== 'object' && typeof object !== 'function') || !isProxy || isProxy(object)) return true;
     return scope.Object.getPrototypeOf(object) !== null;
   }
-  function isolatedRegexTest(pat, flags, text) {
-    if (${table}.v === void 0) {
+  function isolatedRegexTest(${params('pat, flags, text')}) {
+    if (${dynamic(table)}.v === void 0) {
       try {
         var vmMod = typeof scope.process === 'object' && scope.process && typeof scope.process.getBuiltinModule === 'function' ? scope.process.getBuiltinModule('node:vm') : null;
-        ${table}.v = vmMod ? vmMod.runInNewContext('(function(p,f,s){return new RegExp(p,f).test(s);})') : null;
-      } catch (e) { ${table}.v = null; }
+        ${dynamic(table)}.v = vmMod ? vmMod.runInNewContext('(function(p,f,s){return new RegExp(p,f).test(s);})') : null;
+      } catch (e) { ${dynamic(table)}.v = null; }
     }
-    return ${table}.v ? ${table}.v(pat, flags, text) : null;
+    return ${dynamic(table)}.v ? ${dynamic(table)}.v(pat, flags, text) : null;
   }
   var logical = kind === 'l', missing = l === null || l === void 0, k, form;
   var taken = op === '&&' ? !!l : op === '||' ? !l : missing;
   var constant = op === '&&' ? true : op === '||' ? false : void 0;
-  function equal(operator, a, b) { return operator === '===' ? a === b : operator === '!==' ? a !== b : operator === '==' ? a == b : a != b; }
+  function equal(${params('operator, a, b')}) { return operator === '===' ? a === b : operator === '!==' ? a !== b : operator === '==' ? a == b : a != b; }
   // An operation on values: arithmetic, the functions of Math, and the ends of a sequence.
-  function apply(o, a, b, c) {
+  function apply(${params('o, a, b, c')}) {
     switch (o) {
       case '+': return a + b; case '-': return a - b; case '*': return a * b; case '/': return a / b; case '%': return a % b;
       case 'max': return Math.max(a, b); case 'min': return Math.min(a, b);
@@ -487,7 +492,7 @@ function ${see}(i, l, r, r2, g) {
       case 'sort': return a.sort(b); case 'toSorted': return a.toSorted(b); default: return op === 'sort' ? a.sort() : a.toSorted();
     }
   }
-  function callMethod(methodName) {
+  function callMethod(${params('methodName')}) {
     var fn = l[methodName];
     var a1 = r();
     if (site[7] === 3) {
@@ -496,7 +501,7 @@ function ${see}(i, l, r, r2, g) {
     }
     return scope.Reflect.apply(fn, l, [a1]);
   }
-  function callClamp(mode) {
+  function callClamp(${params('mode')}) {
     var cm = site[8], oMath, oFn, iMath, iFn, v0, v1, v2, iv;
     if (mode === 'orig') {
       oMath = scope.Math;
@@ -530,27 +535,27 @@ function ${see}(i, l, r, r2, g) {
       ? scope.Reflect.apply(oFn, oMath, [keepA ? l[0]() : l[1](), l[2]()])
       : scope.Reflect.apply(oFn, oMath, [l[0](), keepA ? l[1]() : l[2]()]);
   }
-  function makeArrayWithout(src, skipIdx) {
+  function makeArrayWithout(${params('src, skipIdx')}) {
     if (skipIdx < 0) return src;
-    var out = [], idx;
+    var out${annotation} = [], idx;
     for (idx = 0; idx < src.length; idx++) {
       if (idx !== skipIdx) scope.Object.defineProperty(out, out.length, { value: src[idx], enumerable: true, writable: true, configurable: true });
     }
     return out;
   }
-  function callLiteralIncludes(skipIdx) {
+  function callLiteralIncludes(${params('skipIdx')}) {
     var arr = makeArrayWithout(l, skipIdx);
     var fn = arr.includes;
     var arg = r();
     return scope.Reflect.apply(fn, arr, [arg]);
   }
-  function callRegexTest(reFactory) {
+  function callRegexTest(${params('reFactory')}) {
     var re = reFactory();
     var fn = re.test;
     var arg = r();
     return scope.Reflect.apply(fn, re, [arg]);
   }
-  function buildSpread(skipIndex) {
+  function buildSpread(${params('skipIndex')}) {
     var keys = site[8], out = { ...l }, m;
     for (m = 0; m < keys.length; m++) {
       if (m === skipIndex) continue;
@@ -558,7 +563,7 @@ function ${see}(i, l, r, r2, g) {
     }
     return out;
   }
-  function edited(f) {
+  function edited(${params('f')}) {
     if (kind === 'c') return l;
     if (kind === 'p') return buildSpread(Number(f.slice(5)));
     if (kind === 'r') return callMethod(f);
@@ -585,18 +590,18 @@ function ${see}(i, l, r, r2, g) {
     if (kind === 'x') return callRegexTest(l.orig);
     return apply(op, l, r, r2);
   }
-  function plain(v) { return v === null || (typeof v !== 'object' && typeof v !== 'function'); }
+  function plain(${params('v')}) { return v === null || (typeof v !== 'object' && typeof v !== 'function'); }
   // An array of the built-in kind with the same elements: slice would call the constructor of a subclass.
-  function copy(a) {
+  function copy(${params('a')}) {
     var plainArray = [], n;
     plainArray.length = a.length;
     for (n = 0; n < a.length; n++) if (n in a) plainArray[n] = a[n];
     return plainArray;
   }
-  function is(a, b) { return a === b ? a !== 0 || 1 / a === 1 / b : a !== a && b !== b; }
+  function is(${params('a, b')}) { return a === b ? a !== 0 || 1 / a === 1 / b : a !== a && b !== b; }
   // Whether the edit gives the same, where the operation can be worked out again without an effect: on plain
   // values and numbers, and on arrays and text for their ends. Otherwise it is not known (null).
-  function alike(f, value) {
+  function alike(${params('f, value')}) {
     var sequence = scope.Array.isArray(l);
     if (op === 'sort' || op === 'toSorted') {
       // The order without the comparison is the order of the elements as text. For numbers and text that can be
@@ -655,7 +660,7 @@ function ${see}(i, l, r, r2, g) {
       return false;
     }
   }
-  function show(v) {
+  function show(${params('v')}) {
     var t = typeof v;
     if (v === null) return 'null';
     if (v === void 0) return 'undefined';
@@ -695,7 +700,7 @@ function ${see}(i, l, r, r2, g) {
   }
   // An operation that throws is observed too: an edit that evaluates the same right side throws as well, and any other differs.
   // A sort in place loses the order it started from.
-  var value, threw = true, unsorted = op === 'sort' && scope.Array.isArray(l) ? copy(l) : void 0, spreadBase, spreadVals, arg1, arg2, clampVals, clampBuiltins, mergeA, mergeB, mergePure = false, litFn, regexFn, regexProto, qPreOk = false, qPreLen = -1, qPreDense0 = false, mathPreOk = false;
+  var value${annotation}, threw = true, unsorted = op === 'sort' && scope.Array.isArray(l) ? copy(l) : void 0, spreadBase${annotation}, spreadVals${annotation}, arg1${annotation}, arg2${annotation}, clampVals${annotation}, clampBuiltins${annotation}, mergeA${annotation}, mergeB${annotation}, mergePure = false, litFn${annotation}, regexFn${annotation}, regexProto${annotation}, qPreOk = false, qPreLen = -1, qPreDense0 = false, mathPreOk = false;
   try {
     if (kind === 'p') {
       spreadBase = { ...l };
@@ -798,17 +803,17 @@ function ${see}(i, l, r, r2, g) {
       return typeof scope.Boolean === 'function' && scope.Boolean.name === 'Boolean' && isNativeFn(scope.Boolean) &&
         scope.Boolean(0) === false && scope.Boolean(1) === true;
     }
-    function sameInGuard(origLeaf, altLeaf) {
+    function sameInGuard(${params('origLeaf, altLeaf')}) {
       try {
         var go = gFn(origLeaf), ga = gFn(altLeaf);
         var truthOnly = site[8] === 1 || (site[8] === 2 && isBuiltinBoolean());
         return (truthOnly ? (!go === !ga) : is(go, ga)) ? 1 : 0;
-      } catch (e) {
+      } catch (e${annotation}) {
         return e && e.__tmtRelAbort ? -1 : e && e.__tmtPropAbort ? -2 : 0;
       }
     }
     for (k = 0; k < edits.length; k++) {
-      var f = edits[k][1], same, other, altVal, absorbed = false, sameValueSkip = false, spreadIdx, spreadKey, spreadHad;
+      var f = edits[k][1], same, other, altVal, absorbed = false, sameValueSkip = false, spreadIdx${annotation}, spreadKey, spreadHad;
       if (threw) same = logical ? (f !== 'nullish' || missing) : null;
       else if (kind === 'c') same = null;
       else if (kind === 'p') {
@@ -878,7 +883,7 @@ function ${see}(i, l, r, r2, g) {
         else {
           var okR = 1, rVal = value;
           if (!taken && f !== 'right' && (f === 'left' || (f === 'or' ? !l : missing))) {
-            if (rawR) { try { rVal = rawR(); } catch (e) { okR = e && (e.__tmtRelAbort || e.__tmtPropAbort) ? -1 : 0; } }
+            if (rawR) { try { rVal = rawR(); } catch (e${annotation}) { okR = e && (e.__tmtRelAbort || e.__tmtPropAbort) ? -1 : 0; } }
             else if (site[5]) rVal = r();
           } else if (taken && rawR && !site[5] && f === 'nullish' && !missing && !l) {
             okR = -1;
@@ -1302,7 +1307,8 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
                 guardExpr = `(${guardExpr} ${step.op} (${rhsCode}))`;
               }
             }
-            guardFn = `${valParam} => ${guardExpr}`;
+            const parameter = typed ? `(${valParam}: any)` : valParam;
+            guardFn = `${parameter} => ${guardExpr}`;
           }
           const rawRCode = rawRightSpan
             ? bindRel(rawRightRendered ?? text.slice(rawRightSpan[0], rawRightSpan[1]))
@@ -1354,13 +1360,20 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
   }
 
   // A module that binds its own `globalThis` reaches the real global object through an indirect eval.
-  const scope = /\bglobalThis\b/.test(text) ? "(0, eval)('this')" : 'globalThis';
+  const typed = /\.(?:[cm]?ts|tsx)$/i.test(file);
+  // Only annotate generated declarations. Source expressions and serialized probe data stay untouched.
+  const syntax: HelperSyntax = {
+    params: names => typed ? names.split(', ').map(name => name + '?: any').join(', ') : names,
+    dynamic: name => typed ? `(${name} as any)` : name,
+    annotation: typed ? ': any' : '',
+  };
+  const scope = /\bglobalThis\b/.test(text) ? "(0, eval)('this')" : syntax.dynamic('globalThis');
   // A file whose mutations are all ignored keeps its source.
   const rendered = mutants.length ? render(0, text.length) : text;
   const mark = options.trackWorkerSnapshots ? 'if (ns.tmtBeforeObservation) ns.tmtBeforeObservation();' : '';
   const output = mutants.length
-    ? rendered + helpers(on, cover, shift, scope, cmp, loadedComparisons, options.trackLoadedFile ? file : '',
-      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark, usedPath ? path : '', usedHandler ? handler : '', usedOption ? option : '') + (returnGroups.length ? returnHelper(returned, scope) : '') + (probed.length ? probe(see, table, cover, scope, probed, mark) : '')
+    ? rendered + helpers(syntax, on, cover, shift, scope, cmp, loadedComparisons, options.trackLoadedFile ? file : '',
+      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark, usedPath ? path : '', usedHandler ? handler : '', usedOption ? option : '') + (returnGroups.length ? returnHelper(returned, scope, syntax) : '') + (probed.length ? probe(syntax, see, table, cover, scope, probed, mark) : '')
     : text;
   // Ignored mutations are reported in source order with the others and get no switch unless auditing tmt:ignore.
   const reported = [...rawMutants, ...found.filter((mutation) => mutation.ignored !== undefined && !shouldAuditIgnore(mutation)).map(identified)]
