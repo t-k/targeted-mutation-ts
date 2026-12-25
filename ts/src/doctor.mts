@@ -1,6 +1,7 @@
+import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, relative, resolve, sep } from 'node:path';
+import { basename, dirname, posix as paths, relative, resolve, sep } from 'node:path';
 import { gitignoredCopyExclusions, nodeTestScript } from './project-config.mjs';
 import { filterExcludedFiles, isPackageOutputDirectory, listSource, withoutTestFiles } from './scope.mjs';
 import { listCandidates } from './shard.mjs';
@@ -169,17 +170,45 @@ function detectRunner(root: string, manifest: PackageManifest, requested: string
   }
 }
 
+function importsNodeTest(root: string, file: string): boolean {
+  return [...withoutComments(readText(resolve(root, file))).matchAll(IMPORT_SPECIFIER)].some(match => match[2] === 'node:test');
+}
+
+function vitestIncludes(file: string): string[] {
+  const ts: typeof import('typescript') = loadTypeScript();
+  const config = ts.createSourceFile(file, readText(file), ts.ScriptTarget.Latest);
+  const patterns: string[] = [];
+  function visit(node: import('typescript').Node): void {
+    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
+        node.name.text === 'test' && ts.isObjectLiteralExpression(node.initializer)) {
+      for (const prop of node.initializer.properties) {
+        if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ||
+            prop.name.text !== 'include' || !ts.isArrayLiteralExpression(prop.initializer)) continue;
+        for (const item of prop.initializer.elements) {
+          if (ts.isStringLiteralLike(item)) patterns.push(item.text.replace(/^\.\//, ''));
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(config);
+  return patterns;
+}
+
 interface ProjectFiles {
   tests: string[];
   copy: DoctorReport['size']['copy'];
 }
 
 // What a trial copy would hold, by the rules the copy itself goes by, and the test files in it.
-function surveyFiles(root: string, options: DoctorOptions, runner: RunnerName, gitignored: string[] = []): ProjectFiles {
+function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport['runner'], gitignored: string[] = []): ProjectFiles {
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...gitignored]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
   const byTop = new Map<string, { path: string; bytes: number; files: number }>();
   const tests: string[] = [];
+  const nodeCandidates: string[] = [];
+  const includes = runner.name === 'vitest' ? (options.config ? [options.config] : runner.configFiles)
+    .flatMap(file => vitestIncludes(resolve(root, file))) : [];
   let files = 0;
   let bytes = 0;
   const walk = (dir: string, output: boolean): void => {
@@ -201,11 +230,22 @@ function surveyFiles(root: string, options: DoctorOptions, runner: RunnerName, g
         byTop.set(top, total);
         if (output) continue;
         // node:test takes every script of a test directory; the other runners go by the name.
-        if (NAMED_TEST.test(file) || (runner === 'node' && SCRIPT_FILE.test(file) && isInside(file, TEST_DIRECTORIES) && !isInside(file, SUPPORT_DIRECTORIES))) tests.push(file);
+        const named = NAMED_TEST.test(file);
+        if (named || (SCRIPT_FILE.test(file) && includes.some(pattern => paths.matchesGlob(file, pattern)))) tests.push(file);
+        else if (SCRIPT_FILE.test(file) && isInside(file, TEST_DIRECTORIES) && !isInside(file, SUPPORT_DIRECTORIES)) nodeCandidates.push(file);
       }
     }
   };
   walk(root, false);
+  if (runner.name === 'unknown' || runner.name === 'vitest') {
+    const evidence = (options.test?.length ? options.test : [...tests, ...nodeCandidates]).slice(0, MAX_SCANNED_TESTS)
+      .find(file => importsNodeTest(root, file));
+    if (evidence && (runner.name === 'unknown' || runner.evidence.every(item => item === 'vitest in package.json'))) {
+      if (runner.name === 'vitest') runner.others.push('vitest');
+      Object.assign(runner, { name: 'node', configFiles: [], version: process.versions.node, installed: true, evidence: [`${evidence} imports node:test`] });
+    } else if (evidence && !runner.others.includes('node')) runner.others.push('node');
+  }
+  if (runner.name === 'node') tests.push(...nodeCandidates);
   const byBytes = bytes >= DEFAULT_LARGE_COPY_BYTES || files < DEFAULT_LARGE_COPY_FILES;
   const largest = [...byTop.values()].sort((a, b) => (byBytes ? b.bytes - a.bytes : b.files - a.files)).slice(0, 3);
   return { tests: tests.sort(), copy: { files, bytes, largest } };
@@ -268,6 +308,26 @@ export function testsOfBuildOutput(root: string, tests: string[], manifest: Pack
     }
     return false;
   });
+}
+
+function missingSelfExport(root: string, tests: string[], manifest: PackageManifest): string | undefined {
+  if (!manifest.name || !manifest.exports) return;
+  const entries = manifest.exports;
+  for (const file of tests) {
+    for (const [, , specifier] of readText(resolve(root, file)).matchAll(IMPORT_SPECIFIER)) {
+      if (specifier !== manifest.name && !specifier.startsWith(`${manifest.name}/`)) continue;
+      const key = '.' + specifier.slice(manifest.name.length);
+      const target = typeof entries === 'object' && Object.keys(entries).some(name => name.startsWith('.'))
+        ? (entries as Record<string, unknown>)[key] : key === '.' ? entries : undefined;
+      const branches = (value: unknown): string[] => typeof value === 'string' ? [value]
+        : value && typeof value === 'object' ? Object.entries(value).flatMap(([key, branch]) => key === 'types' ? [] : branches(branch)) : [];
+      const outputs = branches(target).filter(entry => entry.startsWith('./') && !entry.includes('..') &&
+        !entry.includes('*') && !/\.d\.[cm]?ts$/.test(entry));
+      if (outputs.some(entry => statSync(resolve(root, entry), { throwIfNoEntry: false })?.isFile())) continue;
+      const missing = outputs.find(entry => /^\.\/(?:dist|build|out)\//.test(entry));
+      if (missing) return missing;
+    }
+  }
 }
 
 function vitestWarnings(runner: DoctorReport['runner'], config: string, scripts: string): DoctorWarning[] {
@@ -340,7 +400,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const git = gitBase(root);
   const ignored = git.repository ? gitignoredCopyExclusions(root) : [];
   const appliedGitignore = options['copy-exclude-gitignore'] ? ignored : [];
-  const { tests: found, copy } = surveyFiles(root, options, runner.name, appliedGitignore);
+  const { tests: found, copy } = surveyFiles(root, options, runner, appliedGitignore);
   const tests = options.test?.length ? options.test.map(posix) : found;
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...appliedGitignore]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
@@ -362,10 +422,28 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     warnings.push({ code: 'several-runners', level: 'info', message: `The project also uses ${runner.others.join(' and ')}. One run takes one runner.`,
       suggestion: `Pass --runner ${runner.others[0]} for the other suite.` });
   }
-  if (runner.name === 'vitest') warnings.push(...vitestWarnings(runner, configText, scriptText));
+  const unsupported = ['tape', 'tap', 'mocha', 'ava', 'jest'].find(name =>
+    manifest.devDependencies?.[name] || manifest.dependencies?.[name] || new RegExp(`(?:^|[\\s;&|/])${name}(?=$|[\\s;&|])`, 'm').test(scriptText));
+  const incompatible = unsupported && (runner.name === 'unknown' || runner.name === 'node' && !nodeTestScript(manifest.scripts) &&
+    !tests.slice(0, MAX_SCANNED_TESTS).some(file => importsNodeTest(root, file)));
+  if (incompatible) warnings.push({ code: 'unsupported-runner', level: 'warning',
+    message: `Found ${unsupported}. --runner node supports node:test and cannot interpret ${unsupported} assertions individually.`,
+    suggestion: 'Use --list or select node:test files with --test.' });
+  if (runner.name === 'vitest') {
+    warnings.push(...vitestWarnings(runner, configText, scriptText));
+    if (/^[1-3]\./.test(runner.version ?? '') && estimate.edits > SMALL_SCOPE_EDITS) {
+      warnings.push({ code: 'vitest-large-scope', level: 'info', message: `Vitest ${printable(runner.version)} starts a fresh suite for each of ${plural(estimate.edits, 'edit')}.`,
+        suggestion: 'Start with one source file or use --shard 0/10.' });
+    }
+  }
   if (!tests.length) warnings.push({ code: 'no-tests', level: 'warning', message: 'No test file was found.', suggestion: 'Name the test files with --test <file|glob>.' });
   const built = testsOfBuildOutput(root, tests, manifest, { ignored, aliases: /\balias\b/.test(configText) });
   if (built.length) {
+    const missing = missingSelfExport(root, built, manifest);
+    if (missing) {
+      warnings.push({ code: 'missing-build', level: 'warning', message: `The package exports ${printable(missing)}, but it is missing.`,
+        suggestion: 'Build the package before running the tests.' });
+    }
     warnings.push({ code: 'tests-load-build', level: 'warning',
       message: `${plural(built.length, 'test file')} ${built.length === 1 ? 'loads' : 'load'} built output, such as ${printable(built[0])}. Edits of the sources do not reach what these tests run, and are reported as unreached.`,
       suggestion: 'Let the tests import the sources, or analyze files whose tests do.' });
@@ -395,8 +473,8 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     size: { sourceFiles: sources.length, testFiles: tests.length, copy },
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
-    recommended: recommend({ project: argument, runner: runner.name, tests, requested: files, estimate, copyFlags: largeCopy && ignored.length ? ['--copy-exclude-gitignore'] : [] }),
-    ...(git.base && runner.name !== 'unknown' ? { next: { command: command('analyze', argument, '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name])),
+    recommended: recommend({ project: argument, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, copyFlags: largeCopy && ignored.length ? ['--copy-exclude-gitignore'] : [] }),
+    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', argument, '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name])),
       reason: `Later: only the lines changed since ${printable(git.base)}.` } } : {}),
   };
 }

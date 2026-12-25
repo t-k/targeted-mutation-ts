@@ -149,16 +149,27 @@ test('serves', async t => {
       assert.equal(status, 1, detail);
     }));
 
-  it('O-4: a trial whose module throws while loading stays an error', () =>
+  it('O-4: a trial whose module throws while loading is killed', () =>
     withProject({
-      'src/limit.mjs': "const limit = Number('100');\nif (!(limit >= 100)) throw new Error('load boom');\nexport const isLarge = n => n > 99;\n",
+      'src/limit.mjs': "const limit = Number('100');\nif (!(limit >= 100)) throw new TypeError('load boom');\nexport const isLarge = n => n > 99;\n",
       'test/a.test.mjs': strictTest('at the limit'),
     }, async root => {
       const { status, report, detail } = await analyze(root, ['test/a.test.mjs']);
       const mutant = report.mutants.find(entry => entry.rule === 'comparison-boundary/v1' && entry.location.line === 2);
-      assert.equal(mutant?.status, 'error', detail);
-      assert.equal(report.evaluation, 'incomplete', detail);
-      assert.equal(status, 3, detail);
+      assert.equal(mutant?.status, 'killed', detail);
+      assert.notEqual(report.evaluation, 'incomplete', detail);
+      assert.notEqual(status, 3, detail);
+    }));
+
+  it('matches file-only results across copies and detects a failing exit', () =>
+    withProject({
+      'src/limit.mjs': limitSource + 'export const other = n => n < 10;\n',
+      'test/a.test.mjs': "import { isLarge, other } from '../src/limit.mjs'; other(10); console.error('warning'); if (!isLarge(100)) process.exitCode = 1;",
+    }, async root => {
+      const { report, detail } = await analyze(root, ['test/a.test.mjs'], ['--isolated-trials']);
+      assert.equal(boundaryOf(report)?.status, 'killed', detail);
+      assert.ok(report.mutants.some(m => m.status === 'survived'), detail);
+      assert.notEqual(report.evaluation, 'incomplete', detail);
     }));
 });
 
@@ -374,6 +385,30 @@ describe('classification of trials and cut runs', () => {
     { type: 'test:start', file, name: 'a', nesting: 0, line: 3, column: 1 },
     { type: 'test:fail', file, name: 'a', nesting: 0, line: 3, column: 1, testType: 'test', error: { message: 'boom', failureType }, ...extra },
   ];
+
+  it('distinguishes a trial TypeError from a baseline failure and missing dependencies', () => {
+    const events = [{ type: 'test:fail', file, name: file, line: 1, column: 1,
+      error: { message: 'test failed', failureType: 'testCodeFailure', code: 'ERR_TEST_FAILURE', exitCode: 1 } }];
+    const run = (message: string, trial: boolean) => classifyNodeTestEvents({
+      events, fileStderr: { [file]: message }, summary: { success: false },
+    }, 1, [file], { trial });
+    assert.equal(run('TypeError: undefined is not iterable', true).status, 'failed');
+    assert.equal(run('TypeError: undefined is not iterable', false).status, 'error');
+    assert.equal(run('Error: Cannot find module xyz', true).status, 'error');
+    assert.equal(run('Error: unknown', true).status, 'error');
+    for (const reason of ['EADDRINUSE', 'ERR_UNKNOWN_BUILTIN_MODULE', 'connect ECONNREFUSED', 'socket hang up', 'SyntaxError', 'ENOMEM', 'EACCES', 'EMFILE', 'ERR_MODULE_NOT_FOUND', 'Cannot find package']) {
+      assert.equal(run('TypeError: expected log\n' + reason, true).status, 'error', reason);
+    }
+    assert.equal(run('Error: listen EADDRINUSE', true).status, 'error');
+  });
+
+  it('keeps file-only successes in mixed suites', () => {
+    const other = 'test/b.js';
+    const events = [...passing(file), summary(file, true), { type: 'test:pass', file: other, name: '/copy/' + other, line: 1, column: 1 }];
+    const run = classifyNodeTestEvents({ events, summary: { success: true } }, 0, [file, other]);
+    assert.equal(run.status, 'passed');
+    assert.equal(run.tests[1].name, other);
+  });
 
   for (const failureType of ['uncaughtException', 'unhandledRejection', 'hookFailed']) {
     it(`${failureType} is an error in a baseline and a failure in a trial`, () => {

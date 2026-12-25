@@ -1,10 +1,10 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { decisionBinaryName } from '../src/runtime-binaries.mjs';
+import { decisionBinaryName } from '../ts/src/runtime-binaries.mts';
 import { mainManifest, platformManifest } from './release-manifests.mts';
 
 const { values } = parseArgs({ options: { only: { type: 'string' } } });
@@ -41,6 +41,24 @@ function staged(build: (staging: string) => void): void {
 }
 
 function packMain() {
+  for (const group of ['src', 'bin']) {
+    for (const name of readdirSync(join('ts', group), { recursive: true, encoding: 'utf8' })) {
+      if (!name.endsWith('.mts') || name.endsWith('.d.mts')) continue;
+      const source = join('ts', group, name);
+      const output = join(group, name.replace(/\.mts$/, '.mjs'));
+      const generated = statSync(output, { throwIfNoEntry: false });
+      if (!generated?.isFile() || generated.mtimeMs < statSync(source).mtimeMs) {
+        throw new Error(`Missing or stale ${output} for ${source}. Run npm run build:ts before packing.`);
+      }
+    }
+    for (const name of readdirSync(group, { recursive: true, encoding: 'utf8' })) {
+      if (!name.endsWith('.mjs')) continue;
+      const source = join('ts', group, name.replace(/\.mjs$/, '.mts'));
+      if (!statSync(source, { throwIfNoEntry: false })?.isFile()) {
+        throw new Error(`Orphan ${join(group, name)} without ${source}. Run npm run build:ts before packing.`);
+      }
+    }
+  }
   staged(staging => {
     const manifest = mainManifest(root);
     run(process.execPath, ['scripts/build-typescript-syntax.mts', join(staging, syntax)]);
