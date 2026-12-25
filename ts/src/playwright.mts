@@ -379,7 +379,8 @@ export function classifyPlaywright(report: PlaywrightJsonReport, exitCode: numbe
         if (!last && status !== 'skipped') incomplete = true;
         tests.push({
           id: `${spec.id}:${count}`, file: workspace ? relative(workspace, resolve(report.config.rootDir, spec.file)) : spec.file, project: test.projectName, browser: browsers.get(test.projectName) ?? fallback,
-          name: [...headings, spec.title].join(' > '), status, worker: last?.workerIndex, parallelIndex: last?.parallelIndex,
+          name: [...headings, spec.title].join(' > '),
+          status: status === 'failed' && last?.status === 'timedOut' ? 'timedOut' : status, worker: last?.workerIndex, parallelIndex: last?.parallelIndex,
           retry: last?.retry, failures: (last?.errors ?? []).map((error) => error.message),
         });
       }

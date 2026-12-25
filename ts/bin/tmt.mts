@@ -871,7 +871,7 @@ try {
       runValues['copy-exclude'] ?? [],
       runValues['copy-include'] ?? [],
     ]);
-    const scopeDigest = partialSelection.length && partialSelection.every(flag => ['--config', '--test', '--project', '--spec', '--copy-exclude'].includes(flag))
+    const scopeDigest = partialSelection.every(flag => ['--config', '--test', '--project', '--spec', '--copy-exclude', '--lines', '--since', '--shard', '--exclude-rule'].includes(flag))
       ? (file: string) => {
         const digest = digestsAtStart.get(file);
         return digest && createHash('sha256').update(suiteSelection).update(digest).digest('hex');

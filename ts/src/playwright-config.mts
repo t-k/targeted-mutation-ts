@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, resolve } from 'node:path';
@@ -66,20 +67,21 @@ export function describeCiWebServerDifference(withCi: ConfiguredWebServer[], wit
   return differences.length ? differences.join('; ') : null;
 }
 
-// The `webServer` entries as the project's configuration gives them, evaluated in a process of its own. Null when the
+// Evaluate the project's configuration in a process of its own. Null when the
 // configuration does not load; the run itself then reports why.
-function readWebServers(workspace: string, temp: string, config: string, ci: boolean): Promise<ConfiguredWebServer[] | null> {
-  const output = resolve(temp, `playwright-webserver-${ci ? 'ci' : 'local'}.json`);
+function readCiConfig(workspace: string, temp: string, config: string, ci: boolean): Promise<{ webServers: ConfiguredWebServer[]; channels?: [string, string][] } | null> {
+  const output = resolve(temp, `playwright-webserver-${ci ? 'ci' : 'local'}-${randomUUID()}.json`);
   const env: NodeJS.ProcessEnv = { ...process.env, ...copyEnvironment(temp), TMT_WORKSPACE: workspace };
   if (ci) env.CI = 'true';
   else delete env.CI;
   return new Promise(settle => {
     const child = spawn(process.execPath, [probeEntry, workspace, config, output], { cwd: workspace, stdio: 'ignore', env, timeout: PROBE_TIMEOUT_MS });
     child.once('error', () => settle(null));
-    child.once('close', () => {
+    child.once('close', code => {
+      if (code !== 0) return settle(null);
       try {
-        const servers = JSON.parse(readFileSync(output, 'utf8'));
-        settle(Array.isArray(servers) ? servers : null);
+        const settings = JSON.parse(readFileSync(output, 'utf8'));
+        settle(Array.isArray(settings?.webServers) ? settings : null);
       } catch {
         settle(null);
       }
@@ -105,8 +107,13 @@ export async function warnCiDependentWebServer(workspace: string, temp: string, 
   } catch {
     return;
   }
-  const [withCi, withoutCi] = await Promise.all([true, false].map(ci => readWebServers(workspace, temp, path, ci)));
-  const difference = withCi && withoutCi && describeCiWebServerDifference(withCi, withoutCi);
+  const [withCi, withoutCi] = await Promise.all([true, false].map(ci => readCiConfig(workspace, temp, path, ci)));
+  if (!withCi || !withoutCi) return;
+  if (withCi.channels && withoutCi.channels &&
+      JSON.stringify(withCi.channels) !== JSON.stringify(withoutCi.channels)) {
+    onWarning(`Warning: ${basename(path)} selects a different use.channel with CI=true. Check that the CI browser is installed or pass --config.`);
+  }
+  const difference = describeCiWebServerDifference(withCi.webServers, withoutCi.webServers);
   if (!difference) return;
   onWarning(`Warning: ${basename(path)} starts a different webServer when CI is set, and tmt always sets CI=true: ${difference}. ` +
     'Edits reach the app only if the server used with CI serves or rebuilds the copied sources; one that serves a finished build does not. ' +

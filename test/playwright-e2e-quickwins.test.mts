@@ -208,6 +208,7 @@ for (const [place, cache] of [
   ['project', 'node_modules/.cache'],
   ['project', 'node_modules/.pnpm-task-run-state-v1'],
   ['workspace package', 'packages/app/node_modules/.vite'],
+  ['workspace package', 'packages/app/node_modules/.pnpm-task-run-state-v1'],
 ]) {
   test(`a copy has its own empty ${cache} (${place})`, () => project({
     'package.json': '{}',
@@ -341,4 +342,71 @@ test('Playwright audit measures both phases, reports each edit once and diagnose
       assert.equal(JSON.stringify((await run()).baseline).includes('next dev --webpack'), message.startsWith('Turbopack'));
     }
   });
+});
+
+test('only a fresh Playwright test timeout confirms source rewrites', async () => {
+  const { annotatePlaywrightSourceRewriteFallback } = await import('../src/operator-analysis.mjs');
+  const { checkpointRestoredSymbol } = await import('../src/checkpoint.mjs');
+  const run = classifyPlaywright({
+    config: { projects: [] }, errors: [],
+    suites: [{ specs: [{ id: 't', title: 'button', file: 'a.spec.ts',
+      tests: [{ projectName: '', status: 'unexpected', results: [{ status: 'timedOut' }] }] }] }],
+  } as any, 1);
+  const check = (extra: object, confirmed: boolean) => {
+    const report = annotatePlaywrightSourceRewriteFallback({
+      evaluation: 'evaluated', diagnostics: [],
+      mutants: [{ id: 'a', location, status: 'timeout', run, ...extra },
+        ...['b', 'c'].map(id => ({ id, location, status: 'survived' }))],
+    } as any, 'no-runtime-switch-observations');
+    assert.equal(report.sourceApplication, confirmed ? undefined : 'unconfirmed');
+    assert.deepEqual(report.mutants.map(m => m.status), ['timeout', ...Array(2).fill(confirmed ? 'survived' : 'unevaluated')]);
+  };
+  check({ run: { status: 'timeout' }, statusReason: 'Playwright timed out after 30s' }, false);
+  check({ evidence: 'prior-report' }, false);
+  check({ [checkpointRestoredSymbol]: true }, false);
+  check({}, true);
+});
+
+test('CI channel changes warn without exposing channel values', async () => {
+  for (const use of ["use: { channel: process.env.CI ? 'private-channel' : undefined }",
+    "projects: [{ use: { channel: process.env.CI ? 'private-channel' : 'chrome' } }]"]) {
+    const warnings = await ciWarnings("{ command: 'fixed', port: 1 }, " + use, 2);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /use\.channel.*CI=true/);
+    assert.doesNotMatch(warnings[0], /private-channel|chrome/);
+  }
+});
+
+test('pnpm state stored as a file stays untouched', () => project({
+  'package.json': '{}', 'node_modules/.pnpm-task-run-state-v1': 'original',
+}, root => {
+  const state = 'node_modules/.pnpm-task-run-state-v1';
+  withCopy(root, workspace => {
+    const own = join(workspace, state);
+    assert.ok(lstatSync(own).isDirectory());
+    assert.deepEqual(readdirSync(own), []);
+    writeFileSync(join(own, 'state'), 'copy');
+  });
+  assert.equal(readFileSync(join(root, state), 'utf8'), 'original');
+}));
+
+test('doctor and explain strip ANSI before replacing remaining controls', async () => {
+  const { diagnoseProject, renderDoctor } = await import('../src/doctor.mjs');
+  const { renderExplain } = await import('../src/explain.mjs');
+  const decorated = '\x1b[31mred\x1b[0m\x01.ts';
+  await project({ 'playwright.config.ts': 'export default {}', 'other.ts': 'export default { use: { channel: process.env.CI ? "private" : undefined } }' }, root => {
+    const report = diagnoseProject(root, [], { runner: 'playwright', config: 'other.ts' });
+    assert.match(renderDoctor(report), /^Config:\s+other\.ts$/m);
+    assert.ok(report.warnings.some(w => w.message.includes('use.channel') && !w.message.includes('private')));
+    report.runner.configFiles = [decorated];
+    assert.match(renderDoctor(report), /^Config:\s+red\?\.ts$/m);
+  });
+  assert.match(renderExplain({ mutants: [{ id: 'abc', status: 'timeout', location: { file: decorated } }] } as any, 'abc'), /Location: red\?\.ts/);
+});
+
+test('a failed config probe cannot reuse a previous result in the same temp directory', async () => {
+  const files = { ...configFor("{ command: process.env.CI ? 'a' : 'b', port: 1 }"), 'broken.config.ts': "throw new Error('no');" };
+  const warnings = await ciWarnings('', 1, { files, configs: [undefined, 'broken.config.ts'] });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^Warning: playwright\.config\.ts starts/);
 });

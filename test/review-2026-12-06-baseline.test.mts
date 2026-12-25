@@ -382,3 +382,50 @@ test('scoped baselines match implicit and explicit defaults for repeated compari
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a narrower --lines selection matches only the recorded occurrence in an unchanged file', () => {
+  const dir = a3Project();
+  try {
+    const file = 'src/a.mjs';
+    const source = '\n'.repeat(48) + twoComparisons.replace('\n', '\n'.repeat(20));
+    writeFileSync(join(dir, file), source);
+    writeFileSync(join(dir, 'test/f.test.mjs'), "import test from 'node:test'; import { f, g } from '../src/a.mjs'; test('positive', () => { f(1); g(1); });");
+    const run = (lines: string, flag = '--baseline') => runCli(['analyze', file, '--runner', 'node', '--test', 'test/f.test.mjs',
+      '--lines', file + ':' + lines, flag, 'b.json', '--format', 'json', '--fail-on-gaps'], dir);
+    const write = run('43-68', '--write-baseline');
+    assert.equal(write.status, 2, write.stderr);
+    const same = run('49');
+    assert.equal(same.status, 0, same.stderr);
+    const other = run('69');
+    assert.equal(other.status, 2, other.stderr);
+    assert.match(other.stderr, /was not applied/);
+    writeFileSync(join(dir, file), source + '// changed\n');
+    const changed = run('49');
+    assert.equal(changed.status, 2, changed.stderr);
+    assert.match(changed.stderr, /was not applied/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a full baseline suppresses only the recorded occurrence under --lines', () => {
+  const dir = a3Project();
+  try {
+    const testFile = join(dir, 'test/g.test.mjs');
+    writeFileSync(testFile, '');
+    const run = (...args: string[]) => runCli(['analyze', '.', '--runner', 'node', '--format', 'json', '--fail-on-gaps', ...args], dir);
+    const write = run('--write-baseline', 'b.json');
+    assert.equal(write.status, 2, write.stderr);
+    const same = run('--baseline', 'b.json', '--lines', 'src/a.mjs:2');
+    assert.equal(same.status, 0, same.stderr);
+    assert.deepEqual(JSON.parse(same.stdout).diagnostics, []);
+
+    // Expose the other occurrence without changing the source or suite selection.
+    writeFileSync(join(dir, 'test/f.test.mjs'), "import test from 'node:test'; import { f, g } from '../src/a.mjs'; test('positive', () => { f(1); g(1); });");
+    const other = run('--baseline', 'b.json', '--lines', 'src/a.mjs:1');
+    assert.equal(other.status, 2, other.stderr);
+    assert.match(other.stderr, /recorded at line 2 was not applied to src\/a\.mjs:1/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

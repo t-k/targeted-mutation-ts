@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { usesTurbopack, turbopackWarning, turbopackWorkaround } from './browser-diagnostics.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -103,7 +104,7 @@ const SCAN_BATCH = 20;
 const posix = (path: string): string => (sep === '/' ? path : path.replaceAll(sep, '/'));
 const plural = (count: number, noun: string): string => `${count.toLocaleString('en-US')} ${noun}${count === 1 ? '' : 's'}`;
 // File names and package fields come from the project and can carry terminal control sequences.
-const printable = (value: unknown): string => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
+const printable = (value: unknown): string => stripVTControlCharacters(String(value)).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 
 // One argument of a command that can be pasted into a POSIX shell.
 export function shellArgument(value: string): string {
@@ -229,7 +230,7 @@ function optionEnabled(file: string, option: 'browser' | 'typecheck'): boolean {
   return visit(tree);
 }
 
-function playwrightTestDirs(file: string, missingServer: () => void): (string | null)[] {
+function playwrightTestDirs(file: string, missingServer: () => void, ciChannel: () => void): (string | null)[] {
   const ts: typeof import('typescript') = loadTypeScript();
   const tree = ts.createSourceFile(file, readText(file), ts.ScriptTarget.Latest);
   // Missing properties inherit defaults. Unknown values must leave discovery unrestricted.
@@ -262,6 +263,17 @@ function playwrightTestDirs(file: string, missingServer: () => void): (string | 
     if (option(config, 'webServer') === undefined) missingServer();
     const base = directory(config, null);
     const projects = option(config, 'projects');
+    // Doctor never executes the project's config. Recognize direct CI conditionals here.
+    for (const entry of [config, ...(projects && ts.isArrayLiteralExpression(projects) ? projects.elements : [])]) {
+      if (!ts.isObjectLiteralExpression(entry)) continue;
+      const use = option(entry, 'use');
+      const channel = use && ts.isObjectLiteralExpression(use) && option(use, 'channel');
+      if (channel && ts.isConditionalExpression(channel) && /\bprocess\.env\.CI\b/.test(channel.condition.getText(tree)) &&
+          channel.whenTrue.getText(tree) !== channel.whenFalse.getText(tree)) {
+        ciChannel();
+        break;
+      }
+    }
     if (projects === undefined) return [base];
     if (!projects || !ts.isArrayLiteralExpression(projects)) return [null];
     if (!projects.elements.length) return [base];
@@ -273,6 +285,7 @@ function playwrightTestDirs(file: string, missingServer: () => void): (string | 
 
 interface ProjectFiles {
   missingWebServer?: string;
+  ciChannel?: boolean;
   browser: boolean;
   typecheck: boolean;
   tests: string[];
@@ -290,6 +303,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   const workspaceConfigs = !options.config ? runner.configFiles.filter(file => /^vitest\.workspace\.[cm]?[jt]s$/i.test(file)) : [];
   const configs = [...(activeConfig ? [activeConfig] : []), ...workspaceConfigs];
   let missingWebServer: string | undefined;
+  let ciChannel = false;
   let browser = runner.name === 'vitest' && configs.some(file => optionEnabled(resolve(root, file), 'browser'));
   let typecheck = runner.name === 'vitest' && configs.some(file => optionEnabled(resolve(root, file), 'typecheck'));
   const projects: string[] = [];
@@ -350,6 +364,8 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
     const selected = options.config ?? configs.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)) ?? (configs.length === 1 ? configs[0] : undefined);
     const roots = configs.flatMap(file => playwrightTestDirs(resolve(root, file), () => {
       if (file === selected) missingWebServer = file;
+    }, () => {
+      if (file === selected) ciChannel = true;
     }));
     const restrict = roots.length > 0 && !roots.includes(null);
     tests = tests.filter(file => {
@@ -360,7 +376,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   }
   const byBytes = bytes >= DEFAULT_LARGE_COPY_BYTES || files < DEFAULT_LARGE_COPY_FILES;
   const largest = [...byTop.values()].sort((a, b) => (byBytes ? b.bytes - a.bytes : b.files - a.files)).slice(0, 3);
-  return { browser, typecheck, missingWebServer, tests: tests.sort(), copy: { files, bytes, largest } };
+  return { browser, typecheck, missingWebServer, ciChannel, tests: tests.sort(), copy: { files, bytes, largest } };
 }
 
 // Counts the edits of the targeted profile, file by file, until the time is used up. Large projects are sampled evenly.
@@ -519,7 +535,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const git = gitBase(root);
   const ignored = git.repository ? gitignoredCopyExclusions(root) : [];
   const appliedGitignore = options['copy-exclude-gitignore'] ? ignored : [];
-  const { tests: found, copy, browser, typecheck, missingWebServer } = surveyFiles(root, options, runner, appliedGitignore);
+  const { tests: found, copy, browser, typecheck, missingWebServer, ciChannel } = surveyFiles(root, options, runner, appliedGitignore);
   const tests = options.test?.length ? options.test.map(posix) : found;
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...appliedGitignore]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
@@ -539,6 +555,8 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
       warnings.push({ code: 'next-turbopack', level: 'warning', message: turbopackWarning, suggestion: turbopackWorkaround });
     }
   }
+  if (ciChannel) warnings.push({ code: 'playwright-ci-channel', level: 'warning', message: 'Playwright use.channel may change because tmt sets CI=true.',
+    suggestion: 'Check that the CI browser is installed or pass --config.' });
   if (missingWebServer) {
     warnings.push({ code: 'playwright-webserver', level: 'warning', message: `Playwright analysis requires a managed webServer, but none was found in ${printable(missingWebServer)}.`,
       suggestion: 'Configure webServer with a command and url in the Playwright config, or select a config with --config. A server started only by a fixture is insufficient.' });
@@ -643,7 +661,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     schemaVersion: 1,
     command: 'doctor',
     project: argument,
-    runner,
+    runner: options.config && runner.name !== 'node' ? { ...runner, configFiles: [options.config] } : runner,
     size: { sourceFiles: sources.length, testFiles: tests.length, copy },
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,

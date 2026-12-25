@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { annotateFindingIds } from './baseline.mjs';
 import type { RenderableReport, ReportedGap, ReportedMutant, ReportedMutation, ReportedTest } from './cli-output.mjs';
 import type { SourceLocation } from './types.mjs';
@@ -26,7 +27,7 @@ interface LocationQuery {
   column: number | null;
 }
 
-const printable = (value: unknown): string => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
+const printable = (value: unknown): string => stripVTControlCharacters(String(value)).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
 const singleLine = (value: unknown): string => printable(value).replace(/\s+/g, ' ').trim();
 
 function shortRuleName(rule: unknown): string {

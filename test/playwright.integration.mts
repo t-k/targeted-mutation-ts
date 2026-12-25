@@ -1138,7 +1138,7 @@ test('Playwright verifies a derived warm server survivor before a planned warm k
   });
 });
 
-test('Playwright retries an unconfirmed timeout on checkpoint resume', () => {
+test('Playwright confirms edits on a test timeout and reuses the outcome on checkpoint resume', () => {
   const root = mkdtempSync(join(tmpdir(), 'tmt-pw-resume-'));
   try {
     writeFileSync(join(root, 'package.json'), '{"type":"module"}');
@@ -1166,13 +1166,13 @@ test('Playwright retries an unconfirmed timeout on checkpoint resume', () => {
         'bin/tmt.mjs', 'analyze', root, 'subject.mjs', '--runner', 'playwright',
         '--project', 'chromium', '--test', 'e2e/frozen.spec.mjs', '--checkpoint', join(root, 'resume.jsonl'), '--format', 'json',
       ], { encoding: 'utf8', timeout: 120_000 });
-      assert.equal(run.status, 3, run.stderr || run.stdout);
+      assert.equal(run.status, 0, run.stderr || run.stdout);
       const report = JSON.parse(run.stdout);
       assert.equal(report.sessionFallbackReason, 'no-runtime-switch-observations', run.stdout);
-      assert.equal(report.evaluation, 'incomplete');
-      assert.equal(report.sourceApplication, 'unconfirmed');
+      assert.equal(report.evaluation, 'evaluated');
+      assert.equal(report.sourceApplication, undefined);
       assert.equal(report.mutants.find(m => m.rule === 'comparison-boundary/v1')?.status, 'timeout');
-      assert.equal(report.checkpoint.applied, 0);
+      assert.equal(report.checkpoint.applied, attempt);
       assert.equal(report.checkpoint.resumed, attempt === 1);
     }
   } finally {

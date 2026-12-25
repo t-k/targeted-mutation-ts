@@ -902,9 +902,11 @@ export function annotatePlaywrightSourceRewriteFallback(report: SessionReport, f
   const confirmedFiles = new Set<string>();
   const confirmedSites = new Set<string>();
   for (const mutant of mutants) {
-    // Only kills observed in THIS run's source-rewrite trials prove edits reached the running app;
-    // prior-report kills and checkpoint-restored kills must never confirm other unconfirmed edits in the same file.
-    if (mutant.status === 'killed' && mutant.evidence !== 'prior-report' && !mutant[checkpointRestoredSymbol]) {
+    // A supervisor timeout has no test result. Only a fresh JSON test result can confirm a rewrite.
+    const run = mutant.run;
+    const testTimeout = mutant.status === 'timeout' && run?.status === 'timeout' &&
+      Array.isArray(run.tests) && run.tests.some(test => test?.status === 'timedOut' && test.id && test.file);
+    if ((mutant.status === 'killed' || testTimeout) && mutant.evidence !== 'prior-report' && !mutant[checkpointRestoredSymbol]) {
       const file = mutant.location?.file;
       if (file) confirmedFiles.add(file);
       const key = mutant.site ?? mutant.id;
