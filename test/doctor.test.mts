@@ -625,3 +625,49 @@ test('Playwright recognizes alternate imports even alongside a unit runner', t =
     assert.match(report.recommended.command, /e2e\/age.spec.ts/);
   }
 });
+
+test('Playwright checks webServer on exported local constants', t => {
+  for (const server of ['', ', webServer: { command: "serve" }']) {
+    const object = `{ testDir: 'e2e'${server} }`;
+    for (const value of [object, `defineConfig(${object})`]) {
+      const root = makeProject(t, {
+        'playwright.config.ts': `const config: PlaywrightTestConfig = ${value}; export default config;`,
+      });
+      assert.equal(codes(diagnoseProject(root, [], { runner: 'playwright' })).includes('playwright-webserver'), !server);
+    }
+  }
+});
+
+test('Playwright recommends scripts matched by literal testMatch patterns', t => {
+  for (const match of ["'**/*-test.ts'", "['**/*-test.ts']"]) {
+    const root = makeProject(t, {
+      'src/scroll.ts': source,
+      'playwright.config.ts': `export default { testDir: 'integration', testMatch: ${match} };`,
+      'integration/scroll-test.ts': "import { test } from '@playwright/test'",
+      'other/scroll-test.ts': '',
+      // Trigger the single-file recommendation instead of the small-suite shortcut.
+      ...Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`integration/${i}.spec.ts`, ''])),
+    });
+    const report = diagnoseProject(root, [], { runner: 'playwright' });
+    assert.equal(report.size.testFiles, 22);
+    assert.match(report.recommended.command, /--test\s+['"]?integration\/scroll-test\.ts/);
+  }
+});
+
+test('Playwright treats modified config constants as unknown', t => {
+  for (const update of ["config.webServer = server", "config['webServer'] = server", "Object.assign(config, { webServer: server })"]) {
+    const root = makeProject(t, {
+      'playwright.config.ts': `const config = { testDir: 'e2e' }; const server = { command: 'x' }; if (!process.env.URL) { ${update}; } export default config;`,
+    });
+    assert.ok(!codes(diagnoseProject(root, [], { runner: 'playwright' })).includes('playwright-webserver'), update);
+  }
+});
+
+test('Playwright matches bare testMatch patterns in subdirectories', t => {
+  const root = makeProject(t, {
+    'playwright.config.ts': "export default { testDir: 'e2e', testMatch: '*-test.ts' };",
+    'e2e/sub/a-test.ts': '',
+    'other/sub/a-test.ts': '',
+  });
+  assert.equal(diagnoseProject(root, [], { runner: 'playwright' }).size.testFiles, 1);
+});

@@ -442,6 +442,7 @@ test('wait-only webServer accepts managed loopback origins and requires readines
     ['http://localhost', false, /Playwright webServer must set url, port, or wait/],
   ] as const) await project({
     'package.json': '{"type":"module"}',
+    's.mjs': "console.log('error TS2345'); process.exitCode = 2;",
     'playwright.config.ts': `export default { use: { baseURL: '${baseURL}' }, webServer: { command: 'node s.mjs', reuseExistingServer: true, ${wait === 'empty' ? 'wait: {}' : wait ? 'wait: { stdout: /ready/ }' : ''} } };`,
   }, root => withEnvironment({ TMT_WORKSPACE: root, TMT_ORIGINAL: undefined }, async () => {
     const originsFile = join(root, 'origins.json');
@@ -449,6 +450,7 @@ test('wait-only webServer accepts managed loopback origins and requires readines
     if (error) return assert.rejects(wrapped, error);
     const { default: { webServer } } = await wrapped;
     assert.equal(webServer.reuseExistingServer, false);
+    assert.equal(webServer.stdout, 'pipe');
     assert.equal(webServer.stderr, 'pipe');
     assert.deepEqual(webServer.wait.stdout, /ready/);
     assert.deepEqual(JSON.parse(readFileSync(originsFile, 'utf8')), ['http://localhost:3100']);
@@ -633,4 +635,39 @@ test('server restart exhaustion explains why all edits ran isolated', () => {
   for (const output of [renderText(report as any), renderMarkdown(report as any)]) {
     assert.match(output, /2 server-restart-limit\. Use --isolated-trials/);
   }
+});
+
+test('Playwright trial switches preserve strict webServer builds and shebangs', async () => {
+  const { renderBuiltinSwitches } = await import('../src/builtin-switches.mjs');
+  const { playwrightTrialSource } = await import('../src/playwright.mjs');
+  const file = 'scroll.tsx';
+  const input = 'export function scroll(x: number | string) { if (typeof x === "number") { scrollTo(0, x); } }';
+  const { output } = renderBuiltinSwitches(input, file);
+  assert.notEqual(output, input);
+  await project({ [file]: playwrightTrialSource(file, output) }, root => {
+    execFileSync(process.execPath, [new URL(import.meta.resolve('typescript/bin/tsc')).pathname, '--strict', '--noEmit', '--skipLibCheck', file], { cwd: root });
+  });
+  const script = '#!/usr/bin/env node\r\n' + output;
+  for (const ext of ['ts', 'mts', 'cts']) {
+    const path = 'run.' + ext;
+    const trial = playwrightTrialSource(path, script);
+    assert.match(trial, /^#!\/usr\/bin\/env node\r\n\/\/ @ts-nocheck\r?\n/);
+  }
+  for (const ext of ['js', 'jsx', 'mjs', 'cjs']) assert.equal(playwrightTrialSource('run.' + ext, script), script);
+});
+
+test('Playwright trial directives take precedence over misleading comments', async () => {
+  const { playwrightTrialSource } = await import('../src/playwright.mjs');
+  const invalid = 'export const value: number = "invalid";';
+  const header = '\ufeff#!/usr/bin/env node\n';
+  const files = {
+    'tail.ts': playwrightTrialSource('tail.ts', invalid + '\n// @ts-nocheck'),
+    'template.ts': playwrightTrialSource('template.ts', 'export const text = `\n// @ts-nocheck\n`;\n' + invalid),
+    'check.ts': playwrightTrialSource('check.ts', '/* license */\n// @ts-check\n' + invalid),
+    'bom.ts': playwrightTrialSource('bom.ts', header + invalid),
+  };
+  assert.ok(files['bom.ts'].startsWith(header + '// @ts-nocheck\n'));
+  await project(files, root => {
+    execFileSync(process.execPath, [new URL(import.meta.resolve('typescript/bin/tsc')).pathname, '--strict', '--noEmit', '--skipLibCheck', ...Object.keys(files)], { cwd: root });
+  });
 });

@@ -230,7 +230,7 @@ function optionEnabled(file: string, option: 'browser' | 'typecheck'): boolean {
   return visit(tree);
 }
 
-function playwrightTestDirs(file: string, missingServer: () => void, ciChannel: () => void): (string | null)[] {
+function playwrightTestDirs(file: string, patterns: string[], missingServer: () => void, ciChannel: () => void): (string | null)[] {
   const ts: typeof import('typescript') = loadTypeScript();
   const tree = ts.createSourceFile(file, readText(file), ts.ScriptTarget.Latest);
   // Missing properties inherit defaults. Unknown values must leave discovery unrestricted.
@@ -250,6 +250,28 @@ function playwrightTestDirs(file: string, missingServer: () => void, ciChannel: 
     return value && ts.isStringLiteral(value) ? resolve(dirname(file), value.text) : null;
   }
 
+  const constants = new Map<string, import('typescript').Expression>();
+  for (const statement of tree.statements) {
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.initializer) constants.set(declaration.name.text, declaration.initializer);
+    }
+  }
+  function discardModified(node: import('typescript').Node): void {
+    let target: import('typescript').Expression | undefined;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target = node.left;
+    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Object' &&
+        node.expression.name.text === 'assign') target = node.arguments[0];
+    else if (ts.isDeleteExpression(node)) target = node.expression;
+    if (target) {
+      while (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target) || ts.isParenthesizedExpression(target)) target = target.expression;
+      if (ts.isIdentifier(target)) constants.delete(target.text);
+    }
+    ts.forEachChild(node, discardModified);
+  }
+  if (constants.size) discardModified(tree);
   for (const statement of tree.statements) {
     let config: import('typescript').Expression | undefined;
     if (ts.isExportAssignment(statement)) config = statement.expression;
@@ -257,10 +279,17 @@ function playwrightTestDirs(file: string, missingServer: () => void, ciChannel: 
         statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
         statement.expression.left.getText(tree) === 'module.exports') config = statement.expression.right;
     if (!config) continue;
+    if (ts.isIdentifier(config)) config = constants.get(config.text) ?? config;
     if (ts.isCallExpression(config) && ts.isIdentifier(config.expression) && config.expression.text === 'defineConfig' &&
         config.arguments.length === 1) config = config.arguments[0];
     if (!ts.isObjectLiteralExpression(config)) return [null];
     if (option(config, 'webServer') === undefined) missingServer();
+    const match = option(config, 'testMatch');
+    if (match) {
+      for (const value of ts.isArrayLiteralExpression(match) ? match.elements : [match]) {
+        if (ts.isStringLiteralLike(value)) patterns.push(value.text.startsWith('**/') ? value.text : '**/' + value.text);
+      }
+    }
     const base = directory(config, dirname(file));
     const projects = option(config, 'projects');
     // Doctor never executes the project's config. Recognize direct CI conditionals here.
@@ -366,11 +395,25 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
     if (!runner.configFiles.length) runner.configFiles = nestedConfigs.sort();
     const configs = options.config ? [options.config] : runner.configFiles;
     const selected = options.config ?? configs.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)) ?? (configs.length === 1 ? configs[0] : undefined);
-    const roots = configs.flatMap(file => playwrightTestDirs(resolve(root, file), () => {
-      if (file === selected) missingWebServer = file;
-    }, () => {
-      if (file === selected) ciChannel = true;
-    }));
+    const candidates = new Set(tests);
+    const roots = configs.flatMap(file => {
+      const patterns: string[] = [];
+      const dirs = playwrightTestDirs(resolve(root, file), patterns, () => {
+        if (file === selected) missingWebServer = file;
+      }, () => {
+        if (file === selected) ciChannel = true;
+      });
+      if (patterns.length) {
+        for (const path of scripts) {
+          if (dirs.some(dir => (!dir || path.startsWith(dir + sep)) &&
+              patterns.some(pattern => matchesGlob(dir ? relative(dir, path) : path, pattern)))) {
+            candidates.add(posix(relative(root, path)));
+          }
+        }
+      }
+      return dirs;
+    });
+    tests = [...candidates];
     const restrict = roots.length > 0 && !roots.includes(null);
     const ts: typeof import('typescript') = loadTypeScript();
     const imports = new Map<string, string[]>();
@@ -513,7 +556,10 @@ function matchingTest(source: string, tests: string[], priority: Map<string, num
     while (depth < a.length && a[depth] === b[depth]) depth++;
     return depth;
   };
-  return tests.filter(test => basename(test).replace(/(?:\.(?:test|spec|e2e))?\.[^.]+$/, '') === stem).sort((a, b) => (priority.get(b) ?? 0) - (priority.get(a) ?? 0) || shared(b) - shared(a))[0];
+  return tests.filter(test => {
+    const name = basename(test).replace(/\.[^.]+$/, '');
+    return name.replace(/\.(?:test|spec|e2e)$/, '') === stem || (priority.has(test) && name === stem + '-test');
+  }).sort((a, b) => (priority.get(b) ?? 0) - (priority.get(a) ?? 0) || shared(b) - shared(a))[0];
 }
 
 interface RecommendationInput {

@@ -1,3 +1,4 @@
+import { loadTypeScript } from './typescript-compiler.mjs';
 import { browserStartupHints } from './browser-diagnostics.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -295,6 +296,7 @@ const servers = settings.map(server => {
     ...server,
     cwd: own(server.cwd),
     reuseExistingServer: false,
+    stdout: server.stdout ?? 'pipe',
     stderr: server.stderr ?? 'pipe',
     ...(mergedEnv ? { env: mergedEnv } : {}),
   };
@@ -690,6 +692,25 @@ export function terminateRecordedPids(
   }
 }
 
+// Switches can invalidate narrowing when webServer type-checks the trial copy.
+export function playwrightTrialSource(file: string, output: string): string {
+  if (!/\.(?:[cm]?ts|tsx)$/i.test(file)) return output;
+  const bom = output.startsWith('\ufeff') ? '\ufeff' : '';
+  const header = output.slice(bom.length).match(/^#![^\r\n]*(?:\r\n?|\n)?/)?.[0] ?? '';
+  const newline = output.includes('\r\n') ? '\r\n' : '\n';
+  const prefix = header && !/[\r\n]$/.test(header) ? header + newline : header;
+  let body = output.slice(bom.length + header.length);
+  // TypeScript honors the last leading check directive. Leave comments in code untouched.
+  if (/@ts-check/i.test(body)) {
+    const ts: typeof import('typescript') = loadTypeScript();
+    for (const { pos, end } of ts.getLeadingCommentRanges(body, 0) ?? []) {
+      const comment = body.slice(pos, end);
+      if (/^\/\/\/?\s*@ts-check\b/i.test(comment)) body = body.slice(0, pos) + comment.replace('@', ' ') + body.slice(end);
+    }
+  }
+  return bom + prefix + '// @ts-nocheck' + newline + body;
+}
+
 // Runs a switched Playwright E2E session: instruments sources once with pure-JS switches + comparison probes,
 // starts webServer + browserServer once, collects dual-realm baseline observations, plans threshold/margin shifts,
 // and decides reached mutants with post-trial control checks and automatic isolated fallback.
@@ -913,7 +934,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     for (const { file, output } of sources) {
       const path = inside(workspace, file);
       if (!readFileSync(path).equals(originals.get(file)!)) throw new Error(`Source changed during analysis: ${file}`);
-      writeFileSync(path, output);
+      writeFileSync(path, playwrightTrialSource(file, output));
     }
     await warnCiDependentWebServer(workspace, temp, { config: options.config, original: root });
     const manifest = resolve(temp, 'playwright-session.json');
