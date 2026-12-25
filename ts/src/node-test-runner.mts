@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { run } from 'node:test';
-import { canonicalPath, isTestEvent, normalizeFile, serializeTestEvent, type RunnerEventEntry } from './node-test-events.mjs';
+import { canonicalPath, environmentError, isTestEvent, normalizeFile, serializeTestEvent, type RunnerEventEntry } from './node-test-events.mjs';
 
 const manifestPath = process.argv[2];
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -15,7 +15,8 @@ const bail = manifest.bail === true && files.length > 0;
 
 const RUNTIME_FAILURES = new Set(['hookFailed', 'uncaughtException', 'unhandledRejection']);
 const events: Array<RunnerEventEntry | Record<string, unknown>> = [];
-const stderrByFile = new Map();
+const stderrByFile = new Map<string, string>();
+const environmentFiles = new Set<string>();
 const MAX_STDERR_PER_FILE = 2_000;
 type RunSummary = { success: boolean; counts: Record<string, number> };
 let summary: RunSummary | null = null;
@@ -37,9 +38,10 @@ async function runFiles(selected: string[]): Promise<{ summary: RunSummary | nul
     if (type === 'test:stderr') {
       const file = normalizeFile(workspace, data.file) ?? '';
       const current = stderrByFile.get(file) ?? '';
-      if (current.length < MAX_STDERR_PER_FILE) {
-        stderrByFile.set(file, (current + String(data.message ?? '')).slice(0, MAX_STDERR_PER_FILE));
-      }
+      const text = current + String(data.message ?? '');
+      if (environmentError.test(text)) environmentFiles.add(file);
+      const half = MAX_STDERR_PER_FILE / 2;
+      stderrByFile.set(file, text.length <= MAX_STDERR_PER_FILE ? text : text.slice(0, half) + '\n' + text.slice(-half));
       continue;
     }
     if (type === 'test:summary') {
@@ -87,7 +89,7 @@ try {
 }
 
 const fileStderr = Object.fromEntries([...stderrByFile].filter(([, text]) => text.trim().length > 0));
-const payload = { workspace, events, summary, ...(notRun.length ? { notRun } : {}), ...(Object.keys(fileStderr).length ? { fileStderr } : {}), ...(fatalError ? { error: fatalError } : {}) };
+const payload = { workspace, events, summary, ...(environmentFiles.size ? { environmentFiles: [...environmentFiles] } : {}), ...(notRun.length ? { notRun } : {}), ...(Object.keys(fileStderr).length ? { fileStderr } : {}), ...(fatalError ? { error: fatalError } : {}) };
 writeFileSync(reportPath + '.part', JSON.stringify(payload), 'utf8');
 renameSync(reportPath + '.part', reportPath);
 process.exitCode = !fatalError && summary?.success === true ? 0 : 1;

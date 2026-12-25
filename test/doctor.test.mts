@@ -198,3 +198,67 @@ test('detects direct imports of dist or build directories', t => {
   const report = diagnoseProject(root);
   assert.ok(report.warnings.some(w => w.code === 'tests-load-build'), JSON.stringify(report.warnings));
 });
+
+test('doctor finds node:test imports without node --test', t => {
+  for (const file of ['test/index.js', 'map/index.test.ts']) {
+    const root = makeProject(t, { [file]: "import { test } from 'node:test'" }, { scripts: { 'test-api': file.endsWith('js') ? 'node --conditions development test/index.js' : 'better-node-test' } });
+    const report = diagnoseProject(root);
+    assert.equal(report.runner.name, 'node');
+    assert.equal(report.size.testFiles, 1);
+  }
+});
+
+test('doctor recognizes literal Vitest includes and warns about large cold runs and missing exports', t => {
+  const root = makeProject(t, {
+    'vitest.config.ts': "export default {test:{include:['**/__tests__/**/*.[jt]s?(x)']}}",
+    '__tests__/age.tsx': "import 'subject/crypto'",
+    'node_modules/vitest/package.json': '{"version":"3.2.0"}',
+    'src/age.ts': Array.from({ length: 320 }, (_, i) => source.replace('isAdult', 'adult' + i)).join(''),
+  }, { ...vitestManifest, exports: { '.': './dist/unused.js', './crypto': { import: './dist/index.js' } } }, { modules: false });
+  const report = diagnoseProject(root);
+  assert.equal(report.size.testFiles, 1);
+  assert.match(renderDoctor(report), /--shard/);
+  assert.ok(codes(report).includes('missing-build'));
+  mkdirSync(join(root, 'dist'));
+  writeFileSync(join(root, 'dist/index.js'), '');
+  assert.ok(!codes(diagnoseProject(root)).includes('missing-build'));
+});
+
+test('doctor warns when node is requested for tape', t => {
+  const root = makeProject(t, { 'test/a.js': "require('tape')", 'src/a.ts': source }, { scripts: { test: 'tape test/*.js' } });
+  const report = diagnoseProject(root, [], { runner: 'node' });
+  assert.ok(codes(report).includes('unsupported-runner'));
+  assert.match(report.recommended.command, /--list/);
+});
+
+test('only direct test.include globs select Vitest files', t => {
+  const root = makeProject(t, {
+    'vitest.config.ts': `export default defineConfig({
+      // test: { include: ['src/**/*.ts'] }
+      optimizeDeps: { include: ['src/**/*.ts'] },
+      test: { coverage: { include: ['src/**/*.ts'] }, include: ['./cases/**/*.ts'] }
+    })`,
+    'src/age.ts': source, 'cases/age.ts': vitestTest,
+  });
+  const report = diagnoseProject(root);
+  assert.equal(report.size.testFiles, 1);
+  assert.equal(report.scope.largest[0].file, 'src/age.ts');
+});
+
+test('node:test imports outweigh a Vitest dependency alone', t => {
+  const root = makeProject(t, { 'test/index.js': "import 'node:test'" }, { devDependencies: { vitest: '*' } });
+  assert.equal(diagnoseProject(root).runner.name, 'node');
+  assert.equal(diagnoseProject(root, [], { runner: 'vitest' }).runner.name, 'vitest');
+});
+
+test('a missing build requires every runtime export branch to be absent', t => {
+  for (const dir of ['build', 'out']) {
+    const root = makeProject(t, { 'a.test.ts': "import 'subject'" }, {
+      ...vitestManifest, exports: { import: './' + dir + '/a.js', require: './' + dir + '/a.cjs' },
+    });
+    assert.ok(codes(diagnoseProject(root)).includes('missing-build'));
+    mkdirSync(join(root, dir));
+    writeFileSync(join(root, dir, 'a.js'), '');
+    assert.ok(!codes(diagnoseProject(root)).includes('missing-build'));
+  }
+});

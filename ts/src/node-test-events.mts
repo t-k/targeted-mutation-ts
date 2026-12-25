@@ -8,6 +8,8 @@ export interface SerializedError {
   message: string;
   failureType?: string;
   code?: string;
+  exitCode?: number;
+  signal?: string;
 }
 
 export interface RunnerEventEntry {
@@ -56,13 +58,15 @@ export function normalizeFile(workspace: string, file: unknown): string | undefi
 
 function serializeError(error: unknown): SerializedError | undefined {
   if (!error) return undefined;
-  const err = error as { cause?: unknown; message?: unknown; failureType?: unknown; code?: unknown };
+  const err = error as { exitCode?: unknown; signal?: unknown; cause?: unknown; message?: unknown; failureType?: unknown; code?: unknown };
   const cause = err.cause && typeof err.cause === 'object'
     ? (err.cause as { message?: unknown; code?: unknown })
     : null;
   const rawMessage = cause?.message ?? err.message ?? String(error);
   return {
     message: String(rawMessage),
+    ...(typeof err.exitCode === 'number' ? { exitCode: err.exitCode } : {}),
+    ...(typeof err.signal === 'string' ? { signal: err.signal } : {}),
     ...(err.failureType ? { failureType: String(err.failureType) } : {}),
     ...(cause?.code ?? err.code ? { code: String(cause?.code ?? err.code) } : {}),
   };
@@ -87,3 +91,6 @@ export function serializeTestEvent(workspace: string, type: string, data: NodeTe
   if (type === 'test:fail') entry.error = serializeError(data.details?.error);
   return entry;
 }
+
+// Check every chunk before the runner discards the middle of long diagnostics.
+export const environmentError = /\b(?:EADDRINUSE|EADDRNOTAVAIL|ECONNREFUSED|ECONNRESET|ECONNABORTED|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|EMFILE|ENFILE|ENOSPC|ENOMEM|EAGAIN|ENOENT|EACCES|EPERM|EROFS|EIO|ERR_UNKNOWN_BUILTIN_MODULE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PACKAGE_[A-Z_]+|ERR_UNSUPPORTED_DIR_IMPORT|ERR_UNKNOWN_FILE_EXTENSION|Cannot find (?:module|package)|SyntaxError|socket hang up|out of memory)\b/i;

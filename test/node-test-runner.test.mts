@@ -413,3 +413,22 @@ test('self-dogfooding: CLI --runner node analyzes TMT src/source-text.mjs with u
   assert.ok(report.mutants.length >= 1);
   assert.ok(report.mutants.some(m => m.status === 'killed'));
 });
+
+test('file-only trials distinguish exit status, signals and errors inside long stderr', t => {
+  const root = mkdtempSync(join(tmpdir(), 'node-exit-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const run = (body: string) => {
+    writeFileSync(join(root, 'a.mjs'), body);
+    return runNodeTest(root, root, { testFiles: ['a.mjs'], trial: true });
+  };
+  assert.equal(run("console.error('warning'); process.exitCode = 1").status, 'failed');
+  assert.equal(run("process.kill(process.pid, 'SIGKILL')").status, 'error');
+  assert.equal(JSON.parse(readFileSync(join(root, 'node-test-report.json'), 'utf8')).events.find(event => event.error).error.signal, 'SIGKILL');
+  assert.equal(run("console.error('Error: expected log'); console.error('x'.repeat(3000)); throw new Error('connect ECONNREFUSED')").status, 'error');
+  const stderr = JSON.parse(readFileSync(join(root, 'node-test-report.json'), 'utf8')).fileStderr['a.mjs'];
+  assert.match(stderr, /^Error: expected log/);
+  assert.match(stderr, /ECONNREFUSED/);
+  assert.equal(run("console.error('TypeError: log'); console.error('x'.repeat(3000)); console.error('EADDRINUSE'); console.error('y'.repeat(3000)); process.exitCode = 1").status, 'error');
+  assert.equal(run("console.error('TypeError: expected log'); throw new Error('load failed')").status, 'error');
+  assert.equal(run("import test from 'node:test'; import assert from 'node:assert/strict'; test('logs enoent then fails', () => { console.error('warn: ENOENT config.json'); assert.equal(1, 2); });").status, 'failed');
+});

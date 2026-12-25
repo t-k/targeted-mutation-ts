@@ -1,3 +1,4 @@
+import { environmentError, type SerializedError } from './node-test-events.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
@@ -50,13 +51,14 @@ export interface NodeTestEvent {
   column?: number;
   skip?: unknown;
   todo?: unknown;
-  error?: { failureType?: string; message?: string; code?: string };
+  error?: Partial<SerializedError>;
   durationMs?: unknown;
 }
 
 export interface NodeTestReport {
   events?: NodeTestEvent[];
   error?: unknown;
+  environmentFiles?: string[];
   fileStderr?: Record<string, string>;
   summary?: { success?: boolean } | null;
   // Selected files that a run with `bail` did not start, because an earlier file failed.
@@ -99,6 +101,7 @@ export type NodeTestOutcome = {
   files: string[];
   errors: string[];
   moduleErrors: string[];
+  failedLoadFiles?: string[];
   fileErrors: Array<{ file: string; message: string }>;
   output?: string;
   observations?: NodeObservation[];
@@ -119,7 +122,7 @@ export interface NodeTestSettings {
 // Failures `node:test` attributes to a test or suite although no assertion in its body rejected.
 const RUNTIME_FAILURES = new Set(['hookFailed', 'uncaughtException', 'unhandledRejection']);
 
-// The machine ran out of something, or another process holds the port: no evidence that a test noticed the edit.
+// A structured test can deliberately exercise missing paths or refused connections.
 const ENVIRONMENT_ERRORS = new Set(['EADDRINUSE', 'EMFILE', 'ENFILE', 'ENOSPC', 'ENOMEM', 'EAGAIN']);
 
 // Classify structured events emitted by `node:test`'s `run()` into TMT's standard run outcome shape.
@@ -137,6 +140,7 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
   }
   const errors: string[] = [];
   const moduleErrors: string[] = [];
+  const failedLoadFiles: string[] = [];
   const runtimeFailures: string[] = [];
   const fileDurations: Record<string, number> = {};
   const fileErrors: Array<{ file: string; message: string }> = [];
@@ -144,6 +148,10 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
   const executedFiles = new Set<string>();
   const registeredFiles = new Set<string>();
   const fileStderr: Record<string, string> = report.fileStderr ?? {};
+  const environmentFiles = new Set(report.environmentFiles);
+  for (const [file, stderr] of Object.entries(fileStderr)) {
+    if (environmentError.test(stderr)) environmentFiles.add(file);
+  }
   // Because `concurrency: 1` runs one test file at a time, a single nesting stack keeps
   // helper-registered subtests attached to their enclosing suite even when `data.file` points to the helper.
   let stack: Array<{ name: string; nesting: number; hasChildren: boolean }> = [];
@@ -182,7 +190,7 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
     const frame = stack.length && stack.at(-1)!.nesting === nesting ? stack.pop() : null;
     const hasChildren = Boolean(frame?.hasChildren);
     const ancestors = stack.map(entry => entry.name);
-    const fullName = [...ancestors, String(event.name ?? '')].join(' > ');
+    let fullName = [...ancestors, String(event.name ?? '')].join(' > ');
     const failureType = event.error?.failureType;
     const errorMessage = event.error?.message ?? '';
 
@@ -191,19 +199,39 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
     // A file-level load error in `node:test` (`isolation: 'process'`) emits a top-level `test:fail`
     // named after the file at line 1, column 1 with no child tests and no assertion error code.
     const isNamedAfterFile = nesting === 0 && isSameFileName(event.name, file);
-    const isModuleLoadFailure = event.type === 'test:fail' && isNamedAfterFile && !hasChildren &&
+    const fileResult = isNamedAfterFile && !hasChildren &&
       event.testType !== 'suite' && failureType !== 'hookFailed' &&
       event.line === 1 && (event.column === 1 || event.column === undefined) && event.error?.code !== 'ERR_ASSERTION';
 
-    if (isModuleLoadFailure) {
-      if (file) executedFiles.add(file);
-      const stderrDetail = extractStderrDetail(fileStderr[file] ?? fileStderr['']);
+    // Node names a file-only result after the absolute path of each temporary copy.
+    if (fileResult) {
+      fullName = file;
+      executedFiles.add(file);
+    }
+    const environmentStderr = environmentFiles.has(file) || environmentFiles.has('');
+    if (fileResult && event.type === 'test:fail') {
+      const stderr = [fileStderr[file], fileStderr['']].filter(Boolean).join('\n');
+      const stderrDetail = extractStderrDetail(stderr);
       const generic = !errorMessage || errorMessage === 'test failed';
       const message = (generic && stderrDetail) ? stderrDetail : (errorMessage || stderrDetail || `Failed to load ${file}`);
-      moduleErrors.push(message);
-      fileErrors.push({ file, message });
-      errors.push(message);
-      continue;
+      const diagnostic = [event.error?.code, errorMessage, stderr].join('\n');
+      const trialFailure = trial && exitCode === 1 && report.summary?.success === false &&
+        failureType === 'testCodeFailure' && !event.error?.signal && Number.isInteger(event.error?.exitCode) &&
+        event.error?.exitCode !== 0 && !environmentStderr && !environmentError.test(diagnostic);
+      const errorHeadings = [...diagnostic.matchAll(/^\s*((?:\w*Error|ERR_\w+)(?: \[[^\]]+\])?:.*)$/gm)].map(m => m[1]);
+      const terminalError = errorHeadings.at(-1) ?? '';
+      if (trialFailure && /^(?:Type|Range|Reference|Assertion|URI|Eval|Aggregate)Error(?: \[ERR_ASSERTION\])?:/.test(terminalError)) {
+        failedLoadFiles.push(file);
+        runtimeFailures.push(message);
+        continue;
+      }
+      // A file-only suite can report failure solely through its exit status.
+      if (!(trialFailure && generic && !/^\s*(?:\w*Error|ERR_\w+)(?: \[[^\]]+\])?:/m.test(stderr) && event.error?.code === 'ERR_TEST_FAILURE')) {
+        moduleErrors.push(message);
+        fileErrors.push({ file, message });
+        errors.push(message);
+        continue;
+      }
     }
 
     const isRuntimeFailure = failureType !== undefined && RUNTIME_FAILURES.has(failureType);
@@ -308,11 +336,11 @@ export function classifyNodeTestEvents(report: NodeTestReport | null | undefined
     if (!runtimeFailures.length) return { status: 'passed', tests, files, errors, moduleErrors, fileErrors, fileDurations };
   }
   if (exitCode === 1 && report.summary!.success === false && failed.length > 0) {
-    return { status: 'failed', tests, files, errors, moduleErrors, fileErrors };
+    return { status: 'failed', ...(failedLoadFiles.length ? { failedLoadFiles } : {}), tests, files, errors, moduleErrors, fileErrors };
   }
   // A failed hook need not fail a test, and Node 22 and 24 even exit with 0 after one in a suite's `after`.
   if (runtimeFailures.length && (exitCode === 0 || exitCode === 1)) {
-    return { status: 'failed', ...(failed.length ? {} : { statusReason: runtimeFailures[0] }), tests, files, errors, moduleErrors, fileErrors };
+    return { status: 'failed', ...(failedLoadFiles.length ? { failedLoadFiles } : {}), ...(failed.length ? {} : { statusReason: runtimeFailures[0] }), tests, files, errors, moduleErrors, fileErrors };
   }
   return {
     status: 'error',

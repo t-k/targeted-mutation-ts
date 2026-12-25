@@ -80,6 +80,7 @@ interface RunResult {
   reachedTests?: unknown[];
   // The run was to end at its first failing test and one failed, so other tests may not have run.
   bailed?: boolean;
+  failedLoadFiles?: string[];
   [key: string]: unknown;
 }
 
@@ -656,6 +657,13 @@ export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): s
   if (!['passed', 'failed'].includes(run.status)) return run.status;
   const runTests = run.tests ?? [];
   const baselineTests = new Map<string, TestCaseInfo>((baseline.tests ?? []).map((test) => [identity(test), test]));
+  // A module exception prevented registration only in the affected Node test files.
+  if (run.status === 'failed' && run.failedLoadFiles?.length) {
+    const missing = new Set(run.failedLoadFiles);
+    for (const [id, test] of baselineTests) {
+      if (typeof test.testFile === 'string' && missing.has(test.testFile)) baselineTests.delete(id);
+    }
+  }
   // A run that ended at its first failure lists fewer tests, or lists tests it did not start as skipped. The tests
   // that ran must still be those of the baseline. A run that passed must have run them all.
   const bailed = run.status === 'failed' && run.bailed === true && runTests.some((test) => test.status === 'failed');
