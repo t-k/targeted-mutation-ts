@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { chooseFormat, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
+import { browserBaselineSummary, chooseFormat, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 
 const scenarios = readFileSync(new URL('../verification/pict/report-format.tsv', import.meta.url), 'utf8')
   .trim().split(/\r?\n/).slice(1).map(row => row.split('\t'));
@@ -316,4 +316,21 @@ test('browser summary skips trailing JSON delimiters', async () => {
 test('e2e baseline counts exclude skipped cases', () => {
   const report = { runner: 'e2e', evaluation: 'evaluated', baseline: { status: 'passed', tests: [{ status: 'passed' }, { status: 'skipped' }] } };
   for (const render of [renderText, renderMarkdown]) assert.match(render(report), /1 baseline test\b/);
+});
+
+test('browser baseline summary prints a classified error only once', () => {
+  const output = 'UNKNOWN_TARGET: missing browser';
+  const statusReason = 'configuration: ' + output;
+  assert.equal(browserBaselineSummary({ status: 'error', statusReason, output }), 'Baseline failed: ' + statusReason);
+});
+
+test('browser baseline summary retains detail beyond the displayed reason', () => {
+  const prefix = 'x'.repeat(500);
+  const output = 'missing browser';
+  assert.equal(browserBaselineSummary({ statusReason: prefix + output, output }), 'Baseline failed: ' + prefix + ' ' + output);
+});
+
+test('session fallback explains comparisons without a runtime switch', () => {
+  const report = { ...reports.Clean, sessionFallbackReason: 'comparison-without-runtime-switch' };
+  assert.match(renderText(report), /Session fallback: .*runtime switch.*\(comparison-without-runtime-switch\)/);
 });

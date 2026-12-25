@@ -520,6 +520,9 @@ test('Next diagnostics respect argument arrays and selected scripts', async t =>
   for (const [command, dev, expected] of [
     ["args: ['next', 'dev', '--webpack', '--port', '3100']", 'next dev', false],
     ["command: 'npm run dev:e2e'", 'next dev --webpack', false],
+    ["executable: 'npm', args: ['run', 'dev:e2e']", 'next dev --webpack', false],
+    ["executable: 'npm', args: ['run', 'dev', '--', '--webpack']", 'next dev', false],
+    ["executable: 'npm', cwd: '.', args: ['run', 'dev:e2e']", 'next dev --webpack', false],
     ["command: 'pnpm', args: ['run', 'dev:e2e']", 'next dev --webpack', false],
     ["command: 'yarn dev:e2e'", 'next dev', true],
   ] as const) {
@@ -539,6 +542,11 @@ test('only an exported filesystem root suppresses speculative Turbopack warnings
     ['export default { turbopack: { root: process.cwd() } }', true],
     ['export default { turbopack: { root: __dirname } }', true],
     ['export default { turbopack: { root: undefined } }', true],
+    ["const nextConfig = { turbopack: { root: '/' } }; export default nextConfig;", false],
+    ["const nextConfig = { turbopack: { root: '/' } } satisfies NextConfig; export default nextConfig;", false],
+    ["const nextConfig = { turbopack: { root: '/' } }; nextConfig.turbopack.root = process.cwd(); export default nextConfig;", true],
+    ["const nextConfig = { turbopack: { root: '/' } }; nextConfig['turbopack'] = { root: process.cwd() }; export default nextConfig;", true],
+    ["const nextConfig = { turbopack: { root: process.cwd() } }; export default nextConfig;", true],
     ["const unused = { turbopack: { root: '/' } }; export default {}", true],
   ] as const) {
     const root = makeProject(t, { 'next.config.js': config }, { dependencies: { next: '16' } });

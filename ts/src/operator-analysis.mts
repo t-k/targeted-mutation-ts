@@ -3,7 +3,7 @@ import { sanitizeText } from './config-schema.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { analyze, analyzeNodeAsync, baselineRunSymbol, completeAnalysis, prepareAnalysis, prepareAnalysisFromTrace, sourceTrialsAsync, verdict, type AnalysisOptions } from './analysis.mjs';
+import { analyze, analyzeNodeAsync, baselineRunSymbol, collectComparisons, completeAnalysis, prepareAnalysis, prepareAnalysisFromTrace, sourceTrialsAsync, verdict, type AnalysisOptions } from './analysis.mjs';
 import type { AnalysisReport, ByteSpan, DiagnosticRecord, ExtractionRecord, MutantRecord, PriorKilledEntry, SourceLocation, TestCaseResult } from './types.mjs';
 import { analyzeNodeInstrumentedAsync } from './node-test-instrumented.mjs';
 import { isSampledPriorMutant, matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
@@ -801,6 +801,10 @@ async function runPlaywrightTargetedSession(
     });
   }
   if (session.evaluation === 'no_sites') {
+    // The switch renderer skips some expressions (e.g. type assertions) that still have source edits.
+    if (session.scannedFiles && collectComparisons(canonicalPath(project), files, { ...runOptions, mutators: undefined }).subjects.length) {
+      return { mutants: [], unsupportedSession: true, unsupportedReason: 'comparison-without-runtime-switch' };
+    }
     return finalize({ ...session, operatorExecution: 'session' });
   }
 

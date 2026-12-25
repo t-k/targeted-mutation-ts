@@ -127,3 +127,61 @@ test('the full profile reads as mutator, original and replacement in the text re
   assert.equal(run.status, 0, run.stderr + run.stdout);
   assert.match(run.stdout, /^src\/price\.ts:7:10 {2}unreached {2}ArithmeticOperator: a \+ b -> a - b$/m);
 });
+
+test('Vitest evaluates both listed boundaries on a comparison-only line without switches', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-digit-'));
+  try {
+    symlinkSync(resolve('node_modules'), join(root, 'node_modules'), 'junction');
+    writeFileSync(join(root, 'digit.ts'), 'export function digit(c: number) {\n  return (c >= 48 && c <= 57) as boolean;\n}');
+    writeFileSync(join(root, 'digit.test.ts'), `import { it, expect } from 'vitest';
+import { digit } from './digit';
+it('includes both endpoints', () => { expect(digit(48)).toBe(true); expect(digit(57)).toBe(true); });`);
+    const run = (...args: string[]) => {
+      const result = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'digit.ts', '--lines', 'digit.ts:2', '--no-fail-on-gaps', ...args], { encoding: 'utf8', timeout: 120_000 });
+      assert.equal(result.status, 0, result.stderr + result.stdout);
+      return JSON.parse(result.stdout);
+    };
+    const listed = run('--list').mutants;
+    assert.equal(listed.length, 2);
+    const report = run();
+    assert.equal(report.evaluation, 'evaluated');
+    for (const { rule, replacement, location } of listed) {
+      assert.equal(rule, 'comparison-boundary/v1');
+      assert.ok(report.mutants.some(m => m.rule === rule && m.replacement === replacement && m.location.column === location.column && m.status === 'killed'));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('each listed option drop can be selected by its reported line', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-options-'));
+  try {
+    writeFileSync(join(root, 'tsconfig.json'), '{"compilerOptions":{"strict":true,"types":[]}}');
+    const options = `declare function use(options: { secure?: boolean; httpOnly?: boolean }): void;
+use({
+  secure: true,
+  httpOnly: true,
+});`;
+    writeFileSync(join(root, 'options.ts'), options);
+    const list = (...args: string[]) => {
+      const result = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'options.ts', '--type-check', '--list', ...args], { encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout).mutants.filter(m => m.rule === 'option-drop/v1');
+    };
+    const drops = list();
+    assert.equal(drops.length, 2);
+    assert.deepEqual(drops.map(m => [m.location.line, m.location.column]), [[2, 5], [2, 5]]);
+    assert.deepEqual(list('--lines', 'options.ts:2'), drops);
+    for (const [line, key] of [[3, 'secure'], [4, 'httpOnly']] as const) {
+      const selected = list('--lines', 'options.ts:' + line);
+      assert.equal(selected.length, 1);
+      assert.ok(!selected[0].replacement.includes(key));
+      assert.ok(drops.some(m => m.id === selected[0].id));
+    }
+    writeFileSync(join(root, 'options.ts'), options.replace('use({', 'use({ // tmt:ignore[option-drop]'));
+    assert.deepEqual(list().filter(m => m.status !== 'ignored'), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

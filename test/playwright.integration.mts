@@ -1462,3 +1462,29 @@ test('shows the size', async ({ page }) => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Playwright evaluates both listed boundaries on a comparison-only line without switches', () => {
+  assert.ok(process.env.PORT, 'Run this fixture with an assigned PORT');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-pw-digit-'));
+  try {
+    symlinkSync(join(process.cwd(), 'node_modules'), join(root, 'node_modules'), 'junction');
+    writeFileSync(join(root, 'playwright.config.ts'), `export default { webServer: { command: 'node server.mjs', url: 'http://127.0.0.1:' + process.env.PORT } };`);
+    writeFileSync(join(root, 'server.mjs'), `import { createServer } from 'node:http';
+createServer((_, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');`);
+    writeFileSync(join(root, 'digit.ts'), 'export function digit(c: number) {\n  return (c >= 48 && c <= 57) as boolean;\n}');
+    writeFileSync(join(root, 'digit.spec.ts'), `import { test, expect } from '@playwright/test';
+import { digit } from './digit';
+test('includes both endpoints', () => { expect(digit(48)).toBe(true); expect(digit(57)).toBe(true); });`);
+    const run = (...args: string[]) => JSON.parse(exec(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'digit.ts', '--runner', 'playwright', '--lines', 'digit.ts:2', '--no-fail-on-gaps', ...args]));
+    const listed = run('--list').mutants;
+    assert.equal(listed.length, 2);
+    const report = run();
+    assert.equal(report.evaluation, 'evaluated');
+    for (const { rule, replacement, location } of listed) {
+      assert.equal(rule, 'comparison-boundary/v1');
+      assert.ok(report.mutants.some(m => m.rule === rule && m.replacement === replacement && m.location.column === location.column && m.status === 'killed'));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

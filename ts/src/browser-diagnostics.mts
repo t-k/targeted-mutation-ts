@@ -26,12 +26,38 @@ function hasTurbopackRoot(dir: string) {
       }
     }
     const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const constants = new Map<string, import('typescript').Expression>();
+    function unwrap(value: import('typescript').Expression | undefined) {
+      while (value && (ts.isParenthesizedExpression(value) || ts.isSatisfiesExpression(value))) value = value.expression;
+      return value;
+    }
+    function invalidateWrites(node: import('typescript').Node): void {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+        let target = unwrap(node.left);
+        while (target && (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target))) {
+          target = unwrap(target.expression);
+        }
+        if (target && ts.isIdentifier(target)) constants.delete(target.text);
+      }
+      ts.forEachChild(node, invalidateWrites);
+    }
+    for (const statement of parsed.statements) {
+      if (ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.Const)) {
+        for (const { name, initializer } of statement.declarationList.declarations) {
+          if (ts.isIdentifier(name) && initializer) constants.set(name.text, initializer);
+        }
+      }
+    }
+    if (constants.size) invalidateWrites(parsed);
     for (const statement of parsed.statements) {
       const expr = ts.isExpressionStatement(statement) ? statement.expression : undefined;
       const config = ts.isExportAssignment(statement) ? statement.expression
         : expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
           expr.left.getText() === 'module.exports' ? expr.right : undefined;
-      const root = property(property(config, 'turbopack'), 'root');
+      const exported = unwrap(config);
+      const value = exported && ts.isIdentifier(exported) ? unwrap(constants.get(exported.text)) : exported;
+      const root = property(property(value, 'turbopack'), 'root');
       if (root && ts.isStringLiteral(root) && root.text === '/') return true;
     }
   }
@@ -42,7 +68,7 @@ export function usesTurbopack(next: unknown, scripts: Record<string, unknown> | 
   const major = Number(String(next).match(/\d+/)?.[0]);
   const normalized = config.replace(/\[\s*(?:['"`][^'"`]*['"`]\s*(?:,\s*)?)+\]/g, array =>
     '"' + [...array.matchAll(/['"`]([^'"`]*)['"`]/g)].map(match => match[1]).join(' ') + '"')
-    .replace(/\bcommand['"]?\s*:\s*['"`]([^'"`]+)['"`]\s*,\s*['"]?args['"]?\s*:\s*"([^"]*)"/g, '"$1 $2"');
+    .replace(/\b(?:command|executable)['"]?\s*:\s*['"`]([^'"`]+)['"`]\s*,\s*(?:['"]?[\w$]+['"]?\s*:\s*(?:['"`][^'"`]*['"`]|[\w$.]+)\s*,\s*)*?['"]?args['"]?\s*:\s*"([^"]*)"/g, '"$1 $2"');
   function expand(text: string, visiting = new Set<string>()): string[] {
     const commands = [...devCommands(text)];
     if (typeof scripts === 'string') return commands;

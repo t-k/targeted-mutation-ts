@@ -622,7 +622,7 @@ export function collectMutations(
     if (extra?.selectionSpan || name !== 'BlockStatement') {
       const [selStart, selEnd] = extra?.selectionSpan ?? [start, node.end];
       const lastOffset = Math.max(selStart, selEnd - 1);
-      let inSelected = false;
+      let inSelected = extra?.selectionSpan !== undefined && selected(reportLine + 1);
       for (let line = lineOf(selStart); line <= lineOf(lastOffset) && !inSelected; line++) {
         inSelected = selected(line + 1);
       }

@@ -606,12 +606,12 @@ function baselineTestCount(report: RenderableReport) {
 
 export function browserBaselineSummary(baseline: ReportedBaseline = {}): string {
   const failed = baseline.status === 'failed' ? baseline.failedTests?.[0] : undefined;
-  const reason = firstLine(failed?.failures?.[0] ?? baseline.errors?.[0] ?? baseline.statusReason ?? baseline.output ?? '') || baseline.status || 'unknown error';
-  if (failed) return `Baseline failed: ${firstLine(failed.name)} — ${reason.slice(0, 500)}`;
+  const reason = (firstLine(failed?.failures?.[0] ?? baseline.errors?.[0] ?? baseline.statusReason ?? baseline.output ?? '') || baseline.status || 'unknown error').slice(0, 500);
+  if (failed) return `Baseline failed: ${firstLine(failed.name)} — ${reason}`;
   const detail = firstLine(baseline.output?.split('\n').findLast(line => /[\p{L}\p{N}]/u.test(line)) ?? '');
   const hints = (baseline.hints ?? []).map(hint => firstLine(hint));
   if (baseline.status === 'timeout') hints.push('Try --baseline-timeout <seconds>.');
-  return [`Baseline failed: ${reason.slice(0, 500)}`, ...(detail && detail !== reason ? [detail.slice(-500)] : []), ...hints].join(' ');
+  return [`Baseline failed: ${reason}`, ...(detail && !reason.endsWith(detail) ? [detail.slice(-500)] : []), ...hints].join(' ');
 }
 
 function describeBaseline(baseline: ReportedBaseline = {}, runner?: string): string[] {
@@ -1290,6 +1290,7 @@ const UNCONFIRMED_SOURCE_NOTE = 'no runtime switch observations were recorded an
   "If your app runs behind an external daemon or serves a prebuilt UI bundle, ensure Playwright's webServer serves or rebuilds the copied sources.";
 
 const SESSION_FALLBACK_REASONS: Record<string, string> = {
+  'comparison-without-runtime-switch': 'a selected comparison could not be instrumented with a runtime switch',
   'missing-test-records': 'some tests left no coverage record',
   'no-runtime-switch-observations': 'no test ran any instrumented code',
   'non-cooperating-server-with-unloaded-files': 'the webServer gives no coverage and the browser did not load every selected file',
