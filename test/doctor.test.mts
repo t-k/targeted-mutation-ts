@@ -461,3 +461,55 @@ test('missing runners fail before the copy directory is used', t => {
     assert.match(result.stderr, /Install .* in the project or its workspace/);
   }
 });
+
+test('doctor flags Next dev servers only for browser runners and checks the selected Playwright config', t => {
+  const root = makeProject(t, {
+    'playwright.config.ts': 'export default defineConfig({ /* webServer: {} */ });',
+    'other.config.ts': 'export default { "webServer": { command: "serve" } };',
+  }, { dependencies: { next: '^16.1.0' } });
+  for (const runner of ['e2e', 'playwright', 'vitest']) {
+    const report = diagnoseProject(root, [], { runner });
+    const warning = report.warnings.find(w => w.code === 'next-turbopack');
+    assert.equal(Boolean(warning), runner !== 'vitest');
+    if (warning) assert.match(warning.suggestion!, /next dev --webpack.*turbopack: \{ root: '\/' \}/);
+    assert.equal(codes(report).includes('playwright-webserver'), runner === 'playwright');
+  }
+  assert.ok(!codes(diagnoseProject(root, [], { runner: 'playwright', config: 'other.config.ts' })).includes('playwright-webserver'));
+  for (const major of [14, 15, 16]) for (const dev of ['next dev', 'next dev --webpack', 'next dev --turbo', 'next dev --turbopack']) {
+    const older = makeProject(t, {}, { devDependencies: { next: String(major) }, scripts: { dev } });
+    assert.equal(codes(diagnoseProject(older, [], { runner: 'e2e' })).includes('next-turbopack'), dev.includes('--turbo') || (major >= 16 && dev === 'next dev'));
+  }
+});
+
+test('Next runtime hints need startup evidence and exclude selection errors', async t => {
+  const { browserStartupHints } = await import('../src/browser-diagnostics.mjs');
+  for (const [next, dev, expected] of [['14', 'next dev --turbo', true], ['15', 'next dev', false], ['16', 'next dev', true], ['16', 'next dev --webpack', false]] as const) {
+    const root = makeProject(t, {}, { dependencies: { next }, scripts: { dev } });
+    assert.equal(browserStartupHints(root, root, '', true).length, Number(expected));
+    assert.deepEqual(browserStartupHints(root, root, ''), []);
+    for (const error of ['No tests found', 'Project(s) "bad" not found']) {
+      assert.deepEqual(browserStartupHints(root, root, 'Turbopack build failed\n' + error, true), []);
+    }
+  }
+});
+
+test('runner commands take precedence over package scripts in doctor and startup hints', async t => {
+  const { browserStartupHints } = await import('../src/browser-diagnostics.mjs');
+  for (const runner of ['playwright', 'e2e'] as const) {
+    const root = makeProject(t, {
+      [runner + '.config.ts']: 'export default { webServer: { command: "next dev --webpack" } };',
+    }, { dependencies: { next: '16' }, scripts: { dev: 'next dev' } });
+    assert.ok(!codes(diagnoseProject(root, [], { runner })).includes('next-turbopack'));
+    assert.deepEqual(browserStartupHints(root, root, '', true), []);
+    assert.deepEqual(browserStartupHints(root, root, 'Turbopack build failed'), []);
+  }
+});
+
+test('startup hints distinguish Turbopack errors from banners and project paths', async t => {
+  const { browserStartupHints } = await import('../src/browser-diagnostics.mjs');
+  const root = makeProject(t, {});
+  assert.deepEqual(browserStartupHints(root, root, 'Next.js 16 (Turbopack)'), []);
+  for (const error of ['Turbopack build failed', 'Could not find the Next.js package', 'Filesystem root used for resolution']) {
+    assert.equal(browserStartupHints(root, root, '/project/src: Module not found\n' + error).length, 1);
+  }
+});

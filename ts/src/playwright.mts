@@ -1,3 +1,4 @@
+import { browserStartupHints } from './browser-diagnostics.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -486,7 +487,7 @@ function playwrightCommand(root: string, temp: string, { config, projects = [], 
       ...(extraEnv ?? {}),
     },
   };
-  return { args, options, report, pid, server, timeout, attempt, pidsFile };
+  return { args, options, report, pid, server, timeout, attempt, pidsFile, config, project: config ? dirname(resolve(root, config)) : root };
 }
 
 type PlaywrightRunOutcome = Omit<TrialRunResult, 'attempt'> & { status: string; attempt?: string; [key: string]: unknown };
@@ -514,21 +515,25 @@ export async function runPlaywrightAsync(root: string, temp: string, settings?: 
 
 function playwrightOutcome(
   root: string,
-  { report, pid, server, timeout, attempt }: ReturnType<typeof playwrightCommand>,
+  { report, pid, server, timeout, attempt, project, config }: ReturnType<typeof playwrightCommand>,
   child: { status: number | null; stdout?: string | Buffer; stderr?: string | Buffer; error?: (Error & { code?: string }) | undefined },
 ): PlaywrightRunOutcome {
-  const output = child.error?.message ?? String(child.stderr ?? '') + String(child.stdout ?? '');
+  const output = [child.error?.message, child.stderr, child.stdout].filter(Boolean).join('\n');
   // The supervisor renames the file of a runner it has already stopped.
   const pidRecord = [pid, pid + '.done'].find(path => existsSync(path));
   const runnerPid = pidRecord ? Number(readFileSync(pidRecord, 'utf8')) : undefined;
   const serverPid = existsSync(server) ? Number(readFileSync(server, 'utf8')) : undefined;
   const metadata = { output, attempt, runnerPid, serverPid };
+  const startup = (errors: unknown[] = [], startupTimeout = false) => {
+    const hints = browserStartupHints(root, project, [output, ...errors].join('\n'), startupTimeout, { runner: 'playwright', config });
+    return hints.length ? { ...metadata, hints } : metadata;
+  };
   if (child.status === 124 || child.error?.code === 'ETIMEDOUT') {
-    return { status: 'timeout', statusReason: `Playwright timed out after ${Math.round(timeout / 1000)}s`, ...metadata };
+    return { status: 'timeout', statusReason: `Playwright timed out after ${Math.round(timeout / 1000)}s`, ...startup() };
   }
   if (child.error || !existsSync(report)) {
     const errors = extractPlaywrightCliError(output);
-    return { status: 'error', ...(errors.length ? { errors } : {}), ...metadata };
+    return { status: 'error', ...(errors.length ? { errors } : {}), ...startup() };
   }
   try {
     const classified = classifyPlaywright(JSON.parse(readFileSync(report, 'utf8')), child.status, root);
@@ -536,11 +541,11 @@ function playwrightOutcome(
       const cliErrors = extractPlaywrightCliError(output);
       if (cliErrors.length) classified.errors = cliErrors;
     }
-    return { ...classified, ...metadata };
+    return { ...classified, ...(classified.status === 'error' || classified.status === 'timeout' ? startup(classified.errors) : metadata) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const errors = extractPlaywrightCliError(output);
-    return { status: 'error', errors: errors.length ? errors : [message], ...metadata, output: output + '\n' + message };
+    return { status: 'error', errors: errors.length ? errors : [message], ...startup(), output: output + '\n' + message };
   }
 }
 
@@ -1123,7 +1128,9 @@ export async function analyzePlaywrightSession(project: string, files: string[],
           diagnostics: [] as DiagnosticRecord[],
         };
       }
-      return { ...report, evaluation: 'baseline_error', baseline };
+      const hints = baseline.status === 'failed' ? [] : browserStartupHints(root, options.config ? dirname(resolve(root, options.config)) : root,
+        [run.stderr, baseline.output, ...(baseline.errors ?? [])].join('\n'), baseline.status === 'timeout' && baseline.startedTests === 0, { runner: 'playwright', config: options.config });
+      return { ...report, evaluation: 'baseline_error', baseline: hints.length ? { ...baseline, hints } : baseline };
     }
 
     const results = new Map<string, PlaywrightSessionEvent>(events.filter((event): event is PlaywrightSessionEvent & { id: string } => event.id !== undefined).map(event => [event.id, event]));

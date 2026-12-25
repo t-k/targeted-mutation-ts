@@ -744,7 +744,11 @@ async function runSession() {
       baseline: {
         status: baselinePass.status,
         elapsedMs: baselineElapsed,
-        ...(baselinePass.status === 'timeout' ? { timeoutSeconds: Math.round(baselineTimeout / 1000) } : {}),
+        ...(baselinePass.status === 'timeout' ? {
+          timeoutSeconds: Math.round(baselineTimeout / 1000),
+          statusReason: baselinePass.statusReason,
+          startedTests: baselinePass.timing.startedTests,
+        } : {}),
         ...(baselinePass.files.length ? { files: baselinePass.files } : {}),
         ...(baselinePass.fileErrors.length ? { fileErrors: baselinePass.fileErrors } : {}),
         errors: baselinePass.errors,

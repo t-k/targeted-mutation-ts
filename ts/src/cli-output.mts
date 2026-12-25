@@ -121,6 +121,8 @@ export interface ReportedGap {
 }
 
 interface ReportedBaseline {
+  startedTests?: number;
+  statusReason?: string;
   status?: string;
   reason?: unknown;
   tests?: number | unknown[];
@@ -595,18 +597,35 @@ function formatCollectedFiles(files: unknown, limit = 10): string | null {
   return `  Collected test files (${files.length}): ${shown.join(', ')}${more > 0 ? `, and ${more} more` : ''}`;
 }
 
-function describeBaseline(baseline: ReportedBaseline = {}): string[] {
+export function browserBaselineSummary(baseline: ReportedBaseline = {}): string {
+  const failed = baseline.status === 'failed' ? baseline.failedTests?.[0] : undefined;
+  const reason = firstLine(failed?.failures?.[0] ?? baseline.errors?.[0] ?? baseline.statusReason ?? baseline.output ?? '') || baseline.status || 'unknown error';
+  if (failed) return `Baseline failed: ${firstLine(failed.name)} — ${reason.slice(0, 500)}`;
+  const detail = firstLine(baseline.output?.trim().split('\n').at(-1) ?? '');
+  const hints = (baseline.hints ?? []).map(hint => firstLine(hint));
+  if (baseline.status === 'timeout') hints.push('Try --baseline-timeout <seconds>.');
+  return [`Baseline failed: ${reason.slice(0, 500)}`, ...(detail && detail !== reason ? [detail.slice(-500)] : []), ...hints].join(' ');
+}
+
+function describeBaseline(baseline: ReportedBaseline = {}, runner?: string): string[] {
   const collectedLine = formatCollectedFiles(baseline.files);
   if (baseline.status === 'timeout') {
     const limit = baseline.timeoutSeconds !== undefined ? ` after ${baseline.timeoutSeconds}s` : '';
+    const errors = baseline.errors?.length ? baseline.errors : baseline.statusReason ? [baseline.statusReason] : [];
+    const startup = baseline.startedTests === 0 || /before any tests ran|No tests ran/i.test(String(errors[0]));
     const lines = [
       `The baseline test suite timed out${limit} before any edit.`,
       ...(collectedLine ? [collectedLine] : []),
-      '  Try increasing the limit with --baseline-timeout <seconds> (or --timeout <seconds>), enabling --baseline-workers <N>, or narrowing the suite with --test <file|glob>.',
+      ...(runner === 'e2e' || runner === 'playwright'
+        ? [...errors.map(error => `  ${firstLine(error)}`),
+          '  Try increasing the limit with --baseline-timeout <seconds> (or --timeout <seconds>).' +
+          (startup ? '' : ' You can also narrow the suite with --test <file|glob>.')]
+        : ['  Try increasing the limit with --baseline-timeout <seconds> (or --timeout <seconds>), enabling --baseline-workers <N>, or narrowing the suite with --test <file|glob>.']),
     ];
     if (baseline.output?.trim()) {
-      lines.push(...printable(baseline.output.replace(/\r\n/g, '\n')).trim().split('\n').slice(-10).map(line => `  ${line}`));
+      lines.push(...printable(baseline.output.replace(/\r\n/g, '\n')).trim().split('\n').slice(runner === 'e2e' ? -15 : -10).map(line => `  ${line}`).filter(line => runner !== 'e2e' || !lines.includes(line)));
     }
+    for (const hint of baseline.hints ?? []) lines.push(`  Hint: ${printable(hint)}`);
     return lines;
   }
   const lines = [`The test suite did not pass before any edit (baseline ${baseline.status ?? 'unknown'}). Fix it and run again.`];
@@ -1035,7 +1054,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     for (const diagnostic of (file.diagnostics ?? []) as Array<{ message?: unknown }>) lines.push(`  ${firstLine(diagnostic.message)}`);
   }
   if (report.evaluation === 'baseline_error') {
-    lines.push(...describeBaseline(report.baseline));
+    lines.push(...describeBaseline(report.baseline, report.runner));
     return lines.join('\n');
   }
   const mutants = report.mutants ?? [];
@@ -1314,7 +1333,7 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
     }
   }
   if (report.evaluation === 'baseline_error') {
-    lines.push('', 'Baseline failed:', '', '```text', ...describeBaseline(report.baseline), '```');
+    lines.push('', 'Baseline failed:', '', '```text', ...describeBaseline(report.baseline, report.runner), '```');
     return lines.join('\n');
   }
   if (report.evaluation === 'no_sites') {

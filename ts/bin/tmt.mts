@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
+import { browserBaselineSummary, chooseFormat, countGateGaps, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 import type { AnalysisReport, DiagnosticRecord, ExtractionRecord, MutantRecord, WeakenedSummary } from '../src/types.mjs';
 import { evaluateAnalyzeGate, signalExitCode } from '../src/cli-gate.mjs';
@@ -842,10 +842,14 @@ try {
           ? detectGitignoreBaselineHints(result.baseline, gitignoredExclusions, runValues['copy-include'] ?? [])
           : []),
         ...detectSubdirProjectBaselineHints(result.baseline, project, rawFiles),
-        ...detectTestSelectionBaselineHints(result.baseline, merged.files, runValues),
+        ...(runValues.runner === 'e2e' && result.baseline?.status === 'timeout' ? [] :
+          detectTestSelectionBaselineHints(result.baseline, merged.files, runValues)),
       ];
       if (hints.length) {
         result = { ...result, baseline: { status: result.baseline?.status ?? 'error', tests: result.baseline?.tests ?? 0, ...result.baseline, hints: [...(result.baseline?.hints ?? []), ...hints] } };
+      }
+      if (runValues.runner === 'e2e' || runValues.runner === 'playwright') {
+        process.stderr.write(`[tmt] ${browserBaselineSummary(result.baseline)}\n`);
       }
     }
     const hasAnalysisError = result.evaluation === 'baseline_error' ||

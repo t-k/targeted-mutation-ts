@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { diagnoseProject } from '../src/doctor.mjs';
-import { parseE2eReport } from '../src/e2e.mjs';
+import { parseE2eReport, runE2eTrial } from '../src/e2e.mjs';
 
 const row = { id: 'a', file: 'age.e2e.ts', titlePath: ['age'], status: 'passed' };
 const encode = (run: object) => JSON.stringify({ schemaVersion: 'report-1', run: { errors: [], serialGroups: [], ...run } }, null, 2);
@@ -120,9 +120,11 @@ test('doctor and source rewrite CLI', t => {
   assert.ok(doctor.warnings.some(w => /--copy-exclude-gitignore.*--copy-include .e2e\/cache/.test(w.suggestion ?? '')));
   assert.match(diagnoseProject(root, [], { test: [row.file, ...Array.from({ length: 20 }, (_, i) => i + '.e2e.ts')] }).recommended.command, /--test age.e2e.ts/);
   let selection = ['--test', row.file];
+  let stderr = '';
   const run = (exit: number, ...args: string[]) => {
     const result = spawnSync(process.execPath, [join(import.meta.dirname, '../bin/tmt.mjs'), 'analyze', '.', 'age.mjs', '--runner', 'e2e', '--project', 'desktop', '--project', 'mobile', ...selection, '--format', 'json', ...args], { cwd: root, encoding: 'utf8' });
     assert.equal(result.status, exit, result.stderr + result.stdout);
+    stderr = result.stderr;
     const report = JSON.parse(result.stdout);
     assert.equal(report.operatorExecution, 'source-rewrite');
     return report;
@@ -132,7 +134,9 @@ test('doctor and source rewrite CLI', t => {
     assert.equal(rejected.status, 1);
     assert.match(rejected.stderr, flag.startsWith('--spec') ? /--spec/ : /Vitest/);
   }
-  const report = run(2);
+  const report = run(2, '--progress');
+  assert.ok(report.timings.baselineMs > 0 && report.timings.trialsMs > 0);
+  assert.deepEqual(stderr.match(/Trials: \d+\/\d+/g), report.mutants.map((_: unknown, i: number) => `Trials: ${i + 1}/${report.mutants.length}`));
   assert.partialDeepStrictEqual(report.capabilities, { operandRecording: false, reachability: false });
   assert.equal(report.mutators, 'targeted');
   for (const status of ['killed', 'survived']) assert.ok(report.mutants.some((m: { status: string }) => m.status === status));
@@ -152,4 +156,65 @@ test('doctor and source rewrite CLI', t => {
     process.exitCode = 1;
   `);
   assert.match(run(1).baseline.hints.join(), /--strict-cache/);
+
+  selection = ['--config', 'nested/e2e.config.ts'];
+  put('nested/node_modules/e2e/cli.mjs', `
+    console.error('Could not find the Next.js package');
+    for (let i = 0; i < 15; i++) console.error('line-' + i + String.fromCharCode(27));
+    setInterval(() => {}, 1000);
+  `);
+  const timeout = run(1, '--baseline-timeout', '1').baseline;
+  assert.equal(timeout.status, 'timeout');
+  assert.match(stderr, /--baseline-timeout <seconds>/);
+  assert.match(stderr, /timed out.*dev server/i);
+  assert.match(stderr, /line-14/);
+  assert.equal(timeout.output.split('\n').length, 15);
+  assert.match(timeout.hints.join(), /next dev --webpack/);
+  assert.doesNotMatch(timeout.hints.join(), /--test /);
+  assert.match(timeout.errors.join(), /line-14/);
+  assert.doesNotMatch(timeout.output + timeout.errors.join(), /\x1b|Could not find/);
+  put('nested/node_modules/e2e/cli.mjs', `console.log(${JSON.stringify(encode({ status: 'passed', exitCode: 0, results: [] }))})`);
+  assert.match(run(1, '--progress').baseline.errors.join(), /no tests.*dev server/i);
+  assert.match(stderr, /no tests.*dev server/i);
+  assert.doesNotMatch(stderr, /[{}]|"results"/);
+  const failed = encode({ status: 'failed', exitCode: 1, results: [{ ...row, status: 'failed', attempts: [{ error: { message: 'expected adult' } }] }] });
+  put('nested/node_modules/e2e/cli.mjs', `console.log(${JSON.stringify(failed)}); process.exitCode = 1`);
+  assert.equal(run(1).baseline.failedTests[0].failures[0], 'expected adult');
+  assert.match(stderr, /age.*expected adult/);
+  assert.doesNotMatch(stderr, /[{}]|"results"/);
+});
+
+test('trial diagnostics preserve concrete errors and separate report JSON from service logs', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-trial-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const binary = join(root, 'cli.mjs');
+  for (const [json, expected] of [
+    [encode({ results: [], errors: [{ code: 'APP_UNREACHABLE' }] }), /APP_UNREACHABLE/],
+    ['{"schemaVersion":"report-2"}', /schemaVersion.*report-2/],
+    ['{bad}', /Invalid e2e JSON/],
+    [encode({ results: [{ ...row, status: 'interrupted' }] }), /Unstable/],
+    [encode({ results: [{ ...row, status: 'flaky' }] }), /Unstable/],
+    [encode({ results: [{ ...row, status: 'skipped' }] }), /No tests ran/],
+  ] as const) {
+    writeFileSync(binary, `console.log('startup'); console.error('warning'); console.log(${JSON.stringify(json)}); process.exitCode = 1`);
+    const result = await runE2eTrial(root, root, binary, { timeout: 5000, bail: true }, false);
+    assert.match(result.errors[0], expected);
+    assert.equal(result.statusReason, result.errors[0]);
+    assert.match(result.output, /startup/);
+    assert.match(result.output, /warning/);
+    assert.doesNotMatch(result.output + result.errors.join(), /"results"|"schemaVersion":/);
+  }
+});
+
+test('timeout distinguishes startup logs from a stdout report', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tmt-timeout-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const binary = join(root, 'cli.mjs');
+  for (const log of ['config { port: 3000 }', '{"level":"info"}', '{"schemaVersion":', encode({ results: [], errors: [{ code: 'APP_UNREACHABLE' }] })]) {
+    writeFileSync(binary, `console.log(${JSON.stringify(log)}); process.exitCode = 124`);
+    const result = await runE2eTrial(root, root, binary, { timeout: 5000, bail: true }, false);
+    assert.equal(result.status, 'timeout');
+    assert.match(result.errors[0], log.includes('APP_UNREACHABLE') ? /APP_UNREACHABLE/ : /timed out before any tests ran/);
+    assert.doesNotMatch(result.errors.join(), /Invalid e2e JSON/);
+  }
 });

@@ -1,3 +1,6 @@
+import { stripVTControlCharacters } from 'node:util';
+import { sanitizeText } from './config-schema.mjs';
+import { browserStartupHints } from './browser-diagnostics.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
@@ -5,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { canonicalPath, copyEnvironment, inside, runnerPackage, runSupervisedCommand } from './vitest.mjs';
 
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
+const noTests = 'No tests ran. Check whether the app dev server or service started and whether the test selection matched.';
 const cacheHint = 'Missing or stale replay under --strict-cache. Run npx e2e run and commit .e2e/cache/, or use deterministic locators.';
 
 interface Settings {
@@ -17,7 +21,7 @@ interface Settings {
   isBaseline?: boolean;
 }
 
-function lastObject(stdout: string): unknown {
+function lastObject(stdout: string) {
   // Service logs may precede a pretty-printed JSON report.
   const end = stdout.lastIndexOf('}');
   let depth = 0;
@@ -30,12 +34,12 @@ function lastObject(stdout: string): unknown {
     }
     if (quoted) continue;
     if (stdout[i] === '}') depth++;
-    if (stdout[i] === '{' && --depth === 0) return JSON.parse(stdout.slice(i, end + 1));
+    if (stdout[i] === '{' && --depth === 0) return { start: i, end: end + 1 };
   }
 }
 
 export function parseE2eReport(json?: string, stdout = '', bail = false, workspace?: string, projectRoot = workspace) {
-  const tests: { id: string; file: string; name: string; project?: string; status: string }[] = [];
+  const tests: { id: string; file: string; name: string; project?: string; failures?: string[]; status: string }[] = [];
   const errors: string[] = [];
   const hints: string[] = [];
   const finish = (status: string) => ({
@@ -43,7 +47,17 @@ export function parseE2eReport(json?: string, stdout = '', bail = false, workspa
     ...(status === 'error' ? { statusReason: errors[0] ?? 'Invalid or incomplete e2e report' } : {}),
   });
   try {
-    const envelope = json === undefined ? lastObject(stdout) : JSON.parse(json);
+    const span = lastObject(stdout);
+    let fromStdout;
+    if (span) {
+      try {
+        fromStdout = JSON.parse(stdout.slice(span.start, span.end));
+        if (fromStdout?.schemaVersion !== undefined) stdout = stdout.slice(0, span.start) + stdout.slice(span.end);
+      } catch (error) {
+        if (json === undefined) throw error;
+      }
+    }
+    const envelope = json === undefined ? fromStdout : JSON.parse(json);
     if (envelope?.schemaVersion !== 'report-1') throw new Error(`Unsupported e2e schemaVersion: ${envelope?.schemaVersion}`);
     const report = envelope.run;
     if (!Array.isArray(report?.results)) throw new Error('Missing e2e results');
@@ -68,8 +82,10 @@ export function parseE2eReport(json?: string, stdout = '', bail = false, workspa
       const key = JSON.stringify([result.targetId, result.file, result.id]);
       if (seen.has(key)) throw new Error('Duplicate e2e test identity');
       seen.add(key);
+      const before = errors.length;
       for (const attempt of result.attempts ?? []) if (attempt.error) record(attempt.error);
       tests.push({ id: result.id, file: workspace && projectRoot ? relative(workspace, resolve(projectRoot, result.file)) : result.file,
+        ...(errors.length > before ? { failures: errors.slice(before) } : {}),
         name: result.titlePath.join(' > '), project: result.targetId, status: result.status === 'timed-out' ? 'failed' : result.status });
     }
     if (report.errors.length || hints.length) return finish('error');
@@ -82,7 +98,7 @@ export function parseE2eReport(json?: string, stdout = '', bail = false, workspa
     }
     if (report.status === 'failed' && report.exitCode === 1 && tests.some(t => t.status === 'failed')) return finish('failed');
     if (report.status === 'passed' && report.exitCode === 0 && tests.some(t => t.status === 'passed') && !tests.some(t => t.status === 'failed')) return finish('passed');
-    if (!errors.length) errors.push('No passing tests or inconsistent e2e report');
+    if (!errors.length) errors.push(tests.some(t => t.status !== 'skipped') ? 'No passing tests or inconsistent e2e report' : noTests);
   } catch (error) {
     errors.push(`Invalid e2e JSON report: ${String(error)}`);
   }
@@ -114,9 +130,27 @@ export function runE2eTrial(workspace: string, temp: string, binary: string, set
   };
   const outcome = ({ status, stdout, stderr, error }: { status: number | null; stdout: string; stderr: string; error?: Error }) => {
     const path = resolve(output, 'report.json');
-    const result = parseE2eReport(existsSync(path) ? readFileSync(path, 'utf8') : undefined, stdout, bail, workspace, projectRoot);
-    result.output = [stderr, stdout].filter(Boolean).join('\n');
-    if (status === 124) return { ...result, status: 'timeout', statusReason: 'e2e timed out' };
+    const json = existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+    const result = parseE2eReport(json, stdout, bail, workspace, projectRoot);
+    // The parser removes only successfully decoded schema envelopes from stdout.
+    const missing = json === undefined && result.output === stdout;
+    const logs = [result.output, stderr].filter(Boolean);
+    result.output = logs.join('\n');
+    const timedOut = status === 124 || (error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
+    if (timedOut || result.status === 'error') {
+      const startupTimeout = timedOut && (missing || result.statusReason === noTests);
+      if (timedOut && missing) result.errors = [];
+      const reason = startupTimeout
+        ? 'e2e timed out before any tests ran. The app dev server or service may have failed to start.'
+        : result.statusReason ?? 'e2e timed out during the test run.';
+      result.hints.push(...browserStartupHints(workspace, projectRoot, [result.output, ...result.errors].join('\n'), startupTimeout, { runner: 'e2e', config }));
+      const tail = logs.flatMap(log => stripVTControlCharacters(log).trimEnd().split(/\r?\n/).slice(-15).map(line => sanitizeText(line).slice(-1000)));
+      result.output = tail.join('\n');
+      if (result.errors[0] !== reason) result.errors.unshift(reason);
+      if (error) result.errors.push(error.message);
+      result.errors.push(...tail.filter(Boolean));
+      return { ...result, status: timedOut ? 'timeout' : 'error', statusReason: reason };
+    }
     if (error || status !== (result.status === 'passed' ? 0 : 1)) {
       return { ...result, status: 'error', statusReason: error?.message ?? result.statusReason ?? `e2e exited with ${status}` };
     }

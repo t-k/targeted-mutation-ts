@@ -1621,16 +1621,19 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
   // survivor here may never have been reached, so it is no proof that the scope was exercised.
   report.capabilities = { reachability: false, ...(report.runner === 'e2e' ? { operandRecording: false } : {}) };
 
+  const runnableCount = planned.filter(item => item.kind === 'run').length;
   let baseline: RunResult | null = null;
   if (needsExecution) {
     const baselineStartedAt = Date.now();
     options.onProgress?.('Running baseline tests...');
     baseline = await attempt({ isBaseline: true });
     const baselineMs = Math.max(0, Date.now() - baselineStartedAt);
+    report.timings = { ...report.timings, baselineMs };
     report.baseline = browserSummary(baseline);
     if (baseline.status !== 'passed' && !cutBySignal(options.signal, baseline)) {
       return { ...report, evaluation: 'baseline_error', baseline: {
         ...(report.baseline as ReturnType<typeof browserSummary>),
+        ...(baseline.statusReason ? { statusReason: baseline.statusReason } : {}),
         ...(baseline.hints ? { hints: baseline.hints } : {}),
         ...(baseline.status === 'timeout' ? { timeoutSeconds: baselineTimeoutSeconds } : {}),
         ...(baseline.files?.length ? { files: baseline.files } : {}),
@@ -1639,7 +1642,6 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       } };
     }
     if (baseline.status === 'passed') {
-      const runnableCount = planned.filter(item => item.kind === 'run').length;
       const eta = formatInitialEta(baselineMs, runnableCount, 1);
       options.onProgress?.(`Baseline passed (${baseline.tests!.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
       Object.defineProperty(report, baselineRunSymbol, { value: { status: baseline.status, tests: baseline.tests, plain: true }, enumerable: false, configurable: true });
@@ -1652,6 +1654,9 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
 
   report.evaluation = 'evaluated';
   report.instrumented = { status: 'unavailable', reason: 'browser-observations-unavailable' };
+  const trialsStartedAt = Date.now();
+  let completed = 0;
+  const trialCompleted = () => options.onProgress?.(`Trials: ${++completed}/${runnableCount} completed`);
   for (const item of planned) {
     const { subject, site } = item;
     if (item.kind === 'ignored') {
@@ -1705,6 +1710,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
         ...(actualStatus === 'killed' ? { auditTests: mutant!.tests!.filter((test) => test.status === 'failed').map(testcase) } : {}),
         [tmtIgnoreLineSymbol]: ignored!.key,
       });
+      trialCompleted();
       continue;
     }
     const reason = trialReason(actualStatus, mutant!, baseline!);
@@ -1779,7 +1785,9 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
     if (options.checkpointStore && !options.deferCheckpointRecord) {
       options.checkpointStore.record(checkpointKeyForTrial(result), result, diagnostic ?? undefined);
     }
+    trialCompleted();
   }
+  if (needsExecution) report.timings = { ...report.timings, trialsMs: Math.max(0, Date.now() - trialsStartedAt) };
   return finishRewrites(report, options);
 }
 

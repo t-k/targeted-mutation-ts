@@ -282,3 +282,22 @@ test('error edits show one line of the reason or runner failure', () => {
     assert.doesNotMatch(text, /stack|secondary|banner/);
   }
 });
+
+test('e2e timeout shows startup diagnostics and hints without suggesting a narrower suite', () => {
+  const text = renderText({ runner: 'e2e', evaluation: 'baseline_error', baseline: {
+    status: 'timeout', errors: ['No tests ran'], hints: ['next dev --webpack'], output: 'service unavailable',
+  } });
+  assert.match(text, /No tests ran/);
+  assert.match(text, /service unavailable/);
+  assert.match(text, /next dev --webpack/);
+  assert.doesNotMatch(text, /--test /);
+});
+
+test('browser timeouts retain the baseline limit and runner reason', () => {
+  for (const runner of ['playwright', 'e2e']) {
+    const statusReason = runner === 'playwright' ? 'Playwright timed out after 5s' : 'e2e timed out during the test run.';
+    const text = renderText({ runner, evaluation: 'baseline_error', baseline: { status: 'timeout', statusReason } });
+    assert.ok(text.includes(statusReason));
+    assert.match(text, /--baseline-timeout <seconds>/);
+  }
+});

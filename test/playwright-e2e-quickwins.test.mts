@@ -301,3 +301,35 @@ test('failed Playwright baseline publishes elapsed time only in timings and omit
   assert.deepEqual(summary.baseline, baseline);
   assert.deepEqual(summary.timings, { baselineMs: 42, recordingMs: 42 });
 });
+
+test('Playwright audit measures both phases, reports each edit once and diagnoses Next startup failures', async () => {
+  const { analyze } = await import('../src/analysis.mjs');
+  await project({
+    'package.json': JSON.stringify({ dependencies: { next: '16' } }),
+    'playwright.config.js': 'module.exports = {};',
+    'age.js': 'exports.adult = age => age >= 18;',
+    'node_modules/@playwright/test/package.json': '{"name":"@playwright/test","main":"cli.js"}',
+    'node_modules/@playwright/test/cli.js': `
+      require('fs').writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, JSON.stringify({
+        config: { rootDir: process.cwd(), projects: [{ name: 'chromium' }] }, errors: [],
+        suites: [{ specs: [{ id: 'age', file: 'age.spec.js', title: 'age', tests: [
+          { projectName: 'chromium', status: 'expected', results: [{ status: 'passed' }] }
+        ] }] }]
+      }));
+    `,
+  }, async root => {
+    const messages: string[] = [];
+    const run = () => analyze(root, ['age.js'], { runner: 'playwright', audit: true, onProgress: message => messages.push(message) });
+    const result = await run();
+    assert.equal(result.evaluation, 'evaluated', JSON.stringify(result.baseline));
+    assert.ok(result.timings!.baselineMs > 0 && result.timings!.trialsMs > 0);
+    assert.ok(result.mutants.length > 0);
+    assert.equal(messages.filter(message => message.startsWith('Trials:')).length, result.mutants.length);
+    writeFileSync(join(root, 'node_modules/@playwright/test/cli.js'), 'process.exit(1)');
+    assert.doesNotMatch(JSON.stringify((await run()).baseline), /next dev --webpack/);
+    for (const message of ['No tests found', 'Project(s) "foo" not found', 'Turbopack failed']) {
+      writeFileSync(join(root, 'node_modules/@playwright/test/cli.js'), `console.error(${JSON.stringify(message)}); process.exit(1)`);
+      assert.equal(JSON.stringify((await run()).baseline).includes('next dev --webpack'), message.startsWith('Turbopack'));
+    }
+  });
+});
