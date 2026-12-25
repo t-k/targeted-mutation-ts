@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import vm from 'node:vm';
 import workerThreads from 'node:worker_threads';
 import { createObservationFlusher } from './node-observation-flush.mjs';
+import { workspaceName } from './vitest-reporter.mjs';
 import type { RuntimeNamespace } from './playwright-bridge.mjs';
 
 const obsDir = process.env.TMT_NODE_OBS_DIR;
@@ -154,7 +155,7 @@ if (obsDir && rawWorkspace) {
     beforeEach((t: { filePath?: string; fullName?: string; name?: string } | undefined) => {
       const relFile = normalizeFile(workspace, t?.filePath) || observedFile;
       if (relFile && !observedFile) observedFile = relFile;
-      const fullName = String(t?.fullName ?? t?.name ?? '');
+      const fullName = workspaceName(String(t?.fullName ?? t?.name ?? ''), rawWorkspace, workspace);
       const occKey = JSON.stringify([relFile, fullName]);
       const occ = occurrences.get(occKey) ?? 0;
       occurrences.set(occKey, occ + 1);

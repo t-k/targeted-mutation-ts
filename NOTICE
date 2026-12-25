@@ -3,7 +3,7 @@ Copyright 2026 The targeted-mutation authors
 
 This product is licensed under the Apache License, Version 2.0.
 
-The main package includes the TypeScript compiler and a syntax parser generated from it (Copyright Microsoft Corporation, Apache License 2.0). The license and third-party notices are in node_modules/typescript/ and build/typescript-syntax/.
+The main package includes the TypeScript compiler and a syntax parser generated from it (Copyright Microsoft Corporation, Apache License 2.0). The license and third-party notices are in build/typescript/ and build/typescript-syntax/.
 
 The platform packages (@targeted-mutation/tmt-<os>-<cpu>) contain an
 executable linked with the Lean 4 runtime and the libraries it bundles,

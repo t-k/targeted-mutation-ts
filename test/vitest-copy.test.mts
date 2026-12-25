@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -244,5 +244,29 @@ test('property: resolveCopyExclusions deduplicates existing and missing relative
     assert.deepEqual(new Set(resolved), expectedExisting);
     assert.equal(new Set(missingCandidates).size, missingCandidates.length);
     assert.deepEqual(new Set(missingCandidates), expectedMissing);
+  }
+}));
+
+test('skip masked env files only, preserving readable env and failing on unreadable code', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, () => projectFixture(original => {
+  const messages: string[] = [];
+  const masked = ['.env', '.env.test', '.env.local'];
+  for (const file of masked) writeFileSync(join(original, file), 'hidden', { mode: 0 });
+  writeFileSync(join(original, '.env.example'), 'ok', { mode: 0o600 });
+  withCopy(original, root => {
+    for (const file of masked) assert.equal(existsSync(join(root, file)), false);
+    assert.equal(readFileSync(join(root, '.env.example'), 'utf8'), 'ok');
+  }, { onProgress: message => messages.push(message) });
+  withCopy(original, root => {
+    assert.equal(lstatSync(join(root, '.env.example')).mode & 0o777, 0o600);
+  }, { onProgress: message => messages.push(message) });
+  assert.equal(messages.filter(line => /EACCES|EPERM/.test(line)).length, 3);
+  assert.throws(() => withCopy(original, () => {}, { requiredFiles: ['.env.test'], onProgress: () => {} }), /EACCES|EPERM/);
+  for (const file of ['source.ts', '.env.test.ts']) {
+    const path = join(original, file);
+    writeFileSync(path, '', { mode: 0 });
+    assert.throws(() => withCopy(original, () => {}, { onProgress: () => {} }), /EACCES|EPERM/);
+    chmodSync(path, 0o600);
   }
 }));

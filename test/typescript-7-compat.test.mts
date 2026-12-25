@@ -51,11 +51,11 @@ function assertExplains(stderr, fake) {
   assert.match(stderr, /needs the JavaScript API of TypeScript 5\.9 or 6/);
   assert.ok(stderr.includes(`resolved to typescript@7.0.2 at ${fake}, which does not provide that API.`), stderr);
   assert.match(stderr, /Your project can keep TypeScript 7\. Reinstall the npm package to restore the bundled TypeScript 6 compiler\./);
-  assert.match(stderr, /Exempt targeted-mutation from any override of `typescript` \(see "TypeScript 7" in the README\)\./);
+  assert.doesNotMatch(stderr, /override/);
   assert.doesNotMatch(stderr, /TypeError|is not a function|\n\s+at /);
 }
 
-test('loading TypeScript 7 in place of the compiler API explains the override instead of failing on a missing function', () => {
+test('loading TypeScript 7 in place of the compiler API explains how to restore the compiler instead of failing on a missing function', () => {
   withTypeScript7(({ hook, fake }) => {
     for (const call of ['loadTypeScript()', 'withTypeScriptSyntax(ts => ts.createSourceFile)']) {
       const script = `import(${JSON.stringify(pathToFileURL(resolve(ROOT, 'src/typescript-compiler.mjs')).href)}).then(m => {

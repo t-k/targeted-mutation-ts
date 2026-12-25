@@ -637,6 +637,7 @@ export async function analyzeConventional(project: string, files: string[], opti
   }, {
     exclude: options['copy-exclude'],
     include: options['copy-include'],
+    requiredFiles: options.test,
     onProgress: options.onProgress,
     reuseCopy: options.reusableCopy,
     onBeforeCleanup: () => {

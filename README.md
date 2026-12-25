@@ -79,7 +79,7 @@ The tool copies the project to a temporary directory and runs the project's own 
 
 ### TypeScript 7
 
-Projects using TypeScript 7.0 or 7.1 can install `targeted-mutation` alongside their existing `typescript`. The npm package bundles TypeScript 6.0.3 for its JavaScript compiler API. Your project's `tsc` stays on TypeScript 7, even with an npm override such as `"typescript": "$typescript"`.
+Projects using TypeScript 7.0 or 7.1 can install `targeted-mutation` alongside their existing `typescript`. The npm package ships TypeScript 6.0.3 in its private `build/typescript/` directory for the JavaScript compiler API. No TypeScript dependency or override is required. Your project's `tsc` stays on TypeScript 7, even with an npm override such as `"typescript": "$typescript"`.
 
 The analyzer recognizes TypeScript 7.1 source imports (`import source wasm from "./lib.wasm"` and `import.source("./lib.wasm")`) and import attributes on ambient modules. The test runner still needs to support any syntax it executes. Type-based equivalence checks read your `tsconfig.json` and use the project's TypeScript version for the strictness default. They use the bundled checker, so results can differ for types or compiler options introduced in TypeScript 7. Use `--no-type-check` to keep edits that those checks would suppress.
 

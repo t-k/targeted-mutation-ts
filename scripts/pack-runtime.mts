@@ -64,9 +64,10 @@ function packMain() {
     run(process.execPath, ['scripts/build-typescript-syntax.mts', join(staging, syntax)]);
     // Keep the compiler that produced the syntax parser private to the tool, even under a project-wide TypeScript override.
     const compiler = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
-    cpSync(compiler, join(staging, 'node_modules/typescript'), { recursive: true });
+    if (JSON.parse(readFileSync(join(compiler, 'package.json'), 'utf8')).version !== '6.0.3') throw new Error('Packing requires TypeScript 6.0.3');
+    cpSync(compiler, join(staging, 'build/typescript'), { recursive: true });
     for (const file of manifest.files) {
-      if (file === syntax) continue;
+      if (file === syntax || file === 'build/typescript/') continue;
       const target = join(staging, file);
       mkdirSync(dirname(target), { recursive: true });
       cpSync(resolve(file), target, { recursive: true });

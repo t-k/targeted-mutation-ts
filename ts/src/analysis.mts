@@ -349,6 +349,7 @@ interface WitnessPlacement {
 }
 
 interface AttemptSettings {
+  testFiles?: string[];
   tracing?: boolean;
   activate?: string;
   trial?: SourceTrial;
@@ -728,7 +729,7 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
       const { rows, overlap } = inspectTrace(trace!);
       return { ...completed, trace: rows as TraceRow[] | null, overlap, synchronousTrace };
     });
-  }, { exclude: copyExclude, include: copyInclude });
+  }, { exclude: copyExclude, include: copyInclude, requiredFiles: settings.testFiles });
   return afterResult(attempt, (result: RunResult) => {
     const reset = signal?.aborted ? undefined : afterRun?.(result, settings);
     return afterResult(reset, () => {
@@ -768,7 +769,7 @@ function plainTrials(root: string, subjects: AnalysisSubject[], options: Analysi
     });
   };
   return (settings: AttemptSettings = {}) => makeAttempt(root, subjects, runnerFor(settings), options['copy-exclude'], new Map(),
-    { ...settings, signal: options.signal }, options['copy-include']);
+    { ...settings, signal: options.signal, testFiles: options.test }, options['copy-include']);
 }
 
 export function sourceTrials(root: string, subjects: AnalysisSubject[], options: AnalysisOptions) {
@@ -2169,7 +2170,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
   const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
   const afterRun = createAfterRunHook(root, options, runAfterFailedTrialHookAsync);
   const attempt = (settings: AttemptSettings) => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks,
-    { ...settings, signal: options.signal }, options['copy-include'], afterRun);
+    { ...settings, signal: options.signal, testFiles: options.test }, options['copy-include'], afterRun);
   const interrupted = () => {
     report.mutants = collectSourceSites(subjects, options).map(({ site, ignored }) =>
       (ignored !== undefined ? ignoredSiteResult(site, ignored) : interruptedSiteResult(site, options.signal!)).result);

@@ -322,3 +322,38 @@ test('threshold and tightening trials go to the session as shifts of their compa
   await analyzeOperators('.', ['a.ts'], { ...options, mutators: undefined }, unusable);
   assert.equal(unusable.calls.find(call => call[0] === 'complete')[1](threshold), undefined);
 });
+
+test('a focused timeout cannot discard a crashed session with completed edits', async () => {
+  const sessionFailure = { reason: 'Worker exited unexpectedly', activeMutants: [{ id: 's2', file: 'a.ts', line: 1 }] };
+  const session = { ...sessionReport, evaluation: 'incomplete', sessionFailure, mutants: [targetedEdit, { ...sessionReport.mutants[0], status: 'unevaluated' }] };
+  const focused = { ...focusedReport, mutants: [], diagnostics: [], evaluation: 'baseline_error', baseline: { status: 'timeout' } };
+  const result = await analyzeOperators('.', [], options, runners(focused, session));
+  assert.equal(result.evaluation, 'incomplete');
+  assert.deepEqual(result.baseline, session.baseline);
+  assert.deepEqual(result.sessionFailure, sessionFailure);
+  assert.deepEqual(result.mutants.map(m => m.status), ['killed', 'unevaluated']);
+});
+
+for (const status of ['failed', 'timeout']) {
+  test(`stopping the session after a focused ${status} preserves the cause`, async () => {
+    const failedTests = [{ file: 'a.test.ts', name: 'broken' }];
+    const focused = { ...focusedReport, evaluation: 'baseline_error', baseline: { status, failedTests }, mutants: [] };
+    const run = runners(focused, null);
+    run.analyzeConventional = async (_, __, { signal }) => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve({
+        ...sessionReport, interrupted: true, evaluation: 'incomplete', sessionFailure: { reason: 'Interrupted by signal' },
+        mutants: [targetedEdit, { ...sessionReport.mutants[0], status: 'unevaluated', statusReason: 'Interrupted by signal' }],
+      }), { once: true });
+    });
+    const result = await analyzeOperators('.', [], options, run);
+    assert.equal(result.interrupted, undefined);
+    if (status === 'failed') {
+      assert.equal(result.evaluation, 'baseline_error');
+      assert.deepEqual(result.baseline.failedTests, failedTests);
+    } else {
+      assert.equal(result.evaluation, 'incomplete');
+      assert.match(result.sessionFailure.reason, /Focused recording timed out/);
+      assert.equal(result.mutants[1].statusReason, result.sessionFailure.reason);
+    }
+  });
+}

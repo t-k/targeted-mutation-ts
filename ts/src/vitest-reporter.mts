@@ -1,6 +1,24 @@
 import { realpathSync, writeFileSync } from 'node:fs';
 import { relative } from 'node:path';
 
+// Keep test identities stable across copies, including names formatted with POSIX paths on Windows.
+export function workspaceName(value: string, root: string, canonicalRoot: string): string {
+  for (const path of canonicalRoot === root ? [root] : [root, canonicalRoot].sort((a, b) => b.length - a.length)) {
+    if (!path) continue;
+    for (const spelling of new Set([path, path.replaceAll('\\', '/'), path.replaceAll('/', '\\')])) {
+      value = value.replaceAll(spelling, (match, offset) => {
+        const prev = offset > 0 ? value[offset - 1] : '';
+        const next = value[offset + match.length];
+        const afterNext = value[offset + match.length + 1];
+        const leftOk = !prev || /[\s,;:|("'\[{`<>=]/.test(prev);
+        const rightOk = !next || /[\\/\s,;:|)"'\]}`<>]/.test(next) || (next === '.' && (!afterNext || /\s/.test(afterNext)));
+        return leftOk && rightOk ? '<root>' : match;
+      });
+    }
+  }
+  return value;
+}
+
 interface ReportedError {
   name?: string;
   message: string;
@@ -80,8 +98,8 @@ export function snapshotVitestRun(root: string, modules: Iterable<unknown>, unha
     for (const test of moduleTests) {
       const result = test.result();
       tests.push({
-        id: test.id, file,
-        project: test.project.name, name: test.fullName, status: result.state,
+        id: workspaceName(test.id, root, canonicalRoot), file,
+        project: test.project.name, name: workspaceName(test.fullName, root, canonicalRoot), status: result.state,
         failures: result.errors?.map(error => error.message) ?? [],
         assertions: result.errors?.filter(error => error.name === 'AssertionError')
           .map(({ actual, expected, message }) => ({ actual: primitive(actual), expected: primitive(expected), message })),

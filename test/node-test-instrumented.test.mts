@@ -28,7 +28,7 @@ describe('Wave 2B: instrumented --runner node (operand recording, threshold synt
         "import { test } from 'node:test';",
         "import assert from 'node:assert/strict';",
         "import { canRefund } from '../src/refund.js';",
-        "test('accepts 24h and rejects 4h', () => {",
+        "test('accepts 24h and rejects 4h in ' + process.cwd(), () => {",
         '  assert.equal(canRefund(24), true);',
         '  assert.equal(canRefund(4), false);',
         '});',

@@ -1,7 +1,8 @@
+import { workspaceName } from './vitest-reporter.mjs';
 import { trialNodeOptions, oomReason } from './trial-memory.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -585,6 +586,7 @@ export const DEFAULT_LARGE_COPY_BYTES = 500 * 1024 * 1024;
 export const DEFAULT_LARGE_COPY_FILES = 10_000;
 const MAX_TOP_COPIED_PATHS = 3;
 // Deduplicate default stderr large-copy warnings per module instance (one CLI session) and copy configuration.
+const warnedUnreadableEnv = new Set<string>();
 const warnedLargeCopies = new Set();
 
 export function resetLargeCopyWarnings() {
@@ -715,6 +717,7 @@ function findAncestorModulesList(source: string): string[] {
 }
 
 export interface CopyOptions {
+  requiredFiles?: string[];
   exclude?: string[];
   include?: string[];
   onProgress?: (message: string) => void;
@@ -734,6 +737,7 @@ export interface WithCopyOptions extends CopyOptions {
 export function createCopy(project: string, {
   exclude = [],
   include = [],
+  requiredFiles = [],
   onProgress,
   onLargeCopy,
   largeCopyBytes = DEFAULT_LARGE_COPY_BYTES,
@@ -742,6 +746,7 @@ export function createCopy(project: string, {
   const source = canonicalPath(project);
   const exclusions = resolveCopyExclusions(source, exclude);
   const inclusions = resolveCopyInclusions(source, include);
+  const required = new Set(requiredFiles.map(file => resolve(source, file)));
   const parent = copyParentDirectory();
   // A copy made below the project would have to contain itself.
   const parentFromSource = relative(source, canonicalPath(parent));
@@ -801,6 +806,24 @@ export function createCopy(project: string, {
         if (keep && path !== source) {
           const st = lstatSync(path, { throwIfNoEntry: false });
           if (st?.isFile()) {
+            const name = basename(path);
+            const env = (name === '.env' || name.startsWith('.env.')) && !/\.(?:[cm]?[jt]sx?|vue|svelte)$/i.test(path) &&
+              !required.has(path) && !inclusions.includes(path);
+            if (env) {
+              try {
+                accessSync(path, constants.R_OK);
+              } catch (error) {
+                const { code } = error as NodeJS.ErrnoException;
+                if (code !== 'EACCES' && code !== 'EPERM') throw error;
+                const key = JSON.stringify([source, relative(source, path)]);
+                if (warnedUnreadableEnv.has(key)) return false;
+                warnedUnreadableEnv.add(key);
+                const warning = `Warning: skipping unreadable ${JSON.stringify(relative(source, path))} (${code})`;
+                if (onProgress) onProgress(warning);
+                else process.stderr.write(warning + '\n');
+                return false;
+              }
+            }
             copiedFiles++;
             copiedBytes += st.size;
             recordCopyStats(statsByKey, dirsWithSubdirs, source, path, st.size);
@@ -865,6 +888,7 @@ export function withCopy<T>(project: string, action: (root: string, temp: string
   reuseCopy,
   exclude = [],
   include = [],
+  requiredFiles = [],
   onProgress,
   onLargeCopy,
   onBeforeCleanup,
@@ -873,7 +897,7 @@ export function withCopy<T>(project: string, action: (root: string, temp: string
 }: WithCopyOptions = {}): T {
   const copy = (reuseCopy as Partial<ProjectCopy> | null | undefined)?.claim?.()
     ? reuseCopy as ProjectCopy
-    : createCopy(project, { exclude, include, onProgress, onLargeCopy, largeCopyBytes, largeCopyFiles });
+    : createCopy(project, { exclude, include, requiredFiles, onProgress, onLargeCopy, largeCopyBytes, largeCopyFiles });
   if (typeof onBeforeCleanup === 'function') {
     setActiveCopyCleanupHook(copy.temp, () => onBeforeCleanup(copy.root, copy.temp));
   }
@@ -1178,9 +1202,10 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout, bai
       output: status === 'error' ? diagnostic(`unexpected run result (reason: ${data.reason})`) : result.stderr + result.stdout,
     };
   }
+  const canonicalRoot = canonicalPath(root);
   const tests = (data.testResults as JsonTestFile[]).flatMap(file => file.assertionResults.map(assertion => ({
     file: relative(root, file.name),
-    name: assertion.fullName,
+    name: workspaceName(assertion.fullName, root, canonicalRoot),
     status: assertion.status,
     failures: assertion.failureMessages,
   })));
