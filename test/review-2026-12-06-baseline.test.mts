@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -325,6 +325,59 @@ test('copy exclusions retain unseen reasons and distinguish alternate test suite
     const switched = run('test/f.test.mjs', '--baseline', path, '--fail-on-gaps');
     assert.equal(switched.status, 2, switched.stderr);
     assert.match(switched.stderr, /was not applied/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('scoped baselines match implicit and explicit defaults for repeated comparisons', () => {
+  const dir = project({
+    'package.json': '{"name":"defaults","type":"module"}',
+    'src/a.mjs': twoComparisons,
+    'test/a.test.mjs': "import { test, expect } from 'vitest';\nimport { f, g } from '../src/a.mjs';\ntest('positive', () => { expect(f(0)).toBe(false); expect(f(1)).toBe(true); expect(g(1)).toBe(true); });\n",
+  });
+  try {
+    symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+    const analyze = (...args: string[]) => runCli(['analyze', 'src/a.mjs', '--test', 'test/a.test.mjs', '--format', 'json', ...args], dir);
+    for (const [path, flags] of [['explicit.json', ['--mutators', 'targeted']], ['implicit.json', []]] as const) {
+      const write = analyze('--write-baseline', path, ...flags);
+      assert.equal(write.status, 2, write.stderr);
+      const entries = JSON.parse(readFileSync(join(dir, path), 'utf8')).findings;
+      assert.deepEqual(new Set(entries.map(entry => entry.line)), new Set([2]));
+      assert.ok(entries.every(entry => entry.scopeDigest));
+    }
+    for (const args of [['explicit.json'], ['implicit.json', '--mutators', 'targeted'], ['implicit.json', '--runner', 'vitest']]) {
+      const read = analyze('--baseline', ...args);
+      assert.equal(read.status, 0, read.stderr);
+      assert.deepEqual(JSON.parse(read.stdout).diagnostics, []);
+    }
+    const legacyPath = join(dir, 'legacy.json');
+    const saved = JSON.parse(readFileSync(join(dir, 'implicit.json'), 'utf8'));
+    writeFileSync(join(dir, 'test/b.test.mjs'), readFileSync(join(dir, 'test/a.test.mjs')));
+    // Frozen v0.17.1 digests for omitted defaults and explicit --mutators targeted.
+    for (const [digest, flags] of [
+      ['88302b2c955a9ab2bb12d3a60f67e3f5948841a15e296cf952da2118ae33a38d', []],
+      ['6d28aebf7106ad30c5ae8d379a4f33858d406a30fa2e8e0889ba2c2fdcb83437', ['--mutators', 'targeted']],
+    ] as const) {
+      for (const entry of saved.findings) entry.scopeDigest = digest;
+      writeFileSync(legacyPath, JSON.stringify(saved));
+      const read = analyze('--baseline', legacyPath, ...flags);
+      assert.equal(read.status, 0, read.stderr);
+      assert.deepEqual(JSON.parse(read.stdout).diagnostics, []);
+      for (const changed of [['--mutators', 'full'], ['--test', 'test/b.test.mjs']]) {
+        const other = analyze('--baseline', legacyPath, ...changed);
+        assert.equal(other.status, 2, other.stderr);
+        assert.match(other.stderr, /Baseline entry .* was not applied/);
+      }
+      const rewrite = analyze('--write-baseline', legacyPath, ...flags);
+      assert.equal(rewrite.status, 2, rewrite.stderr);
+      assert.doesNotMatch(rewrite.stderr, /was not recorded/);
+      const updated = JSON.parse(readFileSync(legacyPath, 'utf8')).findings;
+      assert.deepEqual(updated.map(entry => entry.scopeDigest), saved.findings.map(() => 'cb60619c801a9d4630a1bae949f0fa980730e11a1e94340de1be5daea0b531d7'));
+    }
+    const full = analyze('--baseline', 'explicit.json', '--mutators', 'full');
+    assert.equal(full.status, 2, full.stderr);
+    assert.match(full.stderr, /Baseline entry .* was not applied/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

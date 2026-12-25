@@ -896,14 +896,18 @@ export function partialRunSelection(values: Record<string, unknown>, { exclude =
   }).map(key => `--${key}`);
 }
 
-export interface WriteBaselineOptions {
+interface ScopeOptions {
+  scopeDigest?: (file: string) => string | undefined;
+  legacyScopeDigests?: (file: string) => string[] | undefined;
+  readSource?: (file: string) => string;
+}
+
+export interface WriteBaselineOptions extends ScopeOptions {
   replace?: boolean;
   evaluation?: string;
   scopedFiles?: Set<string> | null;
   partialInFile?: boolean;
   ambiguousScope?: boolean;
-  scopeDigest?: (file: string) => string | undefined;
-  readSource?: (file: string) => string;
 }
 
 export function writeBaseline(path: string, diagnostics: BaselineDiagnostic[], options: WriteBaselineOptions = {}): {
@@ -920,7 +924,6 @@ export function writeBaseline(path: string, diagnostics: BaselineDiagnostic[], o
     partialInFile = false,
     // The run's selection can number a finding like a different, recorded one (see `createPartialScopeGuard`).
     ambiguousScope = false,
-    readSource,
   } = options;
   let existing: ParsedBaseline | null = null;
   if (existsSync(path)) {
@@ -960,7 +963,7 @@ export function writeBaseline(path: string, diagnostics: BaselineDiagnostic[], o
   const unrecorded: Array<{ id: string; file: string; line?: number; baselineLine?: number }> = [];
   const ambiguousKeys = new Set<string>();
   if (!replace && ambiguousScope && existingEntries.length > 0) {
-    const unambiguous = createPartialScopeGuard(existingEntries, readSource, options.scopeDigest);
+    const unambiguous = createPartialScopeGuard(existingEntries, options);
     const existingById = new Map(existingEntries.map(entry => [entry.id, entry]));
     fresh.findings.forEach((item, index) => {
       const entry = existingById.get(item.id);
@@ -1446,7 +1449,7 @@ function countOccurrences(text: string, snippet: string): number {
 // can be the one of a different, already recorded finding. Such a run may take an entry only when that cannot
 // matter: every place the code occurs in the file is recorded. The recorded line is no evidence either way, since
 // a new occurrence inserted above an old one takes over its line.
-function createPartialScopeGuard(baselineEntries: BaselineEntry[], readSource?: (file: string) => string, scopeDigest?: WriteBaselineOptions['scopeDigest']): (entry: BaselineEntry | undefined, diagnostic: BaselineDiagnostic) => boolean {
+function createPartialScopeGuard(baselineEntries: BaselineEntry[], { readSource, scopeDigest, legacyScopeDigests }: ScopeOptions): (entry: BaselineEntry | undefined, diagnostic: BaselineDiagnostic) => boolean {
   // Recorded places per key: several replacements at one place share a line and count once, and entries
   // without a line count as one place together.
   const recordedPlaces = new Map<string, Set<string | number>>();
@@ -1474,7 +1477,8 @@ function createPartialScopeGuard(baselineEntries: BaselineEntry[], readSource?: 
     if (!entry || !baselineEntryHasMetadata(entry)) return true;
     const file = normalizePosixPath(diagnostic.location?.file);
     if (entry.scopeDigest && entry.line !== undefined && entry.line === diagnostic.location?.line &&
-        entry.column !== undefined && entry.column === diagnostic.location.column && entry.scopeDigest === scopeDigest?.(file)) return true;
+        entry.column !== undefined && entry.column === diagnostic.location.column &&
+        (entry.scopeDigest === scopeDigest?.(file) || legacyScopeDigests?.(file)?.includes(entry.scopeDigest))) return true;
     // The whole comparison where there is one: the replaced token alone (`>=`) occurs all over a file.
     const snippet = String(diagnostic.comparison?.expression ?? diagnostic.expression ?? diagnostic.mutations?.[0]?.original ?? '')
       .replace(/\s+/g, ' ').trim();
@@ -1487,7 +1491,7 @@ function createPartialScopeGuard(baselineEntries: BaselineEntry[], readSource?: 
   };
 }
 
-export function applyBaseline(report: BaselineReport, baseline: Set<string> | ParsedBaseline | null | undefined, { partialScope = false, readSource, scopeDigest }: { scopeDigest?: WriteBaselineOptions['scopeDigest']; partialScope?: boolean; readSource?: (file: string) => string } = {}): BaselineReport {
+export function applyBaseline(report: BaselineReport, baseline: Set<string> | ParsedBaseline | null | undefined, { partialScope = false, ...scope }: ScopeOptions & { partialScope?: boolean } = {}): BaselineReport {
   const annotated = annotateFindingIds(report.diagnostics ?? []);
   const baselineIds: Set<string> | undefined = baseline instanceof Set ? baseline : baseline?.ids;
   const baselineReasons: Map<string, string> | null | undefined = baseline instanceof Set ? null : baseline?.reasons;
@@ -1508,7 +1512,7 @@ export function applyBaseline(report: BaselineReport, baseline: Set<string> | Pa
   const migrated: Array<{ from: string; to: string; file: string; comparison: string | undefined }> = [];
   const mismatched: Array<{ id: string; findingId: string; file: string; expectedComparison?: string; actualComparison?: string }> = [];
   const ambiguous: Array<{ id: string; file: string; line?: number; baselineLine?: number }> = [];
-  const unambiguous = partialScope ? createPartialScopeGuard(baselineEntries, readSource, scopeDigest) : () => true;
+  const unambiguous = partialScope ? createPartialScopeGuard(baselineEntries, scope) : () => true;
   for (const diagnostic of annotated) {
     let legacyNullishId: string | null = null;
     if (diagnostic.rule === 'nullish-fallback/v1' && (diagnostic.kind === 'ASSERTION GAP' || (diagnostic.kind === 'INPUT GAP' && diagnostic.uncertain))) {

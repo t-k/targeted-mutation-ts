@@ -842,12 +842,43 @@ try {
     // Called when the output is written. It records the findings as they are here, before a baseline is applied to them.
     const findings = result;
     // Only an unchanged source and the same suite can disambiguate a repeated snippet.
-    const suiteSelection = JSON.stringify([runValues.runner, runValues.mutators, runValues.config, runValues.test, runValues.project, runValues.spec, runValues['copy-exclude'], runValues['copy-include']]);
+    const effectiveRunner = result.runner ?? runValues.runner ?? 'vitest';
+    const effectiveMutators = result.mutators ?? runValues.mutators ?? 'targeted';
+    const suiteSelection = JSON.stringify([
+      effectiveRunner,
+      effectiveMutators,
+      runValues.config ?? null,
+      runValues.test ?? [],
+      runValues.project ?? [],
+      runValues.spec ?? null,
+      runValues['copy-exclude'] ?? [],
+      runValues['copy-include'] ?? [],
+    ]);
     const scopeDigest = partialSelection.length && partialSelection.every(flag => ['--config', '--test', '--project', '--spec', '--copy-exclude'].includes(flag))
       ? (file: string) => {
         const digest = digestsAtStart.get(file);
         return digest && createHash('sha256').update(suiteSelection).update(digest).digest('hex');
       } : undefined;
+    // v0.17.1 hashed raw options. Only omitted defaults and empty lists have equivalent spellings.
+    const legacyByFile = new Map<string, string[]>();
+    const legacyScopeDigests = scopeDigest ? (file: string) => {
+      const digest = digestsAtStart.get(file);
+      if (!digest) return undefined;
+      const cached = legacyByFile.get(file);
+      if (cached) return cached;
+      const variants = (value: unknown) => Array.isArray(value) && value.length === 0 ? [undefined, value] : [value];
+      const choices = [
+        effectiveRunner === 'vitest' ? [undefined, effectiveRunner] : [effectiveRunner],
+        effectiveMutators === 'targeted' ? [undefined, effectiveMutators] : [effectiveMutators],
+        [runValues.config], variants(runValues.test), variants(runValues.project), [runValues.spec],
+        variants(runValues['copy-exclude']), variants(runValues['copy-include']),
+      ];
+      const selections = choices.reduce<unknown[][]>((prefixes, values) =>
+        prefixes.flatMap(prefix => values.map(value => [...prefix, value])), [[]]);
+      const hashes = selections.map(selection => createHash('sha256').update(JSON.stringify(selection)).update(digest).digest('hex'));
+      legacyByFile.set(file, hashes);
+      return hashes;
+    } : undefined;
     const recordBaseline = (path: string): void => {
       // Any selection, the configured ones included, keeps the entries this run does not see.
       const partialInFile = partialRunSelection(runValues).length > 0;
@@ -864,6 +895,7 @@ try {
         scopedFiles,
         partialInFile,
         scopeDigest,
+        legacyScopeDigests,
         ambiguousScope: partialSelection.length > 0,
         readSource: (relFile: string) => readFileSync(resolve(validated.root, relFile), 'utf8'),
       });
@@ -891,6 +923,7 @@ try {
       // A run over part of the files' findings cannot tell which of several identical findings it sees.
       result = applyBaseline(result, baselineData, {
         scopeDigest,
+        legacyScopeDigests,
         partialScope: partialSelection.length > 0,
         readSource: (relFile: string) => readFileSync(resolve(validated.root, relFile), 'utf8'),
       });
