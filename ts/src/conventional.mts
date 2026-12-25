@@ -1,3 +1,4 @@
+import { warmNodeOptions, warmOomReason } from './trial-memory.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -113,6 +114,7 @@ function superviseSession(workspace: string, temp: string, manifest: string, lim
         VITE_CACHE_DIR: resolve(temp, 'vite-cache'),
         VITEST_FS_MODULE_CACHE: 'false',
         VITEST_FS_MODULE_CACHE_PATH: resolve(temp, 'vitest-fs-cache'),
+        NODE_OPTIONS: warmNodeOptions(copyEnvironment(temp).NODE_OPTIONS ?? process.env.NODE_OPTIONS),
         [DEADLINE_EXTENSION_ENV]: extensionFile,
       },
     });
@@ -496,8 +498,11 @@ export async function analyzeConventional(project: string, files: string[], opti
     const interrupted = Boolean(options.signal?.aborted);
     const completed = !interrupted && run.status === 0 && events.at(-1)?.complete === true;
     const sessionFailure = completed ? undefined : formatSessionFailure({ runnerLabel: 'Vitest', events, run });
-    const baselineErrorText = events.findLast(event => event.error)?.error ?? run.error?.message ??
-      (run.stderr?.trim() || `Vitest session stopped (exit ${run.status ?? run.signal})`);
+    const eventError = events.findLast(event => event.error)?.error;
+    const oom = sessionFailure && !interrupted && warmOomReason([eventError, run.error?.message, run.stderr].join('\n'));
+    if (sessionFailure && oom) sessionFailure.reason = oom;
+    const baselineErrorText = oom || (eventError ?? run.error?.message ??
+      (run.stderr?.trim() || `Vitest session stopped (exit ${run.status ?? run.signal})`));
     const baseline = events.find(event => event.baseline)?.baseline ?? { status: 'error', output: baselineErrorText };
     if (baseline.status !== 'passed') {
       if (interrupted) {

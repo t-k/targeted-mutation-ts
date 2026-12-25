@@ -77,3 +77,38 @@ test('operandRecording false note only claims reachability unavailable when reac
     assert.match(output, /threshold\/margin synthesis and reachability classification unavailable/);
   }
 });
+
+test('a Vitest child inherits a heap limit and reports OOM before a missing report', async t => {
+  const root = fixture(t, '4.1.12', `
+    console.log(process.env.NODE_OPTIONS);
+    console.error('FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory');
+    process.exitCode = 1;
+  `);
+  const run = await runVitestAsync(root, root, { product: true });
+  assert.equal(run.status, 'error');
+  assert.match(run.statusReason!, /OOM/);
+  assert.match(run.output, /--max[-_]old[-_]space[-_]size/);
+});
+
+test('Vitest preserves assertion failures with OOM logs and budgets concurrent workers', async t => {
+  const root = fixture(t, '4.1.12', `
+    import { writeFileSync } from 'node:fs';
+    console.error('ERR_WORKER_OUT_OF_MEMORY', process.env.NODE_OPTIONS);
+    writeFileSync(process.env.TMT_REPORT, JSON.stringify({ tests: [{status:'failed'}], errors: [], reason:'failed' }));
+    process.exitCode = 1;
+  `);
+  const run = await runVitestAsync(root, root, { product: true, workers: 2, concurrency: 16 });
+  assert.equal(run.status, 'failed', run.output);
+  const { trialNodeOptions } = await import('../src/trial-memory.mjs');
+  assert.ok(run.output.includes(trialNodeOptions(process.env.NODE_OPTIONS, 32)), run.output);
+});
+
+test('a warm Vitest process that aborts before baseline explains how to recover', async t => {
+  const { analyzeConventional } = await import('../src/conventional.mjs');
+  const root = fixture(t, '4.1.12', '');
+  writeFileSync(join(root, 'age.mjs'), 'export const adult = age => age >= 18;');
+  writeFileSync(join(root, 'node_modules/vitest/node.js'), "console.error('ERR_WORKER_OUT_OF_MEMORY'); process.exit(134)");
+  const report = await analyzeConventional(root, ['age.mjs'], { concurrency: 16 });
+  assert.equal(report.evaluation, 'baseline_error');
+  assert.match(JSON.stringify(report.baseline), /OOM.*--concurrency.*NODE_OPTIONS/);
+});

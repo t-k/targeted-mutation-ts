@@ -1,3 +1,4 @@
+import { trialNodeOptions, oomReason } from './trial-memory.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -83,6 +84,7 @@ export interface VitestRunSettings {
   synchronousTrace?: boolean;
   timeout?: number;
   workers?: number;
+  concurrency?: number;
   // End the run at its first failing test. A baseline needs every test and leaves this out.
   bail?: boolean;
   signal?: AbortSignal;
@@ -1055,7 +1057,7 @@ export function selectVitestSpecs<T>(workspace: string, specs: T[], selected?: r
 }
 
 // How one Vitest run is started, shared by the blocking and the concurrent form.
-function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1, bail = false }: VitestRunSettings = {}) {
+function vitestCommand(root: string, temp: string, { trace, config, testFiles = [], testProjects = [], testSpecs, product = false, active, probePreload, synchronousTrace, timeout = 60_000, workers = 1, concurrency = 1, bail = false }: VitestRunSettings = {}) {
   const manifestPath = runnerPackage(root, 'vitest');
   const vitest = resolve(dirname(manifestPath), 'vitest.mjs');
   const vitestVersion = vitestVersionString(manifestPath);
@@ -1093,8 +1095,8 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
       VITEST_FS_MODULE_CACHE: 'false', VITEST_FS_MODULE_CACHE_PATH: fsModuleCacheDir,
       TMT_WORKSPACE: root, TMT_REPORT: report,
       TMT_TRACE: trace ?? '', TMT_ACTIVE_SITE: active ?? '', TMT_TRACE_SYNC: synchronousTrace ? '1' : '',
-      ...(probePreload ? { NODE_OPTIONS: [copyEnvironment(temp).NODE_OPTIONS ?? process.env.NODE_OPTIONS, '--require=' + JSON.stringify(probePreload)]
-        .filter(Boolean).join(' ') } : {}),
+      NODE_OPTIONS: trialNodeOptions([copyEnvironment(temp).NODE_OPTIONS ?? process.env.NODE_OPTIONS,
+        probePreload && '--require=' + JSON.stringify(probePreload)].filter(Boolean).join(' '), workers * concurrency),
     },
     encoding: 'utf8' as const,
     timeout: timeout + 5000,
@@ -1111,18 +1113,23 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout, bai
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
     return { status: 'timeout', statusReason: `Vitest timed out after ${Math.round(timeout / 1000)}s`, output: diagnostic('timed out') };
   }
+  const runnerError = (reason: string): VitestRunOutcome => {
+    const oom = result.status !== 0 && oomReason(result.stderr + '\n' + result.stdout);
+    return oom ? { status: 'error', statusReason: oom, output: diagnostic(oom) } : { status: 'error', output: diagnostic(reason) };
+  };
   if (result.error || !existsSync(report)) {
     const missingWithoutCrash = !result.error && !existsSync(report);
     const hint = product && missingWithoutCrash && parseVitestVersion(vitestVersion).major < 3
       ? ' The TMT reporter requires onTestRunEnd (Vitest 3 or later); upgrading Vitest may resolve a missing report.' : '';
-    return { status: 'error', output: diagnostic((existsSync(report) ? 'runner failed' : 'missing vitest.json report') + hint) };
+    return runnerError((existsSync(report) ? 'runner failed' : 'missing vitest.json report') + hint);
   }
   let data;
   try {
     data = JSON.parse(readFileSync(report, 'utf8'));
   } catch (error) {
-    return { status: 'error', output: diagnostic(`cannot read vitest.json: ${error}`) };
+    return runnerError(`cannot read vitest.json: ${error}`);
   }
+  if (result.status === null || result.status === 134) return runnerError('runner terminated');
   if (product) {
     if (testsToRun.length) {
       const expected = new Set<string>(testsToRun.map(file => relative(root, file)));
@@ -1146,6 +1153,10 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout, bai
       : !complete || data.errors.length ? 'error'
         : result.status === 1 && failed.length ? 'failed'
           : result.status === 0 && passedCount > 0 && !failed.length ? 'passed' : 'error';
+    if (status === 'error') {
+      const failure = runnerError('unexpected run result');
+      if (failure.statusReason) return failure;
+    }
     const errors = [...(data.errors ?? [])];
     if (status === 'error' && !errors.length && !failed.length && passedCount === 0) {
       if (skippedCount > 0) {
@@ -1178,7 +1189,7 @@ function vitestOutcome(root: string, { report, testsToRun, product, timeout, bai
     : result.status === 1 && !data.success && failed.length > 0 &&
       (data.testResults as JsonTestFile[]).every(file => file.status !== 'failed' || file.assertionResults.some(test => test.status === 'failed'))
       ? 'failed' : 'error';
-  return { status, tests, output: status === 'error' ? diagnostic('unexpected JSON report result') : result.stderr + result.stdout };
+  return status === 'error' ? { ...runnerError('unexpected JSON report result'), tests } : { status, tests, output: result.stderr + result.stdout };
 }
 
 export async function resolveRelatedVitestSpecs(project: string, targetFiles: string[] = [], { config, copyExclude = [], copyInclude = [], timeout = 60_000, onProgress, onLargeCopy, copy }: RelatedTestsOptions = {}): Promise<{ tests: string[]; specs: TestSpecSelection[]; total?: number }> {

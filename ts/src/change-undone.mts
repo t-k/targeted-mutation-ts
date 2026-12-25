@@ -737,7 +737,8 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
   const report: UndoReport = { schemaVersion: 1, runner: options.runner ?? 'vitest', mutants: [], diagnostics: [], evaluation: 'no_sites', since: revision };
   if (!trials.length) return report;
   const runnerFactory = run.sourceTrialsAsync ?? run.sourceTrials ?? (sourceTrialsAsync as NonNullable<UndoRunner['sourceTrialsAsync']>);
-  const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, options) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options);
+  const concurrency = options.runner === 'playwright' ? 1 : (options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1)));
+  const attempt = hookAfterFailedRunsAsync(runnerFactory(root, subjects, { ...options, concurrency }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options);
   const reused = reusableBaseline(options);
   if (!reused) options.onProgress?.(baselineProgress);
   const baselineStarted = Date.now();
@@ -764,7 +765,6 @@ export async function analyzeUndoneChangesAsync(project: string, files: string[]
   report.evaluation = 'evaluated';
   const isTestFile = testFilesOf(baseline);
   const active = trials.filter(trial => !isTestFile(trial.site.location.file));
-  const concurrency = options.runner === 'playwright' ? 1 : (options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1)));
   const runTrials = (label: string, group: UndoTrial[]): Promise<Array<UndoRunResult | null>> => {
     const completed = trialProgress(label, group, options, baselineMs, concurrency);
     return inParallel(group, concurrency, async (trial: UndoTrial) => {

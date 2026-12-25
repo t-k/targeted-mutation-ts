@@ -73,9 +73,9 @@ test('the instrumented node:test run keeps NODE_OPTIONS given by --worker-env', 
   const copy = createCopy(project);
   try {
     const recorded = nodeTestCommand(copy.root ?? project, copy.temp, { testFiles: ['a.test.mjs'], recordObservations: true });
-    assert.match(recorded.options.env.NODE_OPTIONS, /^--conditions=custom --import \S*node-test-preload\.mjs$/);
+    assert.match(recorded.options.env.NODE_OPTIONS, /^--conditions=custom --import \S*node-test-preload\.mjs --max-old-space-size=[1-9]\d*$/);
     const plain = nodeTestCommand(copy.root ?? project, copy.temp, { testFiles: ['a.test.mjs'] });
-    assert.equal(plain.options.env.NODE_OPTIONS, '--conditions=custom');
+    assert.match(plain.options.env.NODE_OPTIONS, /^--conditions=custom --max-old-space-size=[1-9]\d*$/);
   } finally {
     setWorkerEnv([]);
     copy.dispose();

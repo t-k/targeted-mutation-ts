@@ -215,7 +215,7 @@ function attemptInCopy(root: string, options: WitnessOptions, snapshots: Map<str
     }
     if (append) appendFileSync(inside(workspace, append.file), append.source);
     const result = await runVitestAsync(workspace, temp, { product: true, config: options.config, testFiles: options.test,
-      testSpecs: options.testSpecs, testProjects: options.testProjects,
+      concurrency: capture ? 1 : options.concurrency, testSpecs: options.testSpecs, testProjects: options.testProjects,
       ...(options.timeout ? { timeout: options.timeout * 1000 } : {}), ...(options.signal ? { signal: options.signal } : {}) });
     if (capture && result.status === 'passed') {
       for (const file of new Set<string>((result.tests ?? []).map((test: WitnessTestResult) => test.file).filter((file: unknown): file is string => typeof file === 'string'))) {
@@ -366,11 +366,11 @@ export async function analyzeWitnesses(project: string, files: string[], options
   const discoveryPossible = sources.some(source => source.stores.length) ||
     ['encoder', 'decoder'].every(kind => sources.some(source => source.endpoints.some(endpoint => endpoint.kind === kind)));
   if ((!candidates.length && !plans.length && !discoveryPossible) || extraction.some(entry => entry.path === 'diagnostic')) return report;
-  const attempt: WitnessAttemptFn = (edits, append) => runTrial(root, options, snapshots, edits, append);
   const baseline = await runTrial(root, options, snapshots, [], undefined, true);
   // Each candidate, and each contract after them, is tried in copies of its own, several at a time.
   // The report keeps the candidates' order whatever order they finish in.
   const concurrency = options.concurrency ?? Math.max(1, Math.min(8, availableParallelism() - 1));
+  const attempt: WitnessAttemptFn = (edits, append) => runTrial(root, { ...options, concurrency }, snapshots, edits, append);
   // A baseline the signal stopped says nothing about the project: the run is interrupted, and every candidate and
   // explicit plan is left unevaluated.
   if (baseline.status !== 'passed' && options.signal?.aborted) {

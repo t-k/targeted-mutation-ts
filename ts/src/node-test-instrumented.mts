@@ -648,11 +648,12 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   };
   const baselineOrder = [...new Set(baseline.tests.map(test => test.testFile ?? test.file))];
   const controls = createSelectionControls(baselineOrder, async files => (await settle({ reachingTestFiles: files }, '')).status === 'survived');
+  const concurrency = options.concurrency ?? defaultNodeConcurrency();
   const isolationReason = reasonForIsolation(options);
   const persistent = isolationReason ? undefined : createPersistentSession({
     baseline,
     observations,
-    openLane: () => openPersistentLane(root, sources as Array<{ file: string; output: string }>, { exclude: options['copy-exclude'], include: options['copy-include'] }),
+    openLane: () => openPersistentLane(root, sources as Array<{ file: string; output: string }>, { exclude: options['copy-exclude'], include: options['copy-include'] }, concurrency),
     timeoutMs: adaptiveTrialTimeoutSeconds(options.timeout, suiteMs) * 1000,
   });
   const sharedSwitches = new Map(prepared.filter(mutant => mutant.sharedWith).map(mutant => [mutant.id, mutant.sharedWith!]));
@@ -692,7 +693,6 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   };
 
   const inputByFile = new Map<string, Buffer>(targets.map((t) => [t.file, t.input]));
-  const concurrency = options.concurrency ?? defaultNodeConcurrency();
   const auditIgnores = options['audit-ignores'] === true;
 
   // 1. Evaluate focused comparison trials (boundaries + synthesized thresholds/margins).

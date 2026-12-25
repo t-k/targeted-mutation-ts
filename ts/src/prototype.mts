@@ -356,6 +356,41 @@ export function synthesizeExampleCall(subjectSource: unknown, subjectFile: unkno
   return ts ? run(ts) : withTypeScriptSyntax(run);
 }
 
+// Only a hint: getters, coercion and signed zero can make tied operands distinguishable.
+export function isMinMaxBoundary(source: unknown, file: string, location: LineColOffset, operator: unknown): boolean {
+  if (typeof source !== 'string' || !source.includes('?') || !comparisonOperators.has(String(operator))) return false;
+  return withTypeScriptSyntax((ts: ProtoTsCompiler) => {
+    const tree = parseSourceFile(ts, file, source) as ProtoTsSourceFile;
+    if (tree.parseDiagnostics.length || !location.line) return false;
+    const offset = tree.getPositionOfLineAndCharacter(location.line - 1, (location.column ?? 1) - 1);
+    function unwrap(node: ProtoTsNode): ProtoTsNode {
+      while (ts.isParenthesizedExpression(node)) node = node.expression;
+      return node;
+    }
+    function reference(node: ProtoTsNode): string | undefined {
+      const text = unwrap(node).getText(tree);
+      if (/^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*$/.test(text) && !text.split('.').includes('NaN') &&
+          !/^(?:true|false|null|undefined|this|Infinity)$/.test(text)) return text;
+    }
+    let found = false;
+    function visit(node: ProtoTsNode): void {
+      if (found || offset < node.pos || offset >= node.end) return;
+      if (ts.isConditionalExpression(node)) {
+        const condition = unwrap(node.condition);
+        if (ts.isBinaryExpression(condition) && condition.operatorToken.getText(tree) === operator &&
+            offset >= condition.left.end && offset < condition.right.getStart(tree)) {
+          const a = reference(condition.left), b = reference(condition.right);
+          const yes = reference(node.whenTrue), no = reference(node.whenFalse);
+          found = Boolean(a && b && ((a === yes && b === no) || (a === no && b === yes)));
+        }
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(tree);
+    return found;
+  });
+}
+
 // Detect zero-difference boundary guards (`if (a <= b) return 0; ... a - b` or `a >= b ? 0 : b - a`),
 // where toggling `<=` <-> `<` or `>=` <-> `>` produces 0 in both branches when `a === b`.
 export function isZeroDiffBoundaryEquivalent(subjectSource: unknown, subjectFile: unknown, location: LineColOffset | null | undefined, operator: unknown, ts: ProtoTsCompiler | null = null): boolean {

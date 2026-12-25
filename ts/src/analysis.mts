@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { availableParallelism } from 'node:os';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { byteLocations, byteOffsets, extract, sourceDialect } from './extract.mjs';
-import { callableComparisonSites, isZeroDiffBoundaryEquivalent, synthesizeExampleCall } from './prototype.mjs';
+import { callableComparisonSites, isMinMaxBoundary, isZeroDiffBoundaryEquivalent, synthesizeExampleCall } from './prototype.mjs';
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, subjectReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
@@ -758,12 +758,13 @@ function plainTrials(root: string, subjects: AnalysisSubject[], options: Analysi
     }
     if (options.runner === 'node') {
       return node(workspace, temp, {
+        concurrency: options.concurrency ?? defaultNodeConcurrency(),
         testFiles: reachingTestFiles ?? options.test, bail: reachingTestFiles !== undefined, trial: trial !== undefined,
         timeout, signal: signal as AbortSignal | undefined,
       });
     }
     return vitest(workspace, temp, {
-      ...settings, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs, timeout,
+      ...settings, concurrency: isBaseline ? 1 : options.concurrency, config: options.config, testFiles: options.test, testProjects: options.testProjects, testSpecs: options.testSpecs, timeout,
     });
   };
   return (settings: AttemptSettings = {}) => makeAttempt(root, subjects, runnerFor(settings), options['copy-exclude'], new Map(),
@@ -1342,7 +1343,9 @@ function diagnose(trial: FocusedTrial, result: Record<string, unknown>, root: st
   const differingRow = observation.rows.find((row) => validComparisonRow(site, row) && differs(row.operands!));
   if (tests.length || differingRow) {
     const example = differingRow?.operands;
-    const zeroDiffEq = trial.rule === 'comparison-boundary/v1' &&
+    const minMax = trial.rule === 'comparison-boundary/v1' && example && Object.is(example[0], example[1]) &&
+      isMinMaxBoundary(trial.subjectText, site.location.file, site.location, site.operator);
+    const zeroDiffEq = !minMax && trial.rule === 'comparison-boundary/v1' &&
       isZeroDiffBoundaryEquivalent(trial.subjectText, site.location?.file, site.location, site.operator);
     return {
       kind: 'ASSERTION GAP',
@@ -1355,9 +1358,10 @@ function diagnose(trial: FocusedTrial, result: Record<string, unknown>, root: st
       ...(!tests.length && differingRow?.concurrent ? { concurrentTests: true } : {}),
       ...(!tests.length && !differingRow?.concurrent ? { outsideTests: true } : {}),
       ...(example ? { example: { operands: example, ...values(example[0], example[1]) } } : {}),
-      ...(zeroDiffEq ? {
+      ...(minMax || zeroDiffEq ? {
         equivalenceHint: 'likely-equivalent',
-        equivalenceReason: 'likely equivalent: when both sides are equal, the difference is 0 either way',
+        equivalenceReason: minMax ? 'likely equivalent: the min/max branches select equal operands at the boundary'
+          : 'likely equivalent: when both sides are equal, the difference is 0 either way',
         ignoreSelector: `comparison-boundary@${site.location.column}`,
       } : {}),
     };
@@ -2154,6 +2158,7 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
   const baselineWorkers = (options.deterministic || options.audit) ? 1 : (options['baseline-workers'] ?? 1);
   const runner = (workspace: string, temp: string, settings: RunnerSettings) => runVitestAsync(workspace, temp, {
     ...settings,
+    concurrency: settings.isBaseline ? 1 : options.concurrency,
     config: options.config,
     testFiles: options.test,
     testProjects: options.testProjects,

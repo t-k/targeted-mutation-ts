@@ -220,6 +220,7 @@ export async function detectWeakenedTests(project: string, report: AnalysisRepor
         writeFileSync(targetPath, rewrite(originalBytes, edit, replacement));
       }
       return runVitestAsync(workspace, temp, {
+        concurrency: mutant ? concurrency : 1,
         product: true,
         config: options.config,
         testFiles: testFilesOverride,

@@ -89,7 +89,7 @@ function mergeConfig(base: StaticValue, next: StaticValue): StaticValue {
 
 type TestMatcher = (path: string) => boolean;
 
-export function vitestIncludes(file: string, root: string): TestMatcher[] {
+export function vitestIncludes(file: string, root: string, onProject?: (pattern: string) => void): TestMatcher[] {
   let text: string;
   try {
     text = readFileSync(file, 'utf8');
@@ -195,7 +195,10 @@ export function vitestIncludes(file: string, root: string): TestMatcher[] {
     if (Array.isArray(suite.projects)) {
       const parentSuite: StaticConfig = { ...suite };
       delete parentSuite.projects;
-      for (const project of suite.projects) collect(project, projectRoot, true, parentSuite);
+      for (const project of suite.projects) {
+        if (typeof project === 'string') onProject?.(resolve(projectRoot, project));
+        else collect(project, projectRoot, true, parentSuite);
+      }
       return;
     }
     if (!Array.isArray(suite.include)) return;
@@ -235,14 +238,17 @@ export function vitestIncludes(file: string, root: string): TestMatcher[] {
   return matchers;
 }
 
+export function defaultVitestConfig(names: string[]): string | undefined {
+  return names.find(name => /^vitest\.config\.[cm]?[jt]s$/i.test(name))
+    ?? names.find(name => /^vite\.config\.[cm]?[jt]s$/i.test(name));
+}
+
 // Drops the files a directory, a glob or project discovery found that are tests: by name, by directory, or because
 // `--test` selects them. A file written out on the command line does not pass through here.
 export function withoutTestFiles(root: string, files: string[], tests: string[] = [], { runner, config }: { runner?: unknown; config?: string } = {}): string[] {
   let patterns: TestMatcher[] = [];
   if (!runner || runner === 'vitest') {
-    const names = config ? [config] : readdirSync(root);
-    const active = config ?? names.find(name => /^vitest\.config\.[cm]?[jt]s$/i.test(name))
-      ?? names.find(name => /^vite\.config\.[cm]?[jt]s$/i.test(name));
+    const active = config ?? defaultVitestConfig(readdirSync(root));
     if (active) patterns = vitestIncludes(resolve(root, active), root);
   }
   const selected = new Set(tests.map(file => resolve(root, file)));
