@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.18.0
+
+### Added
+
+- **`--runner e2e` support for [`e2e-inc/e2e`](https://github.com/e2e-inc/e2e):** run targeted and full mutation testing against deterministic browser E2E suites managed by `e2e`, with `tmt doctor --runner e2e`, `--project <target>`, `--test`, `--checkpoint`, `--baseline`, `--since --undo-changes`, timeout/startup diagnostics (`app.command.log` / `startupTimeout` hints), and `APP_UNREACHABLE` trial classification.
+- **Per-mutant timing & richer `--progress`:** executed mutants record `durationMs` (including both warm and isolated attempts on fallback) across Vitest, Playwright, `node:test`, and `e2e`; `--progress` shows completed mutant location, verdict, duration, dynamically updated remaining ETA from observed trials, and one-time fallback notices (including `comparison-without-runtime-switch` and consecutive isolated trials).
+- **Complete `timings` breakdown:** JSON `timings` now includes `copyMs` (across workspace-copying runs) and `serverStartupMs` (Playwright `runGlobalSetup`) alongside `extractMs`, `baselineMs`, `recordingMs`, `trialsMs`, `suggestAssertionsMs`, `undoChangesMs`, and `totalMs`.
+- **Actionable CLI, `doctor`, `explain`, and `no_sites` hints:** unknown CLI flags suggest common aliases (`--target` → `--project`, `--json` → `--format json`, etc.) and close spellings; `no_sites` reports skipped unsupported files (`.astro`/`.vue`/`.svelte`), nearest edit lines, and other-shard assignments; `explain` guides wrong `tmt-` mutant prefixes, shows `file:line:col` for ambiguous short IDs, and labels low-confidence test lists as `Evaluating tests:`; `--summary by-function` reports `timeout` counts, qualifies object-literal methods (e.g. `hide.fn`), attributes top-level callbacks, and notes how many all-killed functions were omitted; `tmt doctor` warns on Playwright snapshot/screenshot assertions (`toMatchSnapshot`/`toHaveScreenshot`), suggests safe concrete `--exclude` paths for unparsed files, and suggests narrower `--test` examples for `e2e` suites.
+
+### Changed
+
+- **JSON `gate` is always emitted** (except for `--list`), including under `--no-fail-on-gaps` (`gate.passed: true`, `reason: "fail-on-gaps-disabled"` when no other gate fails).
+- **Safety net for unevaluated source-rewrite survivors (exit code `3`):** if a run ends with an `unevaluated` mutant whose source-rewrite verdict was `survived` and the file is not demonstrably unloaded by baseline tests, the run is marked `incomplete` and exits with `3` instead of passing with `0`.
+- **Targeted rules inside TypeScript type assertions:** `targeted` and `full` profiles now extract and instrument targeted rules inside the value expression of `as const` / `as T` assertions (without mutating type annotations or changing `standard` StrykerJS parity).
+- **`full` profile deduplication for pure-operand equality conditions:** when `equality-constant/v1` is active on an equality expression with syntactically pure operands (identifiers/literals), the duplicate built-in `ConditionalExpression` (`true`/`false`) edit is omitted (restored with `--exclude-rule equality-constant/v1`).
+- **All-unstable runs exit with `3` (`incomplete`)** instead of passing with `0`, and `statusReason` reports missing/extra/renamed test inventory diffs.
+
+### Fixed
+
+- **Non-Node SSR child runtimes in Playwright (`workerd`, `deno`, `bun`):** managed `webServer` process trees running non-Node SSR runtimes are detected automatically and forced onto `source-rewrite` (`sessionFallbackReason: "non-node-server-runtime"`) in both default and `--isolated-trials` modes, preventing false `survived` verdicts when Node preload hooks cannot reach the server runtime.
+- **Playwright & monorepo workspace isolation:** materialized trial `node_modules/.bin` with pnpm 12 (`$basedir_abs`, quoted paths, `cmd-shim-target`) and ancestor `.bin` merging; isolated pnpm 12 `.pnpm-task-run-state*` and known tool dot-cache directories (`.slidev`, `.astro`, `.nuxt`, `.docusaurus`, `.turbo`, `.parcel-cache`, `.vitest`, etc.) while keeping `.pnpm`, `.prisma`, `.yarn`, and metadata links intact.
+- **Playwright TypeScript strictness, `webServer`, and control stability:** prepended `// @ts-nocheck` (preserving BOM/shebang) to instrumented and source-rewritten TS/TSX trial copies; made warm TS prelude `strict: true` clean; supported Playwright 1.57+ `webServer.wait` without `url`/`port`; piped `webServer` stdout; relaxed warm control hit jitter; eliminated `--audit` double execution (`audit.reexecuted` vs `inconclusive`); confirmed per-test `timedOut` source rewrites; preserved `error` `statusReason` and non-empty `baseline_error` diagnostics.
+- **Comparison-only `--lines`, multiline selection, and `as`-expression comparisons:** aligned multiline `--lines`/`--since` selection with `analysis.mts` (preserving `reportLine` and `tmt:ignore` compatibility); evaluated comparison-only `--lines` in Playwright; preserved source-rewrite verdicts for unswitched comparisons in `as` expressions across Playwright and Node.
+- **Scoped baselines, Next.js Turbopack diagnostics, and terminal safety:** generalized baseline `scopeDigest` across `--lines`/`--since`/`--shard`/`--exclude-rule` and matched across `--audit`/normal runs; refined Next.js Turbopack detection (`turbopack.root`, nested scripts, `args` arrays, `const nextConfig`); stripped ANSI/VT sequences and neutralized control characters across CLI, `doctor`, `explain`, and `--progress` output.
+
 ## 0.17.1
 
 ### Added
