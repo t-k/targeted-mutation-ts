@@ -1180,7 +1180,10 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     lines.push(`Note: ${firstLine(report.instrumented.hint)}`);
   }
   if (!isListed && report.capabilities && report.capabilities.operandRecording === false) {
-    lines.push(`Note: --runner ${printable(report.runner ?? 'node')} ran without operand recording (threshold/margin synthesis and reachability classification unavailable).`);
+    const missing = report.capabilities.reachability === false
+      ? 'threshold/margin synthesis and reachability classification unavailable'
+      : 'threshold/margin synthesis unavailable';
+    lines.push(`Note: --runner ${printable(report.runner ?? 'node')} ran without operand recording (${missing}).`);
   }
   if (report.interrupted) {
     const uneval = report.unevaluatedCount ?? mutants.filter(m => m.status === 'unevaluated').length;
@@ -1310,7 +1313,10 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
     lines.push('', `> **Warning:** Weakened-test check (\`--since\`) checked ${report.weakened.checked} of ${report.weakened.totalSurvivors} surviving mutant(s); ${report.weakened.unchecked} unchecked (limit ${limit}).`);
   }
   if (report.evaluation !== 'listed' && report.capabilities && report.capabilities.operandRecording === false) {
-    lines.push('', `> **Note:** \`--runner ${printable(report.runner ?? 'node')}\` ran without operand recording (threshold/margin synthesis and reachability classification unavailable).`);
+    const missing = report.capabilities.reachability === false
+      ? 'threshold/margin synthesis and reachability classification unavailable'
+      : 'threshold/margin synthesis unavailable';
+    lines.push('', `> **Note:** \`--runner ${printable(report.runner ?? 'node')}\` ran without operand recording (${missing}).`);
   }
 
   if (report.evaluation === 'listed' && mutants.length > 0) {

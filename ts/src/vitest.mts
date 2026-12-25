@@ -1082,8 +1082,9 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
     runner = [specWorker, input];
   } else {
     // A project's coverage thresholds would fail a run whose tests all pass, and its provider costs time in every run.
+    const reporterArg = process.platform === 'win32' ? (localReporter ?? reporter).replaceAll('\\', '/') : (localReporter ?? reporter);
     runner = [vitest, 'run', '--coverage.enabled=false', ...workerArgs, ...(bail ? ['--bail=1'] : []), ...cacheArgs, ...configuration, ...projectArgs,
-      ...(product ? ['--reporter', (localReporter ?? reporter).replaceAll('\\', '/')] : ['--reporter=json', '--outputFile', report]), ...cliTestsToRun];
+      ...(product ? ['--reporter', reporterArg] : ['--reporter=json', '--outputFile', report]), ...cliTestsToRun];
   }
   return { report, testsToRun, product, timeout, bail, vitestVersion, localReporter, args: [supervisor, resolve(temp, 'vitest.pid'), String(timeout), ...runner], options: {
     cwd: root,
@@ -1102,16 +1103,18 @@ function vitestCommand(root: string, temp: string, { trace, config, testFiles = 
 }
 
 function vitestOutcome(root: string, { report, testsToRun, product, timeout, bail, vitestVersion }: ReturnType<typeof vitestCommand>, result: Pick<SupervisedResult, 'status' | 'stdout' | 'stderr' | 'error'>): VitestRunOutcome {
+  // Keep stderr after stdout so tail-truncated CLI diagnostics retain the actual failure message.
   const diagnostic = (reason: string) => [
-    result.stderr, result.stdout, result.error?.message,
+    result.stdout, result.stderr, result.error?.message,
     `Vitest ${vitestVersion} (exit code ${result.status ?? 'unknown'}): ${reason}`,
   ].filter(Boolean).join('\n');
   if (result.status === 124 || result.error?.code === 'ETIMEDOUT') {
     return { status: 'timeout', statusReason: `Vitest timed out after ${Math.round(timeout / 1000)}s`, output: diagnostic('timed out') };
   }
   if (result.error || !existsSync(report)) {
-    const hint = product && parseVitestVersion(vitestVersion).major < 3
-      ? ' The TMT reporter requires onTestRunEnd. Upgrade to Vitest 3 or later.' : '';
+    const missingWithoutCrash = !result.error && !existsSync(report);
+    const hint = product && missingWithoutCrash && parseVitestVersion(vitestVersion).major < 3
+      ? ' The TMT reporter requires onTestRunEnd (Vitest 3 or later); upgrading Vitest may resolve a missing report.' : '';
     return { status: 'error', output: diagnostic((existsSync(report) ? 'runner failed' : 'missing vitest.json report') + hint) };
   }
   let data;
@@ -1279,7 +1282,9 @@ export function runVitest(root: string, temp: string, settings?: VitestRunSettin
   try {
     return vitestOutcome(root, command, spawnSync(process.execPath, command.args, command.options));
   } finally {
-    if (command.localReporter) rmSync(command.localReporter, { force: true });
+    if (command.localReporter) {
+      try { rmSync(command.localReporter, { force: true }); } catch { /* copy is disposed afterwards */ }
+    }
   }
 }
 
@@ -1294,7 +1299,9 @@ export async function runVitestAsync(root: string, temp: string, settings?: Vite
     const result = await runSupervisedCommand(command, settings?.signal, 'Vitest');
     return vitestOutcome(root, command, result);
   } finally {
-    if (command.localReporter) rmSync(command.localReporter, { force: true });
+    if (command.localReporter) {
+      try { rmSync(command.localReporter, { force: true }); } catch { /* copy is disposed afterwards */ }
+    }
   }
 }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -27,6 +27,7 @@ test('Vitest 3 can load the reporter with filesystem access restricted to the co
   `);
   const run = await runVitestAsync(root, root, { product: true });
   assert.deepEqual(run.errors, ['No tests were collected.'], run.output);
+  assert.deepEqual(readdirSync(root).filter(name => name.startsWith('.tmt-reporter-')), []);
 });
 
 test('silent legacy reporter exit explains the absent report and hook', t => {
@@ -44,5 +45,35 @@ test('reporter failure retains both streams and exit details in baseline formats
     assert.match(output, /Vitest 4\.1\.12.*exit code 7.*vitest.json/);
     assert.match(output, /ERR_LOAD_URL/);
     assert.match(output, /details/);
+  }
+});
+
+test('stderr error survives tail truncation even after long stdout', t => {
+  const root = fixture(t, '4.1.12', "for (let i = 0; i < 30; i++) console.log('line-' + i); console.error('ERR_LOAD_URL'); process.exitCode = 1");
+  const baseline = runVitest(root, root, { product: true });
+  const report = { evaluation: 'baseline_error', baseline };
+  for (const output of [renderText(report), renderMarkdown(report)]) {
+    assert.match(output, /ERR_LOAD_URL/);
+  }
+});
+
+test('operandRecording false note only claims reachability unavailable when reachability is false', () => {
+  const sessionReport = {
+    evaluation: 'evaluated',
+    runner: 'vitest',
+    mutants: [],
+    diagnostics: [],
+    capabilities: { operandRecording: false, thresholdSynthesis: false, reachability: true },
+  };
+  for (const output of [renderText(sessionReport), renderMarkdown(sessionReport)]) {
+    assert.match(output, /threshold\/margin synthesis unavailable/);
+    assert.doesNotMatch(output, /reachability classification unavailable/);
+  }
+  const noReachReport = {
+    ...sessionReport,
+    capabilities: { operandRecording: false, thresholdSynthesis: false, reachability: false },
+  };
+  for (const output of [renderText(noReachReport), renderMarkdown(noReachReport)]) {
+    assert.match(output, /threshold\/margin synthesis and reachability classification unavailable/);
   }
 });
