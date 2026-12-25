@@ -994,9 +994,13 @@ async function runSession() {
   // For the parent's estimate. An edit the server ran while it started needs a server restart and counts as a whole
   // baseline; an isolated trial starts Playwright again, which the test durations leave out.
   const warm = pending.filter(({ plan }) => !plan.serverStatic);
-  const reachedMs = isolatedTrials ? undefined : (pending.length - warm.length) * baselineElapsed +
+  const suiteMs = [...timingByTest.values()].reduce((sum, ms) => sum + ms, 0);
+  const fixedMs = Math.max(0, baselineElapsed - suiteMs);
+  const staticMs = (pending.length - warm.length) * baselineElapsed;
+  const warmReachedMs = isolatedTrials ? undefined :
     reachedTestsMs(warm.map(({ plan }) => ({ covered: plan.orderedTestIds, everyTest: plan.staticActivation })), timingByTest);
-  record({ plan: { baselineSettled: completedCount, pendingTrials: pending.length, ...(reachedMs === undefined ? {} : { reachedMs }) } });
+  const reachedMs = warmReachedMs === undefined ? undefined : staticMs + warmReachedMs;
+  record({ plan: { baselineSettled: completedCount, pendingTrials: pending.length, ...(reachedMs === undefined ? {} : { reachedMs, warmReachedMs, staticMs, fixedMs, warmCount: warm.length }) } });
 
   let serverRestarts = 0;
   let unavailableReason = 'worker-stopped';

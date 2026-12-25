@@ -1,0 +1,4 @@
+Op: eq, ne, strictEq, strictNe
+Side: left, right
+Operand: pure, call
+Rule: on, off

@@ -718,8 +718,8 @@ test('checks frozen clock badge', async ({ page }) => {
     assert.equal(frozenJson.sourceApplication, 'unconfirmed');
     assert.equal(frozenJson.evaluation, 'incomplete');
     assert.equal(frozenJson.diagnostics.length, 0, 'frozen bundle must not emit test gap recommendations');
-    assert.ok(frozenJson.mutants.length >= 1);
-    assert.ok(frozenJson.mutants.every(m => m.status === 'unevaluated' && m.sourceVerdict === 'survived'));
+    assert.ok(frozenJson.mutants.length > 1);
+    assert.ok(frozenJson.mutants.every(m => m.status === 'unevaluated' && m.sourceVerdict === undefined && /reachability probe/.test(m.statusReason)));
 
     const frozenTextRun = spawnSync(process.execPath, [
       'bin/tmt.mjs', 'analyze', root, 'src/clock.ts',

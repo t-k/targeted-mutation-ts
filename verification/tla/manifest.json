@@ -1,6 +1,19 @@
 {
   "models": [
     {
+      "cfg": "RewriteProbe.cfg",
+      "module": "RewriteProbe.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "RewriteProbeInverted.cfg",
+      "module": "RewriteProbe.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SafeSkip"
+    },
+    {
       "cfg": "NodeProgress.cfg",
       "module": "NodeProgress.tla",
       "expect": "pass",

@@ -556,6 +556,7 @@ export function collectMutations(
   }
 
   // Targeted edits run before condition edits on the same node.
+  const redundantStrings = new Set<TsNode>();
   const activeConstants = new Set<string>();
   function add(name: string, node: TsNode, replacement: string, placement?: PlacementInfo, extra?: MutationExtra, from?: StrykerDirectiveRule | null): void {
     // Preserve the Stryker skip even in full, except for the boundary used by focused analysis.
@@ -1298,6 +1299,13 @@ export function collectMutations(
       const meta = pureEqualityOperand(node.left) && pureEqualityOperand(node.right) ? { pureOperands: true } : undefined;
       edit(targetedRules.constant, 'true', `(${left}, ${right}, true)`, meta);
       edit(targetedRules.constant, 'false', `(${left}, ${right}, false)`, meta);
+      // typeof never returns an empty string. Only share a selected, non-ignored pure constant.
+      if (activeConstants.has(`${begin(node)}:${node.end}:${operator === '!=' || operator === '!=='}`)) {
+        const a = strip(node.left);
+        const b = strip(node.right);
+        if (ts.isTypeOfExpression(a)) redundantStrings.add(b);
+        if (ts.isTypeOfExpression(b)) redundantStrings.add(a);
+      }
       const written = [nullishLiteral(node.left), nullishLiteral(node.right)];
       // Beside a written null or undefined, the strict and the loose comparison differ for the other of the two.
       if ((written[0] === undefined) === (written[1] === undefined)) return;
@@ -2457,6 +2465,7 @@ export function collectMutations(
     if (ts.isCallExpression(parent) && isImportSource(ts, parent.expression)) return;
     if (ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node)) {
       const empty = ts.isNoSubstitutionTemplateLiteral(node) && node.end - begin(node) === 2;
+      if (!empty && redundantStrings.has(node)) return;
       add('StringLiteral', node, empty ? '`tmt-mutated`' : '``');
       return;
     }
@@ -2464,6 +2473,7 @@ export function collectMutations(
       (ts.isIdentifier(parent.expression) && ['require', 'Symbol'].includes(parent.expression.text)));
     const named = parent.name === node || parent.propertyName === node || ts.isComputedPropertyName(parent) || ts.isJsxAttribute(parent) || ts.isExpressionStatement(parent) ||
       ts.isExternalModuleReference(parent) || ts.isModuleDeclaration(parent) || ts.isExportAssignment(parent);
+    if (node.text.length && redundantStrings.has(node)) return;
     if (!called && !named) add('StringLiteral', node, node.text.length ? '""' : '"tmt-mutated"');
     if (ts.isNewExpression(parent) && ts.isIdentifier(parent.expression) && parent.expression.text === 'RegExp' &&
         parent.arguments?.[0] === node) {

@@ -23,6 +23,7 @@ import { createE2eRunner } from './e2e.mjs';
 import { playwrightTrialSource, runPlaywright, runPlaywrightAsync } from './playwright.mjs';
 import { frontendExtension, selectScope, supportedExtensions } from './scope.mjs';
 import { createTypeContext } from './type-equivalence.mjs';
+import { loadTypeScript } from './typescript-compiler.mjs';
 import { checkReplay, hasDecisionBinary } from './lean-replay.mjs';
 import { ignoredSwaps, renderBuiltinSwitches } from './builtin-switches.mjs';
 import { inspectTrace, pendingTraceDirectory, sameObservations } from './trace-buffer.mjs';
@@ -323,6 +324,7 @@ export interface AnalysisOptions {
   deterministic?: boolean;
   traceIsBaseline?: boolean;
   deferCheckpointRecord?: boolean;
+  probeReachability?: boolean;
   shardKeys?: Set<string>;
   derivedShardKeys?: Set<string>;
   sampledPriorKeys?: Set<string>;
@@ -1702,6 +1704,37 @@ function verifyWitnessRuns(baseline: { tests: TestCaseInfo[] }, original: RunRes
   };
 }
 
+// Find the byte offset of the first executable top-level position (after leading directives and imports)
+// so the reachability probe runs even when a CommonJS module returns early before EOF.
+export function reachabilityProbeOffset(file: string, input: Buffer): number {
+  try {
+    const text = input.toString('utf8');
+    const ts: typeof import('typescript') = loadTypeScript();
+    const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
+    const parseDiagnostics = (tree as { parseDiagnostics?: readonly unknown[] }).parseDiagnostics;
+    if (parseDiagnostics?.length) return input.length;
+    if (!tree.statements.length) return input.length;
+    let insertPos = 0;
+    let inPrologue = true;
+    for (const stmt of tree.statements) {
+      if (inPrologue && ts.isExpressionStatement(stmt) && ts.isStringLiteral(stmt.expression)) {
+        insertPos = stmt.end;
+        continue;
+      }
+      inPrologue = false;
+      if (ts.isImportDeclaration(stmt) || ts.isImportEqualsDeclaration(stmt)) {
+        insertPos = stmt.end;
+        continue;
+      }
+      break;
+    }
+    if (insertPos === 0) insertPos = tree.statements[0].getStart(tree);
+    return Buffer.byteLength(text.slice(0, insertPos), 'utf8');
+  } catch {
+    return input.length;
+  }
+}
+
 async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[], report: AnalysisReportState, options: AnalysisOptions, specification: { playwright?: PlaywrightSpecEntry[] }) {
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
   const attempt = sourceTrialsAsync(root, subjects, { ...options, onCopy: trackCopyTime(report) });
@@ -1786,6 +1819,16 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
   // survivor here may never have been reached, so it is no proof that the scope was exercised.
   report.capabilities = { reachability: false, ...(report.runner === 'e2e' ? { operandRecording: false } : {}) };
 
+  const pendingProbes = new Set<string>();
+  const unchanged = new Set<string>();
+  if (options.probeReachability) {
+    const seen = new Set<string>();
+    for (const { kind, subject } of planned) {
+      if (kind !== 'run') continue;
+      if (seen.has(subject.file)) pendingProbes.add(subject.file);
+      seen.add(subject.file);
+    }
+  }
   const runnableCount = planned.filter(item => item.kind === 'run').length;
   let baseline: RunResult | null = null;
   if (needsExecution) {
@@ -1861,7 +1904,45 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       if (diagnostic) report.diagnostics.push(diagnostic);
       continue;
     }
+    if (options.signal?.aborted) {
+      report.mutants.push(interruptedSiteResult(site, options.signal).result);
+      continue;
+    }
+    if (pendingProbes.delete(subject.file)) {
+      const at = reachabilityProbeOffset(subject.file, subject.input);
+      const probe = await attempt({ trial: { site, edit: [at, at], replacement: "\n;throw new Error('__tmt_reachability_probe__');\n" } });
+      if (cutBySignal(options.signal, probe)) {
+        report.mutants.push(interruptedSiteResult(site, options.signal!).result);
+        continue;
+      }
+      const status = verdict(probe, baseline!);
+      await afterFailedTrial(status, site, probe);
+      if (status === 'survived') unchanged.add(subject.file);
+    }
     const { ignored, auditIgnored } = item;
+    if (unchanged.has(subject.file)) {
+      report.evaluation = 'incomplete';
+      if (auditIgnored) {
+        report.mutants.push({
+          id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+          original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
+          edit: site.edit, replacement: site.replacement, status: 'ignored', statusReason: ignored!.reason,
+          evidence: 'ignored',
+          auditStatus: 'unevaluated',
+          [tmtIgnoreLineSymbol]: ignored!.key,
+        });
+      } else {
+        report.mutants.push({
+          id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
+          original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),
+          edit: site.edit, replacement: site.replacement, status: 'unevaluated',
+          statusReason: 'No runtime switch observations were recorded and the source reachability probe exception did not fail the test suite (the app may be serving a prebuilt bundle or catching module load errors)',
+          ...(item.sampledPrior ? { priorKilled: priorProvenance(item.sampledPrior) } : {}),
+        });
+      }
+      trialCompleted(site, 'unevaluated', 0);
+      continue;
+    }
     const trial = { site, edit: site.edit, replacement: site.replacement, source: site.source };
     const mutant = options.signal?.aborted ? null : await attempt({ trial });
     if (cutBySignal(options.signal, mutant)) {

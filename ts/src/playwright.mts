@@ -7,7 +7,7 @@ import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { latestTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
+import { latestTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatDurationEstimate, formatSessionFailure } from './cli-output.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { readProcessStartSignature } from './playwright-bridge.mjs';
 import { resolvePlaywrightConfig, warnCiDependentWebServer } from './playwright-config.mjs';
@@ -71,7 +71,7 @@ interface PlaywrightSessionEvent {
   trialsStartedAt?: number;
   trialsMs?: number;
   baseline?: { status: string; tests?: unknown[]; elapsedMs?: number; output?: string; errors?: unknown[]; [key: string]: unknown };
-  plan?: { baselineSettled?: number; pendingTrials?: number; reachedMs?: number };
+  plan?: { baselineSettled?: number; pendingTrials?: number; reachedMs?: number; warmReachedMs?: number; staticMs?: number; fixedMs?: number; warmCount?: number };
   observed?: Record<string, unknown>;
   id?: string;
   status?: string;
@@ -84,6 +84,10 @@ interface PlaywrightSessionEvent {
   progress?: { completed?: number };
   trials?: { afterFailedTrialFailures?: number; [key: string]: unknown };
   [key: string]: unknown;
+}
+
+export function warmTrialMs(warmReachedMs: number, warmCount: number, fixedMs: number, staticMs = 0): number {
+  return staticMs + 2 * warmReachedMs + warmCount * fixedMs;
 }
 
 export function summarizePlaywrightSession(events: PlaywrightSessionEvent[], endedAt: number, diagnostic = 'Playwright session failed without a diagnostic', failure?: ReturnType<typeof formatSessionFailure>) {
@@ -1168,9 +1172,12 @@ export async function analyzePlaywrightSession(project: string, files: string[],
             lastReportAt = now;
             lastDone = doneEvents;
             // Derived edits are not in the session's plan; each is taken to cost as much as a planned one.
-            const { reachedMs, pendingTrials } = planEvent.plan;
-            const activeReachedMs = reachedMs !== undefined && pendingTrials ? reachedMs * activeTotal / pendingTrials : undefined;
-            const activeEta = formatInitialEta(baselineElapsedMs, activeTotal, 1, activeReachedMs);
+            const { reachedMs, warmReachedMs, staticMs = 0, pendingTrials, fixedMs = 0, warmCount = 0 } = planEvent.plan;
+            // A warm trial includes a control pass and can exceed a single baseline; server-static trials run once without a control pass.
+            const est = reachedMs !== undefined && pendingTrials && activeTotal
+              ? formatDurationEstimate(warmTrialMs(warmReachedMs ?? Math.max(0, reachedMs - staticMs), warmCount, fixedMs, staticMs) * activeTotal / pendingTrials)
+              : '';
+            const activeEta = est ? ` (est. ${est})` : formatInitialEta(baselineElapsedMs, activeTotal);
             options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)${activeEta}...`);
             if (activeTotal > 0 && (final || activeDone > 0)) {
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));

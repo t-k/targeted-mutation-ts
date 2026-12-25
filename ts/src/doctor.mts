@@ -81,6 +81,7 @@ interface PackageManifest {
 
 const VITEST_CONFIG = /^(?:vite|vitest)(?:\.[^.]+)*\.config\.[cm]?[jt]s$|^vitest\.workspace\.(?:[cm]?[jt]s|json)$/i;
 const PLAYWRIGHT_CONFIG = /^playwright(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
+const STANDARD_PLAYWRIGHT_CONFIG = /^playwright\.config\.[cm]?[jt]s$/i;
 const E2E_TEST = /\.e2e\.(?:m?[jt]s|[jt]sx)$/i;
 const ROOT_TEST = /^test\.[cm]?[jt]s$/;
 const NAMED_TEST = /\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
@@ -106,8 +107,15 @@ const plural = (count: number, noun: string): string => `${count.toLocaleString(
 // File names and package fields come from the project and can carry terminal control sequences.
 const printable = (value: unknown): string => stripVTControlCharacters(String(value)).replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 
-// One argument of a command that can be pasted into a POSIX shell.
+// One argument of a command that can be pasted into a POSIX shell (uses bash/zsh $'...' ANSI-C quoting for control characters).
 export function shellArgument(value: string): string {
+  if (printable(value) !== value) {
+    const escaped = value.replace(/[\\'\u0000-\u001f\u007f-\u009f]/g, ch => {
+      if (ch === "'" || ch === '\\') return '\\' + ch;
+      return [...Buffer.from(ch, 'utf8')].map(b => '\\' + b.toString(8).padStart(3, '0')).join('');
+    });
+    return "$'" + escaped + "'";
+  }
   return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
@@ -312,6 +320,67 @@ function playwrightTestDirs(file: string, patterns: string[], missingServer: () 
   return [null];
 }
 
+function defaultPlaywrightConfig(files: readonly string[]): string | undefined {
+  return files.find(file => STANDARD_PLAYWRIGHT_CONFIG.test(basename(file))) ?? files[0];
+}
+
+function isRunnablePlaywrightConfig(root: string, file: string): boolean {
+  if (STANDARD_PLAYWRIGHT_CONFIG.test(basename(file))) return true;
+  let text: string;
+  try {
+    text = readFileSync(resolve(root, file), 'utf8');
+  } catch {
+    return true;
+  }
+  try {
+    const ts: typeof import('typescript') = loadTypeScript();
+    const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+    const parseDiagnostics = (tree as { parseDiagnostics?: readonly unknown[] }).parseDiagnostics;
+    if (parseDiagnostics?.length) return true;
+    for (const stmt of tree.statements) {
+      if (ts.isExportAssignment(stmt)) return true;
+      if (!ts.isInterfaceDeclaration(stmt) && !ts.isTypeAliasDeclaration(stmt) &&
+          ts.canHaveModifiers(stmt) && ts.getModifiers(stmt)?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword)) return true;
+      if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly && stmt.exportClause) {
+        if (ts.isNamedExports(stmt.exportClause) &&
+            stmt.exportClause.elements.some(el => !el.isTypeOnly && el.name.text === 'default')) return true;
+        if (ts.isNamespaceExport(stmt.exportClause) && stmt.exportClause.name.text === 'default') return true;
+      }
+    }
+    const propertyAccess = (expr: import('typescript').Expression): { base: import('typescript').Expression; name: string } | undefined => {
+      let current = expr;
+      while (ts.isParenthesizedExpression(current)) current = current.expression;
+      if (ts.isPropertyAccessExpression(current)) return { base: current.expression, name: current.name.text };
+      if (ts.isElementAccessExpression(current) && (ts.isStringLiteral(current.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(current.argumentExpression))) {
+        return { base: current.expression, name: current.argumentExpression.text };
+      }
+      return undefined;
+    };
+    const isCjsDefaultExport = (node: import('typescript').Node): boolean => {
+      if (ts.isFunctionLike(node)) return false;
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const access = propertyAccess(node.left);
+        if (access) {
+          let base = access.base;
+          while (ts.isParenthesizedExpression(base)) base = base.expression;
+          if (ts.isIdentifier(base) && base.text === 'module' && access.name === 'exports') return true;
+          if (ts.isIdentifier(base) && base.text === 'exports' && access.name === 'default') return true;
+          const inner = propertyAccess(base);
+          if (inner && access.name === 'default') {
+            let rootBase = inner.base;
+            while (ts.isParenthesizedExpression(rootBase)) rootBase = rootBase.expression;
+            if (ts.isIdentifier(rootBase) && rootBase.text === 'module' && inner.name === 'exports') return true;
+          }
+        }
+      }
+      return Boolean(ts.forEachChild(node, isCjsDefaultExport));
+    };
+    return isCjsDefaultExport(tree);
+  } catch {
+    return true;
+  }
+}
+
 interface ProjectFiles {
   testPriority: Map<string, number>;
   missingWebServer?: string;
@@ -392,8 +461,13 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   }
   if (runner.name === 'node') tests.push(...rootTests, ...nodeCandidates);
   if (runner.name === 'playwright') {
-    if (!runner.installed && !options.config && !runner.configFiles.length) {
-      for (const config of nestedConfigs.sort()) {
+    runner.configFiles = runner.configFiles.filter(file => isRunnablePlaywrightConfig(root, file));
+    const fellBackToNested = !runner.configFiles.length;
+    if (fellBackToNested) {
+      runner.configFiles = nestedConfigs.sort().filter(file => isRunnablePlaywrightConfig(root, file));
+    }
+    if (!runner.installed && !options.config && fellBackToNested) {
+      for (const config of runner.configFiles) {
         try {
           runner.version = vitestVersionString(runnerPackage(root, 'playwright', config));
           runner.installed = true;
@@ -403,9 +477,8 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
         }
       }
     }
-    if (!runner.configFiles.length) runner.configFiles = nestedConfigs.sort();
     const configs = options.config ? [options.config] : runner.configFiles;
-    const selected = options.config ?? configs.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)) ?? (configs.length === 1 ? configs[0] : undefined);
+    const selected = options.config ?? defaultPlaywrightConfig(configs);
     const candidates = new Set(tests);
     const roots = configs.flatMap(file => {
       const patterns: string[] = [];
@@ -739,6 +812,11 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     warnings.push({ code: 'playwright-webserver', level: 'warning', message: `Playwright analysis requires a managed webServer, but none was found in ${printable(missingWebServer)}.`,
       suggestion: 'Configure webServer with a command and url in the Playwright config, or select a config with --config. A server started only by a fixture is insufficient.' });
   }
+  const hasExternalTsconfig = externalTsconfig(root);
+  const emptyBrowser = !scope.length && (runner.name === 'playwright' || runner.name === 'e2e');
+  const workspaceRoot = hasExternalTsconfig || emptyBrowser ? findWorkspaceRoot(root) : undefined;
+  const pkgRel = workspaceRoot ? posix(relative(workspaceRoot, root)) : undefined;
+  const scoped = (file: string) => scopePath(pkgRel, file, workspaceRoot);
   let selectedConfig = runner.name === 'node' || options.configFromProject ? undefined : options.config;
   if (runner.name === 'playwright') {
     if (tests.some(file => /\b(?:toMatchSnapshot|toHaveScreenshot)\b/.test(withoutComments(readText(resolve(root, file)))))) {
@@ -746,9 +824,9 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
         suggestion: 'Run the selected Playwright tests directly first and confirm they pass before starting mutation analysis.' });
     }
     if (!options.config && !runner.configFiles.some(file => /^playwright\.config\.[cm]?[jt]s$/.test(file))) {
-      if (runner.configFiles.length === 1) selectedConfig = runner.configFiles[0];
+      selectedConfig = defaultPlaywrightConfig(runner.configFiles);
       warnings.push({ code: 'playwright-config', level: 'warning', message: 'No default Playwright configuration found at the project root.',
-        suggestion: runner.configFiles.length ? runner.configFiles.map(file => '--config ' + shellArgument(printable(file))).join(' or ') : 'Pass --config <path> to select the browser suite.' });
+        suggestion: runner.configFiles.length ? runner.configFiles.map(file => '--config ' + shellArgument(scoped(file))).join(' or ') : 'Pass --config <path> to select the browser suite.' });
     }
     const version = runner.version?.match(/^(\d+)\.(\d+)/);
     if (version && (+version[1] < 1 || (+version[1] === 1 && +version[2] < 65))) {
@@ -781,9 +859,6 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     warnings.push({ code: 'e2e-agent', level: 'warning', message: 'Agent assertions, waits and extraction can vary between mutation trials.',
       suggestion: 'Use deterministic locators or agent.act with a replay recorded for --strict-cache.' + example });
   }
-  const hasExternalTsconfig = externalTsconfig(root);
-  const workspaceRoot = hasExternalTsconfig ? findWorkspaceRoot(root) : undefined;
-  const pkgRel = workspaceRoot ? posix(relative(workspaceRoot, root)) : undefined;
   if (hasExternalTsconfig) {
     warnings.push({
       code: 'tsconfig-outside-root',
@@ -850,7 +925,6 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const examples = scope.filter(file => posix(file).split('/').slice(0, -1).includes('examples')).length;
   if (examples >= 10) warnings.push({ code: 'example-sources', level: 'info', message: `The scope includes ${examples} example files.`,
     suggestion: "To skip these examples, use --exclude '**/examples/**'." });
-  if (!scope.length) warnings.push({ code: 'no-sources', level: 'warning', message: 'No source file was found.', suggestion: 'Name the files to analyze.' });
   if (estimate.unparsedFiles.length) {
     const failed = new Set(estimate.unparsedFiles);
     const patterns = new Set<string>();
@@ -880,9 +954,13 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const projectArg = pkgRel ? '.' : argument;
   if (pkgRel && runner.name !== 'node') {
     selectedConfig ??= options.config ?? (runner.name === 'vitest' ? defaultVitestConfig(runner.configFiles)
-      : runner.configFiles.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)));
+      : runner.name === 'e2e' ? runner.configFiles[0] : runner.configFiles.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)));
   }
-  const scoped = (file: string) => scopePath(pkgRel, file, workspaceRoot);
+  const workspaceSuite = emptyBrowser && pkgRel;
+  if (!scope.length) warnings.push({ code: 'no-sources', level: 'warning', message: 'No source file was found.',
+    suggestion: workspaceSuite
+      ? `Run from the workspace root with --config ${selectedConfig ? shellArgument(scoped(selectedConfig)) : '<path>'} and name the application source files.`
+      : 'Name the files to analyze.' });
   const testArgs = (pkgRel && !options.testArguments?.length && options.test?.length)
     ? options.test
     : (options.testArguments ?? options.test ?? []);
@@ -903,8 +981,8 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     size: { sourceFiles: sources.length, testFiles: tests.length, copy },
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
-    recommended: recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel }),
-    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', projectArg, ...(pkgRel ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...selection, ...(pkgRel ? recommendedCopy : [])),
+    recommended: recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel }),
+    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', projectArg, ...(pkgRel && !workspaceSuite ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...selection, ...(pkgRel ? recommendedCopy : [])),
       reason: `Later: only the lines changed since ${printable(git.base)}.` } } : {}),
   };
 }

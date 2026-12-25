@@ -1,0 +1,3 @@
+Op	Side	Operand	Rule
+strictEq	left	pure	on
+strictNe	right	pure	on
