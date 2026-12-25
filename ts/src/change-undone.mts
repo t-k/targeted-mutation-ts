@@ -565,7 +565,7 @@ function prepareUndoPlan(project: string, files: string[], options: UndoOptions)
   const subjects: ScopeSubject[] = [];
   const trials: UndoTrial[] = [];
   const fileHunks = new Map<string, FileHunkInfo>();
-  for (const { file, selected } of selectScope(root, files, { lines: options.lines, 'copy-exclude': options['copy-exclude'], 'copy-include': options['copy-include'], exclude: options.exclude, emptyScope: options.emptyScope })) {
+  for (const { file, selected } of selectScope(root, files, { runner: options.runner, config: options.config, lines: options.lines, 'copy-exclude': options['copy-exclude'], 'copy-include': options['copy-include'], exclude: options.exclude, emptyScope: options.emptyScope })) {
     if (!changed.has(file)) continue;
     const pathspec = sep === '/' ? file : file.replaceAll(sep, '/');
     let old: Buffer;

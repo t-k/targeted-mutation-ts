@@ -1,9 +1,8 @@
-import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, posix as paths, relative, resolve, sep } from 'node:path';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
 import { gitignoredCopyExclusions, nodeTestScript } from './project-config.mjs';
-import { filterExcludedFiles, isPackageOutputDirectory, listSource, withoutTestFiles } from './scope.mjs';
+import { filterExcludedFiles, isPackageOutputDirectory, listSource, vitestIncludes, withoutTestFiles } from './scope.mjs';
 import { listCandidates } from './shard.mjs';
 import {
   canonicalPath, copyPathIsExcluded, DEFAULT_LARGE_COPY_BYTES, DEFAULT_LARGE_COPY_FILES, formatBytes, isLinkedWorktree,
@@ -174,27 +173,6 @@ function importsNodeTest(root: string, file: string): boolean {
   return [...withoutComments(readText(resolve(root, file))).matchAll(IMPORT_SPECIFIER)].some(match => match[2] === 'node:test');
 }
 
-function vitestIncludes(file: string): string[] {
-  const ts: typeof import('typescript') = loadTypeScript();
-  const config = ts.createSourceFile(file, readText(file), ts.ScriptTarget.Latest);
-  const patterns: string[] = [];
-  function visit(node: import('typescript').Node): void {
-    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
-        node.name.text === 'test' && ts.isObjectLiteralExpression(node.initializer)) {
-      for (const prop of node.initializer.properties) {
-        if (!ts.isPropertyAssignment(prop) || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ||
-            prop.name.text !== 'include' || !ts.isArrayLiteralExpression(prop.initializer)) continue;
-        for (const item of prop.initializer.elements) {
-          if (ts.isStringLiteralLike(item)) patterns.push(item.text.replace(/^\.\//, ''));
-        }
-      }
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(config);
-  return patterns;
-}
-
 interface ProjectFiles {
   tests: string[];
   copy: DoctorReport['size']['copy'];
@@ -208,7 +186,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   const tests: string[] = [];
   const nodeCandidates: string[] = [];
   const includes = runner.name === 'vitest' ? (options.config ? [options.config] : runner.configFiles)
-    .flatMap(file => vitestIncludes(resolve(root, file))) : [];
+    .flatMap(file => vitestIncludes(resolve(root, file), root)) : [];
   let files = 0;
   let bytes = 0;
   const walk = (dir: string, output: boolean): void => {
@@ -231,7 +209,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
         if (output) continue;
         // node:test takes every script of a test directory; the other runners go by the name.
         const named = NAMED_TEST.test(file);
-        if (named || (SCRIPT_FILE.test(file) && includes.some(pattern => paths.matchesGlob(file, pattern)))) tests.push(file);
+        if (named || (SCRIPT_FILE.test(file) && includes.some(matches => matches(path)))) tests.push(file);
         else if (SCRIPT_FILE.test(file) && isInside(file, TEST_DIRECTORIES) && !isInside(file, SUPPORT_DIRECTORIES)) nodeCandidates.push(file);
       }
     }
@@ -404,7 +382,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const tests = options.test?.length ? options.test.map(posix) : found;
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...appliedGitignore]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
-  const sources = filterExcludedFiles(root, withoutTestFiles(root, listSource(root, exclusions, root, inclusions), tests), options.exclude).sort();
+  const sources = filterExcludedFiles(root, withoutTestFiles(root, listSource(root, exclusions, root, inclusions), tests, { runner: runner.name, config: options.config }), options.exclude).sort();
   const scope = files.length ? files : sources;
   const estimate = estimateEdits(root, scope, options.scanBudgetMs ?? 10_000);
   const argument = options.projectArgument ?? '.';

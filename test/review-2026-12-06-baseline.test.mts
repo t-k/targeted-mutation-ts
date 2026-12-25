@@ -127,6 +127,9 @@ test('A3 CLI: a --test run does not hide a finding behind the entry recorded for
     assert.equal(write.status, 2, write.stderr);
     const recorded = JSON.parse(readFileSync(join(dir, 'b.json'), 'utf8')).findings;
     assert.ok(recorded.length > 0 && recorded.every(entry => entry.line === 2));
+    const same = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/f.test.mjs', '--baseline', 'b.json', '--fail-on-gaps', '--format', 'json'], dir);
+    assert.equal(same.status, 0, same.stderr);
+    assert.deepEqual(JSON.parse(same.stdout).diagnostics, []);
     const read = runCli(['analyze', '.', '--runner', 'node', '--test', 'test/g.test.mjs', '--baseline', 'b.json', '--fail-on-gaps', '--format', 'json'], dir);
     assert.equal(read.status, 2, read.stderr);
     const report = JSON.parse(read.stdout);
@@ -279,6 +282,49 @@ test('B2: --witnesses rejects --shard and --checkpoint before running', () => {
       assert.equal(run.status, 1);
       assert.match(run.stderr, /--witnesses does not support --shard or --checkpoint/);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a scoped baseline distinguishes repeated comparisons on one line', () => {
+  const at = column => ({ ...gap(1), location: { ...gap(1).location, column } });
+  const options = { scopeDigest: () => 'same', readSource: () => '[x > 0, x > 0]', partialScope: true };
+  const dir = project({});
+  try {
+    const path = join(dir, 'baseline.json');
+    writeBaseline(path, [at(2)], { ...options, evaluation: 'evaluated' });
+    const baseline = parseBaselineWithReasons(readFileSync(path, 'utf8'));
+    const remaining = column => applyBaseline({ diagnostics: [at(column)] }, baseline, options).diagnostics.length;
+    assert.equal(remaining(2), 0);
+    assert.equal(remaining(9), 1);
+    delete baseline.entries[0].column;
+    assert.equal(remaining(2), 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('copy exclusions retain unseen reasons and distinguish alternate test suites', () => {
+  const dir = a3Project();
+  try {
+    const path = join(dir, 'b.json');
+    const legacy = { ...gap(1), location: { file: 'src/legacy/a.mjs', line: 1 } };
+    const saved = serializeBaseline([legacy]);
+    saved.findings[0].reason = 'accepted legacy gap';
+    mkdirSync(join(dir, 'src/legacy'));
+    writeFileSync(join(dir, legacy.location.file), twoComparisons);
+    writeFileSync(path, JSON.stringify(saved));
+    const run = (omit, ...args) => runCli(['analyze', '.', '--runner', 'node', '--copy-exclude', 'src/legacy',
+      '--copy-exclude', omit, '--format', 'json', ...args], dir);
+    const written = run('test/g.test.mjs', '--write-baseline', path);
+    assert.equal(written.status, 2, written.stderr);
+    assert.ok(JSON.parse(readFileSync(path, 'utf8')).findings.some(entry => entry.reason === 'accepted legacy gap'));
+    const same = run('test/g.test.mjs', '--baseline', path, '--fail-on-gaps');
+    assert.equal(same.status, 0, same.stderr);
+    const switched = run('test/f.test.mjs', '--baseline', path, '--fail-on-gaps');
+    assert.equal(switched.status, 2, switched.stderr);
+    assert.match(switched.stderr, /was not applied/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

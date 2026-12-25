@@ -1,3 +1,4 @@
+import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -73,12 +74,181 @@ function isTestDirectory(root: string, dir: string, name: string): boolean {
   return name === '__tests__' || (testDirectoryNames.has(name) && (dir === root || existsSync(resolve(dir, 'package.json'))));
 }
 
+type StaticConfig = { [key: string]: StaticValue };
+type StaticValue = string | boolean | StaticConfig | StaticValue[] | undefined;
+const isConfig = (value: StaticValue): value is StaticConfig => !!value && typeof value === 'object' && !Array.isArray(value);
+
+// Vite merges nested objects and concatenates arrays. Object spreads instead replace whole properties.
+function mergeConfig(base: StaticValue, next: StaticValue): StaticValue {
+  if (Array.isArray(base) && Array.isArray(next)) return [...base, ...next];
+  if (!isConfig(base) || !isConfig(next)) return next;
+  const merged: StaticConfig = { ...base };
+  for (const key of Object.keys(next)) merged[key] = mergeConfig(base[key], next[key]);
+  return merged;
+}
+
+type TestMatcher = (path: string) => boolean;
+
+export function vitestIncludes(file: string, root: string): TestMatcher[] {
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  if (text.length > 256 * 1024) return [];
+  const ts: typeof import('typescript') = loadTypeScript();
+  const config = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  const constants = new Map<string, import('typescript').Expression>();
+  const resolved = new Map<string, StaticValue>();
+  const configDir = dirname(file);
+  const VITEST_DEFAULT_EXCLUDES = ['**/node_modules/**', '**/.git/**'];
+  const UNKNOWN_COMPUTED = Symbol('unknownComputed');
+  function readFunctionBody(fn: import('typescript').ArrowFunction | import('typescript').FunctionExpression): StaticValue {
+    if (!ts.isBlock(fn.body)) return read(fn.body);
+    const returns = fn.body.statements.filter(ts.isReturnStatement);
+    return returns.length === 1 && returns[0].expression ? read(returns[0].expression) : undefined;
+  }
+  function read(node: import('typescript').Expression): StaticValue {
+    if (ts.isStringLiteralLike(node)) return node.text;
+    if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) return node.kind === ts.SyntaxKind.TrueKeyword;
+    if (ts.isIdentifier(node)) {
+      if (node.text === '__dirname') return configDir;
+      const init = constants.get(node.text);
+      if (init && !resolved.has(node.text)) {
+        resolved.set(node.text, undefined);
+        resolved.set(node.text, read(init));
+      }
+      return resolved.get(node.text);
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      if (ts.isMetaProperty(node.expression) && node.name.text === 'dirname') return configDir;
+      if (ts.isIdentifier(node.expression) && node.expression.text === 'configDefaults' && node.name.text === 'exclude') {
+        return [...VITEST_DEFAULT_EXCLUDES];
+      }
+      const target = read(node.expression);
+      return isConfig(target) ? target[node.name.text] : undefined;
+    }
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return read(node.expression);
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) return readFunctionBody(node);
+    if (ts.isConditionalExpression(node)) {
+      const condition = read(node.condition);
+      return typeof condition === 'boolean' ? read(condition ? node.whenTrue : node.whenFalse) : undefined;
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      const [first, second] = node.arguments;
+      if (node.expression.text === 'defineConfig' && first) return read(first);
+      if (node.expression.text === 'mergeConfig' && first && second) return mergeConfig(read(first), read(second));
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      const items: StaticValue[] = [];
+      for (const el of node.elements) {
+        if (ts.isSpreadElement(el)) {
+          const spread = read(el.expression);
+          if (Array.isArray(spread)) items.push(...spread);
+          else items.push(undefined);
+        } else {
+          items.push(read(el));
+        }
+      }
+      return items;
+    }
+    if (!ts.isObjectLiteralExpression(node)) return undefined;
+    const result: StaticConfig & { [UNKNOWN_COMPUTED]?: boolean } = Object.create(null);
+    for (const prop of node.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        const value = read(prop.expression);
+        if (isConfig(value)) Object.assign(result, value);
+        else {
+          // An unresolvable spread may override earlier properties, but later explicit properties still win.
+          for (const key of Object.keys(result)) delete result[key];
+        }
+      } else if (ts.isShorthandPropertyAssignment(prop)) {
+        result[prop.name.text] = read(prop.name);
+      } else if (ts.isPropertyAssignment(prop)) {
+        if (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) {
+          result[prop.name.text] = read(prop.initializer);
+        } else if (ts.isComputedPropertyName(prop.name)) {
+          const key = read(prop.name.expression);
+          if (typeof key === 'string') result[key] = read(prop.initializer);
+          else result[UNKNOWN_COMPUTED] = true;
+        }
+      }
+    }
+    return result;
+  }
+
+  const matchers: TestMatcher[] = [];
+  function collect(value: StaticValue, parent: string, projectEntry = false, inheritedSuite?: StaticConfig): void {
+    if (!isConfig(value)) return;
+    if ((value as StaticConfig & { [UNKNOWN_COMPUTED]?: boolean })[UNKNOWN_COMPUTED]) return;
+    if (!projectEntry && !isConfig(value.test)) return;
+    const rawSuite = isConfig(value.test) ? value.test : value;
+    if ((rawSuite as StaticConfig & { [UNKNOWN_COMPUTED]?: boolean })[UNKNOWN_COMPUTED]) return;
+    const suite: StaticConfig = projectEntry && value.extends === true && inheritedSuite
+      ? { ...inheritedSuite, ...rawSuite }
+      : rawSuite;
+    const base = 'root' in suite ? suite.root : 'root' in value ? value.root : '.';
+    const dir = 'dir' in suite ? suite.dir : 'dir' in value ? value.dir : '.';
+    if (typeof base !== 'string' || typeof dir !== 'string') return;
+    const projectRoot = resolve(parent, base);
+    if (Array.isArray(suite.projects)) {
+      const parentSuite: StaticConfig = { ...suite };
+      delete parentSuite.projects;
+      for (const project of suite.projects) collect(project, projectRoot, true, parentSuite);
+      return;
+    }
+    if (!Array.isArray(suite.include)) return;
+    const include = suite.include.filter((item): item is string => typeof item === 'string');
+    const exclude = 'exclude' in suite ? suite.exclude : [];
+    if (!Array.isArray(exclude) || !exclude.every(item => typeof item === 'string')) return;
+    const directory = resolve(projectRoot, dir);
+    matchers.push(path => {
+      const name = relative(directory, path).split(sep).join('/');
+      const matches = (pattern: string) => posix.matchesGlob(name, pattern.replace(/^\.\//, ''));
+      return !name.startsWith('../') && !isAbsolute(name) && include.some(matches) && !exclude.some(matches);
+    });
+  }
+  for (const statement of config.statements) {
+    if (ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.Const)) {
+      for (const decl of statement.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer) constants.set(decl.name.text, decl.initializer);
+      }
+    }
+  }
+  for (const statement of config.statements) {
+    if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      collect(read(statement.expression), root);
+    } else if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+      for (const spec of statement.exportClause.elements) {
+        if (spec.name.text === 'default') collect(read(spec.propertyName ?? spec.name), root);
+      }
+    } else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
+        statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(statement.expression.left) &&
+        ts.isIdentifier(statement.expression.left.expression) &&
+        statement.expression.left.expression.text === 'module' &&
+        statement.expression.left.name.text === 'exports') {
+      collect(read(statement.expression.right), root);
+    }
+  }
+  return matchers;
+}
+
 // Drops the files a directory, a glob or project discovery found that are tests: by name, by directory, or because
 // `--test` selects them. A file written out on the command line does not pass through here.
-export function withoutTestFiles(root: string, files: string[], tests: string[] = []): string[] {
+export function withoutTestFiles(root: string, files: string[], tests: string[] = [], { runner, config }: { runner?: unknown; config?: string } = {}): string[] {
+  let patterns: TestMatcher[] = [];
+  if (!runner || runner === 'vitest') {
+    const names = config ? [config] : readdirSync(root);
+    const active = config ?? names.find(name => /^vitest\.config\.[cm]?[jt]s$/i.test(name))
+      ?? names.find(name => /^vite\.config\.[cm]?[jt]s$/i.test(name));
+    if (active) patterns = vitestIncludes(resolve(root, active), root);
+  }
   const selected = new Set(tests.map(file => resolve(root, file)));
   return files.filter(file => {
     const path = resolve(root, file);
+    if (patterns.some(matches => matches(path))) return false;
     if (selected.has(path) || testFileName.test(path)) return false;
     for (let dir = dirname(path); dir !== root && dir !== dirname(dir); dir = dirname(dir)) {
       if (isTestDirectory(root, dirname(dir), basename(dir))) return false;
@@ -232,6 +402,8 @@ function changedRanges(root: string, revision: string, files: string[]): Map<str
 }
 
 export interface SelectScopeOptions {
+  config?: string;
+  runner?: string;
   lines?: string[];
   since?: string;
   'copy-exclude'?: string[];
@@ -250,7 +422,7 @@ export interface ScopeEntry {
   changed?: Array<[number, number]>;
 }
 
-export function selectScope(rawRoot: string, files: string[] = [], { lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], test = [], emptyScope = false, keepDeletionOnly = false, onChangedScope }: SelectScopeOptions = {}): ScopeEntry[] {
+export function selectScope(rawRoot: string, files: string[] = [], { config, runner, lines = [], since, 'copy-exclude': copyExclude, 'copy-include': copyInclude, exclude = [], test = [], emptyScope = false, keepDeletionOnly = false, onChangedScope }: SelectScopeOptions = {}): ScopeEntry[] {
   const root = canonicalPath(rawRoot);
   const exclusions = resolveCopyExclusions(root, copyExclude);
   const inclusions = resolveCopyInclusions(root, copyInclude);
@@ -302,7 +474,7 @@ export function selectScope(rawRoot: string, files: string[] = [], { lines = [],
   if (emptyScope === true && !lines.length) return [];
   const selection = emptyScope === true
     ? []
-    : files.length ? files : lines.length ? [...ranges.keys()] : withoutTestFiles(root, listSource(root, exclusions, root, inclusions), test);
+    : files.length ? files : lines.length ? [...ranges.keys()] : withoutTestFiles(root, listSource(root, exclusions, root, inclusions), test, { config, runner });
   const filteredSelection = filterExcludedFiles(root, [...new Set(selection.map(sourceFile))].sort(), exclude);
   const filteredSet = new Set(filteredSelection);
   if (lines.length) {

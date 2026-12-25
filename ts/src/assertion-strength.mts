@@ -153,6 +153,8 @@ interface AssertionMutation {
 
 interface AssertionDiagnostic extends DiagnosticRecord {
   tests?: TestCaseResult[];
+  reachedTests?: TestCaseResult[];
+  reachedBy?: number;
   mutations?: AssertionMutation[];
   suggestedTest?: string;
   strengthens?: Record<string, unknown>;
@@ -218,6 +220,7 @@ const maxEditRuns = 24;
 // it is the one that came closest to a suggestion, or says that the finding was not checked to the end.
 const unsuggestedMessages = {
   'already-suggested': 'the finding already has a suggested test',
+  'unnamed-reaching-tests': 'tests reached the edit but their names were not recorded',
   'no-reaching-test': 'the finding names no test that reached the edit',
   'no-replayable-edit': 'the finding has no edit that can be run again',
   'no-comparable-expression': 'the tests have no direct call with literal arguments, weak `expect(...)` or local state to compare',
@@ -1575,8 +1578,10 @@ export async function strengthenAssertions(root: string, report: AssertionReport
   };
   for (const gap of report.diagnostics ?? []) {
     const mutation = gap.mutations?.[0];
-    if (!gap.tests?.length || !mutation || gap.suggestedTest || !gap.location?.file) {
-      outcomes.set(gap, gap.suggestedTest ? 'already-suggested' : !gap.tests?.length ? 'no-reaching-test' : 'no-replayable-edit');
+    const tests = gap.tests?.length ? gap.tests : gap.reachedTests;
+    if (!tests?.length || !mutation || gap.suggestedTest || !gap.location?.file) {
+      outcomes.set(gap, gap.suggestedTest ? 'already-suggested' : tests?.length ? 'no-replayable-edit'
+        : gap.reachedBy ? 'unnamed-reaching-tests' : 'no-reaching-test');
       continue;
     }
     let subject = subjectsByFile.get(gap.location.file);
@@ -1593,9 +1598,9 @@ export async function strengthenAssertions(root: string, report: AssertionReport
     const calls: PreparedCallEntry[] = [];
     const endTargets: PreparedEndTargetEntry[] = [];
     const seenCallIds = new Set<string>();
-    for (const testFile of [...new Set<string>(gap.tests.map(test => test.file).filter((f): f is string => typeof f === 'string'))].slice(0, 2)) {
+    for (const testFile of [...new Set<string>(tests.map(test => test.file).filter((f): f is string => typeof f === 'string'))].slice(0, 2)) {
       const text = readFileSync(inside(root, testFile), 'utf8');
-      const names = gap.tests.filter(test => test.file === testFile).map(test => test.name).filter((n): n is string => typeof n === 'string');
+      const names = tests.filter(test => test.file === testFile).map(test => test.name).filter((n): n is string => typeof n === 'string');
       // A replay that fails may leave external state behind, like any failed trial.
       const attempt = hookAfterFailedRunsAsync(runnerFactory(root, [subject], { ...options, test: [testFile] }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options) as AttemptFn;
       for (const call of weakCalls(text, testFile, gap.location.file, names, tsLib, resolveContext)) {

@@ -199,8 +199,11 @@ test('undo trials cover files marked -diff in .gitattributes', () => repository(
   git('add', '.');
   git('commit', '-qm', 'base');
   writeFileSync(join(root, 'subject.js'), 'export const f = n => n + 2;\n');
+  const config = 'vitest.custom.config.ts';
+  writeFileSync(join(root, config), "export default { test: { include: ['subject.js'] } }");
   const passing = { sourceTrials: () => () => ({ status: 'passed', tests: [] }) };
-  const report = analyzeUndoneChanges(root, [], { since: 'HEAD' }, passing);
+  assert.equal(analyzeUndoneChanges(root, [], { since: 'HEAD', config }, passing).evaluation, 'no_sites');
+  const report = analyzeUndoneChanges(root, [], { since: 'HEAD', config, runner: 'node' }, passing);
   assert.deepEqual(report.mutants.map(mutant => [mutant.location.file, mutant.replacement]), [['subject.js', 'export const f = n => n + 1;\n']]);
 }));
 

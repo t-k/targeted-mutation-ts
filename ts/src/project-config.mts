@@ -524,7 +524,7 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
 
   const expandedFiles: string[] = [];
   const sourcesOf = (entry: string, matched: string[]): string[] => {
-    const sources = withoutTestFiles(root, matched, expandedTests);
+    const sources = withoutTestFiles(root, matched, expandedTests, options);
     if (matched.length && !sources.length) throw new Error(`Source file pattern matched only test files: ${entry} (name a file exactly to analyze it)`);
     return sources;
   };

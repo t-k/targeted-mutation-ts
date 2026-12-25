@@ -827,6 +827,13 @@ try {
     addConfidence(result.diagnostics ?? []);
     // Called when the output is written. It records the findings as they are here, before a baseline is applied to them.
     const findings = result;
+    // Only an unchanged source and the same suite can disambiguate a repeated snippet.
+    const suiteSelection = JSON.stringify([runValues.runner, runValues.mutators, runValues.config, runValues.test, runValues.project, runValues.spec, runValues['copy-exclude'], runValues['copy-include']]);
+    const scopeDigest = partialSelection.length && partialSelection.every(flag => ['--config', '--test', '--project', '--spec', '--copy-exclude'].includes(flag))
+      ? (file: string) => {
+        const digest = digestsAtStart.get(file);
+        return digest && createHash('sha256').update(suiteSelection).update(digest).digest('hex');
+      } : undefined;
     const recordBaseline = (path: string): void => {
       // Any selection, the configured ones included, keeps the entries this run does not see.
       const partialInFile = partialRunSelection(runValues).length > 0;
@@ -842,6 +849,7 @@ try {
         evaluation: findings.evaluation,
         scopedFiles,
         partialInFile,
+        scopeDigest,
         ambiguousScope: partialSelection.length > 0,
         readSource: (relFile: string) => readFileSync(resolve(validated.root, relFile), 'utf8'),
       });
@@ -868,6 +876,7 @@ try {
     if (!runValues.list && baselineData) {
       // A run over part of the files' findings cannot tell which of several identical findings it sees.
       result = applyBaseline(result, baselineData, {
+        scopeDigest,
         partialScope: partialSelection.length > 0,
         readSource: (relFile: string) => readFileSync(resolve(validated.root, relFile), 'utf8'),
       });
