@@ -1265,6 +1265,24 @@ function formatSuggestedAssertion(callExpr: string, expected: unknown, runner = 
   return `expect(${callExpr}).toBe(${formatted})`;
 }
 
+function markMinMaxBoundary(gap: DiagnosticRecord, trial: FocusedTrial): void {
+  const { site, observation, subjectText } = trial;
+  if (!observation.complete || !observation.rows.length || (gap.kind !== 'ASSERTION GAP' && gap.kind !== 'INPUT GAP')) return;
+  let nonNegative = true;
+  for (const row of observation.rows) {
+    if (row.negativeZero || !validComparisonRow(site, row)) return;
+    const [left, right] = row.operands!;
+    if (left === right && !Object.is(left, right)) return;
+    if (left < 0 || right < 0) nonNegative = false;
+  }
+  if (!isMinMaxBoundary(subjectText, site.location.file, site.location, site.operator, gap.kind === 'ASSERTION GAP' || nonNegative)) return;
+  Object.assign(gap, {
+    equivalenceHint: 'likely-equivalent',
+    equivalenceReason: 'likely equivalent: the min/max branches select equal operands at the boundary',
+    ignoreSelector: `comparison-boundary@${site.location.column}`,
+  });
+}
+
 // A survivor that no operand explains is still a gap: its operands were not integers, or some of its evaluations
 // were not recorded. Edits of the complete built-in set are counted as other survivors, not as gaps.
 function unexplainedSurvivor(trial: FocusedTrial, result: Record<string, unknown>): GapDiagnostic | null {
@@ -1373,9 +1391,7 @@ function diagnose(trial: FocusedTrial, result: Record<string, unknown>, root: st
   const differingRow = observation.rows.find((row) => validComparisonRow(site, row) && differs(row.operands!));
   if (tests.length || differingRow) {
     const example = differingRow?.operands;
-    const minMax = trial.rule === 'comparison-boundary/v1' && example && Object.is(example[0], example[1]) &&
-      isMinMaxBoundary(trial.subjectText, site.location.file, site.location, site.operator);
-    const zeroDiffEq = !minMax && trial.rule === 'comparison-boundary/v1' &&
+    const zeroDiffEq = trial.rule === 'comparison-boundary/v1' &&
       isZeroDiffBoundaryEquivalent(trial.subjectText, site.location?.file, site.location, site.operator);
     return {
       kind: 'ASSERTION GAP',
@@ -1388,10 +1404,9 @@ function diagnose(trial: FocusedTrial, result: Record<string, unknown>, root: st
       ...(!tests.length && differingRow?.concurrent ? { concurrentTests: true } : {}),
       ...(!tests.length && !differingRow?.concurrent ? { outsideTests: true } : {}),
       ...(example ? { example: { operands: example, ...values(example[0], example[1]) } } : {}),
-      ...(minMax || zeroDiffEq ? {
+      ...(zeroDiffEq ? {
         equivalenceHint: 'likely-equivalent',
-        equivalenceReason: minMax ? 'likely equivalent: the min/max branches select equal operands at the boundary'
-          : 'likely equivalent: when both sides are equal, the difference is 0 either way',
+        equivalenceReason: 'likely equivalent: when both sides are equal, the difference is 0 either way',
         ignoreSelector: `comparison-boundary@${site.location.column}`,
       } : {}),
     };
@@ -2607,6 +2622,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
     const unreachableReason = result.status === 'survived' ? unreachableBoundaryReason(trial, observationsIncomplete) : null;
     const gap = unreachableReason !== null ? null
       : diagnose(trial, result, root, report.runner, observationsIncomplete) ?? unexplainedSurvivor(trial, result);
+    if (gap && !observationsIncomplete && trial.rule === 'comparison-boundary/v1') markMinMaxBoundary(gap, trial);
     if (gap && result.uiDiffs?.length) gap.uiDiffs = result.uiDiffs;
     if (gap && result.priorKilled) gap.priorKilled = result.priorKilled;
     if (options.checkpointStore && result.status !== 'unevaluated') {
@@ -2645,6 +2661,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
       options.onProgress?.(`${phaseLabel}: ${completedTrials}/${totalTrials} completed (${elapsedSec}s elapsed)`);
     }
   }
+  if (options.audit) report.audit = { reexecuted: rewriteCount };
   if (totalTrials > 0 && (options.audit || rewriteCount > 0)) {
     const elapsedSec = ((Date.now() - phaseStart) / 1000).toFixed(1);
     const parts = [`${rewriteCount} source-rewrite`];

@@ -380,7 +380,7 @@ test('New 5: workerStopDetails aggregates sub-reasons and renderText shows break
       workerStopReasons: { 'control-failed': 2, 'control-timeout': 1 },
     },
   });
-  assert.match(text, /Isolated fallback \(5\): 3 worker-stopped \(2 control-failed, 1 control-timeout\), 2 control-differs\./);
+  assert.match(text, /Isolated fallback \(5 edits\): 3 worker-stopped \(2 edits after control-failed, 1 edit after control-timeout\), 2 control-differs\./);
 });
 
 test('New 7: formatSessionFailure and renderText include activeMutants when a session crashes', () => {
@@ -449,5 +449,17 @@ test('PICT matrix: verification/pict/dogfood-v0103-ignore.tsv covers all 24 plac
       offset,
     });
     assert.equal(matched, 'pict-reason', `Failed PICT row: ${placement} / ${selector} / ${ruleFamily}`);
+  }
+});
+
+test('all declined node edits suggest skipping warm trials', () => {
+  const text = renderText({ runner: 'node', trials: { isolated: 3, inWorker: 0, fallbackReasons: { 'cannot-run-again': 3 } } });
+  assert.match(text, /Isolated fallback \(3 edits\).*cannot-run-again.*--isolated-trials/);
+});
+
+test('isolated advice requires a warm attempt', () => {
+  for (const reason of ['worker-env', 'after-failed-trial', 'unsupported-node', 'control-differs', 'worker-stopped']) {
+    const text = renderText({ runner: 'node', trials: { isolated: 1, inWorker: 0, fallbackReasons: { [reason]: 1 } } });
+    assert.equal(text.includes('--isolated-trials'), ['control-differs', 'worker-stopped'].includes(reason), reason);
   }
 });

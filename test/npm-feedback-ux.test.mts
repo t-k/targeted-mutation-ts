@@ -503,7 +503,7 @@ test('Follow-up feedback: isolated fallback text summary, parallel isolated exec
     mutants: [{ id: 'm1', rule: 'StringLiteral', location: { file: 'src/a.ts', line: 1, column: 1 }, status: 'killed', original: '""', replacement: '"tmt-mutated"' }],
     diagnostics: [],
   });
-  assert.match(summaryText, /Isolated fallback \(193\): 180 control-differs, 13 tests-changed\./);
+  assert.match(summaryText, /Isolated fallback \(193 edits\): 180 control-differs, 13 tests-changed\./);
 
   // 2. End-to-end Vitest: nullish-fallback/v1 with string|undefined left side tested only with undefined
   //    must NOT be hidden as `ignored` — it must surface as `INPUT GAP`!

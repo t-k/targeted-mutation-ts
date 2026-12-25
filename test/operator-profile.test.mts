@@ -375,3 +375,15 @@ test('warm fallback preserves the cause alongside three long test names', async 
   assert.match(message, /is not supported in workers/);
   assert.match(message, /case 1.*case 2.*case 3/);
 });
+
+test('old Playwright announces the rewrite once even without progress', async t => {
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  const run = runners(focusedReport, sessionReport);
+  run.analyzePlaywrightSession = async () => ({ evaluation: 'unsupported_session', unsupportedReason: 'playwright-runner-api-unavailable' });
+  for (const progress of [false, true]) {
+    stderr.mock.resetCalls();
+    await analyzeOperators('.', [], { runner: 'playwright', format: 'json', ...(progress ? { onProgress: () => {} } : {}) }, run);
+    assert.equal(stderr.mock.callCount(), 1);
+    assert.match(String(stderr.mock.calls[0].arguments[0]), /Playwright.*warm session.*operand recording.*source-rewrite/);
+  }
+});

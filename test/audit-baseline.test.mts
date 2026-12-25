@@ -1,3 +1,4 @@
+import { renderText } from '../src/cli-output.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -143,9 +144,15 @@ for (const runner of ['node', 'vitest']) {
         '--runner', runner, '--test', 'limit.test.mjs', '--format', 'json', ...flags,
       ], { cwd: dir, encoding: 'utf8', timeout: 120_000 });
       assert.ok(result.status === 0 || result.status === 2, result.stderr + result.stdout);
+      if (flags.includes('--audit')) {
+        const report = JSON.parse(result.stdout);
+        assert.match(result.stderr, /Audit.*source-rewrite.*time/);
+        assert.equal(report.audit.reexecuted, report.mutants.length);
+        assert.match(renderText(report), /Audit: .*reexecuted/);
+      }
       return JSON.parse(result.stdout).diagnostics.find(d => d.mutations[0].rule === edit.rule);
     }
-    const survivor = analyze(null, '--audit');
+    const survivor = analyze(null, '--audit', '--progress');
     assert.equal(survivor?.kind, 'SURVIVED');
     assert.equal(survivor.comparison, undefined);
     for (const [value, kind] of [[5, 'INPUT GAP'], [10, 'ASSERTION GAP']] as const) {

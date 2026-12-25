@@ -210,6 +210,8 @@ ${loadedComparisons.length ? `function ${cmp}(site, op, lhs, rhs) {
         var test = state.phase === 'boot' ? '' : (ns.currentTestId || '');
         var byTest = map[site] || (map[site] = {});
         var slot = byTest[test] || (byTest[test] = { rows: [], overflow: false, invalid: false });
+        // JSON serializes -0 as 0, but selecting the other operand can change its sign.
+        if (safe && (1 / lhs === -Infinity || 1 / rhs === -Infinity)) slot.negativeZero = true;
         if (threw || !safe) {
           slot.invalid = true;
           var left = threw ? null : keep(lhs), right = left && keep(rhs);

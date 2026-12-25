@@ -148,7 +148,7 @@ test('New 8: renderText prints top 3 workerStops by default and all entries with
   };
 
   const compact = renderText(report, { verbose: false });
-  assert.match(compact, /control-failed x9: src\/tags\.test\.tsx > renders tag list \(after: m1, m2, m3, \+1 more\)/);
+  assert.match(compact, /Worker stops:\n  control-failed x9: src\/tags\.test\.tsx > renders tag list \(after: m1, m2, m3, \+1 more\)/);
   assert.match(compact, /control-hits-changed x5: src\/serialize\.test\.ts > serializes nested object \[hits: 3 -> 1\] \(after: m7\)/);
   assert.match(compact, /control-hits-changed x2: src\/serialize\.test\.ts \(t1; t2; t3, \+2 more\) \[hits: 10 -> 8\] \(after: m9\)/);
   assert.doesNotMatch(compact, /runner-error x1: src\/broken\.test\.ts/);

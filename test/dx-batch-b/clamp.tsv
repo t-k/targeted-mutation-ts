@@ -1,0 +1,10 @@
+Op	Order	Value
+gt	direct	same
+ge	direct	same
+gt	direct	other
+lt	direct	same
+le	direct	other
+ge	reverse	other
+gt	reverse	same
+le	reverse	same
+lt	reverse	other

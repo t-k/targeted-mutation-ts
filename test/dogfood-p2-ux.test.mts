@@ -421,3 +421,9 @@ describe('O-6: explain accepts a finding hash without its tmt- prefix', () => {
     assert.throws(() => idOf('900e'), /No mutant or finding matched "900e"/);
   });
 });
+
+it('explain resolves a parent and its derived thresholds as one prefix family', () => {
+  const mutants = ['abcd1234', 'abcd1234:comparison-threshold/v1:+1'].map(id => ({ id, site: 'abcd1234' }));
+  for (const query of ['abcd', 'abcd1234']) assert.equal(resolveExplainTarget({ mutants }, query).primaryId, 'abcd1234');
+  assert.throws(() => resolveExplainTarget({ mutants: [...mutants, { id: 'abcd5678' }] }, 'abcd'), /Ambiguous/);
+});

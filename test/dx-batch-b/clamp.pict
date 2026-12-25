@@ -1,0 +1,3 @@
+Op: gt, ge, lt, le
+Order: direct, reverse
+Value: same, other

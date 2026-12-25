@@ -76,6 +76,7 @@ export interface ComparisonSlot {
   // Evaluations with an operand that is no safe integer, and whether some of them could not be kept.
   values?: Array<[RecordedValue, RecordedValue, boolean]>;
   opaque?: boolean;
+  negativeZero?: boolean;
 }
 
 // A bucket as another realm sent it (parsed JSON or a page binding). Each part may be missing or malformed, so
@@ -132,6 +133,7 @@ export interface ComparisonSubject {
 // A type alias, so that a row is also accepted where any trace record is (an interface has no implicit index signature).
 export type BridgeTraceRow = {
   hit?: number;
+  negativeZero?: boolean;
   site?: string;
   identity?: Pick<TestIdentity, 'id' | 'project' | 'file'> | null;
   operands?: [number, number] | null;
@@ -208,6 +210,7 @@ function updateExtrema(ex: ComparisonExtrema, pair: ComparisonPair): void {
 export function mergeComparisonSlot(targetSlot: ComparisonSlot, incomingSlot: Partial<ComparisonSlot> | null | undefined): ComparisonSlot {
   if (!incomingSlot || typeof incomingSlot !== 'object') return targetSlot;
   if (incomingSlot.invalid) targetSlot.invalid = true;
+  if (incomingSlot.negativeZero) targetSlot.negativeZero = true;
   if (incomingSlot.opaque) targetSlot.opaque = true;
   for (const row of Array.isArray(incomingSlot.values) ? incomingSlot.values : []) {
     if (!Array.isArray(row) || !isRecordedValue(row[0]) || !isRecordedValue(row[1])) continue;
@@ -449,7 +452,7 @@ export function comparisonRecordsToTrace(
             }
           }
           for (const [lhs, rhs, result] of pairs) {
-            rows.push({ site: site.id, identity, operands: [lhs, rhs], result, operator: site.operator, ...(isConcurrent ? { concurrent: true } : {}) });
+            rows.push({ site: site.id, identity, operands: [lhs, rhs], ...(slot?.negativeZero ? { negativeZero: true } : {}), result, operator: site.operator, ...(isConcurrent ? { concurrent: true } : {}) });
           }
           for (const [left, right, result] of slot?.values ?? []) {
             rows.push({ site: site.id, identity, operands: null, values: [left, right], result, operator: site.operator, ...(isConcurrent ? { concurrent: true } : {}) });

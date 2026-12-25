@@ -54,6 +54,9 @@ export interface DoctorOptions {
   runner?: string;
   exclude?: string[];
   test?: string[];
+  // Preserve shell globs in commands while counting the files they matched.
+  testArguments?: string[];
+  configFromProject?: boolean;
   config?: string;
   'copy-exclude'?: string[];
   'copy-exclude-gitignore'?: boolean;
@@ -222,6 +225,47 @@ function optionEnabled(file: string, option: 'browser' | 'typecheck'): boolean {
   return visit(tree);
 }
 
+function playwrightTestDirs(file: string): (string | null)[] {
+  const ts: typeof import('typescript') = loadTypeScript();
+  const tree = ts.createSourceFile(file, readText(file), ts.ScriptTarget.Latest);
+  // Missing properties inherit defaults. Unknown values must leave discovery unrestricted.
+  function option(object: import('typescript').ObjectLiteralExpression, key: string) {
+    for (let i = object.properties.length - 1; i >= 0; i--) {
+      const property = object.properties[i];
+      if (!property.name || ts.isComputedPropertyName(property.name)) return null;
+      if ((ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === key) {
+        return ts.isPropertyAssignment(property) ? property.initializer : null;
+      }
+    }
+    return undefined;
+  }
+  function directory(object: import('typescript').ObjectLiteralExpression, fallback: string | null) {
+    const value = option(object, 'testDir');
+    if (value === undefined) return fallback;
+    return value && ts.isStringLiteral(value) ? resolve(dirname(file), value.text) : null;
+  }
+
+  for (const statement of tree.statements) {
+    let config: import('typescript').Expression | undefined;
+    if (ts.isExportAssignment(statement)) config = statement.expression;
+    else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
+        statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        statement.expression.left.getText(tree) === 'module.exports') config = statement.expression.right;
+    if (!config) continue;
+    if (ts.isCallExpression(config) && ts.isIdentifier(config.expression) && config.expression.text === 'defineConfig' &&
+        config.arguments.length === 1) config = config.arguments[0];
+    if (!ts.isObjectLiteralExpression(config)) return [null];
+    const base = directory(config, null);
+    const projects = option(config, 'projects');
+    if (projects === undefined) return [base];
+    if (!projects || !ts.isArrayLiteralExpression(projects)) return [null];
+    if (!projects.elements.length) return [base];
+    if (base === null && option(config, 'testDir') !== undefined) return [null];
+    return projects.elements.map(project => ts.isObjectLiteralExpression(project) ? directory(project, base) : null);
+  }
+  return [null];
+}
+
 interface ProjectFiles {
   browser: boolean;
   typecheck: boolean;
@@ -234,7 +278,8 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...gitignored]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
   const byTop = new Map<string, { path: string; bytes: number; files: number }>();
-  const tests: string[] = [];
+  let tests: string[] = [];
+  const nestedConfigs: string[] = [];
   const activeConfig = options.config ?? defaultVitestConfig(runner.configFiles);
   const workspaceConfigs = !options.config ? runner.configFiles.filter(file => /^vitest\.workspace\.[cm]?[jt]s$/i.test(file)) : [];
   const configs = [...(activeConfig ? [activeConfig] : []), ...workspaceConfigs];
@@ -265,6 +310,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
         total.files++;
         byTop.set(top, total);
         if (output) continue;
+        if (runner.name === 'playwright' && dir !== root && PLAYWRIGHT_CONFIG.test(entry.name)) nestedConfigs.push(file);
         if ((!browser || !typecheck) && runner.name === 'vitest' && SCRIPT_FILE.test(file) &&
             projects.some(pattern => matchesGlob(path, pattern) || VITEST_CONFIG.test(entry.name) && matchesGlob(dir, pattern))) {
           browser ||= optionEnabled(path, 'browser');
@@ -275,7 +321,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
           continue;
         }
         // node:test takes every script of a test directory; the other runners go by the name.
-        const named = runner.name === 'e2e' ? E2E_TEST.test(file) : NAMED_TEST.test(file);
+        const named = runner.name === 'e2e' ? E2E_TEST.test(file) : NAMED_TEST.test(file) || (runner.name === 'playwright' && E2E_TEST.test(file));
         if (named || (SCRIPT_FILE.test(file) && includes.some(matches => matches(path)))) tests.push(file);
         else if (SCRIPT_FILE.test(file) && isInside(file, TEST_DIRECTORIES) && !isInside(file, SUPPORT_DIRECTORIES)) nodeCandidates.push(file);
       }
@@ -291,6 +337,17 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
     } else if (evidence && !runner.others.includes('node')) runner.others.push('node');
   }
   if (runner.name === 'node') tests.push(...rootTests, ...nodeCandidates);
+  if (runner.name === 'playwright') {
+    if (!runner.configFiles.length) runner.configFiles = nestedConfigs.sort();
+    const configs = options.config ? [options.config] : runner.configFiles;
+    const roots = configs.flatMap(file => playwrightTestDirs(resolve(root, file)));
+    const restrict = roots.length > 0 && !roots.includes(null);
+    tests = tests.filter(file => {
+      const path = resolve(root, file);
+      if (restrict && !roots.some(dir => path.startsWith(dir + sep))) return false;
+      return !/\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"](?:vitest|jest|@jest\/globals|node:test)['"]/.test(withoutComments(readText(path)));
+    });
+  }
   const byBytes = bytes >= DEFAULT_LARGE_COPY_BYTES || files < DEFAULT_LARGE_COPY_FILES;
   const largest = [...byTop.values()].sort((a, b) => (byBytes ? b.bytes - a.bytes : b.files - a.files)).slice(0, 3);
   return { browser, typecheck, tests: tests.sort(), copy: { files, bytes, largest } };
@@ -416,19 +473,21 @@ interface RecommendationInput {
   requested: string[];
   estimate: EditEstimate;
   copyFlags: string[];
+  selection: string[];
+  explicitTests: boolean;
 }
 
-function recommend({ project, runner, tests, requested, estimate, copyFlags }: RecommendationInput): DoctorReport['recommended'] {
-  const runnerFlags = runner === 'vitest' ? [] : ['--runner', runner];
+function recommend({ project, runner, tests, requested, estimate, copyFlags, selection, explicitTests }: RecommendationInput): DoctorReport['recommended'] {
+  const runnerFlags = runner === 'vitest' || runner === 'unknown' ? [] : ['--runner', runner];
   const rootTests = runner === 'node' ? tests.filter(file => ROOT_TEST.test(file)) : [];
-  const pinned = rootTests.length === tests.length ? rootTests : [];
-  const tail = [...pinned.flatMap(file => ['--test', file]), ...copyFlags, '--progress'];
+  const pinned = !explicitTests && rootTests.length === tests.length ? rootTests : [];
+  const tail = [...selection, ...pinned.flatMap(file => ['--test', file]), ...copyFlags, '--progress'];
   if (runner === 'unknown' || !estimate.perFile.length) {
-    return { command: command('analyze', project, ...requested, '--list'),
+    return { command: command('analyze', project, ...requested, ...runnerFlags, ...selection, '--list'),
       reason: runner === 'unknown' ? 'No supported test runner was found; --list shows the edits without running tests.' : 'No edit was found in the scope; --list shows what was looked at.' };
   }
   if (requested.length) {
-    return { command: command('analyze', project, ...requested, ...runnerFlags, ...(runner === 'vitest' ? ['--related'] : []), ...tail), reason: 'Runs the scope you named.' };
+    return { command: command('analyze', project, ...requested, ...runnerFlags, ...(runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tail), reason: 'Runs the scope you named.' };
   }
   if (tests.length <= SMALL_SUITE_FILES && estimate.edits <= SMALL_SCOPE_EDITS && !copyFlags.length) {
     return { command: command('analyze', project, ...runnerFlags, ...tail), reason: `The project is small enough to analyze as a whole: ${plural(estimate.edits, 'edit')}.` };
@@ -438,7 +497,7 @@ function recommend({ project, runner, tests, requested, estimate, copyFlags }: R
   const [first] = [...(withTest.length ? withTest : estimate.perFile)].sort((a, b) => distance(a) - distance(b) || (a.file < b.file ? -1 : 1));
   const test = matchingTest(first.file, tests);
   return {
-    command: command('analyze', project, first.file, ...runnerFlags, ...(runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', test] : []), ...tail),
+    command: command('analyze', project, first.file, ...runnerFlags, ...(explicitTests ? [] : runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', test] : []), ...tail),
     reason: `Starts with one file of ${plural(first.edits, 'edit')}${test ? ` that ${printable(test)} tests` : ''}. Widen the scope once this works.`,
   };
 }
@@ -462,6 +521,20 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const scriptText = Object.values(manifest.scripts ?? {}).filter(script => typeof script === 'string').join('\n');
 
   const warnings: DoctorWarning[] = [];
+  let selectedConfig = runner.name === 'node' || options.configFromProject ? undefined : options.config;
+  if (runner.name === 'playwright') {
+    if (!runner.configFiles.some(file => /^playwright\.config\.[cm]?[jt]s$/.test(file))) {
+      if (!options.config && runner.configFiles.length === 1) selectedConfig = runner.configFiles[0];
+      warnings.push({ code: 'playwright-config', level: 'warning', message: 'No default Playwright configuration found at the project root.',
+        suggestion: options.config ? 'Using --config ' + shellArgument(printable(options.config)) : runner.configFiles.length ? runner.configFiles.map(file => '--config ' + shellArgument(printable(file))).join(' or ') : 'Pass --config <path> to select the browser suite.' });
+    }
+    const version = runner.version?.match(/^(\d+)\.(\d+)/);
+    if (version && (+version[1] < 1 || (+version[1] === 1 && +version[2] < 65))) {
+      warnings.push({ code: 'playwright-version', level: 'warning', message: `Playwright ${printable(runner.version)} may lack the TestRunner API for warm sessions and operand recording. Trials may fall back to source-rewrite.`,
+        suggestion: 'Upgrade @playwright/test to 1.65 or later.' });
+    }
+  }
+  const selection = [...(selectedConfig ? ['--config', selectedConfig] : []), ...(options.testArguments ?? options.test ?? []).flatMap(file => ['--test', file])];
   const cache = posix(relative(root, resolve(root, options.config ? dirname(options.config) : '.', '.e2e/cache')));
   const ignoredCache = runner.name === 'e2e' && git.repository && (
     ignored.some(path => path.startsWith(cache + '/')) ||
@@ -530,6 +603,13 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
       message: `Each trial copy holds ${plural(copy.files, 'file')} (${formatBytes(copy.bytes)}), most of it in ${copy.largest.map(({ path }) => printable(path)).join(', ')}.`,
       suggestion: ignored.length ? `Leave ignored files out with ${copyFlags.map(shellArgument).join(' ')}, or name directories with --copy-exclude <PATH>.` : 'Leave directories out with --copy-exclude <PATH>.' });
   }
+  const bulky = copy.largest.filter(({ path, bytes, files }) =>
+    (bytes >= 10 * 1024 ** 2 || files >= 1000) && (/^(?:website|examples|\.tmt-pkg|docs|coverage|dist|build)$/i.test(path) || /\.(?:zip|gz|tgz|bz2|xz|7z|zst)$/i.test(path)));
+  if (bulky.length) warnings.push({ code: 'copy-exclusions', level: 'info', message: 'Large assets are copied for trials.',
+    suggestion: 'If tests do not need them, use ' + bulky.map(({ path }) => '--copy-exclude ' + shellArgument(printable(path))).join(' ') });
+  const examples = scope.filter(file => /(?:^|\/)examples\//.test(posix(file))).length;
+  if (examples >= 10) warnings.push({ code: 'example-sources', level: 'info', message: `The scope includes ${examples} example files.`,
+    suggestion: "To skip these examples, use --exclude '**/examples/**'." });
   if (!scope.length) warnings.push({ code: 'no-sources', level: 'warning', message: 'No source file was found.', suggestion: 'Name the files to analyze.' });
   if (estimate.unparsedFiles.length) {
     warnings.push({ code: 'unparsed-files', level: 'warning', message: `${plural(estimate.unparsedFiles.length, 'file')} could not be parsed, such as ${printable(estimate.unparsedFiles[0])}.`,
@@ -545,8 +625,8 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     size: { sourceFiles: sources.length, testFiles: tests.length, copy },
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
-    recommended: recommend({ project: argument, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, copyFlags: largeCopy && ignored.length ? copyFlags : [] }),
-    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', argument, '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name])),
+    recommended: recommend({ project: argument, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection, explicitTests: Boolean(options.test?.length), copyFlags: largeCopy && ignored.length ? copyFlags : [] }),
+    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', argument, '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...selection),
       reason: `Later: only the lines changed since ${printable(git.base)}.` } } : {}),
   };
 }

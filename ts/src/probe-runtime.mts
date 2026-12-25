@@ -86,6 +86,7 @@ export function compare(site: string, original: string, replacement: string, lhs
     if (writer) {
       const values = safe ? null : [keep(lhs), keep(rhs)];
       writer.write({
+        ...(safe && (Object.is(lhs, -0) || Object.is(rhs, -0)) ? { negativeZero: true } : {}),
         site, identity, operands: safe ? [lhs, rhs] : null, ...(values?.every(Boolean) ? { values } : {}), result: result ?? null, operator,
       }, test);
     }

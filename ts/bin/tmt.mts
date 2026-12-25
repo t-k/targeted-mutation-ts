@@ -1169,6 +1169,7 @@ try {
     const validated = validateAndExpandInputs(project, merged.files, merged.values);
     const report = diagnoseProject(validated.root, validated.files, {
       ...merged.values, exclude: validated.exclude, test: validated.tests, projectArgument: project,
+      testArguments: Array.isArray(values.test) ? values.test : [], configFromProject: merged.configSourcedKeys.has('config'),
       runner: runnerWasSet ? merged.values.runner as string : undefined,
     });
     console.log(format === 'json' ? JSON.stringify(report, null, 2) : renderDoctor(report));

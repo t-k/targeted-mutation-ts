@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { openSync, closeSync, ftruncateSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { describe, type TestContext } from 'node:test';
@@ -349,4 +349,80 @@ test('doctor names three build consumers and counts the rest', t => {
   const message = diagnoseProject(root).warnings.find(w => w.code === 'tests-load-build')?.message ?? '';
   assert.match(message, /4 test files.*a\.test\.ts.*b\.test\.ts.*c\.test\.ts.*\+1 more/);
   assert.doesNotMatch(message, /d\.test\.ts/);
+});
+
+test('Playwright doctor keeps explicit selections and suggests only the nested browser suite', t => {
+  const root = makeProject(t, {
+    ...vitestProject, 'pkg/playwright.config.ts': "export default { testDir: './checks' }",
+    'pkg/checks/age.spec.ts': 'test("age", () => {})',
+    'pkg/unit/age.test.tsx': vitestTest,
+    'node_modules/@playwright/test/package.json': '{"version":"1.50.0"}',
+    ...Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`pkg/checks/${i}.spec.ts`, ''])),
+  }, vitestManifest, { modules: false });
+  const runner = 'playwright';
+  const auto = diagnoseProject(root, [], { runner });
+  assert.equal(auto.size.testFiles, 22);
+  assert.match(auto.recommended.command, /--test pkg\/checks\/age.spec.ts/);
+  assert.match(auto.recommended.command, /--config pkg\/playwright.config.ts/);
+  assert.ok(codes(auto).includes('playwright-config'));
+  assert.ok(codes(auto).includes('playwright-version'));
+  const explicit = diagnoseProject(root, ['src/age.ts'], { runner, config: 'pkg/playwright.config.ts', test: ['pkg/checks/1.spec.ts', 'pkg/checks/2.spec.ts'] });
+  assert.match(explicit.recommended.command, /--config pkg\/playwright.config.ts --test pkg\/checks\/1.spec.ts --test pkg\/checks\/2.spec.ts/);
+});
+
+test('doctor suggests concrete copy and scan exclusions', t => {
+  const root = makeProject(t, { ...vitestProject, ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`examples/${i}.ts`, source])) });
+  const fd = openSync(join(root, 'archive.zip'), 'w');
+  try { ftruncateSync(fd, 501 * 1024 ** 2); } finally { closeSync(fd); }
+  const text = renderDoctor(diagnoseProject(root));
+  assert.match(text, /--copy-exclude archive.zip/);
+  assert.match(text, /--exclude '\*\*\/examples\/\*\*'/);
+});
+
+test('doctor preserves a Playwright test glob in a pasteable command', async t => {
+  const root = makeProject(t, { ...vitestProject, 'browser config.ts': "export default { testDir: './checks' }", 'checks/age.spec.ts': '' });
+  const result = await run(['doctor', '.', '--runner', 'playwright', '--config', 'browser config.ts', '--test', 'checks/*.spec.ts', '--format', 'json'], root);
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.match(report.recommended.command, /--config 'browser config.ts' --test 'checks\/\*.spec.ts'/);
+  assert.equal(report.size.testFiles, 1);
+});
+
+test('doctor keeps project defaults implicit and omits config for node', async t => {
+  const root = makeProject(t, { ...vitestProject, 'test/other.test.ts': vitestTest, 'custom.ts': 'export default {}',
+    'targeted-mutation.config.json': JSON.stringify({ tests: ['test/*.test.ts'], config: 'custom.ts' }) });
+  for (const args of [[], ['--no-config', '--runner', 'node', '--config', 'custom.ts']]) {
+    const result = await run(['doctor', '.', ...args, '--format', 'json'], root);
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    if (!args.length) assert.equal(report.size.testFiles, 2);
+    assert.doesNotMatch(report.recommended.command, /--config|--test /);
+  }
+});
+
+test('Playwright doctor includes fixture imports across projects and unknown directories', t => {
+  for (const [config, count] of [
+    ["projects: [{testDir:'one'}, {testDir:'two'}]", 2],
+    ["projects: [{ testDir: 'one', testMatch: '**/*.a.ts' }, { testDir: 'two', testMatch: '**/*.b.ts' }]", 2],
+    ["projects: [{ testDir: 'one' }, { name: 'rest' }]", 3],
+    ["testDir: base, projects: [{ testDir: 'one' }, { name: 'rest' }]", 3],
+    ["testDir: 'two', projects: [{ testDir: 'one' }, { name: 'rest' }]", 2],
+    ["testDir: 'one', /* testDir: 'two' */ // testDir: 'tests'\n", 1],
+    ["projects: [{testDir:'one'}, {testDir:path.join(base,'tests')}]", 3],
+    ['', 3],
+  ] as const) {
+    const root = makeProject(t, { ...vitestProject, 'playwright.ci.config.ts': 'export default {' + config + '}',
+      'one/a.spec.ts': '', 'two/b.spec.ts': '', 'tests/login.spec.ts': "import { test } from './fixtures'",
+      'tests/unit.spec.ts': "import {test} from 'node:test'", 'tests/j.spec.ts': "import {test} from '@jest/globals'" });
+    const report = diagnoseProject(root, [], { runner: 'playwright' });
+    assert.equal(report.size.testFiles, count, config);
+    assert.match(report.recommended.command, /--config playwright\.ci\.config\.ts/);
+  }
+});
+
+test('copy exclusion suggestions escape terminal controls', t => {
+  const root = makeProject(t, vitestProject);
+  const fd = openSync(join(root, 'bad\x1b.zip'), 'w');
+  try { ftruncateSync(fd, 12 * 1024 ** 2); } finally { closeSync(fd); }
+  assert.match(diagnoseProject(root).warnings.find(w => w.code === 'copy-exclusions')?.suggestion ?? '', /bad\?\.zip/);
 });

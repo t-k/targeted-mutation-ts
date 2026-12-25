@@ -186,6 +186,7 @@ export interface RenderableReport {
   scannedFiles?: number;
   sessionFailure?: { reason?: unknown; activeMutants?: Array<{ id?: string; file?: string; line?: number }>; [key: string]: unknown };
   shard?: { index: number; total: number };
+  audit?: { reexecuted: number };
   sessionFallbackReason?: unknown;
   sourceApplication?: unknown;
   dynamicEditsPossible?: boolean;
@@ -1017,6 +1018,7 @@ function formatReachedHint(reachedTests: unknown): string {
 
 export function renderText(report: RenderableReport, { verbose = false, onlyGaps = false }: { verbose?: boolean; onlyGaps?: boolean } = {}): string {
   const lines: string[] = [];
+  if (report.audit) lines.push(`Audit: ${plural(report.audit.reexecuted, 'edit')} reexecuted with source-rewrite.`);
   if (report.assertionSuggestions?.suggested === 0) lines.push(report.assertionSuggestions.summary);
   for (const file of report.extraction ?? []) {
     if (file.path !== 'diagnostic') continue;
@@ -1163,7 +1165,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
         mutantLocById.set(mid, `${printable(m.location.file)}:${m.location.line}`);
       }
     }
-    if (!fallbackBreakdown) lines.push('Worker stops:');
+    lines.push('Worker stops:');
     const limit = verbose ? stops.length : 3;
     const shown = stops.slice(0, limit);
     for (const stop of shown) {
@@ -1279,12 +1281,14 @@ function describeIsolatedFallback(trials: ReportedTrials | undefined): string | 
   const byCount = (counts: Record<string, number>): Array<[string, number]> =>
     Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const reasons = byCount(trials?.fallbackReasons ?? {});
-  if (!(trials?.isolated! > 0) || !reasons.length) return null;
-  const stops = byCount(trials!.workerStopReasons ?? {}).map(([detail, count]) => `${count} ${printable(detail)}`).join(', ');
+  if (!trials?.isolated || !reasons.length) return null;
+  const stops = byCount(trials.workerStopReasons ?? {}).map(([detail, count]) => `${plural(count, 'edit')} after ${printable(detail)}`).join(', ');
   const breakdown = reasons
     .map(([reason, count]) => `${count} ${printable(reason)}${reason === 'worker-stopped' && stops ? ` (${stops})` : ''}`)
     .join(', ');
-  return `Isolated fallback (${trials!.isolated}): ${breakdown}.`;
+  const hint = trials.inWorker === 0 && reasons.some(([reason]) => ['cannot-run-again', 'control-differs', 'worker-stopped'].includes(reason))
+    ? ' Use --isolated-trials to skip warm attempts.' : '';
+  return `Isolated fallback (${plural(trials.isolated, 'edit')}): ${breakdown}.${hint}`;
 }
 
 export function renderMarkdown(report: RenderableReport, { summaryOnly = false }: { summaryOnly?: boolean } = {}): string {

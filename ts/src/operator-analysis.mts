@@ -991,9 +991,13 @@ export async function analyzeOperators(
   };
   ensureAfterFailedTrialTracker(runOptions);
   const signal = runOptions.signal as AbortSignal | undefined;
+  if (runOptions.audit) (options.onProgress as ((message: string) => void) | undefined)?.('Audit: rerunning every eligible edit with source-rewrite. This can take a long time.');
   const finalize = (report: SessionReport): SessionReport => {
     let out: SessionReport = shardSelection?.meta ? { ...report, shard: shardSelection.meta } : report;
     out = { ...out, timings: { ...(out.timings as Record<string, number> | undefined), totalMs: Date.now() - startedAt } };
+    if (runOptions.audit && !out.audit) {
+      out.audit = { reexecuted: out.mutants.filter(m => (m.evidence === 'reexecuted' && m.status !== 'unevaluated') || m.auditStatus !== undefined).length };
+    }
     applyAfterFailedTrialTotals(out, runOptions);
     if (out.evaluation === 'evaluated' && onlyUnstableVerdicts(out.mutants ?? [])) out.evaluation = 'incomplete';
     if (checkpointStore) {
@@ -1021,6 +1025,9 @@ export async function analyzeOperators(
     if (fallbackReason && runOptions.runner !== 'playwright') {
       const reason = fallbackReason.trim().split(/[\r\n]/)[0].slice(0, 240);
       (options.onProgress as ((msg: string) => void) | undefined)?.(`Vitest warm session unavailable; using source-rewrite: ${sanitizeText(reason)}`);
+    }
+    if (runOptions.runner === 'playwright' && fallbackReason === 'playwright-runner-api-unavailable') {
+      process.stderr.write('Warning: this Playwright version lacks the TestRunner API for warm sessions and operand recording. Using source-rewrite.\n');
     }
     const isPwFallback = runOptions.runner === 'playwright' && Boolean(fallbackReason);
     const out = await run.analyze(project, files, { ...runOptions, mutators: profile, ...(isPwFallback ? { deferCheckpointRecord: true } : {}) });

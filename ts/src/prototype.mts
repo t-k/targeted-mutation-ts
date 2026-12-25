@@ -357,7 +357,7 @@ export function synthesizeExampleCall(subjectSource: unknown, subjectFile: unkno
 }
 
 // Only a hint: getters, coercion and signed zero can make tied operands distinguishable.
-export function isMinMaxBoundary(source: unknown, file: string, location: LineColOffset, operator: unknown): boolean {
+export function isMinMaxBoundary(source: unknown, file: string, location: LineColOffset, operator: unknown, allowZeroLiteral = true): boolean {
   if (typeof source !== 'string' || !source.includes('?') || !comparisonOperators.has(String(operator))) return false;
   return withTypeScriptSyntax((ts: ProtoTsCompiler) => {
     const tree = parseSourceFile(ts, file, source) as ProtoTsSourceFile;
@@ -368,7 +368,11 @@ export function isMinMaxBoundary(source: unknown, file: string, location: LineCo
       return node;
     }
     function reference(node: ProtoTsNode): string | undefined {
-      const text = unwrap(node).getText(tree);
+      const operand = unwrap(node);
+      const text = operand.getText(tree);
+      if (ts.isNumericLiteral(operand)) return allowZeroLiteral || Number(operand.text) !== 0 ? text : undefined;
+      if (ts.isPrefixUnaryExpression(operand) && operand.operator === ts.SyntaxKind.MinusToken &&
+          ts.isNumericLiteral(operand.operand)) return Number(operand.operand.text) === 0 ? undefined : text;
       if (/^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*$/.test(text) && !text.split('.').includes('NaN') &&
           !/^(?:true|false|null|undefined|this|Infinity)$/.test(text)) return text;
     }

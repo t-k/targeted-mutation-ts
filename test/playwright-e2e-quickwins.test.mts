@@ -253,7 +253,7 @@ test('text and Markdown both say which results are not confirmed and why the ses
   const report = pullRequestReport({ sessionFallbackReason: 'missing-test-records', sourceApplication: 'unconfirmed' });
   for (const output of [renderText(report as any), renderMarkdown(report as any), renderMarkdown(report as any, { summaryOnly: true })]) {
     assert.match(output, /1 survivor was decided on a warm webServer.*--verify-trials 1/);
-    assert.match(output, /Isolated fallback \(3\): 2 control-differs, 1 server-static\./);
+    assert.match(output, /Isolated fallback \(3 edits\): 2 control-differs, 1 server-static\./);
     assert.match(output, /Session fallback: some tests left no coverage record \(missing-test-records\)\./);
     assert.match(output, /no runtime switch observations were recorded and source-rewrite edits may not have reached the app/i);
   }
