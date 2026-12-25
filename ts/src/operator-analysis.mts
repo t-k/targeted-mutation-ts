@@ -1,3 +1,4 @@
+import { onlyUnstableVerdicts } from './cli-gate.mjs';
 import { sanitizeText } from './config-schema.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -989,6 +990,7 @@ export async function analyzeOperators(
     let out: SessionReport = shardSelection?.meta ? { ...report, shard: shardSelection.meta } : report;
     out = { ...out, timings: { ...(out.timings as Record<string, number> | undefined), totalMs: Date.now() - startedAt } };
     applyAfterFailedTrialTotals(out, runOptions);
+    if (out.evaluation === 'evaluated' && onlyUnstableVerdicts(out.mutants ?? [])) out.evaluation = 'incomplete';
     if (checkpointStore) {
       if (!signal?.aborted && out.evaluation === 'evaluated') checkpointStore.complete();
       const raw = checkpointStore.summary();

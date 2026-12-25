@@ -1,3 +1,4 @@
+import { onlyUnstableVerdicts } from './cli-gate.mjs';
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
 import { targetedRuleList } from './targeted-rules.mjs';
 import type { SourceLocation } from './types.mjs';
@@ -590,7 +591,7 @@ function describeBaseline(baseline: ReportedBaseline = {}): string[] {
       '  Try increasing the limit with --baseline-timeout <seconds> (or --timeout <seconds>), enabling --baseline-workers <N>, or narrowing the suite with --test <file|glob>.',
     ];
     if (baseline.output?.trim()) {
-      lines.push(...printable(baseline.output).trim().split('\n').slice(-10).map(line => `  ${line}`));
+      lines.push(...printable(baseline.output.replace(/\r\n/g, '\n')).trim().split('\n').slice(-10).map(line => `  ${line}`));
     }
     return lines;
   }
@@ -600,27 +601,43 @@ function describeBaseline(baseline: ReportedBaseline = {}): string[] {
     lines.push(`  FAILED ${printable(failed.file)} > ${printable(failed.name)}`);
     for (const failure of failed.failures ?? []) lines.push(`    ${firstLine(failure)}`);
   }
-  const seenFileErrorMessages = new Set();
+  const errorMessage = (value: unknown): string => printable(String(value).replace(/\r\n/g, '\n')).trim().split('\n')
+    .map(line => line.trim()).filter(line => line && !/^at\s/.test(line)).join('\n    ');
+  const displayError = (message: string): string => {
+    const parts = message.split('\n');
+    const omitted = parts.length - 20;
+    return omitted > 0 ? parts.slice(0, 20).join('\n') + `\n    ... ${omitted} line${omitted === 1 ? '' : 's'} omitted` : message;
+  };
+  const seenFileErrorMessages = new Set<string>();
+  const seenErrorTextLines = new Set<string>();
+  const recordSeenLines = (message: string): void => {
+    for (const part of message.split('\n')) {
+      const trimmed = part.trim();
+      if (trimmed) seenErrorTextLines.add(trimmed);
+    }
+  };
   for (const entry of baseline.fileErrors ?? []) {
-    const msg = firstLine(entry.message);
+    const msg = errorMessage(entry.message);
     seenFileErrorMessages.add(msg);
-    lines.push(`  ERROR ${printable(entry.file)}: ${msg}`);
+    recordSeenLines(msg);
+    lines.push(`  ERROR ${printable(entry.file)}: ${displayError(msg)}`);
   }
   const seenErrorLines = new Set(seenFileErrorMessages);
   for (const error of baseline.errors ?? []) {
-    const msg = firstLine(error);
+    const msg = errorMessage(error);
     if (seenErrorLines.has(msg)) continue;
     seenErrorLines.add(msg);
-    lines.push(`  ERROR ${msg}`);
+    recordSeenLines(msg);
+    lines.push(`  ERROR ${displayError(msg)}`);
   }
   const hasOpaqueWebServerError = Boolean(baseline.errors?.length) &&
     baseline.errors!.every(error => /config\.webServer/i.test(firstLine(error)));
   const hasVitestExit = baseline.status === 'error' && /^Vitest .* \(exit code /m.test(baseline.output ?? '');
   if (baseline.output?.trim() && (hasVitestExit ||
       (!baseline.failedTests?.length && !baseline.fileErrors?.length && (!baseline.errors?.length || hasOpaqueWebServerError)))) {
-    const outputLines = printable(baseline.output).trim().split('\n')
+    const outputLines = printable(baseline.output.replace(/\r\n/g, '\n')).trim().split('\n')
       .map(line => line.trimEnd())
-      .filter(line => !hasOpaqueWebServerError || (line.trim() && !seenErrorLines.has(line.trim())));
+      .filter(line => !hasOpaqueWebServerError || (line.trim() && !seenErrorTextLines.has(line.trim())));
     if (outputLines.length) {
       lines.push(...outputLines.slice(-20).map(line => `  ${line}`));
     }
@@ -850,6 +867,7 @@ interface FileSummaryRow {
   gaps: number;
   timeout: number;
   unreached: number;
+  unevaluated: number;
   other: number;
 }
 
@@ -859,7 +877,7 @@ function buildFileSummaryRows(mutants: ReportedMutant[], gaps: ReportedGap[]): F
     const key = printable(file || '(unknown)');
     let row = rows.get(key);
     if (!row) {
-      row = { file: key, edits: 0, killed: 0, priorKilled: 0, gaps: 0, timeout: 0, unreached: 0, other: 0 };
+      row = { file: key, edits: 0, killed: 0, priorKilled: 0, gaps: 0, timeout: 0, unreached: 0, unevaluated: 0, other: 0 };
       rows.set(key, row);
     }
     return row;
@@ -874,6 +892,8 @@ function buildFileSummaryRows(mutants: ReportedMutant[], gaps: ReportedGap[]): F
       row.timeout++;
     } else if (m.status === 'unreached') {
       row.unreached++;
+    } else if (m.status === 'unevaluated') {
+      row.unevaluated++;
     } else if (m.status !== 'survived') {
       row.other++;
     }
@@ -1068,6 +1088,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
       if (r.gaps > 0) parts.push(`${r.gaps} ${r.gaps === 1 ? 'gap' : 'gaps'}`);
       if (r.timeout > 0) parts.push(`${r.timeout} timeout`);
       if (r.unreached > 0) parts.push(`${r.unreached} unreached`);
+      if (r.unevaluated > 0) parts.push(`${r.unevaluated} unevaluated`);
       if (r.other > 0) parts.push(`${r.other} other`);
       lines.push(`  ${r.file.padEnd(maxFileLen)}  ${r.edits} edits (${parts.join(', ')})`);
     }
@@ -1179,6 +1200,10 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
   } else if (!isListed && mutants.length > 0 && mutants.every(m => m.status === 'unreached')) {
     lines.push(`Note: no test reached any of the ${plural(mutants.length, 'selected edit')}; the selected tests never run this code. ` +
       'Select tests that do (--config, --test), or evaluate them in a second run with --skip-killed-from.');
+  }
+  if (report.evaluation === 'incomplete' && !report.interrupted && onlyUnstableVerdicts(mutants)) {
+    const count = mutants.filter(m => m.evidence !== 'prior-report' && m.status === 'unstable').length;
+    lines.push(`Evaluation incomplete: ${count} ${count === 1 ? 'edit was' : 'edits were'} unstable and no edit in this run reached a stable verdict. Test names may change between runs.`);
   }
   if (report.instrumented?.hint) {
     lines.push(`Note: ${firstLine(report.instrumented.hint)}`);

@@ -154,7 +154,7 @@ test('runner output is shown only when nothing more specific explains a baseline
   const header = 'The test suite did not pass before any edit (baseline error). Fix it and run again.';
   assert.equal(renderText({ evaluation: 'baseline_error', baseline: { status: 'error', output: '  \n' } }), header);
   assert.equal(renderText({ evaluation: 'baseline_error', baseline: { status: 'error', output, errors: ['\n  Unhandled rejection  \nstack'] } }),
-    `${header}\n  ERROR Unhandled rejection`);
+    `${header}\n  ERROR Unhandled rejection\n    stack`);
   assert.equal(renderText({ evaluation: 'baseline_error', baseline: { status: 'error', output, errors: [' \n '],
     failedTests: [{ file: 'a', name: 'b', failures: [] }] } }), `${header}\n  FAILED a > b\n  ERROR `);
 });

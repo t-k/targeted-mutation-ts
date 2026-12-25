@@ -85,3 +85,9 @@ export function evaluateAnalyzeGate(input: AnalyzeGateInput): AnalyzeGateDecisio
 
   return { gateActive, exitCode, gateReason, requireExercisedError, gate };
 }
+
+export function onlyUnstableVerdicts(mutants: readonly { status?: string; evidence?: string }[]): boolean {
+  const current = mutants.filter(m => m.evidence !== 'prior-report');
+  return current.some(m => m.status === 'unstable') &&
+    !current.some(m => m.status === 'error' || m.status === 'killed' || m.status === 'survived' || m.status === 'timeout');
+}

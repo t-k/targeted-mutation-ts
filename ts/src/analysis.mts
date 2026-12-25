@@ -668,14 +668,28 @@ export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): s
   }
   // A run that ended at its first failure lists fewer tests, or lists tests it did not start as skipped. The tests
   // that ran must still be those of the baseline. A run that passed must have run them all.
-  const bailed = run.status === 'failed' && run.bailed === true && runTests.some((test) => test.status === 'failed');
-  const inventoryDiffers = bailed ? new Set(runTests.map(identity)).size !== runTests.length : runTests.length !== baselineTests.size;
-  const expectedAfterPass = bailed ? ['failed', 'passed', 'skipped'] : ['failed', 'passed'];
-  if (inventoryDiffers || runTests.some((test) => {
-    const original = baselineTests.get(identity(test));
-    return !original || original.name !== test.name || original.browser !== test.browser ||
-      (original.status === 'passed' ? !expectedAfterPass.includes(test.status ?? '') : original.status !== test.status);
-  })) return 'unstable';
+  const failedTest = run.status === 'failed' && runTests.some(test => test.status === 'failed');
+  const bailed = failedTest && run.bailed === true;
+  if (!bailed && runTests.length !== baselineTests.size) return 'unstable';
+  // A title can include a value computed by the edit. Only tolerate changes with a real
+  // failure and a complete inventory, even when the runner was configured to bail.
+  const allowRenames = failedTest && !run.failedLoadFiles?.length &&
+    runTests.length === baseline.tests?.length && runTests.length === baselineTests.size;
+  let renamed = false;
+  let skippedAfterPass = false;
+  for (const test of runTests) {
+    const id = identity(test);
+    const original = baselineTests.get(id);
+    if (!original || original.browser !== test.browser) return 'unstable';
+    baselineTests.delete(id); // A duplicate cannot stand in for a missing test.
+    if (original.name !== test.name) {
+      if (!allowRenames || !test.id || !test.file) return 'unstable';
+      renamed = true;
+    }
+    if (original.status === 'passed' && test.status === 'skipped' && bailed) skippedAfterPass = true;
+    else if (original.status === 'passed' ? !['failed', 'passed'].includes(test.status ?? '') : original.status !== test.status) return 'unstable';
+  }
+  if (renamed && skippedAfterPass) return 'unstable';
   return run.status === 'passed' ? 'survived' : 'killed';
 }
 

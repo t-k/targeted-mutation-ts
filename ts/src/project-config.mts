@@ -514,6 +514,26 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
         if (testExclude.length && st.isDirectory()) {
           throw new Error(`--test exclusions cannot narrow the directory ${entry}: pass a glob of its test files instead`);
         }
+        if (st.isDirectory()) {
+          let hint = '';
+          if (!hasGlobPattern(entry) && !/[()!+@\\}]/.test(entry)) {
+            try {
+              const suffixes = new Set<string>();
+              for (const file of readdirSync(resolve(root, entry), { withFileTypes: true })) {
+                const suffix = file.isFile() && file.name.match(/\.(?:test|spec)\.[cm]?[jt]sx?$/)?.[0];
+                if (suffix) suffixes.add(suffix);
+              }
+              if (suffixes.size) {
+                const prefix = entry.replace(/\/+$/, '') + '/**/*';
+                const globs = [...suffixes].sort().slice(0, 2).map(suffix => JSON.stringify(prefix + suffix));
+                hint = ` (try ${globs.join(' or ')})`;
+              }
+            } catch {
+              // An unreadable directory still gets the general diagnostic.
+            }
+          }
+          throw new Error(`--test expects file paths or globs, not a directory: ${JSON.stringify(entry)}${hint}`);
+        }
         expandedTests.push(entry);
       }
     }

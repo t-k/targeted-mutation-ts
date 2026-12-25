@@ -197,7 +197,7 @@ npx targeted-mutation analyze --baseline tmt-baseline.json --require-exercised .
 > |------|---------|
 > | `130` / `143` | Interrupted by `SIGINT` / `SIGTERM`; the partial report is still written. |
 > | `1` | An error: wrong arguments or project configuration, a failing baseline, a source file that does not parse, or `--require-exercised` not met. |
-> | `3` | The run is `incomplete`: the trial of some edit broke down (`error`) or was never finished, so the report cannot say that there are no other gaps. `--write-baseline` writes nothing. `--no-fail-on-gaps` does not change this. An edit that no test reaches, or whose file no test loads (`unevaluated` with that reason), does not make a run incomplete. |
+> | `3` | The run is `incomplete`: the trial of some edit broke down (`error`), was never finished, or every evaluated edit in the run was `unstable` with no definitive verdict, so the report cannot say that there are no other gaps. `--write-baseline` writes nothing. `--no-fail-on-gaps` does not change this. An edit that no test reaches, or whose file no test loads (`unevaluated` with that reason), does not make a run incomplete. |
 > | `2` | One or more test gaps remain (after `--baseline`). This is the default; `--no-fail-on-gaps` or `"failOnGaps": false` in the project configuration turns it off. |
 > | `0` | None of the above. Also `--list`. |
 >
