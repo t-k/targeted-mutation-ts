@@ -93,3 +93,10 @@ export function onlyUnstableVerdicts(mutants: readonly { status?: string; eviden
   return current.some(m => m.status === 'unstable') &&
     !current.some(m => m.status === 'error' || m.status === 'killed' || m.status === 'survived' || m.status === 'timeout');
 }
+
+export const unloadedReason = 'Source file was not loaded by the baseline tests';
+export const survivorReason = 'An edit survived source-rewrite testing but remains unevaluated.';
+
+export function hasUnevaluatedSurvivor(mutants: readonly { status?: string; sourceVerdict?: unknown; baselineUnloaded?: unknown }[]): boolean {
+  return mutants.some(m => m.status === 'unevaluated' && m.sourceVerdict === 'survived' && m.baselineUnloaded !== true);
+}

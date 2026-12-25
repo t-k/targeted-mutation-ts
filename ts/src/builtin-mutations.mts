@@ -35,6 +35,7 @@ interface TsNode {
   operator: number;
   operand: TsNode;
   expression: TsNode;
+  type: TsNode;
   argumentExpression: TsNode;
   arguments: TsNode[] & { pos: number };
   condition: TsNode;
@@ -544,6 +545,7 @@ export function collectMutations(
   // Suppression decisions count the full scan, independent of the requested lines.
   let candidates = 0;
   let live = 0;
+  let insideAsExpression = false;
   // Code that a probe does not evaluate again (the index in `list[list.length - 1]`) holds no edit of its own.
   const unprobed: [number, number][] = [];
   function fullySelected(node: TsNode): boolean {
@@ -556,6 +558,8 @@ export function collectMutations(
   // Targeted edits run before condition edits on the same node.
   const activeConstants = new Set<string>();
   function add(name: string, node: TsNode, replacement: string, placement?: PlacementInfo, extra?: MutationExtra, from?: StrykerDirectiveRule | null): void {
+    // Preserve the Stryker skip even in full, except for the boundary used by focused analysis.
+    if (insideAsExpression && !extra?.targeted && !extra?.boundaryRule && extra?.shift === undefined) return;
     if (excludedRuleSet.has(name)) return;
     const start = begin(node);
     if (extra?.targeted && unprobed.some(([from, to]) => from <= start && node.end <= to)) return;
@@ -1077,7 +1081,15 @@ export function collectMutations(
   function probed(node: TsNode, operator: string, operands: TsNode[], shared: Record<string, unknown> = {}) {
     // The probe stands where the expression stands, inside its own parentheses: what encloses them (a template
     // tag, `delete`) still applies to what the probe gives.
-    const statement = ts.isExpressionStatement(node.parent);
+    // A probe call cannot itself carry a const assertion (TS1355). Replace the assertion
+    // along with a whole literal, leaving assertions around nested edits intact.
+    let placement = node;
+    if (ts.isArrayLiteralExpression(node) || ts.isObjectLiteralExpression(node)) {
+      let parent = node.parent;
+      while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
+      if ((ts.isAsExpression(parent) || ts.isTypeAssertionExpression(parent)) && source(parent.type) === 'const') placement = parent;
+    }
+    const statement = ts.isExpressionStatement(placement.parent);
     const boolean = onlyTruthUsed(node);
     const spans: ByteSpan[] = operands.map(operand => [begin(operand), operand.end]);
     const canAbsorb = ['===', '!==', '==', '!='].includes(operator) || Boolean(shared.pureRightGuard);
@@ -1089,8 +1101,8 @@ export function collectMutations(
         selectionSpan?: ByteSpan;
         [key: string]: unknown;
       };
-      return add(rule, node, replacement, { kind: 'observed', placement: [begin(node), node.end], statement,
-        leading: !statement && begin(node) === statementStart, mutated: ` ${replacement} ` },
+      return add(rule, node, replacement, { kind: 'observed', placement: [begin(placement), placement.end], statement,
+        leading: !statement && begin(placement) === statementStart, mutated: ` ${replacement} ` },
       { targeted: { operator, form, boolean, left: source(operands[0]), ...(guardInfo ?? {}), ...shared, ...targetedMore }, operands: spans,
         ...(reportOffset === undefined ? {} : { reportOffset }),
         ...(selectionSpan === undefined ? {} : { selectionSpan }),
@@ -2534,6 +2546,15 @@ export function collectMutations(
     readDirectives(node);
     // StrykerJS decides a statement's removal when it enters the statement, before comments inside it are read.
     const ruleOnEntry = rule;
+    if (targeted && ts.isAsExpression(node)) {
+      const outer = insideAsExpression;
+      insideAsExpression = true;
+      visit(node.expression);
+      insideAsExpression = outer;
+      rule = ruleOnEntry;
+      skips++;
+      return;
+    }
     if (skipped(node)) {
       const parent = node.parent;
       const direct = ts.isSatisfiesExpression?.(parent) || ts.isTypeAssertionExpression(parent) || ts.isHeritageClause(parent);

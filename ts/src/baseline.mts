@@ -1418,7 +1418,7 @@ export function carryPriorSurvivors<T extends BaselineReport>(result: T, priorSu
   }
   if (!carried.size) return result;
   const fromPrior = (mutant: BaselineMutant, source: string): BaselineMutant => {
-    const { sourceVerdict, reachedTests, statusReason, ...rest } = mutant;
+    const { sourceVerdict, reachedTests, statusReason, baselineUnloaded, ...rest } = mutant;
     return { ...rest, status: 'survived', evidence: 'prior-report', priorSurvived: { source } };
   };
   const mutants: BaselineMutant[] = [];

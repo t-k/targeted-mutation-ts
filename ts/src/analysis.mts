@@ -1,3 +1,4 @@
+import { hasUnevaluatedSurvivor, survivorReason, unloadedReason } from './cli-gate.mjs';
 import { inventoryReason } from './test-inventory.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -464,6 +465,7 @@ interface PreparedTrials {
   skips: Set<number>;
   subjects?: AnalysisSubject[];
   sitesWithoutReliableCoverage?: Set<string>;
+  unloadedFiles?: Set<string>;
   observationsIncomplete?: boolean;
 }
 
@@ -1856,6 +1858,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
 }
 
 function finishRewrites(report: AnalysisReportState, options: AnalysisOptions) {
+  if (report.evaluation === 'evaluated' && hasUnevaluatedSurvivor(report.mutants)) report.evaluation = 'incomplete';
   if (options.signal?.aborted) {
     report.interrupted = true;
     report.evaluation = 'incomplete';
@@ -2419,7 +2422,14 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     })
     : rawTrials) as Array<FocusedTrial & PlannedTrial>;
   const skips = leanSkips(trials, baseline, !!options.deterministic, coverage);
-  return { root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects };
+  // Each observation already accounts for load markers and hits at sibling sites in the file.
+  const unloadedFiles = new Set<string>();
+  if (trace) {
+    for (const trial of rawTrials) {
+      if (!trial.observation.loaded) unloadedFiles.add(trial.site.location.file);
+    }
+  }
+  return { root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, unloadedFiles };
 }
 
 // Prepares focused comparison trials (boundaries, integer thresholds, variable-RHS margins, displaced thresholds,
@@ -2491,8 +2501,10 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
   }
   const serverStaticKeys = new Set((recordedBaseline.serverStaticComparisonKeys as Iterable<string> | undefined) ?? []);
   const sitesWithoutReliableCoverage = new Set<string>();
+  const unloadedFiles = new Set<string>();
   for (const subject of subjects) {
     const knownUnloaded = switchFiles.has(subject.file) && !loadedFiles.has(subject.file);
+    if (knownUnloaded || (loadedFiles.size > 0 && !loadedFiles.has(subject.file))) unloadedFiles.add(subject.file);
     for (const site of subject.sites) {
       const at = (site.operatorEdit ?? site.edit)[0];
       const key = `${subject.file}:${at}`;
@@ -2521,7 +2533,7 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
       ? { ...trial, observation: { ...trial.observation, complete: false } }
       : trial);
   const skips = leanSkips(eligibleTrials, baseline, !!(options.deterministic && deterministicStable && !observationsIncomplete), coverage);
-  return { root, report, options, attempt, baseline, traced: { status: 'passed', trace }, trace, trials, skips, subjects, specification, sitesWithoutReliableCoverage, observationsIncomplete };
+  return { root, report, options, attempt, baseline, traced: { status: 'passed', trace }, trace, trials, skips, subjects, specification, sitesWithoutReliableCoverage, unloadedFiles, observationsIncomplete };
 }
 
 // Runs the planned trials. `settled` answers a trial that another run already decided: it returns
@@ -2534,7 +2546,7 @@ type CheckedPreparation<T> = T & {
   [K in keyof T as string extends K ? never : K extends string ? Exclude<K, keyof CompletionInput> : never]: never;
 };
 export async function completeAnalysis<Prepared extends CompletionInput>(prepared: CheckedPreparation<Prepared>, settled?: (trial: never) => object | null | undefined): Promise<AnalysisReportState>;
-export async function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, sitesWithoutReliableCoverage, observationsIncomplete = false }: PreparedTrials, settled: (trial: never) => object | null | undefined = () => undefined): Promise<AnalysisReportState> {
+export async function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, sitesWithoutReliableCoverage, unloadedFiles, observationsIncomplete = false }: PreparedTrials, settled: (trial: never) => object | null | undefined = () => undefined): Promise<AnalysisReportState> {
   report.evaluation = 'evaluated';
   let plainFallbackBaseline: RunResult | null = null;
   const inputByFile = new Map<string, Buffer>((subjects ?? []).map((subject) => [subject.file, subject.input]));
@@ -2717,8 +2729,9 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
         result.statusReason = report.instrumented!.statusReason;
       }
       if (result.status === 'unreached') delete result.reachedTests;
-      else if (result.status === 'unevaluated' && !result.statusReason) {
-        result.statusReason = 'Source file was not loaded by the baseline tests';
+      else if (result.status === 'unevaluated') {
+        if (trace && unloadedFiles?.has(site.location.file)) result.baselineUnloaded = true;
+        result.statusReason ??= result.baselineUnloaded ? unloadedReason : survivorReason;
       }
     }
     if (audit) {

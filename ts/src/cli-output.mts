@@ -1,7 +1,7 @@
 import { sanitizeText } from './config-schema.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { inventoryPrefix } from './test-inventory.mjs';
-import { onlyUnstableVerdicts } from './cli-gate.mjs';
+import { hasUnevaluatedSurvivor, onlyUnstableVerdicts, survivorReason } from './cli-gate.mjs';
 import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
 import { targetedRuleList } from './targeted-rules.mjs';
 import type { FunctionSummaryRow, SourceLocation } from './types.mjs';
@@ -1280,6 +1280,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     lines.push(`Note: no test reached any of the ${plural(mutants.length, 'selected edit')}; the selected tests never run this code. ` +
       'Select tests that do (--config, --test), or evaluate them in a second run with --skip-killed-from.');
   }
+  if (report.evaluation === 'incomplete' && hasUnevaluatedSurvivor(mutants)) lines.push('Evaluation incomplete: ' + survivorReason);
   if (report.evaluation === 'incomplete' && !report.interrupted && onlyUnstableVerdicts(mutants)) {
     const unstable = mutants.filter(m => m.evidence !== 'prior-report' && m.status === 'unstable');
     const count = unstable.length;

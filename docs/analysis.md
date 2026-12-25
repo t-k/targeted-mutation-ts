@@ -63,6 +63,8 @@ The JSON report gives elapsed times in milliseconds under `timings`. `totalMs` c
 
 `mutants[].durationMs` records elapsed milliseconds for an executed mutation, including both warm and isolated attempts on fallback. It is absent for unexecuted mutations, including edits skipped by coverage and verdicts reused from prior reports or checkpoints.
 
+If an edit survived a source rewrite but remains `unevaluated`, the evaluation is `incomplete` (exit 3) even with no gaps. Edits in files known to be unloaded by the baseline tests are exempt.
+
 In a Playwright session, a managed web server that does not stop or start for an isolated trial is such a breakdown: the trial is `error`, the session is reported with `sessionFailure`, and the evaluation is `incomplete`. When each trial is one source rewrite (`--runner playwright --audit`, or a session that fell back), the run does not record which edits the tests reached, so `--require-exercised` counts only kills there. A survivor that `--spec` does not name is reported like any other. A server that does not stop after a trial makes the trial an `error` unless a test had already failed; the kill is then checked without the edit like any other isolated kill, and the session is still reported incomplete.
 
 On `--runner node`, a trial that fails through an `uncaughtException`, an `unhandledRejection` or a failed hook is a kill: the baseline passed, so the suite reacted to the edit. A recognized runtime exception such as a `TypeError` during loading or a nonzero exit from a file-only test also counts as a kill. Signals, syntax errors, missing modules and environment failures remain errors. These failures in the baseline are baseline errors.

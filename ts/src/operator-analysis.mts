@@ -1,4 +1,4 @@
-import { onlyUnstableVerdicts } from './cli-gate.mjs';
+import { hasUnevaluatedSurvivor, onlyUnstableVerdicts } from './cli-gate.mjs';
 import { sanitizeText } from './config-schema.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -1015,7 +1015,7 @@ export async function analyzeOperators(
       out.audit = { reexecuted: out.mutants.filter(m => (m.evidence === 'reexecuted' && m.status !== 'unevaluated') || m.auditStatus !== undefined).length };
     }
     applyAfterFailedTrialTotals(out, runOptions);
-    if (out.evaluation === 'evaluated' && onlyUnstableVerdicts(out.mutants ?? [])) out.evaluation = 'incomplete';
+    if (out.evaluation === 'evaluated' && (onlyUnstableVerdicts(out.mutants ?? []) || hasUnevaluatedSurvivor(out.mutants ?? []))) out.evaluation = 'incomplete';
     if (checkpointStore) {
       if (!signal?.aborted && out.evaluation === 'evaluated') checkpointStore.complete();
       const raw = checkpointStore.summary();
