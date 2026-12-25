@@ -1,5 +1,7 @@
 AGENTS.override.md
 CLAUDE.local.md
+.agents/
+.claude/
 
 docs.local/
 .worktree/
