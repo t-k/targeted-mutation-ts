@@ -1,8 +1,9 @@
+import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, relative, resolve, sep } from 'node:path';
+import { basename, dirname, matchesGlob, relative, resolve, sep } from 'node:path';
 import { gitignoredCopyExclusions, nodeTestScript } from './project-config.mjs';
-import { filterExcludedFiles, isPackageOutputDirectory, listSource, vitestIncludes, withoutTestFiles } from './scope.mjs';
+import { defaultVitestConfig, filterExcludedFiles, isPackageOutputDirectory, listSource, vitestIncludes, withoutTestFiles } from './scope.mjs';
 import { listCandidates } from './shard.mjs';
 import {
   canonicalPath, copyPathIsExcluded, DEFAULT_LARGE_COPY_BYTES, DEFAULT_LARGE_COPY_FILES, formatBytes, isLinkedWorktree,
@@ -75,6 +76,7 @@ interface PackageManifest {
 
 const VITEST_CONFIG = /^(?:vite|vitest)(?:\.[^.]+)*\.config\.[cm]?[jt]s$|^vitest\.workspace\.(?:[cm]?[jt]s|json)$/i;
 const PLAYWRIGHT_CONFIG = /^playwright(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
+const ROOT_TEST = /^test\.[cm]?[jt]s$/;
 const NAMED_TEST = /\.(?:test|spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const SCRIPT_FILE = /(?<!\.d)\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const TEST_DIRECTORIES = new Set(['test', 'tests', '__tests__']);
@@ -170,10 +172,48 @@ function detectRunner(root: string, manifest: PackageManifest, requested: string
 }
 
 function importsNodeTest(root: string, file: string): boolean {
-  return [...withoutComments(readText(resolve(root, file))).matchAll(IMPORT_SPECIFIER)].some(match => match[2] === 'node:test');
+  const text = readText(resolve(root, file));
+  if (!text.includes('node:test')) return false;
+  const ts: typeof import('typescript') = loadTypeScript();
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  function imports(node: import('typescript').Node): boolean {
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly &&
+        ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === 'node:test') return true;
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        ts.isIdentifier(node.expression) && node.expression.text === 'require') &&
+        node.arguments.length && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === 'node:test') return true;
+    return Boolean(ts.forEachChild(node, imports));
+  }
+  return imports(tree);
+}
+
+function externalTsconfig(root: string): boolean {
+  const text = readText(resolve(root, 'tsconfig.json'));
+  if (!text) return false;
+  const config = loadTypeScript().parseConfigFileTextToJson('tsconfig.json', text).config;
+  const paths = [config?.extends].flat();
+  if (Array.isArray(config?.references)) for (const ref of config.references) paths.push(ref?.path);
+  return paths.some(path => typeof path === 'string' && relative(root, resolve(root, path)).split(sep)[0] === '..');
+}
+
+function browserEnabled(file: string): boolean {
+  const text = readText(file);
+  if (!text.includes('browser')) return false;
+  const ts: typeof import('typescript') = loadTypeScript();
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  function property(node: import('typescript').Node, name: string): node is import('typescript').PropertyAssignment {
+    return ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === name;
+  }
+  function visit(node: import('typescript').Node): boolean {
+    if (property(node, 'browser') && ts.isObjectLiteralExpression(node.initializer) &&
+        node.initializer.properties.some(p => property(p, 'enabled') && p.initializer.kind === ts.SyntaxKind.TrueKeyword)) return true;
+    return Boolean(ts.forEachChild(node, visit));
+  }
+  return visit(tree);
 }
 
 interface ProjectFiles {
+  browser: boolean;
   tests: string[];
   copy: DoctorReport['size']['copy'];
 }
@@ -184,9 +224,15 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
   const byTop = new Map<string, { path: string; bytes: number; files: number }>();
   const tests: string[] = [];
+  const activeConfig = options.config ?? defaultVitestConfig(runner.configFiles);
+  const workspaceConfigs = !options.config ? runner.configFiles.filter(file => /^vitest\.workspace\.[cm]?[jt]s$/i.test(file)) : [];
+  const configs = [...(activeConfig ? [activeConfig] : []), ...workspaceConfigs];
+  let browser = runner.name === 'vitest' && configs.some(file => browserEnabled(resolve(root, file)));
+  const projects: string[] = [];
+  const rootTests: string[] = [];
   const nodeCandidates: string[] = [];
-  const includes = runner.name === 'vitest' ? (options.config ? [options.config] : runner.configFiles)
-    .flatMap(file => vitestIncludes(resolve(root, file), root)) : [];
+  const includes = runner.name === 'vitest' ? configs
+    .flatMap(file => vitestIncludes(resolve(root, file), root, pattern => projects.push(pattern))) : [];
   let files = 0;
   let bytes = 0;
   const walk = (dir: string, output: boolean): void => {
@@ -207,6 +253,12 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
         total.files++;
         byTop.set(top, total);
         if (output) continue;
+        if (!browser && runner.name === 'vitest' && SCRIPT_FILE.test(file) &&
+            projects.some(pattern => matchesGlob(path, pattern) || VITEST_CONFIG.test(entry.name) && matchesGlob(dir, pattern))) browser = browserEnabled(path);
+        if (ROOT_TEST.test(file) && importsNodeTest(root, file)) {
+          rootTests.push(file);
+          continue;
+        }
         // node:test takes every script of a test directory; the other runners go by the name.
         const named = NAMED_TEST.test(file);
         if (named || (SCRIPT_FILE.test(file) && includes.some(matches => matches(path)))) tests.push(file);
@@ -216,17 +268,17 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   };
   walk(root, false);
   if (runner.name === 'unknown' || runner.name === 'vitest') {
-    const evidence = (options.test?.length ? options.test : [...tests, ...nodeCandidates]).slice(0, MAX_SCANNED_TESTS)
+    const evidence = (options.test?.length ? options.test : [...rootTests, ...tests, ...nodeCandidates]).slice(0, MAX_SCANNED_TESTS)
       .find(file => importsNodeTest(root, file));
     if (evidence && (runner.name === 'unknown' || runner.evidence.every(item => item === 'vitest in package.json'))) {
       if (runner.name === 'vitest') runner.others.push('vitest');
       Object.assign(runner, { name: 'node', configFiles: [], version: process.versions.node, installed: true, evidence: [`${evidence} imports node:test`] });
     } else if (evidence && !runner.others.includes('node')) runner.others.push('node');
   }
-  if (runner.name === 'node') tests.push(...nodeCandidates);
+  if (runner.name === 'node') tests.push(...rootTests, ...nodeCandidates);
   const byBytes = bytes >= DEFAULT_LARGE_COPY_BYTES || files < DEFAULT_LARGE_COPY_FILES;
   const largest = [...byTop.values()].sort((a, b) => (byBytes ? b.bytes - a.bytes : b.files - a.files)).slice(0, 3);
-  return { tests: tests.sort(), copy: { files, bytes, largest } };
+  return { browser, tests: tests.sort(), copy: { files, bytes, largest } };
 }
 
 // Counts the edits of the targeted profile, file by file, until the time is used up. Large projects are sampled evenly.
@@ -308,9 +360,12 @@ function missingSelfExport(root: string, tests: string[], manifest: PackageManif
   }
 }
 
-function vitestWarnings(runner: DoctorReport['runner'], config: string, scripts: string): DoctorWarning[] {
+function vitestWarnings(runner: DoctorReport['runner'], config: string, scripts: string, browser: boolean): DoctorWarning[] {
   const warnings: DoctorWarning[] = [];
-  if (runner.version && !/^[45]\./.test(runner.version)) {
+  if (runner.version && /^[012]\./.test(runner.version)) {
+    warnings.push({ code: 'vitest-version', level: 'warning', message: `Vitest ${printable(runner.version)} lacks onTestRunEnd, which the TMT reporter requires.`,
+      suggestion: 'Upgrade to Vitest 3 or later before running analysis.' });
+  } else if (runner.version && !/^[45]\./.test(runner.version)) {
     warnings.push({ code: 'vitest-version', level: 'warning', message: `Vitest ${printable(runner.version)} is installed. Edits share a warm session on Vitest 4 and 5 only; on others every edit starts the suite again.`,
       suggestion: 'Upgrade Vitest, or keep the scope to a few files.' });
   }
@@ -318,8 +373,8 @@ function vitestWarnings(runner: DoctorReport['runner'], config: string, scripts:
     warnings.push({ code: 'vitest-no-isolate', level: 'warning', message: 'The project sets isolate: false. Its baseline runs that way, but each edit runs in isolated workers: trials take longer than a usual run, and a test file that needs state another one leaves behind cannot be judged.',
       suggestion: 'Start with one source file and --related.' });
   }
-  if (/\bbrowser\s*:\s*\{[^}]*\benabled\s*:\s*true\b/.test(config)) {
-    warnings.push({ code: 'vitest-browser', level: 'warning', message: 'Browser mode is enabled. It has no warm session, so every edit starts the suite again.',
+  if (browser) {
+    warnings.push({ code: 'vitest-browser', level: 'warning', message: 'Browser mode is enabled. Install the configured browser (such as Chromium) before running tests. Each edit starts a fresh suite.',
       suggestion: 'Point --config at a configuration without browser mode if the sources allow it.' });
   }
   if (/\bglobalSetup\s*:/.test(config) || /\bfileParallelism\s*:\s*false\b/.test(config)) {
@@ -350,7 +405,9 @@ interface RecommendationInput {
 
 function recommend({ project, runner, tests, requested, estimate, copyFlags }: RecommendationInput): DoctorReport['recommended'] {
   const runnerFlags = runner === 'vitest' ? [] : ['--runner', runner];
-  const tail = [...copyFlags, '--progress'];
+  const rootTests = runner === 'node' ? tests.filter(file => ROOT_TEST.test(file)) : [];
+  const pinned = rootTests.length === tests.length ? rootTests : [];
+  const tail = [...pinned.flatMap(file => ['--test', file]), ...copyFlags, '--progress'];
   if (runner === 'unknown' || !estimate.perFile.length) {
     return { command: command('analyze', project, ...requested, '--list'),
       reason: runner === 'unknown' ? 'No supported test runner was found; --list shows the edits without running tests.' : 'No edit was found in the scope; --list shows what was looked at.' };
@@ -366,7 +423,7 @@ function recommend({ project, runner, tests, requested, estimate, copyFlags }: R
   const [first] = [...(withTest.length ? withTest : estimate.perFile)].sort((a, b) => distance(a) - distance(b) || (a.file < b.file ? -1 : 1));
   const test = matchingTest(first.file, tests);
   return {
-    command: command('analyze', project, first.file, ...runnerFlags, ...(runner === 'vitest' ? ['--related'] : test ? ['--test', test] : []), ...tail),
+    command: command('analyze', project, first.file, ...runnerFlags, ...(runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', test] : []), ...tail),
     reason: `Starts with one file of ${plural(first.edits, 'edit')}${test ? ` that ${printable(test)} tests` : ''}. Widen the scope once this works.`,
   };
 }
@@ -378,7 +435,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const git = gitBase(root);
   const ignored = git.repository ? gitignoredCopyExclusions(root) : [];
   const appliedGitignore = options['copy-exclude-gitignore'] ? ignored : [];
-  const { tests: found, copy } = surveyFiles(root, options, runner, appliedGitignore);
+  const { tests: found, copy, browser } = surveyFiles(root, options, runner, appliedGitignore);
   const tests = options.test?.length ? options.test.map(posix) : found;
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...appliedGitignore]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
@@ -386,10 +443,13 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const scope = files.length ? files : sources;
   const estimate = estimateEdits(root, scope, options.scanBudgetMs ?? 10_000);
   const argument = options.projectArgument ?? '.';
-  const configText = [...new Set([...runner.configFiles, ...(options.config ? [options.config] : [])])].map(file => withoutComments(readText(resolve(root, file)))).join('\n');
+  const configText = (options.config ? [options.config] : runner.configFiles).map(file => withoutComments(readText(resolve(root, file)))).join('\n');
   const scriptText = Object.values(manifest.scripts ?? {}).filter(script => typeof script === 'string').join('\n');
 
   const warnings: DoctorWarning[] = [];
+  if (externalTsconfig(root)) warnings.push({ code: 'tsconfig-outside-root', level: 'warning',
+    message: 'tsconfig.json extends or references a path outside the trial copy.',
+    suggestion: 'Run from the monorepo root so the copy includes the referenced packages and configurations.' });
   if (runner.name === 'unknown') {
     warnings.push({ code: 'runner-unknown', level: 'warning', message: 'No Vitest, node:test or Playwright setup was found in this directory.',
       suggestion: manifest.workspaces ? 'This looks like a workspace root: run doctor on the package that holds the tests.' : 'Pass --runner vitest|node|playwright if the project uses one of them.' });
@@ -408,8 +468,8 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     message: `Found ${unsupported}. --runner node supports node:test and cannot interpret ${unsupported} assertions individually.`,
     suggestion: 'Use --list or select node:test files with --test.' });
   if (runner.name === 'vitest') {
-    warnings.push(...vitestWarnings(runner, configText, scriptText));
-    if (/^[1-3]\./.test(runner.version ?? '') && estimate.edits > SMALL_SCOPE_EDITS) {
+    warnings.push(...vitestWarnings(runner, configText, scriptText, browser));
+    if (/^3\./.test(runner.version ?? '') && estimate.edits > SMALL_SCOPE_EDITS) {
       warnings.push({ code: 'vitest-large-scope', level: 'info', message: `Vitest ${printable(runner.version)} starts a fresh suite for each of ${plural(estimate.edits, 'edit')}.`,
         suggestion: 'Start with one source file or use --shard 0/10.' });
     }

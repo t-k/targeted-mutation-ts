@@ -1,3 +1,4 @@
+import { trialNodeOptions, oomReason } from './trial-memory.mjs';
 import { environmentError, type SerializedError } from './node-test-events.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -109,6 +110,7 @@ export type NodeTestOutcome = {
 };
 
 export interface NodeTestSettings {
+  concurrency?: number;
   testFiles?: string[];
   timeout?: number;
   recordObservations?: boolean;
@@ -127,6 +129,15 @@ const ENVIRONMENT_ERRORS = new Set(['EADDRINUSE', 'EMFILE', 'ENFILE', 'ENOSPC', 
 
 // Classify structured events emitted by `node:test`'s `run()` into TMT's standard run outcome shape.
 export function classifyNodeTestEvents(report: NodeTestReport | null | undefined, exitCode: number | null, expectedFiles: string[] = [], { trial = false }: { trial?: boolean } = {}): NodeTestOutcome {
+  const outcome = classifyReport(report, exitCode, expectedFiles, trial);
+  if (outcome.status === 'error' && exitCode !== 0) {
+    const oom = oomReason(Object.values(report?.fileStderr ?? {}).join('\n'));
+    if (oom) return { ...outcome, statusReason: oom, errors: [oom] };
+  }
+  return outcome;
+}
+
+function classifyReport(report: NodeTestReport | null | undefined, exitCode: number | null, expectedFiles: string[], trial: boolean): NodeTestOutcome {
   if (!report || typeof report !== 'object' || !Array.isArray(report.events)) {
     return {
       status: 'error',
@@ -382,7 +393,7 @@ export function alignNodeTrial(run: { tests?: unknown[]; files?: unknown[] }, ba
 export function nodeTestCommand(
   rawRoot: string,
   temp: string,
-  { testFiles = [], timeout = 60_000, recordObservations = false, trial = false, bail = false }: NodeTestSettings = {},
+  { testFiles = [], timeout = 60_000, recordObservations = false, concurrency, trial = false, bail = false }: NodeTestSettings = {},
 ) {
   const root = canonicalPath(rawRoot);
   const testsToRun = [...new Set(testFiles.map(file => inside(root, file)))];
@@ -415,7 +426,8 @@ export function nodeTestCommand(
     ...copyEnvironment(temp),
     CI: 'true',
     NODE_ENV: 'test',
-    ...(obsDir ? { TMT_WORKSPACE: root, TMT_NODE_OBS_DIR: obsDir, NODE_OPTIONS: mergedNodeOptions } : {}),
+    ...(obsDir ? { TMT_WORKSPACE: root, TMT_NODE_OBS_DIR: obsDir } : {}),
+    NODE_OPTIONS: trialNodeOptions(mergedNodeOptions ?? baseNodeOptions, concurrency),
   };
   delete env.NODE_TEST_CONTEXT;
   // Marks the processes that `node:test` starts for the selected test files; the preload consumes it there.
@@ -474,10 +486,11 @@ function nodeTestOutcome(
       fileErrors: [],
     };
   }
+  const oom = () => result.status !== 0 && oomReason(output);
   if (result.error || !existsSync(report)) {
     return {
       status: 'error',
-      statusReason: result.error?.message ?? 'Node test runner did not produce a report',
+      statusReason: oom() || result.error?.message || 'Node test runner did not produce a report',
       output,
       tests: [],
       files: expectedFiles,
@@ -489,13 +502,15 @@ function nodeTestOutcome(
   try {
     const parsed = JSON.parse(readFileSync(report, 'utf8'));
     const classified = classifyNodeTestEvents(parsed, result.status, expectedFiles, { trial });
+    const reason = classified.status === 'error' && oom();
+    if (reason) classified.statusReason = reason;
     const observations = obsDir ? readNodeObservations(obsDir) : undefined;
     return { ...classified, output, ...(observations !== undefined ? { observations } : {}) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {
       status: 'error',
-      statusReason: `Invalid Node test report JSON: ${message}`,
+      statusReason: oom() || `Invalid Node test report JSON: ${message}`,
       output: output + '\n' + message,
       tests: [],
       files: expectedFiles,

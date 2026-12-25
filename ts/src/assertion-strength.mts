@@ -1602,7 +1602,7 @@ export async function strengthenAssertions(root: string, report: AssertionReport
       const text = readFileSync(inside(root, testFile), 'utf8');
       const names = tests.filter(test => test.file === testFile).map(test => test.name).filter((n): n is string => typeof n === 'string');
       // A replay that fails may leave external state behind, like any failed trial.
-      const attempt = hookAfterFailedRunsAsync(runnerFactory(root, [subject], { ...options, test: [testFile] }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options) as AttemptFn;
+      const attempt = hookAfterFailedRunsAsync(runnerFactory(root, [subject], { ...options, concurrency, test: [testFile] }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options) as AttemptFn;
       for (const call of weakCalls(text, testFile, gap.location.file, names, tsLib, resolveContext)) {
         if (calls.length >= 4) break;
         const id = `${testFile}:${call.start}`;

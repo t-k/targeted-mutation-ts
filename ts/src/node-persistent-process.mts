@@ -1,3 +1,4 @@
+import { trialNodeOptions } from './trial-memory.mjs';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { renameSync, writeFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
@@ -25,11 +26,12 @@ interface WorkerMessage {
 type Settled = WorkerReply | { broken: string };
 
 // One process and its two channels: requests go in, answers and its end come out.
-function startWorker(root: string, temp: string) {
+function startWorker(root: string, temp: string, concurrency: number) {
   const manifest = resolve(temp, 'node-persistent.json');
   const pidFile = resolve(temp, 'node-persistent.pid');
   writeFileSync(manifest, JSON.stringify({ workspace: root, parentPid: process.pid }), 'utf8');
   const env: NodeJS.ProcessEnv = { ...process.env, ...copyEnvironment(temp), CI: 'true', NODE_ENV: 'test' };
+  env.NODE_OPTIONS = trialNodeOptions(env.NODE_OPTIONS, concurrency);
   delete env.NODE_TEST_CONTEXT;
   delete env.TMT_NODE_TEST_FILE;
   const child: ChildProcess = spawn(process.execPath, [
@@ -119,12 +121,12 @@ function startWorker(root: string, temp: string) {
 }
 
 // A copy of the project with switches in its sources, and the process that works in it.
-export function openPersistentLane(project: string, sources: Array<{ file: string; output: string }>, copyOptions: CopyOptions): PersistentLane {
+export function openPersistentLane(project: string, sources: Array<{ file: string; output: string }>, copyOptions: CopyOptions, concurrency = 1): PersistentLane {
   const copy = createCopy(project, copyOptions);
   let worker: ReturnType<typeof startWorker>;
   try {
     for (const { file, output } of sources) writeFileSync(inside(copy.root, file), output);
-    worker = startWorker(copy.root, copy.temp);
+    worker = startWorker(copy.root, copy.temp, concurrency);
   } catch (error) {
     copy.dispose();
     throw error;
@@ -139,7 +141,7 @@ export function openPersistentLane(project: string, sources: Array<{ file: strin
     recycle() {
       const old = worker;
       replaced = replaced.then(() => old.stop())
-        .then(() => { worker = startWorker(copy.root, copy.temp); })
+        .then(() => { worker = startWorker(copy.root, copy.temp, concurrency); })
         .catch(() => { isUsable = false; });
     },
     async close() {

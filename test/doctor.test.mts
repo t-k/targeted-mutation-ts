@@ -262,3 +262,71 @@ test('a missing build requires every runtime export branch to be absent', t => {
     assert.ok(!codes(diagnoseProject(root)).includes('missing-build'));
   }
 });
+
+test('doctor recognizes root node:test entry points only with an import', t => {
+  for (const ext of ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts']) {
+    const file = 'test.' + ext;
+    for (const body of ["import test from 'node:test'", "require('node:test')", "// import 'node:test'\nconst x = 1", "const x = \"require('node:test')\""]) {
+      const report = diagnoseProject(makeProject(t, { 'src/age.ts': source, [file]: body }, {}));
+      const imported = /^(?:import|require)/.test(body);
+      assert.equal(report.runner.name, imported ? 'node' : 'unknown');
+      assert.equal(report.size.testFiles, Number(imported));
+      if (imported) assert.ok(report.recommended.command.includes('--runner node --test ' + file));
+    }
+  }
+});
+
+test('doctor warns about external tsconfig paths in JSONC', t => {
+  for (const field of ['"extends": "../base"', '"extends": ["./base", "../../shared"]', '"references": [{"path":"../lib"}]', '"references": [{"path":"./src/../lib"}]', '"extends": "@tsconfig/node"']) {
+    const report = diagnoseProject(makeProject(t, { 'tsconfig.json': '{ // config\n' + field + ', }' }));
+    assert.equal(codes(report).includes('tsconfig-outside-root'), field.includes('"..'), field);
+  }
+});
+
+test('doctor checks nested browser projects without running configuration', t => {
+  for (const enabled of [true, false]) {
+    const browser = 'browser: { provider: setup({}), enabled: ' + enabled + ' }';
+    for (const project of ["'packages/*'", '{ test: { ' + browser + ' } }']) {
+      const files = { 'vitest.config.ts': 'throw Error(); export default { test: { projects: [' + project + '] } }',
+        ...(project.startsWith("'") ? { 'packages/a/vitest.config.ts': 'throw Error(); export default { test: { ' + browser + ' } }' } : {}) };
+      assert.equal(codes(diagnoseProject(makeProject(t, files))).includes('vitest-browser'), enabled);
+    }
+  }
+});
+
+test('doctor follows explicitly named project configurations', t => {
+  const root = makeProject(t, {
+    'vitest.config.ts': "export default { test: { projects: ['./configs/web.ts'] } }",
+    'configs/web.ts': 'export default { test: { browser: { enabled: true } } }',
+  });
+  assert.ok(codes(diagnoseProject(root)).includes('vitest-browser'));
+});
+
+test('doctor only pins root node tests when they are the whole suite', t => {
+  const root = makeProject(t, { 'src/age.ts': source, 'test.js': "import 'node:test'" }, { scripts: { test: 'node --test' } });
+  assert.match(diagnoseProject(root).recommended.command, /--test test.js/);
+  mkdirSync(join(root, 'test'));
+  writeFileSync(join(root, 'test/age.test.js'), "import 'node:test'");
+  assert.doesNotMatch(diagnoseProject(root).recommended.command, /--test /);
+});
+
+test('doctor limits browser warnings to selected configs and referenced projects', t => {
+  const browser = 'export default {test:{browser:{enabled:true}}}';
+  const root = makeProject(t, { 'vitest.config.ts': browser, 'vite.config.ts': browser, 'examples/vitest.config.ts': browser,
+    'unit.ts': 'export default {}', 'web.ts': "export default {test:{projects:['packages/*']}}",
+    'packages/a/vitest.config.ts': browser });
+  for (const config of ['unit.ts', 'web.ts']) {
+    assert.equal(codes(diagnoseProject(root, [], { config })).includes('vitest-browser'), config === 'web.ts');
+  }
+  writeFileSync(join(root, 'vitest.config.ts'), 'export default {}');
+  assert.ok(!codes(diagnoseProject(root)).includes('vitest-browser'));
+});
+
+test('doctor identifies missing reporter support before Vitest 3', t => {
+  for (const version of ['0.34.6', '1.6.1', '2.1.9', '3.2.0']) {
+    const root = makeProject(t, { 'node_modules/vitest/package.json': JSON.stringify({ version }) }, vitestManifest, { modules: false });
+    const output = renderDoctor(diagnoseProject(root));
+    assert.equal(/onTestRunEnd/.test(output), !version.startsWith('3.'));
+    if (!version.startsWith('3.')) assert.match(output, /Upgrade to Vitest 3/);
+  }
+});
