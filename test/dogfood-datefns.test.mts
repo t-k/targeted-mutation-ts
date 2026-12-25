@@ -25,7 +25,7 @@ test('Vitest includes apply to discovery and glob expansion without executing co
 });
 
 test('count-only reach and named reach are distinct from missing reach', async () => {
-  const report = await strengthenAssertions('.', { diagnostics: [{ reachedBy: 197 }, { reachedTests: [{ file: 'test.ts' }] }, {}] }, {});
+  const report = await strengthenAssertions('.', { diagnostics: [{ reachedBy: 197 }, { reachedTests: [{ file: 'test.ts' }] }, {}] } as any, {});
   const summary = report.assertionSuggestions;
   assert.equal(summary.unsuggested.find(item => item.reason === 'no-reaching-test').count, 1);
   assert.ok(renderText({ diagnostics: [], assertionSuggestions: summary }).includes(summary.summary));

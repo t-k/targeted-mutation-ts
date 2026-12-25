@@ -132,6 +132,6 @@ test('audit progress excludes interrupted edits and retains runner failure detai
   const report = await completeAnalysis(prepared);
   assert.match(messages.at(-1), /Audit finished: 1\/2 settled/);
   assert.match(report.mutants.at(1).statusReason, /missing vitest.json/);
-  assert.match(renderText(report), /error .*\(missing vitest.json report\)/);
+  assert.match(renderText(report as any), /error .*\(missing vitest.json report\)/);
   assert.ok(report.timings.trialsMs >= 0);
 });
