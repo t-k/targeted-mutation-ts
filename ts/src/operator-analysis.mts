@@ -709,6 +709,8 @@ interface BaselineRecordedEvent {
   baseline: { status: string; tests: Array<TestCaseResult & { id?: string }> };
   deterministicStable?: unknown;
   comparisonRecords?: unknown[];
+  runtimeComparisonKeys?: string[];
+  runtimeSwitchFiles?: string[];
   serverStaticComparisonKeys?: unknown;
   deterministicCoverageByKey?: unknown;
 }
@@ -772,6 +774,8 @@ async function runPlaywrightTargetedSession(
         baseline: baseEvent.baseline,
         trace: rows,
         overflowSites,
+        runtimeComparisonKeys: baseEvent.runtimeComparisonKeys,
+        runtimeSwitchFiles: baseEvent.runtimeSwitchFiles,
         serverStaticComparisonKeys: baseEvent.serverStaticComparisonKeys,
         deterministicStable: baseEvent.deterministicStable,
         deterministicCoverageByKey: baseEvent.deterministicCoverageByKey,

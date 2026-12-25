@@ -909,6 +909,8 @@ async function runSession() {
       loadedComparisons: r.loadedComparisons,
       loadedFiles: r.loadedFiles,
     })),
+    runtimeComparisonKeys: [...shiftSwitches.keys()],
+    runtimeSwitchFiles: subjectFiles,
     ...(serverStaticComparisonKeys.length ? { serverStaticComparisonKeys } : {}),
     ...(deterministicStable !== undefined ? { deterministicStable } : {}),
     ...(deterministicCoverageByKey ? { deterministicCoverageByKey } : {}),

@@ -595,13 +595,6 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     trace: [],
   });
   const { rows: trace, overflowSites } = comparisonRecordsToTrace(normalized, passedTests, probePrep.subjects ?? []);
-  const focusedPrep = prepareAnalysisFromTrace(project, files, { ...options, runner: 'node' }, {
-    baseline,
-    trace,
-    overflowSites,
-    observationsIncomplete: hasUntrackedChild,
-  });
-
   // Build switch coverage lookup for comparison boundaries & shifts.
   const boundarySwitchByKey = new Map<string, string>();
   const shiftSwitchByKey = new Map<string, string>();
@@ -609,6 +602,15 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     if (m.operatorSwap) boundarySwitchByKey.set(`${m.location.file}:${m.operatorSwap.join(':')}`, m.id);
     if (m.parametric) shiftSwitchByKey.set(`${m.parametric.file}:${m.parametric.at}`, m.id);
   }
+
+  const focusedPrep = prepareAnalysisFromTrace(project, files, { ...options, runner: 'node' }, {
+    baseline,
+    trace,
+    overflowSites,
+    runtimeComparisonKeys: [...shiftSwitchByKey.keys()],
+    runtimeSwitchFiles: sources.map(({ file }) => file),
+    observationsIncomplete: hasUntrackedChild,
+  });
 
   const allSubjects = targets.map(({ file, input }) => ({
     file,
@@ -956,7 +958,10 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const trialIndexMap = new Map(focusedTrials.map((t, i) => [t, i]));
   // A survivor without recorded operands stands where the recording may have missed them.
   const undecidedSites = ((focusedPrep.subjects ?? []) as unknown as ScopeSubject[]).filter(({ file }) => undecided.has(file)).flatMap(({ sites }) => sites.map(site => site.id));
-  const standingPrep = undecidedSites.length ? { ...focusedPrep, serverStaticSites: new Set(undecidedSites) } : focusedPrep;
+  const standingPrep = undecidedSites.length ? {
+    ...focusedPrep,
+    sitesWithoutReliableCoverage: new Set([...(focusedPrep.sitesWithoutReliableCoverage ?? []), ...undecidedSites]),
+  } satisfies Parameters<typeof completeAnalysis>[0] : focusedPrep;
   const focusedPrepWithSampling = standingPrep.options && sampledPriorKeys.size
     ? { ...standingPrep, options: { ...standingPrep.options, sampledPriorKeys } }
     : standingPrep;

@@ -315,7 +315,7 @@ export function renderExplain(report: RenderableReport | null | undefined, query
       lines.push(`Note: ${singleLine(diag.note)}`);
     }
     if (Array.isArray(diag.tests) && diag.tests.length) {
-      lines.push('Differing tests:');
+      lines.push(diag.confidence === 'low' ? 'Evaluating tests:' : 'Differing tests:');
       for (const test of diag.tests.slice(0, 10)) {
         const name = formatTestLabel(test);
         const obs = (test as Exclude<ReportedTest, string>).operands ? ` (operands ${singleLine(JSON.stringify((test as Exclude<ReportedTest, string>).operands))})` : '';

@@ -468,11 +468,21 @@ export function selectScope(rawRoot: string, files: string[] = [], { config, run
   const ranges = new Map<string, Array<[number, number]>>();
   for (const entry of lines) {
     const match = /^(.*):(\d+)(?:-(\d+))?$/.exec(entry);
+    const commaHint = `Invalid --lines ${JSON.stringify(entry)}: specify one FILE:LINE or FILE:FROM-TO per flag. Repeat --lines for multiple ranges.`;
+    if (!match && /:\d+(?:-\d+)?,/.test(entry)) throw new Error(commaHint);
     if (match) match[3] ??= match[2];
     if (!match || !Number.isSafeInteger(+match[2]) || !Number.isSafeInteger(+match[3]) || +match[2] < 1 || +match[2] > +match[3]) {
       throw new Error(`Invalid --lines ${JSON.stringify(entry)}: expected FILE:N or FILE:FROM-TO`);
     }
-    const file = sourceFile(match[1]);
+    let file: string;
+    try {
+      file = sourceFile(match[1]);
+    } catch (error) {
+      if (/:\d+(?:-\d+)?,.+/.test(match[1]) && ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        throw new Error(commaHint, { cause: error });
+      }
+      throw error;
+    }
     const fromLine = +match[2];
     const toLine = +match[3];
     const totalLines = countLines(file);

@@ -463,7 +463,7 @@ interface PreparedTrials {
   trials: FocusedTrial[];
   skips: Set<number>;
   subjects?: AnalysisSubject[];
-  serverStaticSites?: Set<string>;
+  sitesWithoutReliableCoverage?: Set<string>;
   observationsIncomplete?: boolean;
 }
 
@@ -478,7 +478,7 @@ interface PlannedTrial {
 }
 
 // The callers keep their own views of the trials and subjects, so only the shared parts are named here.
-interface PreparedAnalysis {
+interface PreparedAnalysis extends Pick<PreparedTrials, 'sitesWithoutReliableCoverage'> {
   report: AnalysisReportState;
   options?: Record<string, unknown>;
   subjects?: Array<{ file: string; input: Buffer }>;
@@ -493,6 +493,8 @@ interface RecordedBaseline {
   deterministicStable?: unknown;
   observationsIncomplete?: unknown;
   overflowSites?: unknown;
+  runtimeComparisonKeys?: string[];
+  runtimeSwitchFiles?: string[];
   serverStaticComparisonKeys?: unknown;
   deterministicCoverageByKey?: unknown;
 }
@@ -2475,12 +2477,22 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
     : rawTrials) as Array<FocusedTrial & PlannedTrial>;
 
   const overflowSites = (recordedBaseline.overflowSites as Set<string> | undefined) ?? new Set<string>();
-  const serverStaticKeys = new Set((recordedBaseline.serverStaticComparisonKeys as Iterable<string> | undefined) ?? []);
-  const serverStaticSites = new Set<string>();
+  // A missing probe gives no reachability evidence. Keep the source rewrite verdict even if a sibling loaded the file.
+  const runtimeKeys = recordedBaseline.runtimeComparisonKeys && new Set(recordedBaseline.runtimeComparisonKeys);
+  const switchFiles = new Set(recordedBaseline.runtimeSwitchFiles ?? recordedBaseline.runtimeComparisonKeys?.map(key => key.slice(0, key.lastIndexOf(':'))));
+  const loadedFiles = new Set(trace?.flatMap(row => row.loadedFiles ?? []));
+  const loadedSites = new Set(trace?.flatMap(row => [...(row.loaded ?? []), ...(typeof row.site === 'string' ? [row.site] : [])]));
   for (const subject of subjects) {
+    if (subject.sites.some(site => loadedSites.has(site.id))) loadedFiles.add(subject.file);
+  }
+  const serverStaticKeys = new Set((recordedBaseline.serverStaticComparisonKeys as Iterable<string> | undefined) ?? []);
+  const sitesWithoutReliableCoverage = new Set<string>();
+  for (const subject of subjects) {
+    const knownUnloaded = switchFiles.has(subject.file) && !loadedFiles.has(subject.file);
     for (const site of subject.sites) {
       const at = (site.operatorEdit ?? site.edit)[0];
-      if (serverStaticKeys.has(`${subject.file}:${at}`)) serverStaticSites.add(site.id);
+      const key = `${subject.file}:${at}`;
+      if (serverStaticKeys.has(key) || (!knownUnloaded && runtimeKeys && !runtimeKeys.has(key))) sitesWithoutReliableCoverage.add(site.id);
     }
   }
   const coverage = new Map<string, Map<string, number>>();
@@ -2488,7 +2500,7 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
     const byKey = (recordedBaseline.deterministicCoverageByKey as Record<string, unknown> | undefined) ?? {};
     for (const subject of subjects) {
       for (const site of subject.sites) {
-        if (overflowSites.has(site.id) || serverStaticSites.has(site.id)) continue;
+        if (overflowSites.has(site.id) || sitesWithoutReliableCoverage.has(site.id)) continue;
         const at = (site.operatorEdit ?? site.edit)[0];
         const rawCounts = byKey[`${subject.file}:${at}`];
         if (!rawCounts || typeof rawCounts !== 'object') continue;
@@ -2501,11 +2513,11 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
     }
   }
   const eligibleTrials = trials.map(trial =>
-    (overflowSites.has(trial.site.id) || serverStaticSites.has(trial.site.id))
+    (overflowSites.has(trial.site.id) || sitesWithoutReliableCoverage.has(trial.site.id))
       ? { ...trial, observation: { ...trial.observation, complete: false } }
       : trial);
   const skips = leanSkips(eligibleTrials, baseline, !!(options.deterministic && deterministicStable && !observationsIncomplete), coverage);
-  return { root, report, options, attempt, baseline, traced: { status: 'passed', trace }, trace, trials, skips, subjects, specification, serverStaticSites, observationsIncomplete };
+  return { root, report, options, attempt, baseline, traced: { status: 'passed', trace }, trace, trials, skips, subjects, specification, sitesWithoutReliableCoverage, observationsIncomplete };
 }
 
 // Runs the planned trials. `settled` answers a trial that another run already decided: it returns
@@ -2513,8 +2525,12 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
 // `observationsIncomplete`: part of the suite ran where nothing was recorded (a child or Worker without the preload),
 // so a comparison without recorded operands may still have run and a surviving trial stands as survived.
 // Callers pass the prepared analysis through their own views of it, so the public signature leaves its parts open.
-export async function completeAnalysis<Prepared extends object>(prepared: Prepared, settled?: (trial: never) => object | null | undefined): Promise<AnalysisReportState>;
-export async function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, serverStaticSites, observationsIncomplete = false }: PreparedTrials, settled: (trial: never) => object | null | undefined = () => undefined): Promise<AnalysisReportState> {
+type CompletionInput = Partial<Record<keyof PreparedTrials | 'specification', unknown>> & Pick<PreparedTrials, 'sitesWithoutReliableCoverage'>;
+type CheckedPreparation<T> = T & {
+  [K in keyof T as string extends K ? never : K extends string ? Exclude<K, keyof CompletionInput> : never]: never;
+};
+export async function completeAnalysis<Prepared extends CompletionInput>(prepared: CheckedPreparation<Prepared>, settled?: (trial: never) => object | null | undefined): Promise<AnalysisReportState>;
+export async function completeAnalysis({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, sitesWithoutReliableCoverage, observationsIncomplete = false }: PreparedTrials, settled: (trial: never) => object | null | undefined = () => undefined): Promise<AnalysisReportState> {
   report.evaluation = 'evaluated';
   let plainFallbackBaseline: RunResult | null = null;
   const inputByFile = new Map<string, Buffer>((subjects ?? []).map((subject) => [subject.file, subject.input]));
@@ -2677,7 +2693,7 @@ export async function completeAnalysis({ root, report, options, attempt, baselin
     }
 
     // Operator edits are never traced, so reach is unknown and a surviving run stands as survived.
-    if (result.status === 'survived' && !site.unobserved && !serverStaticSites?.has(site.id) &&
+    if (result.status === 'survived' && !site.unobserved && !sitesWithoutReliableCoverage?.has(site.id) &&
         (report.instrumented!.stable === false || (trial.observation.rows.length === 0 && !observationsIncomplete))) {
       result.sourceVerdict = 'survived';
       result.status = report.instrumented!.stable === false ? 'unstable'

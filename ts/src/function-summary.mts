@@ -80,7 +80,10 @@ function enclosingFunction(ts: TypeScriptApi, tree: ts.SourceFile, position: num
   let found: { name: string; line: number } | null = null;
   const visit = (node: ts.Node): void => {
     if (position < node.getStart(tree) || position >= node.end) return;
-    const name = functionName(ts, node, tree, found !== null);
+    let name = functionName(ts, node, tree, found !== null);
+    if (name && found && ts.isMethodDeclaration(node) && ts.isObjectLiteralExpression(node.parent)) {
+      name = `${found.name}.${name}`;
+    }
     if (name) {
       const anchor = ts.isArrowFunction(node) || ts.isFunctionExpression(node) ? node.parent : node;
       found = { name, line: tree.getLineAndCharacterOfPosition(anchor.getStart(tree)).line + 1 };
