@@ -454,6 +454,15 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
       throw new Error(`Spec file not found: ${options.spec}`);
     }
     inside(root, options.spec);
+    const name = basename(options.spec);
+    if (!/\.json$/i.test(name) && /\.(?:(?:spec|test|e2e)\..+|[cm]?[jt]sx?)$/i.test(name)) {
+      const contents = readFileSync(candidate, 'utf8');
+      try {
+        JSON.parse(contents);
+      } catch {
+        throw new Error(`--spec expects a JSON specification file, not a test file (${options.spec}); to select Playwright/E2E test files, use --test ${options.spec}`);
+      }
+    }
   }
 
   let dirExclusions: string[] | null = null;

@@ -796,6 +796,7 @@ async function runPlaywrightTargetedSession(
       diagnostics: [],
       evaluation: 'baseline_error',
       baseline: session.baseline,
+      timings: session.timings,
       ...(session.selection ? { selection: session.selection } : {}),
     });
   }
@@ -875,6 +876,10 @@ async function runPlaywrightTargetedSession(
     ...focused,
     runner: 'playwright',
     operatorExecution: 'session',
+    timings: {
+      ...focused.timings, ...session.timings,
+      trialsMs: (focused.timings?.trialsMs ?? 0) + (session.timings?.trialsMs ?? 0),
+    },
     ...(mergedTrials ? { trials: mergedTrials } : {}),
     ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
     ...(session.sessionFailure ? { sessionFailure: session.sessionFailure } : {}),

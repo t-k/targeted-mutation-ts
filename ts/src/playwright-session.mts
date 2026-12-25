@@ -742,6 +742,7 @@ async function runSession() {
     record({
       baseline: {
         status: baselinePass.status,
+        elapsedMs: baselineElapsed,
         ...(baselinePass.status === 'timeout' ? { timeoutSeconds: Math.round(baselineTimeout / 1000) } : {}),
         ...(baselinePass.files.length ? { files: baselinePass.files } : {}),
         ...(baselinePass.fileErrors.length ? { fileErrors: baselinePass.fileErrors } : {}),
@@ -918,6 +919,8 @@ async function runSession() {
       .map(({ id, project, file, name }) => ({ id, project, file, name }));
   };
 
+  const trialsStartedAt = Date.now();
+  record({ trialsStartedAt });
   let completedCount = 0;
   const pending: Array<{ mutant: PlaywrightSessionMutant; plan: PlaywrightPlan }> = [];
   for (const mutant of (mutants as PlaywrightSessionMutant[]).filter((candidate) => !candidate.parametric)) {
@@ -1330,6 +1333,7 @@ async function runSession() {
 
   const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;
   record({
+    trialsMs: Date.now() - trialsStartedAt,
     trials: {
       workers: 1,
       inWorker: totals.inWorker,

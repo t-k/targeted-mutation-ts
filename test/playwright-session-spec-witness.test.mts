@@ -111,3 +111,16 @@ test('an interrupted witness leaves the surviving verdict unconfirmed and starts
   assert.deepEqual(calls, ['original']);
   assert.equal(out.diagnostics[0].verification.rewriteWithWitness, 'unconfirmed');
 });
+
+test('warm Playwright reports session phases and adds focused trial time', async () => {
+  const { analyzeOperators } = await import('../src/operator-analysis.mjs');
+  const report = { runner: 'playwright', evaluation: 'evaluated', mutants: [], diagnostics: [], extraction: [], baseline: { status: 'passed', tests: 1 } };
+  const timings = { extractMs: 2, copyMs: 3, baselineMs: 5, recordingMs: 5, trialsMs: 7 };
+  const result = await analyzeOperators('.', [], { runner: 'playwright', mutators: 'targeted' } as any, {
+    analyzePlaywrightSession: async () => ({ ...report, timings }),
+    prepareAnalysisFromTrace: () => ({ subjects: [], options: {}, report: { ...report, timings: { trialsMs: 11 } } }),
+  } as any);
+  const { totalMs, ...phases } = JSON.parse(JSON.stringify(result)).timings;
+  assert.ok(Number.isFinite(totalMs) && totalMs >= 0);
+  assert.deepEqual(phases, { ...timings, trialsMs: 18 });
+});

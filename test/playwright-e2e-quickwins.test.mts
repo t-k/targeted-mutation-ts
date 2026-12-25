@@ -265,3 +265,39 @@ test('Markdown stays free of these notes when there is nothing to report, and fo
   const listing = renderMarkdown(pullRequestReport({ evaluation: 'listed', sessionFallbackReason: 'missing-test-records', sourceApplication: 'unconfirmed' }) as any);
   for (const output of [quiet, listing]) assert.doesNotMatch(output, /Session fallback|Isolated fallback|warm webServer|\*\*Warning:\*\*/);
 });
+
+test('--spec redirects Playwright test files to --test and leaves JSON parsing alone', async () => {
+  const { validateAndExpandInputs } = await import('../src/project-config.mjs');
+  const names = ['foo.spec.ts', 'foo.test.jsx', 'foo.e2e.coffee', 'source.mjs'];
+  await project({ 'app.ts': '', 'foo.spec.json': '{', ...Object.fromEntries(names.map(name => [name, 'test()'])) }, root => {
+    for (const spec of names) {
+      assert.throws(() => validateAndExpandInputs(root, ['app.ts'], { spec }), (error: Error) =>
+        error.message.includes('--spec expects a JSON specification file') && error.message.includes(`--test ${spec}`));
+    }
+    assert.doesNotThrow(() => validateAndExpandInputs(root, ['app.ts'], { spec: 'foo.spec.json' }));
+  });
+});
+
+test('--spec accepts JSON even with a test-like name or source extension', async () => {
+  const { validateAndExpandInputs } = await import('../src/project-config.mjs');
+  const names = ['contract.test.json', 'contract.spec.data', 'contract.spec.ts'];
+  await project({ 'app.ts': '', ...Object.fromEntries(names.map(name => [name, '{"playwright":[]}'])) }, root => {
+    for (const spec of names) assert.doesNotThrow(() => validateAndExpandInputs(root, ['app.ts'], { spec }));
+  });
+});
+
+test('Playwright measures unfinished trials until session exit and prefers completed timings', async () => {
+  const { summarizePlaywrightSession } = await import('../src/playwright.mjs');
+  const started = [{ baseline: { status: 'passed' } }, { trialsStartedAt: 100 }];
+  assert.equal(summarizePlaywrightSession([...started, { error: 'timeout' }], 825).timings.trialsMs, 725);
+  assert.equal(summarizePlaywrightSession([...started, { trials: {}, trialsMs: 0 }], 825).timings.trialsMs, 0);
+  assert.equal(summarizePlaywrightSession(started, 90).timings.trialsMs, 0);
+});
+
+test('failed Playwright baseline publishes elapsed time only in timings and omits trials', async () => {
+  const { summarizePlaywrightSession } = await import('../src/playwright.mjs');
+  const baseline = { status: 'failed', output: 'failure' };
+  const summary = summarizePlaywrightSession([{ baseline: { ...baseline, elapsedMs: 42 } }], 825);
+  assert.deepEqual(summary.baseline, baseline);
+  assert.deepEqual(summary.timings, { baselineMs: 42, recordingMs: 42 });
+});

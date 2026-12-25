@@ -65,6 +65,8 @@ interface PlaywrightJsonReport {
 }
 
 interface PlaywrightSessionEvent {
+  trialsStartedAt?: number;
+  trialsMs?: number;
   baseline?: { status: string; tests?: unknown[]; elapsedMs?: number; output?: string; errors?: unknown[]; [key: string]: unknown };
   plan?: { baselineSettled?: number; pendingTrials?: number; reachedMs?: number };
   observed?: Record<string, unknown>;
@@ -79,6 +81,22 @@ interface PlaywrightSessionEvent {
   progress?: { completed?: number };
   trials?: { afterFailedTrialFailures?: number; [key: string]: unknown };
   [key: string]: unknown;
+}
+
+export function summarizePlaywrightSession(events: PlaywrightSessionEvent[], endedAt: number) {
+  const baseEvent = events.find(event => event.baseline !== undefined);
+  const baseline = baseEvent?.baseline ? { ...baseEvent.baseline } : undefined;
+  const timings: Record<string, number> = {};
+  if (baseline?.elapsedMs !== undefined) {
+    timings.baselineMs = baseline.elapsedMs;
+    timings.recordingMs = baseline.elapsedMs;
+    delete baseline.elapsedMs;
+  }
+  const start = events.find(event => event.trialsStartedAt !== undefined)?.trialsStartedAt;
+  const trialEvent = events.find(event => event.trials);
+  if (trialEvent?.trialsMs !== undefined) timings.trialsMs = trialEvent.trialsMs;
+  else if (start !== undefined) timings.trialsMs = Math.max(0, endedAt - start);
+  return { baseEvent: baseEvent && { ...baseEvent, baseline }, baseline, timings, trials: trialEvent?.trials };
 }
 
 interface PlaywrightEffectEntry {
@@ -632,6 +650,7 @@ export function terminateRecordedPids(
 // starts webServer + browserServer once, collects dual-realm baseline observations, plans threshold/margin shifts,
 // and decides reached mutants with post-trial control checks and automatic isolated fallback.
 export async function analyzePlaywrightSession(project: string, files: string[], options: PlaywrightSessionOptions): Promise<Record<string, unknown>> {
+  const extractStartedAt = Date.now();
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
   const targets = selectScope(root, files, options).map((subject) => ({
@@ -649,6 +668,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
       runner: 'playwright',
       mutators: profile,
       extraction,
+      timings: { extractMs: Date.now() - extractStartedAt },
       mutants: [],
       diagnostics: [],
       evaluation: 'no_sites',
@@ -675,6 +695,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
   const prepared = rawPrepared as PlaywrightMutant[];
+  const timings: Record<string, number> = { extractMs: Date.now() - extractStartedAt };
 
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const report = {
@@ -682,6 +703,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     runner: 'playwright',
     mutators: profile,
     extraction,
+    timings,
     mutants: [],
     diagnostics: [],
     evaluation: 'no_sites',
@@ -840,7 +862,9 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     }
   };
 
+  const copyStartedAt = Date.now();
   return withCopy(root, async (workspace: string, temp: string) => {
+    timings.copyMs = Date.now() - copyStartedAt;
     runnerPackage(workspace, 'playwright');
     for (const { file, output } of sources) {
       const path = inside(workspace, file);
@@ -1079,8 +1103,9 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     const sessionFailure = completed ? undefined : formatSessionFailure({ runnerLabel: 'Playwright', events, run });
     const error = events.findLast(event => event.error)?.error ?? run.error?.message ??
       (run.stderr?.trim() || `Playwright session stopped (exit ${run.status ?? run.signal})`);
-    const baseEvent = events.find(event => event.baseline !== undefined);
-    const baseline = baseEvent?.baseline ?? { status: 'error', output: error, errors: [error] };
+    const summary = summarizePlaywrightSession(events, Date.now());
+    Object.assign(timings, summary.timings);
+    const baseline = summary.baseline ?? { status: 'error', output: error, errors: [error] };
     if (baseline.status !== 'passed') {
       if (interrupted) {
         const reason = `Interrupted by signal (${options.signal?.reason || 'SIGTERM'})`;
@@ -1167,7 +1192,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
       }
     }
 
-    const sessionTrials = events.find(event => event.trials)?.trials;
+    const sessionTrials = summary.trials;
     if ((sessionTrials?.afterFailedTrialFailures ?? 0) > 0) {
       warnAfterFailedTrialFailureOnce(options, `${sessionTrials?.afterFailedTrialFailures} failure(s) in Playwright session`);
     }
@@ -1176,7 +1201,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
       ...report,
       baseline: { status: 'passed', tests: baseline.tests?.length ?? 0 },
       baselineSnapshot: baseline,
-      baselineEvent: baseEvent,
+      baselineEvent: summary.baseEvent,
       evaluation: completed ? 'evaluated' : 'incomplete',
       ...(interrupted ? { interrupted: true, unevaluatedCount } : {}),
       ...(sessionFailure ? { sessionFailure } : {}),

@@ -64,6 +64,10 @@ test('isolated Playwright rewrites reveal an age boundary and a pending submissi
       'bin/tmt.mjs', 'analyze', '--no-fail-on-gaps', root, 'src/eligibility.tsx', 'src/save.tsx', '--runner', 'playwright', '--spec', 'spec.json',
     ]));
     assert.equal(sessionSpec.operatorExecution, 'session');
+    for (const phase of ['extractMs', 'copyMs', 'baselineMs', 'recordingMs', 'trialsMs', 'totalMs']) {
+      assert.ok(Number.isFinite(sessionSpec.timings[phase]) && sessionSpec.timings[phase] >= 0, phase);
+    }
+    assert.equal(sessionSpec.timings.recordingMs, sessionSpec.timings.baselineMs);
     assert.deepEqual(sessionSpec.diagnostics.map(gap => gap.verification), [
       { baselineWithWitness: 'passed', rewriteWithWitness: 'failed' },
       { baselineWithWitness: 'passed', rewriteWithWitness: 'failed' },
