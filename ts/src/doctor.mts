@@ -392,6 +392,17 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   }
   if (runner.name === 'node') tests.push(...rootTests, ...nodeCandidates);
   if (runner.name === 'playwright') {
+    if (!runner.installed && !options.config && !runner.configFiles.length) {
+      for (const config of nestedConfigs.sort()) {
+        try {
+          runner.version = vitestVersionString(runnerPackage(root, 'playwright', config));
+          runner.installed = true;
+          break;
+        } catch {
+          // Another workspace may own the Playwright installation.
+        }
+      }
+    }
     if (!runner.configFiles.length) runner.configFiles = nestedConfigs.sort();
     const configs = options.config ? [options.config] : runner.configFiles;
     const selected = options.config ?? configs.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)) ?? (configs.length === 1 ? configs[0] : undefined);
@@ -590,7 +601,8 @@ function recommend({ testPriority, project, runner, tests, requested, estimate, 
     return { command: command('analyze', project, ...runnerFlags, ...tail), reason: `The project is small enough to analyze as a whole: ${plural(estimate.edits, 'edit')}.` };
   }
   const distance = ({ edits }: FileEdits): number => Math.abs(edits - FIRST_FILE_EDITS);
-  const matches = estimate.perFile.map(entry => ({ ...entry, test: matchingTest(entry.file, tests, testPriority) }));
+  const production = estimate.perFile.filter(entry => !entry.file.split('/').includes('test-utils'));
+  const matches = (production.length ? production : estimate.perFile).map(entry => ({ ...entry, test: matchingTest(entry.file, tests, testPriority) }));
   const withTest = matches.filter(entry => entry.test);
   const [first] = [...(withTest.length ? withTest : matches)].sort((a, b) =>
     (testPriority.get(b.test ?? '') ?? 0) - (testPriority.get(a.test ?? '') ?? 0) || distance(a) - distance(b) || (a.file < b.file ? -1 : 1));

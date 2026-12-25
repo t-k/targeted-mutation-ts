@@ -2,7 +2,7 @@ import { loadTypeScript } from './typescript-compiler.mjs';
 import { browserStartupHints } from './browser-diagnostics.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
@@ -626,6 +626,63 @@ function supervisePlaywrightSession(
     child.once('error', error => { failure = error; });
     child.once('close', (status, stopped) => finish({ status, signal: stopped, error: failure }));
   });
+}
+
+const NON_NODE_SERVER_RUNTIMES = new Set(['workerd', 'deno', 'bun', 'bunx']);
+
+export function readProcProcessTable(root: string): string {
+  const rows: string[] = [];
+  let entries: string[];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return '';
+  }
+  for (const pid of entries) {
+    if (!/^\d+$/.test(pid)) continue;
+    const dir = resolve(root, pid);
+    let stat: string;
+    try {
+      stat = readFileSync(resolve(dir, 'stat'), 'utf8');
+    } catch {
+      continue; // The process may have exited since readdir.
+    }
+    const end = stat.lastIndexOf(')');
+    const ppid = stat.slice(end + 1).trim().split(/\s+/, 2)[1];
+    if (end < 0 || !/^\d+$/.test(ppid)) continue;
+    let name: string;
+    try {
+      name = basename(readlinkSync(resolve(dir, 'exe')));
+    } catch {
+      name = stat.slice(stat.indexOf('(') + 1, end);
+    }
+    rows.push(`${pid} ${ppid} ${name.replace(/[\r\n]/g, ' ')}`);
+  }
+  return rows.join('\n');
+}
+
+// Inspect executable names only. Arguments can mention a runtime even when it is not running.
+export function serverRuntimeFallback(rootPid: number, table: string): 'non-node-server-runtime' | 'server-process-inspection-unavailable' | undefined {
+  const parents = new Map<number, number>();
+  const runtimes: number[] = [];
+  for (const line of table.split('\n')) {
+    const row = line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/);
+    if (!row) continue;
+    const pid = Number(row[1]);
+    parents.set(pid, Number(row[2]));
+    const name = basename(row[3].replaceAll('\\', '/')).toLowerCase();
+    if (NON_NODE_SERVER_RUNTIMES.has(name.endsWith('.exe') ? name.slice(0, -4) : name)) runtimes.push(pid);
+  }
+  if (!parents.has(rootPid)) return 'server-process-inspection-unavailable';
+  for (let pid of runtimes) {
+    const seen = new Set<number>();
+    while (pid && !seen.has(pid)) {
+      if (pid === rootPid) return 'non-node-server-runtime';
+      seen.add(pid);
+      pid = parents.get(pid) ?? 0;
+    }
+  }
+  return undefined;
 }
 
 export function readPidStartSignature(pid: number): string | null {

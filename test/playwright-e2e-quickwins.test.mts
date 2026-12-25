@@ -9,7 +9,8 @@ import { verdict } from '../src/analysis.mjs';
 import { renderMarkdown, renderText } from '../src/cli-output.mjs';
 import { describeCiWebServerDifference, warnCiDependentWebServer } from '../src/playwright-config.mjs';
 import { expectTimeoutCapMs, isExpectWait, isMaxFailuresNotice } from '../src/playwright-plan.mjs';
-import { buildPlaywrightTestArgs, classifyPlaywright, createPlaywrightConfigWrapper, playwrightCollectionReason, runPlaywright, summarizePlaywrightSession } from '../src/playwright.mjs';
+import { analyzeOperators } from '../src/operator-analysis.mjs';
+import { readProcProcessTable, serverRuntimeFallback, buildPlaywrightTestArgs, classifyPlaywright, createPlaywrightConfigWrapper, playwrightCollectionReason, runPlaywright, summarizePlaywrightSession } from '../src/playwright.mjs';
 import { withCopy } from '../src/vitest.mjs';
 
 async function project(files: Record<string, string>, action: (root: string) => unknown) {
@@ -357,6 +358,16 @@ test('Playwright audit measures both phases, reports each edit once and diagnose
     const mixed = await run();
     assert.equal(mixed.mutants.filter(m => m.status === 'timeout').length, 1);
     assert.deepEqual(mixed.audit, { reexecuted: 1, inconclusive: 1 });
+    writeFileSync(cli, `
+      if (require('fs').readFileSync('age.js', 'utf8').includes('age > 18')) {
+        require('fs').writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, JSON.stringify({
+          config: { projects: [] }, errors: [{ message: 'Server startup failed' }], suites: []
+        }));
+        process.exit(1);
+      }
+    ` + readFileSync(cli, 'utf8'));
+    const startupFailure = (await run()).mutants.find(m => m.status === 'error');
+    assert.equal(startupFailure?.statusReason, 'Server startup failed');
     writeFileSync(cli, 'process.exit(1)');
     assert.doesNotMatch(JSON.stringify((await run()).baseline), /next dev --webpack/);
     for (const message of ['No tests found', 'Project(s) "foo" not found', 'Turbopack failed']) {
@@ -669,5 +680,46 @@ test('Playwright trial directives take precedence over misleading comments', asy
   assert.ok(files['bom.ts'].startsWith(header + '// @ts-nocheck\n'));
   await project(files, root => {
     execFileSync(process.execPath, [new URL(import.meta.resolve('typescript/bin/tsc')).pathname, '--strict', '--noEmit', '--skipLibCheck', ...Object.keys(files)], { cwd: root });
+  });
+});
+
+test('only non-Node runtimes in the managed process tree invalidate switching', () => {
+  assert.equal(serverRuntimeFallback(11, '11 1 node\n22 11 bunx\n33 22 node'), 'non-node-server-runtime');
+  assert.equal(serverRuntimeFallback(11, ''), 'server-process-inspection-unavailable');
+  for (const name of ['workerd', 'bun', 'deno', 'WORKERD.EXE', 'node', 'chromium', 'chrome', 'firefox', 'webkit', 'workerd-helper']) {
+    const table = `  33  22 /path with spaces/${name}\n22 11 node\n11 1 sh\n44 1 workerd`;
+    assert.equal(serverRuntimeFallback(11, table), ['workerd', 'bun', 'deno', 'WORKERD.EXE'].includes(name) ? 'non-node-server-runtime' : undefined, name);
+  }
+});
+
+test('a non-Node SSR child forces source rewrite in both Playwright modes and explains why', async () => {
+  for (const isolated of [false, true]) {
+    const result = await analyzeOperators('.', [], { runner: 'playwright', mutators: 'targeted', 'isolated-trials': isolated }, {
+      analyzePlaywrightSession: async () => ({
+        evaluation: 'unsupported_session', unsupportedReason: serverRuntimeFallback(10, '10 1 node\n20 10 workerd'),
+      }),
+      analyze: () => ({ runner: 'playwright', evaluation: 'evaluated', mutants: [{ id: 'x', status: 'killed' }] }),
+    } as any);
+    assert.equal(result.operatorExecution, 'source-rewrite');
+    assert.equal(result.mutants[0].status, 'killed');
+    assert.equal(result.sessionFallbackReason, 'non-node-server-runtime');
+    const report = pullRequestReport({ sessionFallbackReason: result.sessionFallbackReason });
+    for (const output of [renderText(report as any), renderMarkdown(report as any)]) {
+      assert.match(output, /Session fallback: .*non-Node runtime.*\(non-node-server-runtime\)/);
+    }
+  }
+});
+
+test('Linux process inspection uses exe and falls back to comm across unusual parent names', async () => {
+  await project({
+    '11/stat': '11 (node) S 1 0',
+    '22/stat': '22 (a ) b (c) S 11 0',
+    '33/stat': '33 (node) S 22 0',
+    '44/stat': '44 (bunx) S 1 0',
+  }, root => {
+    if (process.platform !== 'win32') symlinkSync('/bin/workerd', join(root, '33/exe'));
+    const table = readProcProcessTable(root);
+    assert.equal(serverRuntimeFallback(11, table), process.platform === 'win32' ? undefined : 'non-node-server-runtime');
+    assert.equal(serverRuntimeFallback(44, table), 'non-node-server-runtime');
   });
 });

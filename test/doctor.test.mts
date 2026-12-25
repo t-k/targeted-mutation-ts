@@ -671,3 +671,38 @@ test('Playwright matches bare testMatch patterns in subdirectories', t => {
   });
   assert.equal(diagnoseProject(root, [], { runner: 'playwright' }).size.testFiles, 1);
 });
+
+test('Playwright doctor resolves the package from a later nested config without overriding explicit selection', t => {
+  const root = makeProject(t, {
+    'app/playwright.config.ts': 'export default {}',
+    'website/playwright.config.ts': 'export default {}',
+    'website/node_modules/@playwright/test/package.json': '{"version":"1.65.1"}',
+  }, {}, { modules: false });
+  const runner = 'playwright';
+  const report = diagnoseProject(root, [], { runner });
+  assert.equal(report.runner.installed, true);
+  assert.equal(report.runner.version, '1.65.1');
+  assert.ok(!codes(report).includes('runner-not-installed'));
+  assert.equal(diagnoseProject(root, [], { runner, config: 'app/playwright.config.ts' }).runner.installed, false);
+});
+
+test('doctor prefers production sources over test-utils even with a matching test', t => {
+  const root = makeProject(t, {
+    'app/src/test-utils/browser.ts': source,
+    'app/src/z.ts': source,
+    'test/browser.test.ts': vitestTest,
+    ...Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`test/${i}.test.ts`, vitestTest])),
+  });
+  assert.match(diagnoseProject(root).recommended.command, /app\/src\/z\.ts/);
+});
+
+test('Playwright doctor keeps the missing runner warning for a root config', t => {
+  const root = makeProject(t, {
+    'playwright.config.ts': 'export default {}',
+    'website/playwright.config.ts': 'export default {}',
+    'website/node_modules/@playwright/test/package.json': '{"version":"1.65.1"}',
+  }, {}, { modules: false });
+  const report = diagnoseProject(root, [], { runner: 'playwright' });
+  assert.equal(report.runner.installed, false);
+  assert.ok(codes(report).includes('runner-not-installed'));
+});

@@ -25,7 +25,7 @@ import {
   webServerStartAllowanceMs,
 } from './playwright-plan.mjs';
 import { loadPlaywrightRunner } from './playwright-config.mjs';
-import { createPlaywrightConfigWrapper, exactTestFilters, playwrightCollectionReason, readPidStartSignature } from './playwright.mjs';
+import { createPlaywrightConfigWrapper, exactTestFilters, playwrightCollectionReason, readPidStartSignature, readProcProcessTable, serverRuntimeFallback } from './playwright.mjs';
 import { createDeadlineGrant } from './session-deadline.mjs';
 import { reachedTestsMs, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { sameObservations } from './trace-buffer.mjs';
@@ -250,6 +250,19 @@ function formatTestName(testCase: PlaywrightTestCase): string {
     else if (cur === testCase && cur.title) titles.unshift(cur.title);
   }
   return titles.join(' > ') || testCase.title || '';
+}
+
+function inspectServerRuntime() {
+  if (process.platform === 'linux') {
+    const reason = serverRuntimeFallback(process.pid, readProcProcessTable('/proc'));
+    if (reason !== 'server-process-inspection-unavailable') return reason;
+  }
+  const options = { encoding: 'utf8', timeout: 5000, maxBuffer: 8 * 1024 * 1024 } as const;
+  const snapshot = process.platform === 'win32'
+    ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }'], options)
+    : spawnSync('ps', ['-Aww', '-o', 'pid=,ppid=,comm='], options);
+  return serverRuntimeFallback(process.pid, snapshot.status === 0 ? snapshot.stdout : '');
 }
 
 function recordManagedPid(kind: string, pid: unknown): void {
@@ -731,6 +744,16 @@ async function runSession() {
     };
   };
 
+  // A Node launcher can answer harvest requests while a separate runtime renders the page.
+  const checkRuntime = () => {
+    const reason = inspectServerRuntime();
+    if (reason === 'server-process-inspection-unavailable' && !(Array.isArray(loadedConfig.webServers) && loadedConfig.webServers.length)) return false;
+    if (!reason) return false;
+    record({ unsupportedSession: reason });
+    exitStatus = 0;
+    return true;
+  };
+  if (checkRuntime()) return;
   const baselineStartedAt = Date.now();
   const baselinePass = await executePass({
     phase: 'baseline',
@@ -782,6 +805,9 @@ async function runSession() {
   const passedTests = new Map<string, PlaywrightCollectedTest>(baselinePass.tests.filter(t => t.status === 'passed').map(t => [t.id, t]));
   const timingByTest = new Map<string, number>(baselinePass.tests.map(t => [t.id, t.duration ?? 0]));
   const indexed = indexPlaywrightBaseline(baselinePass.records, passedTests, [], timingByTest);
+
+  // Some adapters launch the renderer lazily on the first request.
+  if (checkRuntime()) return;
 
   // Soundness gate: every passed test must have a corresponding worker harvest record, and if `webServer` is NOT
   // a cooperating Node server (`!indexed.serverCooperating`), then EVERY instrumented subject file must have been

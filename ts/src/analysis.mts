@@ -1721,7 +1721,9 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
       trialCompleted();
       continue;
     }
-    const reason = trialReason(actualStatus, mutant!, baseline!);
+    const startupError = options.audit && report.runner === 'playwright' && actualStatus === 'error'
+      ? mutant!.errors?.[0] : undefined;
+    const reason = trialReason(actualStatus, mutant!, baseline!) ?? (typeof startupError === 'string' ? startupError : undefined);
     const result: FocusedResult = {
       id: site.id, site: site.id, location: site.location, rule: site.rule, operator: site.operator,
       original: site.original ?? subject.input.subarray(site.edit[0], site.edit[1]).toString('utf8'),

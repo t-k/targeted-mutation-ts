@@ -1297,6 +1297,8 @@ const SESSION_FALLBACK_REASONS: Record<string, string> = {
   'comparison-without-runtime-switch': 'a selected comparison could not be instrumented with a runtime switch',
   'missing-test-records': 'some tests left no coverage record',
   'no-runtime-switch-observations': 'no test ran any instrumented code',
+  'server-process-inspection-unavailable': 'the webServer process tree could not be inspected for non-Node runtimes',
+  'non-node-server-runtime': 'the webServer uses a non-Node runtime that may ignore mutation switches',
   'non-cooperating-server-with-unloaded-files': 'the webServer gives no coverage and the browser did not load every selected file',
   'playwright-runner-api-unavailable': 'this Playwright version does not offer the runner API the session needs',
   'repeat-each-configured': 'repeatEach is configured',
