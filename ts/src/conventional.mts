@@ -418,7 +418,7 @@ export async function analyzeConventional(project: string, files: string[], opti
         else if (stage === 'in-worker') parts.push('in-worker');
         else if (stage) parts.push(stage);
         if (typeof trialTimeoutSeconds === 'number' && trialTimeoutSeconds > 0) {
-          parts.push(`${trialTimeoutSeconds}s trial deadline`);
+          parts.push(`limit ${trialTimeoutSeconds}s per trial`);
         }
         if (elapsed !== undefined) parts.push(`${elapsed}s elapsed`);
         return parts.length ? ` (${parts.join(', ')})` : '';

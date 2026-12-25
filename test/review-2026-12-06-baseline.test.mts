@@ -178,7 +178,7 @@ test('B3: config baseline and skipKilledFrom resolve against the project root, C
     // A CLI flag still names a path from where the command runs.
     const cliMissing = runCli(['analyze', 'pkg', '--baseline', 'tmt-baseline.json', '--format', 'json'], root);
     assert.equal(cliMissing.status, 1);
-    assert.match(cliMissing.stderr, /ENOENT|no such file/);
+    assert.match(cliMissing.stderr, /Baseline file not found: tmt-baseline\.json .*--write-baseline tmt-baseline\.json/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -86,8 +86,8 @@ export default defineConfig({
     assert.ok(addOneKilled.length >= 1, 'expected addOne mutant after timed-out fresh trial to still be independently killed');
     assert.equal(report.mutants.filter(m => m.status === 'unevaluated').length, 0, 'no remaining mutants should be aborted as unevaluated');
 
-    // Progress should surface stage and trial deadline.
-    assert.match(res.stderr, /isolated.*2s trial deadline|2s trial deadline/i, `expected stage + trial deadline in progress stderr:\n${res.stderr}`);
+    // Progress should surface stage and per-trial limit.
+    assert.match(res.stderr, /isolated.*limit 2s per trial/i, `expected stage + per-trial limit in progress stderr:\n${res.stderr}`);
 
     // Resuming from the checkpoint should reuse all decided outcomes without re-running timed-out trials.
     const resumeRes = spawnSync(process.execPath, [
