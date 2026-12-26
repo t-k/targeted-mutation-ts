@@ -46,7 +46,8 @@ test('the default profile is targeted and reports both comparison gaps and targe
     if (m.status === 'unreached') assert.equal(m.durationMs, undefined);
     if (m.status === 'killed') assert.ok(Number.isInteger(m.durationMs) && m.durationMs >= 0, JSON.stringify(m));
   }
-  for (const phase of ['copyMs', 'extractMs', 'baselineMs', 'recordingMs', 'trialsMs', 'totalMs']) assert.ok(report.timings[phase] >= 0, phase);
+  for (const phase of ['copyMs', 'extractMs', 'baselineMs', 'recordingMs', 'recordingCopyMs', 'recordingStartMs', 'rewriteRunMs', 'trialsMs', 'totalMs']) assert.ok(report.timings[phase] >= 0, phase);
+  for (const phase of ['sessionPrepareMs', 'typeCheckMs', 'sessionCopyMs', 'sessionStartMs', 'extrasWaitMs', 'trialRunMs', 'controlRunMs', 'cleanProbeMs', 'freshRunMs']) assert.ok(report.timings[phase] >= 0, phase);
   assert.ok(report.mutants.some(mutant => mutant.rule === 'comparison-boundary/v1' && mutant.status === 'survived'));
   assert.ok(report.mutants.some(mutant => mutant.rule === 'comparison-threshold/v1' && mutant.replacement === '99' && mutant.status === 'survived'));
   assert.ok(report.mutants.some(mutant => mutant.rule === 'arithmetic-swap/v1' && mutant.location.line === 2 && mutant.status === 'killed'));

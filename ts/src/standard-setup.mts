@@ -1,8 +1,10 @@
 import { afterEach, beforeAll, beforeEach, inject } from 'vitest';
 import type { ReturnRecords } from './return-effects.mjs';
+import type { CapturePolicy, CaptureScope } from './trial-control.mjs';
 import type { ThresholdShift } from './value-threshold.mjs';
 
 interface TrialState {
+  capture?: CapturePolicy;
   active?: string;
   hitLimit?: number;
   phase?: string;
@@ -11,6 +13,8 @@ interface TrialState {
 }
 
 interface SwitchNamespace {
+  captureCoverage?: CaptureScope;
+  captureReturns?: CaptureScope;
   activeMutant?: string;
   currentTestId?: string;
   hitCount?: number;
@@ -32,6 +36,8 @@ const state = (globals[Symbol.for('targeted-mutation-ts/trial')] as TrialState |
 globals[Symbol.for('targeted-mutation-ts/session')] = session;
 const { active, hitLimit, phase, staticActivation, shift } = state;
 const namespace = globals.__stryker__ ??= {};
+namespace.captureCoverage = state.capture?.coverage;
+namespace.captureReturns = state.capture?.returns;
 namespace.activeMutant = staticActivation ? active : undefined;
 namespace.hitCount = 0;
 namespace.hitLimit = hitLimit;

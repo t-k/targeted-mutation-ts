@@ -616,6 +616,14 @@
       "reason": "Finite terminal lifecycle model without a stuttering Done step."
     },
     {
+      "cfg": "SessionExtrasLifecycleLateWriteBefore.cfg",
+      "module": "SessionExtrasLifecycle.tla",
+      "expect": "violation",
+      "violates": "NoWriteAfterTempRemoved",
+      "deadlock": false,
+      "reason": "Finite terminal lifecycle model without a stuttering Done step."
+    },
+    {
       "cfg": "SessionLanes.cfg",
       "module": "SessionLanes.tla",
       "expect": "pass",

@@ -162,9 +162,15 @@ function ${on}(${params('id')}) {
 function ${cover}(${annotation ? '..._ids: string[]' : ''}) {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
   ${mark}
+  var capture = ns.captureCoverage;
+  if (capture === 'none') return;
   var coverage = ns.mutantCoverage || (ns.mutantCoverage = { static: {}, perTest: {} });
   var counts = ns.currentTestId ? (coverage.perTest[ns.currentTestId] || (coverage.perTest[ns.currentTestId] = {})) : coverage.static;
-  for (var i = 0; i < arguments.length; i++) counts[arguments[i]] = (counts[arguments[i]] || 0) + 1;
+  for (var i = 0; i < arguments.length; i++) {
+    var id = arguments[i];
+    if (capture && typeof capture === 'object' && capture.only !== id) continue;
+    counts[id] = (counts[id] || 0) + 1;
+  }
 }
 (function() {
   var scope = ${scope}, ns = scope.__stryker__;

@@ -15,6 +15,7 @@ interface ReportedMutant {
 }
 
 interface Report {
+  timings: Record<string, number>;
   evaluation: string;
   sessionFailure?: unknown;
   mutants: ReportedMutant[];
@@ -217,6 +218,9 @@ it('fails once the worker is broken', () => { expect((globalThis as any).fixture
     };
     const [warm, fresh] = await Promise.all([analyze(files), analyze(files, ['--isolated-trials'])]);
     assert.deepEqual(verdicts(warm.report), verdicts(fresh.report));
+    for (const field of ['cleanProbeMs', 'trialRunMs', 'controlRunMs']) assert.ok(warm.report.timings[field] > 0, field);
+    assert.ok(fresh.report.timings.freshRunMs > 0);
+    assert.equal(fresh.report.timings.trialRunMs, 0);
     // `() => undefined` leaves nothing in the table, so its control run loads the table as in the baseline.
     const loading = atLine(warm.report, 1).filter(({ rule }) => rule !== 'ArrowFunction');
     assert.ok(loading.length > 0);

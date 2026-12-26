@@ -1,6 +1,27 @@
 import { relative } from 'node:path';
 import type { WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 
+export type CaptureScope = 'all' | 'none' | { only: string };
+export interface CapturePolicy { coverage: CaptureScope; returns: CaptureScope }
+export type CaptureRun = 'baseline' | 'trial' | 'control' | 'probe' | 'dependents';
+
+export function capturePolicy(
+  run: CaptureRun,
+  plan?: { id?: string; active?: string; effects?: boolean; returns?: string },
+  compared?: boolean,
+): CapturePolicy {
+  if (run === 'baseline') return { coverage: 'all', returns: 'all' };
+  if (run === 'probe') return { coverage: 'all', returns: 'none' };
+  if (run === 'control') {
+    const id = plan?.active ?? plan?.id;
+    return { coverage: id === undefined ? 'none' : { only: id }, returns: compared && plan?.returns ? { only: plan.returns } : 'none' };
+  }
+  if (run === 'trial' && plan?.effects === true) {
+    return { coverage: 'all', returns: plan.returns ? { only: plan.returns } : 'none' };
+  }
+  return { coverage: 'none', returns: 'none' };
+}
+
 // What the control run after an in-worker trial must reproduce. Its tests have to reach the switch as often as in the
 // baseline, or an earlier trial changed the worker. A property test that draws a new number of inputs in every run
 // fails that comparison in a clean worker too. Such a test is only told apart from a changed worker by runs that no

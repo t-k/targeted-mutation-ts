@@ -40,6 +40,7 @@ interface SessionEvent {
   baselinePassedAt?: number;
   trialsStartedAt?: number;
   trialsMs?: number;
+  sessionTimings?: Record<string, number>;
   trials?: { afterFailedTrialFailures?: number; [key: string]: unknown };
   extra?: unknown;
   [key: string]: unknown;
@@ -150,6 +151,7 @@ function superviseSession(workspace: string, temp: string, manifest: string, lim
 }
 
 export async function analyzeConventional(project: string, files: string[], options: ConventionalOptions): Promise<Record<string, unknown>> {
+  const prepareStarted = performance.now();
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
   const prefix = '.tmt-session-' + randomUUID();
@@ -176,6 +178,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     auditIgnores: options['audit-ignores'] === true,
     ...(profile === 'targeted' ? { keep: targetedOrBoundary } : {}),
   });
+  const typeCheckMs = typeContext?.elapsedMs ? Math.round(typeContext.elapsedMs()) : 0;
   const prepared = rawPrepared as unknown as ConventionalMutant[];
   const report = {
     schemaVersion: 1, runner: 'vitest', mutators: profile,
@@ -333,6 +336,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     }
   };
 
+  const sessionPrepareMs = performance.now() - prepareStarted - typeCheckMs;
   const copyStarted = Date.now();
   checkRunnerBeforeCopy(root, 'vitest', options.config);
   return withCopy(root, async (workspace: string, temp: string) => {
@@ -648,7 +652,8 @@ export async function analyzeConventional(project: string, files: string[], opti
     }
     const out = {
       timings: {
-        copyMs,
+        copyMs, sessionPrepareMs, typeCheckMs, sessionCopyMs: copyMs,
+        ...trialEvent?.sessionTimings,
         ...(_baselineElapsedMs === undefined ? {} : { baselineMs: _baselineElapsedMs }),
         ...(trialsMs === undefined ? {} : { trialsMs }),
       },

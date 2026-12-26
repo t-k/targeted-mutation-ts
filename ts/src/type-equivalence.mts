@@ -442,7 +442,7 @@ interface CheckedFile {
   nodes: Map<string, ts.Node>;
 }
 
-function buildGroupContext(ts: TypeScriptApi, info: LoadedConfig, absTargets: string[]): FileLookup {
+function buildGroupContext(ts: TypeScriptApi, info: LoadedConfig, absTargets: string[], addElapsed: (ms: number) => void): FileLookup {
   const { compilerOptions, noUncheckedIndexedAccess, parsed } = info;
   const ambientDts = (parsed.fileNames ?? []).filter(file => file.endsWith('.d.ts'));
   const rootNames = [...new Set([...absTargets, ...ambientDts])];
@@ -453,6 +453,7 @@ function buildGroupContext(ts: TypeScriptApi, info: LoadedConfig, absTargets: st
 
   const ensureLoaded = (absFile: string, resolved: string): CheckedFile | null => {
     if (sourceCache.has(absFile)) return sourceCache.get(absFile)!;
+    const t0 = performance.now();
     if (!program) {
       program = ts.createProgram(rootNames, { ...compilerOptions, strictNullChecks: true, noEmit: true });
       checker = program.getTypeChecker();
@@ -460,6 +461,7 @@ function buildGroupContext(ts: TypeScriptApi, info: LoadedConfig, absTargets: st
     const sourceFile = program.getSourceFile(absFile) ?? program.getSourceFile(resolved);
     const entry = sourceFile ? { checker, nodes: indexExpressions(ts, sourceFile) } as CheckedFile : null;
     sourceCache.set(absFile, entry);
+    addElapsed(performance.now() - t0);
     return entry;
   };
 
@@ -562,9 +564,13 @@ export interface TypeContext {
   strictNullChecks: boolean;
   warnings: string[];
   forFile: (file: string) => TypeEquivalence | null;
+  elapsedMs?: () => number;
 }
 
 export function createTypeContext(root: string, targetFiles: string[] = [], { tsconfig, onWarning, silent = false, ts = loadTypeScript() }: CreateTypeContextOptions = {}): TypeContext {
+  const initStarted = performance.now();
+  let totalElapsedMs = 0;
+  const addElapsed = (ms: number) => { totalElapsedMs += ms; };
   const realRoot = existsSync(root) ? canonicalPath(root) : resolve(root);
   const configCache: ConfigCache = new Map();
   const warnings: string[] = [];
@@ -637,7 +643,7 @@ export function createTypeContext(root: string, targetFiles: string[] = [], { ts
       continue;
     }
     anyStrictNullChecks = true;
-    groupLookups.set(configPath, buildGroupContext(ts, info, absTargets));
+    groupLookups.set(configPath, buildGroupContext(ts, info, absTargets, addElapsed));
   }
 
   function forFile(file: string): TypeEquivalence | null {
@@ -649,5 +655,6 @@ export function createTypeContext(root: string, targetFiles: string[] = [], { ts
     return lookup ? lookup(absFile, resolved) : null;
   }
 
-  return { strictNullChecks: anyStrictNullChecks, warnings, forFile };
+  addElapsed(performance.now() - initStarted);
+  return { strictNullChecks: anyStrictNullChecks, warnings, forFile, elapsedMs: () => totalElapsedMs };
 }

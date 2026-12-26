@@ -6,8 +6,8 @@ import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter
 import { compareReturns, returnDigest } from './return-effects.mjs';
 import type { ReturnComparison, ReturnEffect, ReturnRecords } from './return-effects.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, staffLanes, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
-import { createHitLedger, withoutExplainedStops } from './trial-control.mjs';
-import type { KnownHits } from './trial-control.mjs';
+import { capturePolicy, createHitLedger, withoutExplainedStops } from './trial-control.mjs';
+import type { CapturePolicy, KnownHits } from './trial-control.mjs';
 import { combinedTrialMs, createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import type { AgreementEntry, CoveragePlan, ReachedRun, StartedModule, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, runnerPackage, selectExactVitestFiles, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
@@ -121,6 +121,7 @@ interface TimedOutRun {
 }
 
 interface RunState {
+  capture: CapturePolicy;
   phase: string;
   id?: string;
   active?: string;
@@ -255,8 +256,10 @@ async function extrasFromParent(): Promise<DerivedEdit[]> {
   }
 }
 
+const laneTimes = { trialRunMs: 0, controlRunMs: 0, cleanProbeMs: 0, freshRunMs: 0 };
+
 // Reads the lines appended since the last call, so a long trial log is never read twice.
-function follow(path: string): () => WorkerEvent[] {
+function follow(path: string): () => (WorkerEvent & Partial<typeof laneTimes>)[] {
   let position = 0;
   let rest = '';
   return () => {
@@ -350,6 +353,9 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
     while (!stuck) {
       const ended = finished;
       for (const event of read()) {
+        laneTimes.trialRunMs += event.trialRunMs ?? 0;
+        laneTimes.controlRunMs += event.controlRunMs ?? 0;
+        laneTimes.cleanProbeMs += event.cleanProbeMs ?? 0;
         round.push(event);
         onEvent?.(event);
         const activeKey = JSON.stringify([lane.id, event.module]);
@@ -514,6 +520,8 @@ function chooseTests(specs: VitestSpec[], tests: Map<string, TestIdentity>, plan
 }
 
 let exitStatus = 1;
+const sessionStarted = performance.now();
+let extrasWaitMs = 0;
 try {
   const vitestPkgPath = runnerPackage(workspace, 'vitest', config);
   process.env.TMT_VITEST_MANIFEST = vitestPkgPath;
@@ -592,7 +600,8 @@ try {
     throw new Error('Vitest test selection mismatch');
   }
   for (const { name, config } of baselineLane.context.projects) if (config.isolate === false) sharedProjects.add(name);
-  const baselineState = { phase: 'baseline' };
+  const sessionStartMs = performance.now() - sessionStarted;
+  const baselineState = { phase: 'baseline', capture: capturePolicy('baseline') };
   const baselineStarted = Date.now();
   const baseline = await run(specs, baselineState, baselineLane, baselineTimeout) as CompletedRun;
   const baselineTiming = baselineLane.timing;
@@ -979,7 +988,9 @@ try {
           const rest = selected.filter((spec) => !dependent.has(fileOfSpec(spec)));
           if (!rest.length) return settle(null, lane);
           grantDeadline(runTimeout + 10_000);
-          const control = await run(rest, { id, phase: 'control' }, lane);
+          const controlStarted = performance.now();
+          const control = await run(rest, { id, phase: 'control', capture: capturePolicy('dependents') }, lane);
+          laneTimes.controlRunMs += performance.now() - controlStarted;
           if (control.timedOut) {
             if (!control.disposed) throw teardownOverran();
             return settle(null, null);
@@ -1044,10 +1055,12 @@ try {
                 return Boolean(test && !dependent?.has(subjectKey(test.project, test.file)));
               });
               const hitLimit = plan.hits * 100;
+              const runStarted = performance.now();
               const trial = dependent && workerLane && usable.length > 0 && judged.size > 0 && remainingCovered
-                ? await run(usable, { id, phase: 'trial', active: mutant.active ?? id, shift: mutant.shift, hitLimit,
+                ? await run(usable, { id, phase: 'trial', capture: capturePolicy('trial', { effects: Boolean(mutant.effects), returns: mutant.returns }), active: mutant.active ?? id, shift: mutant.shift, hitLimit,
                   staticActivation: plan.staticActivation }, workerLane)
                 : null;
+              if (trial) laneTimes.freshRunMs += performance.now() - runStarted;
               if (!trial) {
                 assessed = { status: 'unstable', statusReason: DEPENDENT_TESTS };
               } else if (trial.timedOut) {
@@ -1135,7 +1148,8 @@ try {
       const extras: PendingEntry[] = [];
       const extrasWaitStartedAt = Date.now();
       const derived = await extrasFromParent();
-      grantDeadline(Date.now() - extrasWaitStartedAt);
+      extrasWaitMs = Date.now() - extrasWaitStartedAt;
+      grantDeadline(extrasWaitMs);
       for (const [index, extra] of derived.entries()) {
         const active = shiftSwitches.get(`${extra.file}:${extra.at}`);
         const plan = active === undefined ? null : baselineCoverage(active);
@@ -1158,7 +1172,7 @@ try {
     const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;
     const workerStopReasons = Object.keys(totals.workerStopReasons).length ? { ...totals.workerStopReasons } : undefined;
     const workerStops = summarizeWorkerStops(totals.stopEvents, tests, workspace);
-    record({ trialsMs: Date.now() - trialsStarted, trials: { workers: totals.inWorkerUsed ? Math.max(1, lanes.filter(lane => !lane.serial).length) : 1, inWorker: totals.inWorker,
+    record({ sessionTimings: { sessionStartMs, extrasWaitMs, ...laneTimes }, trialsMs: Date.now() - trialsStarted, trials: { workers: totals.inWorkerUsed ? Math.max(1, lanes.filter(lane => !lane.serial).length) : 1, inWorker: totals.inWorker,
       isolated: totals.isolated,
       ...(fallbackReasons ? { fallbackReasons } : {}),
       ...(workerStopReasons ? { workerStopReasons } : {}),

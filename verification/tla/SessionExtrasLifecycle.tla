@@ -1,6 +1,8 @@
 ---- MODULE SessionExtrasLifecycle ----
 EXTENDS Naturals
 
+CONSTANT GuardFinishedWrite
+
 VARIABLES
   tempState,     \* "live" | "removed"
   sessionState,  \* "running" | "exited" | "aborted"
@@ -37,9 +39,9 @@ SessionExits ==
 WriteExtrasGuarded ==
   /\ prepareState \in {"resolved", "failed"}
   /\ extrasState = "pending"
-  /\ IF tempState = "live" /\ sessionState = "running"
+  /\ IF ~GuardFinishedWrite \/ (tempState = "live" /\ sessionState = "running")
      THEN /\ extrasState' = "written"
-          /\ writeViolation' = writeViolation
+          /\ writeViolation' = (writeViolation \/ tempState = "removed")
      ELSE /\ extrasState' = "skipped"
           /\ writeViolation' = writeViolation
   /\ UNCHANGED <<tempState, sessionState, prepareState>>

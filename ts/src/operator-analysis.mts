@@ -1220,6 +1220,7 @@ export async function analyzeOperators(
   return carryBaseline(finalize({
     ...focused,
     timings: {
+      // Keep sessionCopyMs separate when copyMs includes both workspaces.
       ...focused.timings, ...session.timings,
       ...(focused.timings?.copyMs !== undefined ? { copyMs: focused.timings.copyMs + (session.timings?.copyMs ?? 0) } : {}),
       trialsMs: (focused.timings?.trialsMs ?? 0) + (session.timings?.trialsMs ?? 0),

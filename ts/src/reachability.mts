@@ -1,3 +1,4 @@
+import { byteOffsets } from './source-text.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { parseSourceFile } from './typescript-source.mjs';
 
@@ -673,12 +674,45 @@ export function isBoundaryReachable(constraint: ReachabilityConstraint | null | 
   return isReachable(threshold, constraint);
 }
 
-// Check if `lhsText` is a simple identifier initialized to >= 0 and monotonically incremented
-// in an enclosing `for (let i = 0; ...; i++)` statement without downward mutation in the loop body.
+export function createLoopCounterLookup(input: Buffer | string, ts: TsCompilerLike = loadTypeScript()) {
+  let text: string | undefined;
+  let offsets: Uint32Array | undefined;
+  let tree: TsSourceFile | undefined;
+  const source = () => text ??= input.toString('utf8');
+
+  // Site boundaries are UTF-8 byte offsets. Fill the unused low-surrogate slots before binary search.
+  function charOffset(byte: number): number {
+    if (!offsets) {
+      offsets = byteOffsets(source());
+      for (let i = 1; i < offsets.length; i++) {
+        if (offsets[i] === 0) offsets[i] = offsets[i - 1]!;
+      }
+    }
+    let low = 0;
+    let high = offsets.length - 1;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (offsets[mid]! < byte) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
+  function lookup(siteOffset: number, lhsText: unknown) {
+    if (typeof lhsText !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(lhsText.trim())) return null;
+    // Keep TS parsing even for TSX subjects, including cached diagnostics.
+    tree ??= parseSourceFile(ts, 'loop.ts', source()) as TsSourceFile;
+    return loopCounterAt(tree, siteOffset, lhsText.trim(), ts);
+  }
+  return { charOffset, lookup };
+}
+
 export function extractLoopCounterNonNegative(sourceText: string, siteOffset: number, lhsText: unknown, ts: TsCompilerLike = loadTypeScript()): { kind: 'nonNegative'; min: 0 } | null {
-  if (typeof lhsText !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(lhsText.trim())) return null;
-  const name = lhsText.trim();
-  const sf = parseSourceFile(ts, 'loop.ts', sourceText) as TsSourceFile;
+  return createLoopCounterLookup(sourceText, ts).lookup(siteOffset, lhsText);
+}
+
+// Check for a non-negative, monotonically incremented counter without downward mutation in the body.
+function loopCounterAt(sf: TsSourceFile, siteOffset: number, name: string, ts: TsCompilerLike): { kind: 'nonNegative'; min: 0 } | null {
   if (sf.parseDiagnostics.length) return null;
 
   function initNonNegative(forNode: TsNode & { initializer?: TsNode }): boolean {

@@ -8,7 +8,7 @@ import { dirname, relative, resolve, sep } from 'node:path';
 import { byteLocations, byteOffsets, extract, sourceDialect } from './extract.mjs';
 import { callableComparisonSites, isMinMaxBoundary, isZeroDiffBoundaryEquivalent, synthesizeExampleCall } from './prototype.mjs';
 import { marginGaps, thresholdGaps } from './threshold.mjs';
-import { extractLoopCounterNonNegative, subjectReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
+import { createLoopCounterLookup, subjectReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { sanitizeText } from './config-schema.mjs';
@@ -369,6 +369,8 @@ interface WitnessPlacement {
 }
 
 interface AttemptSettings {
+  onRunnerStart?: (ms: number) => void;
+  onRunnerEnd?: (ms: number) => void;
   trialTimeout?: number;
   lane?: RewriteLane;
   playwright?: boolean;
@@ -769,6 +771,7 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
   const startedAt = performance.now();
   const execute = (workspace: string, temp: string, fresh = true) => {
     if (fresh) settings.onCopy?.(Math.max(0, Math.round(performance.now() - startedAt)));
+    const setupStartedAt = performance.now();
     const trace = tracing ? resolve(temp, 'trace.jsonl') : undefined;
     if (trace) mkdirSync(pendingTraceDirectory(trace));
     const files = subjects.map(subject => ({ subject, file: inside(workspace, subject.file) }));
@@ -810,8 +813,11 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
       writeFileSync(path, readFileSync(inside(workspace, witness.content!)), { flag: 'wx' });
       witnessFile = relative(workspace, path);
     }
+    settings.onRunnerStart?.(Math.max(0, Math.round(performance.now() - setupStartedAt)));
+    const runStart = settings.onRunnerEnd ? performance.now() : 0;
     const run = runner(workspace, temp, { trace, active: activate, product: true, trial: (trial !== undefined || activate !== undefined) && !witness && !isBaseline, probePreload, synchronousTrace, isBaseline, bail, witnessFile, signal });
     return afterResult(run, (result: RunResult) => {
+      settings.onRunnerEnd?.(performance.now() - runStart);
       if (trial) result = { ...result, durationMs: Math.max(0, Math.round(performance.now() - startedAt)) };
       // Parallel attempts must carry the environment of their own copy through disposal.
       const completed = typeof (run as { then?: unknown })?.then === 'function' ? { ...result, copyEnv: hookEnvironment(temp) } : result;
@@ -1134,7 +1140,7 @@ export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyA
     const lookupThreshold = thresholdLookup(subject);
     const lookupReachability = subjectReachability(subject.file, subject.input);
     const isConstantAt = constantThresholdLookup(subject.file, subject.input);
-    const charsBefore = (byte: number): number => subject.input.subarray(0, byte).toString('utf8').length;
+    const { charOffset: charsBefore, lookup: lookupLoop } = createLoopCounterLookup(subject.input);
     for (const site of subject.sites) {
       const observation = matchObservations(site, observations, fileLoaded);
       const tightened = observationsIncomplete ? null : tightenComparison(subject.input, site, observation, Boolean(displaceThresholds)) as Partial<FocusedTrial> | null;
@@ -1142,9 +1148,9 @@ export function planFocusedTrials(subjects: PlannableSubject[], trace: ReadonlyA
       const constant = observationsIncomplete ? null : constantThreshold(site, observation, callable);
       const margin = observationsIncomplete ? null : variableMargin(site, observation, constant);
       const lhsText = site.left ? subject.input.subarray(site.left[0], site.left[1]).toString('utf8') : '';
-      const charOffset = subject.input.subarray(0, site.location?.start ?? site.edit[0]).toString('utf8').length;
+      const charOffset = charsBefore(site.location?.start ?? site.edit[0]);
       const reachability = lookupReachability(lhsText, charOffset) ??
-        extractLoopCounterNonNegative(subject.input.toString('utf8'), charOffset, lhsText);
+        lookupLoop(charOffset, lhsText);
       if (constant) {
         constant.reachability = reachability;
         thresholdRequests.push(constant);
@@ -2583,8 +2589,20 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
   });
   const probeChecks = new Map(subjects.map(subject => [subject, createProbePreloadCheck(subject.input)]));
   const afterRun = createAfterRunHook(root, options, runAfterFailedTrialHookAsync);
-  const attempt = (settings: AttemptSettings) => makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks,
-    { ...settings, onCopy: trackCopyTime(report), signal: options.signal, testFiles: options.test }, options['copy-include'], afterRun);
+  const trackCopy = trackCopyTime(report);
+  const attempt = (settings: AttemptSettings) => {
+    const recording = settings.tracing && settings.isBaseline;
+    const onCopy = (ms: number) => {
+      trackCopy(ms);
+      if (recording) report.timings!.recordingCopyMs = (report.timings!.recordingCopyMs ?? 0) + ms;
+    };
+    // Elapsed time to runner invocation includes workspace creation and probe setup.
+    const onRunnerStart = (ms: number) => {
+      report.timings!.recordingStartMs = (report.timings!.recordingStartMs ?? 0) + ms;
+    };
+    return makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks,
+      { ...settings, onCopy, ...(recording && { onRunnerStart }), signal: options.signal, testFiles: options.test }, options['copy-include'], afterRun);
+  };
   const interrupted = () => {
     report.mutants = collectSourceSites(subjects, options).map(({ site, ignored }) =>
       (ignored !== undefined ? ignoredSiteResult(site, ignored) : interruptedSiteResult(site, options.signal!)).result);
@@ -2876,6 +2894,8 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
   const phaseStart = Date.now();
   const totalTrials = trials.length;
   const initialMutants = report.mutants.length;
+  let rewriteRunMs = 0;
+  const rewriteTiming = report.runner === 'vitest' ? { onRunnerEnd: (ms: number) => { rewriteRunMs += ms; } } : {};
   let rewriteCount = 0;
   let auditProbeCount = 0;
   let witnessCount = 0;
@@ -2952,7 +2972,7 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
       if (!known && !rewriteCount && report.runner === 'vitest' && options.traceIsBaseline && !options.signal?.aborted) {
         options.onProgress?.('Using source-rewrite for edits without a definitive Vitest warm session verdict.');
       }
-      const source = known || options.signal?.aborted ? null : await attempt({ trial });
+      const source = known || options.signal?.aborted ? null : await attempt({ trial, ...rewriteTiming });
       if (source) rewriteCount++;
       let referenceBaseline: { tests?: TestCaseInfo[] } = baseline;
       let interrupted = !known && cutBySignal(options.signal, source);
@@ -3077,6 +3097,6 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
     const settledCount = report.mutants.slice(initialMutants).filter(mutant => mutant.status !== 'unevaluated').length;
     options.onProgress?.(`${phaseLabel} finished: ${settledCount}/${totalTrials} settled (${parts.join(', ')}, ${elapsedSec}s).`);
   }
-  report.timings = { ...report.timings, trialsMs: Date.now() - phaseStart };
+  report.timings = { ...report.timings, trialsMs: Date.now() - phaseStart, ...(report.runner === 'vitest' && { rewriteRunMs: Math.round(rewriteRunMs) }) };
   return finishRewrites(report, options);
 }

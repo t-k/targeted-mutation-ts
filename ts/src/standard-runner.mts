@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import * as vitestApi from 'vitest';
 import type { ReturnRecord, ReturnRecords } from './return-effects.mjs';
-import type { HitExpectation, KnownHits } from './trial-control.mjs';
+import type { CapturePolicy, HitExpectation, KnownHits } from './trial-control.mjs';
 import type { ThresholdShift } from './value-threshold.mjs';
 
 type SwitchCounts = Record<string, number>;
@@ -96,6 +96,7 @@ interface PersistentHookState {
 }
 
 interface TrialState {
+  capture: CapturePolicy;
   phase: string;
   active?: string;
   shift?: ThresholdShift;
@@ -339,7 +340,7 @@ function resetWorker(runner: VitestRunner): SwitchNamespace {
     node.importers.clear();
   }
   return Object.assign(namespace, { activeMutant: undefined, currentTestId: undefined, hitCount: 0, hitLimit: undefined, shift: 0,
-    returned: undefined, mutantCoverage: { static: {}, perTest: {} } });
+    captureCoverage: undefined, captureReturns: undefined, returned: undefined, mutantCoverage: { static: {}, perTest: {} } });
 }
 
 // What the function around an edit returned in each test, with the edit and without. Of the values themselves only
@@ -445,21 +446,23 @@ export default class StandardMutationRunner extends VitestTestRunner {
           getHooks: VitestTestRunner.getSuiteHooks ?? runnerApi.getHooks ?? fallback.getHooks,
         }, path, persistentHooks);
         const known = state.known?.[module];
-        const rules = known ? await import(/* @vite-ignore */ state.controlRules) as typeof import('./trial-control.mjs') : undefined;
+        const rules = await import(/* @vite-ignore */ state.controlRules) as typeof import('./trial-control.mjs');
         let expectation: HitExpectation | undefined = known?.expectation;
         const queue = [...plans];
-        if (known?.probe && rules) {
+        if (known?.probe) {
           // Nothing has run in this worker yet: hits that differ from the baseline now differ without any mutation.
           currentMutant = known.probe.stops[0]?.plan.id ?? plans[0].id;
           emit({ control: currentMutant });
-          const probe = await inner({ phase: 'control' }, undefined, known.tests);
+          const probeStarted = performance.now();
+          const probe = await inner({ phase: 'control', capture: rules.capturePolicy('probe') }, undefined, known.tests);
+          const cleanProbeMs = performance.now() - probeStarted;
           if (isClean(probe, known.tests.length)) {
             const cleanRun = rules.runHits(globals.__stryker__!.mutantCoverage);
             const learned = expectation = rules.learnCleanRun(known.expectation, cleanRun, known.tests, known.probe.rebase);
             const retried = known.probe.stops.filter(({ plan, seen }) => rules.controlMatches(plan, learned, seen)).map(({ plan }) => plan);
-            emit({ cleanRun, retried: retried.map(({ id }) => id) });
+            emit({ cleanProbeMs, cleanRun, retried: retried.map(({ id }) => id) });
             queue.unshift(...retried);
-          } else emit({ probeFailed: true });
+          } else emit({ cleanProbeMs, probeFailed: true });
         }
         for (const plan of queue) {
           // Past the deadline the session takes the rest back and decides how many workers it is worth.
@@ -473,7 +476,9 @@ export default class StandardMutationRunner extends VitestTestRunner {
           const expected = plan.tests.length;
           const selected = plan.static ? undefined : plan.tests;
           const active = plan.active ?? plan.id;
-          const trial = await inner({ phase: 'trial', active, shift: plan.shift, hitLimit: plan.hitLimit, staticActivation: plan.static }, selected, plan.tests);
+          const trialStarted = performance.now();
+          const trial = await inner({ phase: 'trial', capture: rules.capturePolicy('trial', plan), active, shift: plan.shift, hitLimit: plan.hitLimit, staticActivation: plan.static }, selected, plan.tests);
+          const trialRunMs = performance.now() - trialStarted;
           const hits = globals.__stryker__!.hitCount;
           // For an edit whose tests all passed, the switches each test reached say what the edit changed on the way.
           const reachedIds = (counts: SwitchCounts | undefined) => Object.entries(counts ?? {}).filter(([, count]) => count).map(([id]) => id);
@@ -484,9 +489,10 @@ export default class StandardMutationRunner extends VitestTestRunner {
             '': reachedIds(coverage?.static) } : undefined;
           const returnedWithEdit = globals.__stryker__!.returned;
           // From here on a silent worker is a failed control, not a mutation that never returns.
-          if (state.afterFailedTrial && (trial.failed.length || trial.timeout || trial.unhandled || trial.errors.length)) {
+          const needsHook = state.afterFailedTrial && (trial.failed.length || trial.timeout || trial.unhandled || trial.errors.length);
+          if (needsHook) {
             const hookReason = trial.timeout ? 'timeout' : trial.failed.length ? 'failed' : 'error';
-            emit({ hook: plan.id });
+            emit({ hook: plan.id, trialRunMs });
             const started = performance.now();
             // This runner is copied to the project. The helper and its supervisor stay in tmt's package.
             const { runAfterFailedTrialHookAsync } = await import(/* @vite-ignore */ state.hookRunner);
@@ -511,17 +517,19 @@ export default class StandardMutationRunner extends VitestTestRunner {
               break;
             }
           }
-          emit({ control: plan.id });
+          emit({ control: plan.id, trialRunMs: needsHook ? undefined : trialRunMs });
           // The same tests without the mutation, directly afterwards. They must behave as in the baseline, or the
           // trial ran in an environment that an earlier run, or the trial itself, had changed. Once clean runs of
           // this file have been compared, the hits are judged per test, with those that vary by themselves known.
-          const control = await inner({ phase: 'control' }, selected, plan.tests);
+          const controlStarted = performance.now();
+          const control = await inner({ phase: 'control', capture: rules.capturePolicy('control', plan, Boolean(reached)) }, selected, plan.tests);
+          const controlRunMs = performance.now() - controlStarted;
           const perTest = globals.__stryker__!.mutantCoverage?.perTest ?? {};
           const outside = globals.__stryker__!.mutantCoverage?.static?.[active] ?? 0;
           const seen: Record<string, number> = { ...(outside ? { '': outside } : {}),
             ...Object.fromEntries(Object.entries(perTest).filter(([, counts]) => counts[active]).map(([test, counts]) => [test, counts[active]])) };
           const controlHits = Object.values(seen).reduce((sum, count) => sum + count, 0);
-          const hitsMatch = expectation && rules ? rules.controlMatches(plan, expectation, seen) : controlHits === plan.hits;
+          const hitsMatch = expectation ? rules.controlMatches(plan, expectation, seen) : controlHits === plan.hits;
           if (!isClean(control, expected) || !hitsMatch) {
             const detail = control.timeout ? 'control-timeout'
               : control.unhandled ? 'control-unhandled'
@@ -531,7 +539,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
                       : 'control-hits-changed';
             const error = firstErrorLine(control.errors[0] ?? control.failureMessages?.[0]);
             emit({
-              stop: plan.id,
+              stop: plan.id, controlRunMs,
               reason: 'control',
               detail,
               elapsed: Date.now() - began,
@@ -543,7 +551,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
             break;
           }
           const returned = reached && plan.returns ? returnedIn(plan, returnedWithEdit, globals.__stryker__!.returned) : undefined;
-          emit({ id: plan.id, expected, ...trial, hits, elapsed: Date.now() - began, ...(reached ? { reached } : {}), ...(returned ? { returned } : {}) });
+          emit({ id: plan.id, controlRunMs, expected, ...trial, hits, elapsed: Date.now() - began, ...(reached ? { reached } : {}), ...(returned ? { returned } : {}) });
           currentMutant = null;
         }
         currentMutant = null;
