@@ -4,45 +4,50 @@
 \* has planned, ended early or failed. A session that the caller aborts never reports.
 EXTENDS Naturals, FiniteSets
 
-CONSTANT Extras
+CONSTANTS Extras, Fault
 
-VARIABLES focused, list, session, results
+VARIABLES focused, reply, list, session, results
 
-Init == focused = "preparing" /\ list = "absent" /\ session = "trials" /\ results = {}
+Init == reply = "pending" /\ focused = "preparing" /\ list = "absent" /\ session = "trials" /\ results = {}
 
 \* The focused analysis plans its trials and names the ones a shift can run.
-Plan == focused = "preparing" /\ focused' = "planned" /\ list' = "written" /\ UNCHANGED <<session, results>>
+Plan == focused = "preparing" /\ focused' = "planned" /\ reply' = "ready" /\ list' = "written" /\ UNCHANGED <<session, results>>
 
 \* The analysis ends in its preparation: an empty list is written and the caller decides whether to stop the session.
-EndEarly == focused = "preparing" /\ focused' = "ended" /\ list' = "empty" /\ UNCHANGED <<session, results>>
+EndEarly == focused = "preparing" /\ focused' = "ended" /\ reply' = "ready" /\ list' = "empty" /\ UNCHANGED <<session, results>>
 
-\* The preparation throws: an empty list is written and the session is aborted.
-Fail == focused = "preparing" /\ focused' = "failed" /\ list' = "empty" /\ session' = "aborted" /\ UNCHANGED results
+Fail ==
+  /\ focused = "preparing" /\ focused' = "failed"
+  /\ reply' = IF Fault = "FailedAsEmpty" THEN "ready" ELSE "failed"
+  /\ list' = "empty"
+  /\ UNCHANGED <<session, results>>
 
-Abort == focused = "ended" /\ session \in {"trials", "waiting"} /\ session' = "aborted" /\ UNCHANGED <<focused, list, results>>
+FailedIsDistinct == (focused = "failed") <=> (reply = "failed")
 
-FinishTrials == session = "trials" /\ session' = "waiting" /\ UNCHANGED <<focused, list, results>>
+Abort == focused = "ended" /\ session \in {"trials", "waiting"} /\ session' = "aborted" /\ UNCHANGED <<focused, reply, list, results>>
+
+FinishTrials == session = "trials" /\ session' = "waiting" /\ UNCHANGED <<focused, reply, list, results>>
 
 \* The session reads the list only when it is complete.
 Read ==
-  /\ session = "waiting" /\ list # "absent"
-  /\ session' = IF list = "written" THEN "extras" ELSE "complete"
-  /\ UNCHANGED <<focused, list, results>>
+  /\ session = "waiting" /\ reply # "pending"
+  /\ session' = IF reply = "failed" THEN "aborted" ELSE IF list = "written" THEN "extras" ELSE "complete"
+  /\ UNCHANGED <<focused, reply, list, results>>
 
-RunExtra(e) == session = "extras" /\ e \notin results /\ results' = results \cup {e} /\ UNCHANGED <<focused, list, session>>
+RunExtra(e) == session = "extras" /\ e \notin results /\ results' = results \cup {e} /\ UNCHANGED <<focused, reply, list, session>>
 
-Complete == session = "extras" /\ results = Extras /\ session' = "complete" /\ UNCHANGED <<focused, list, results>>
+Complete == session = "extras" /\ results = Extras /\ session' = "complete" /\ UNCHANGED <<focused, reply, list, results>>
 
-Next == Plan \/ EndEarly \/ Fail \/ Abort \/ FinishTrials \/ Read \/ Complete \/ \E e \in Extras : RunExtra(e)
+Next == (session \in {"complete", "aborted"} /\ UNCHANGED <<focused, reply, list, session, results>>) \/ Plan \/ EndEarly \/ Fail \/ Abort \/ FinishTrials \/ Read \/ Complete \/ \E e \in Extras : RunExtra(e)
 
-vars == <<focused, list, session, results>>
+vars == <<focused, reply, list, session, results>>
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 
 \* Extra trials run only for a list the analysis planned.
 ExtrasNeedAPlan == results # {} => focused = "planned"
 
 \* A complete session ran every listed extra, or had none to run.
-CompleteMeansAll == session = "complete" => (results = Extras \/ list = "empty")
+CompleteMeansAll == session = "complete" => (reply = "ready" /\ (results = Extras \/ list = "empty"))
 
 \* The session never waits forever: it completes or is aborted.
 Ends == <>(session \in {"complete", "aborted"})

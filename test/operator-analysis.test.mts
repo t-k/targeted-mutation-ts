@@ -68,10 +68,17 @@ test('removed profiles and empty flags are rejected and PICT profile-dispatch ma
   const table = new Set(rows);
   for (const seed of seeds) assert.ok(table.has(seed), seed);
 
-  for (const removed of ['', 'focused', 'operators', 'standard', 'all', 'everything']) {
+  for (const [removed, expected] of [
+    ['', 'Expected --mutators targeted|full\n'],
+    ['focused', 'Expected --mutators targeted|full\n'],
+    ['operators', 'Expected --mutators targeted|full\n'],
+    ['standard', 'Expected --mutators targeted|full. Did you mean "--mutators full"?\n'],
+    ['all', 'Expected --mutators targeted|full\n'],
+    ['everything', 'Expected --mutators targeted|full\n'],
+  ]) {
     const unknown = analyze(`--mutators=${removed}`);
     assert.equal(unknown.status, 1, removed);
-    assert.equal(unknown.stderr, 'Expected --mutators targeted|full\n');
+    assert.equal(unknown.stderr, expected);
   }
   assert.equal(analyze('--runner=').stderr, 'Expected --runner vitest|playwright|node|e2e\n');
   for (const profile of ['targeted', 'full']) {

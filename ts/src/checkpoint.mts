@@ -1,3 +1,4 @@
+import { resolveVitestRecordingRoute } from './comparison-handoff.mjs';
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
@@ -346,6 +347,7 @@ export function computeCampaignContextDetails(
     toolVersion: toolVersion(),
     mutators: options.mutators ?? 'targeted',
     runner: options.runner ?? 'vitest',
+    ...((options.runner ?? 'vitest') === 'vitest' && resolveVitestRecordingRoute(env) === 'session' ? { vitestRecording: 'session' } : {}),
     config: options.config ?? null,
     ...(options.project?.length ? { projects: options.project } : {}),
     test: options.test ?? null,

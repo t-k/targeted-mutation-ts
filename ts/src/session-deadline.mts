@@ -117,3 +117,18 @@ export function furtherModulesGrantMs(moduleCount: number, perPassLimitMs: numbe
 export function freshRunGrantMs({ runTimeoutMs, inWorkerAttempted, sampled }: { runTimeoutMs: number; inWorkerAttempted?: boolean; sampled?: boolean }): number {
   return inWorkerAttempted && !sampled ? Math.max(0, Number(runTimeoutMs) || 0) + 10_000 : 0;
 }
+
+export function planningWaitBudgetMs(_outcome: 'recorded' | 'fallback', baselineTimeoutMs: number): number {
+  // Even a published recording can fail validation in the parent and require a full independent pass.
+  return Math.max(600_000, (Number(baselineTimeoutMs) || 0) * 4 + 75_000);
+}
+
+// Create one grant per planning wait and call it before blocking on the reply.
+export function createPlanningWaitGrant(grant: (ms: number) => void, baselineTimeoutMs: number): (outcome: 'recorded' | 'fallback') => void {
+  let granted = false;
+  return outcome => {
+    if (granted) return;
+    granted = true;
+    grant(planningWaitBudgetMs(outcome, baselineTimeoutMs));
+  };
+}

@@ -1,4 +1,5 @@
-import { appendFileSync, realpathSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -14,6 +15,10 @@ type SwitchCounts = Record<string, number>;
 interface SwitchNamespace {
   activeMutant?: string;
   currentTestId?: string;
+  comparisonTest?: () => string | undefined;
+  comparisons?: unknown;
+  loadedComparisons?: string[];
+  valuesCapped?: boolean;
   hitCount?: number;
   hitLimit?: number;
   shift?: ThresholdShift;
@@ -75,6 +80,7 @@ interface VitestRunner {
 interface VitestRunnerConstructor {
   new (...args: unknown[]): VitestRunner;
   readonly prototype: VitestRunner;
+  getCurrentTest?: RunnerModuleApi['getCurrentTest'];
   getCurrentSuite?: RunnerModuleApi['getCurrentSuite'];
   getSuiteHooks?: RunnerModuleApi['getHooks'];
 }
@@ -87,6 +93,7 @@ interface SuiteCollector {
 }
 interface RunnerModuleApi {
   startTests: StartTests;
+  getCurrentTest?: () => { id: string } | undefined;
   getCurrentSuite?: () => SuiteCollector | undefined;
   getHooks?: (suite: RunnerSuite) => SuiteHooks | undefined;
 }
@@ -322,10 +329,21 @@ function summarize(suite: RunnerSuite, summary: RunSummary, expected: Set<string
   return summary;
 }
 
-// A test file starts from modules that were not evaluated yet and without the mocks, timers and stubs of what ran in
-// the worker before it.
-function resetWorker(runner: VitestRunner): SwitchNamespace {
+function clearComparisons(namespace: SwitchNamespace) {
+  namespace.comparisonTest = undefined;
+  namespace.comparisons = undefined;
+  namespace.loadedComparisons = undefined;
+  namespace.valuesCapped = false;
+}
+
+function switchNamespace(): SwitchNamespace {
   const namespace = globals.__stryker__ ??= {};
+  return namespace;
+}
+
+// Each file starts with fresh modules, mocks, timers and observations.
+function resetWorker(runner: VitestRunner): SwitchNamespace {
+  const namespace = switchNamespace();
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -339,6 +357,7 @@ function resetWorker(runner: VitestRunner): SwitchNamespace {
     node.evaluated = false;
     node.importers.clear();
   }
+  clearComparisons(namespace);
   return Object.assign(namespace, { activeMutant: undefined, currentTestId: undefined, hitCount: 0, hitLimit: undefined, shift: 0,
     captureCoverage: undefined, captureReturns: undefined, returned: undefined, mutantCoverage: { static: {}, perTest: {} } });
 }
@@ -418,13 +437,18 @@ export default class StandardMutationRunner extends VitestTestRunner {
   // A control run follows each mutation. When it differs from the baseline the file stops, and the session
   // gives that mutation and the remaining ones a fresh Vitest run each.
   async onBeforeCollect(paths: string[]) {
-    const state = this.injectValue('tmtSession') as TrialsSession | undefined;
+    const state = this.injectValue('tmtSession') as TrialsSession | { phase: 'baseline'; foreignMarker?: string } | undefined;
     if (state?.phase !== 'trials') {
       this.#baselineRunnerApi = await vitestRunnerApiPromise;
       this.#baselineSeen = new Set();
       // A project with `isolate: false` runs several test files in this worker. Each has its own record of what it
       // reaches, which would lack every module an earlier file had already loaded.
       if (this.config.isolate === false) Object.assign(resetWorker(this), { observed: undefined, loadedFiles: undefined });
+      if (state?.phase === 'baseline' && state.foreignMarker) {
+        const current = VitestTestRunner.getCurrentTest ?? this.#baselineRunnerApi.getCurrentTest;
+        const namespace = switchNamespace();
+        if (current) namespace.comparisonTest = () => current()?.id;
+      }
       return;
     }
     // Vitest's own run of these files has nothing left to decide. Its tests are skipped, so a worker that the
@@ -707,10 +731,28 @@ export default class StandardMutationRunner extends VitestTestRunner {
 
   onAfterRunFiles(files: RunnerFile[]) {
     super.onAfterRunFiles(files);
-    const state = globals[sessionKey] as { phase?: string; destination: string } | undefined;
+    const state = globals[sessionKey] as { phase?: string; destination: string; foreignMarker?: string } | undefined;
     if (!state || state.phase === 'trials') return;
     const { mutantCoverage, hitCount, observed, loadedFiles, returned } = globals.__stryker__!;
+    const namespace = switchNamespace();
+    let comparisonFile: string | undefined;
+    const recording = state.phase === 'baseline' && !!state.foreignMarker;
+    const valuesCapped = !!namespace.valuesCapped;
+    if (recording) {
+      const path = `${state.destination}.${randomUUID()}.json`;
+      try {
+        writeFileSync(path, JSON.stringify({
+          comparisons: namespace.comparisons ?? {}, loadedComparisons: namespace.loadedComparisons ?? [], loadedFiles: loadedFiles ?? [],
+        }), { flag: 'wx' });
+        comparisonFile = path;
+      } catch {
+        // A missing file tells the coordinator to use the independent recording.
+      } finally {
+        clearComparisons(namespace);
+      }
+    }
     appendFileSync(state.destination, JSON.stringify({
+      ...(recording ? { comparisonFile, valuesCapped } : {}),
       modules: files.map(file => [file.projectName ?? '', file.filepath]),
       coverage: mutantCoverage, hits: hitCount, observed, returned,
       ...(Array.isArray(loadedFiles) && loadedFiles.length ? { loadedFiles } : {}),

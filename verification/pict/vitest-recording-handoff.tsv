@@ -1,0 +1,5 @@
+Profile	Concurrency	Isolate
+targeted	2	true
+full	1	true
+targeted	1	false
+full	2	false

@@ -330,6 +330,7 @@ export interface AnalysisOptions {
   audit?: boolean;
   deterministic?: boolean;
   traceIsBaseline?: boolean;
+  comparisonPlan?: ComparisonPlan;
   deferCheckpointRecord?: boolean;
   probeReachability?: boolean;
   shardKeys?: Set<string>;
@@ -507,6 +508,8 @@ interface PreparedAnalysis extends Pick<PreparedTrials, 'sitesWithoutReliableCov
 }
 
 interface RecordedBaseline {
+  subjects?: AnalysisSubject[];
+  extraction?: ExtractionRecord[];
   baseline?: unknown;
   trace?: unknown;
   deterministicStable?: unknown;
@@ -566,10 +569,10 @@ function withProfileSites(comparisons: CandidateLike[], input: Buffer, file: str
   return added.length ? [...comparisons, ...added].sort((a, b) => start(a) - start(b)) : comparisons;
 }
 
-export function collectComparisons(root: string, files: string[] | undefined, options: AnalysisOptions): { subjects: AnalysisSubject[]; extraction: ExtractionRecord[] } {
+export function collectComparisons(root: string, files: string[] | undefined, options: AnalysisOptions, targets?: ComparisonTarget[]): { subjects: AnalysisSubject[]; extraction: ExtractionRecord[] } {
   const subjects: AnalysisSubject[] = [];
   const extraction: ExtractionRecord[] = [];
-  const scoped = selectScope(root, files, options);
+  const scoped = targets ?? selectScope(root, files, options);
   const typeContext = options['type-check'] && ['targeted', 'full'].includes(options.mutators!)
     ? createTypeContext(root, scoped.map((subject: { file: string }) => subject.file), {
       tsconfig: options.tsconfig,
@@ -577,7 +580,8 @@ export function collectComparisons(root: string, files: string[] | undefined, op
       silent: options['type-check'] === 'auto',
     })
     : null;
-  for (const { file, selected } of scoped) {
+  for (const target of scoped) {
+    const { file, selected } = target;
     const extension = file.match(frontendExtension)?.[0];
     if (extension) {
       extraction.push({ file, path: 'diagnostic', reason: 'unsupported-extension', diagnostics: [
@@ -585,7 +589,7 @@ export function collectComparisons(root: string, files: string[] | undefined, op
       ] });
       continue;
     }
-    const input = readFileSync(inside(root, file));
+    const input = 'input' in target ? target.input as Buffer : readFileSync(inside(root, file));
     const { path, fallback, reason, candidates: comparisons, diagnostics } = extract(input, { file, mode: options.mode, dialect: options.dialect, logical: options.runner === 'playwright' });
     extraction.push({ file, path, reason, diagnostics, ...(fallback === undefined ? {} : { fallback }) });
     if (path === 'diagnostic') continue;
@@ -2554,16 +2558,31 @@ export async function analyze(project: string, files: string[] | undefined, opti
   return report;
 }
 
-// Everything up to the planned trials: extraction, the baseline and the recorded comparisons.
-// Returns { report } when the analysis already ended there.
-export async function prepareAnalysis(project: string, files: string[] | undefined, options: AnalysisOptions): Promise<PreparedAnalysis> {
-  if (options.runner === 'node') return { report: await analyzeNodeAsync(project, files, options) };
+type ComparisonTarget = ReturnType<typeof selectScope>[number] & { input: Buffer };
+export type ComparisonInputs = ReturnType<typeof collectComparisons> & {
+  root: string;
+  targets: ComparisonTarget[];
+  extractMs: number;
+};
+
+export type ComparisonPlan = ComparisonInputs & {
+  report: AnalysisReportState;
+  keys: string[];
+};
+
+export function comparisonInputs(project: string, files: string[] | undefined, options: AnalysisOptions): ComparisonInputs {
   const root = canonicalPath(project);
   const extractStart = Date.now();
-  const { subjects, extraction } = collectComparisons(root, files, options);
+  const targets = selectScope(root, files, options).map(target => ({ ...target, input: readFileSync(inside(root, target.file)) }));
+  const comparisons = collectComparisons(root, files, options, targets);
+  return { root, targets, ...comparisons, extractMs: Date.now() - extractStart };
+}
+
+export function planComparisons(project: string, files: string[] | undefined, options: AnalysisOptions, inputs = comparisonInputs(project, files, options)): ComparisonPlan {
+  const { subjects, extraction, extractMs } = inputs;
   const nonDiagnosticCount = extraction.filter(entry => entry.path !== 'diagnostic').length;
   const report: AnalysisReportState = {
-    timings: { extractMs: Date.now() - extractStart },
+    timings: { extractMs },
     schemaVersion: 1, runner: options.runner ?? 'vitest', extraction, mutants: [], diagnostics: [], evaluation: 'no_sites',
     ...(extraction.length === 0 ? { noSitesReason: 'no-source-files' } : nonDiagnosticCount > 0 && !subjects.length ? { scannedFiles: nonDiagnosticCount } : {}),
   };
@@ -2577,13 +2596,28 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
       ...(options.exclude?.length ? { exclude: options.exclude } : {}),
     };
   }
-  if (!subjects.length) return { report };
-  const { shardKeys, derivedShardKeys } = options;
-  if (shardKeys && !subjects.some(subject => subject.sites.some(site => {
+  const keys = subjects.flatMap(subject => subject.sites.flatMap(site => {
     const key = candidateKey(site);
-    return shardKeys.has(key) || derivedShardKeys?.has(key);
-  }))) return { report };
+    if (options.shardKeys && !options.shardKeys.has(key) && !options.derivedShardKeys?.has(key)) return [];
+    return [`${subject.file}:${(site.operatorEdit ?? site.edit)[0]}`];
+  }));
+  return { ...inputs, report, keys };
+}
 
+export function interruptedComparisonReport(plan: ComparisonPlan, options: AnalysisOptions) {
+  const report = { ...plan.report };
+  report.mutants = collectSourceSites(plan.subjects, options).map(({ site, ignored }) =>
+    (ignored !== undefined ? ignoredSiteResult(site, ignored) : interruptedSiteResult(site, options.signal!)).result);
+  return finishRewrites(report, options);
+}
+
+// Everything up to the planned trials: extraction, the baseline and the recorded comparisons.
+// Returns { report } when the analysis already ended there.
+export async function prepareAnalysis(project: string, files: string[] | undefined, options: AnalysisOptions): Promise<PreparedAnalysis> {
+  if (options.runner === 'node') return { report: await analyzeNodeAsync(project, files, options) };
+  const plan = options.comparisonPlan ?? planComparisons(project, files, options);
+  const { root, subjects, report, keys } = plan;
+  if (!keys.length) return { report };
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};
   if (report.runner === 'playwright' || report.runner === 'e2e') return { report: await analyzeBrowserRewrites(root, subjects, report, options, report.runner === 'e2e' ? {} : specification) };
   const baselineTimeoutSeconds = options['baseline-timeout'] ?? options.timeout ?? 60;
@@ -2616,13 +2650,10 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     return makeAttempt(root, subjects, runner, options['copy-exclude'], probeChecks,
       { ...settings, onCopy, ...(recording && { onRunnerStart }), signal: options.signal, testFiles: options.test }, options['copy-include'], afterRun);
   };
-  const interrupted = () => {
-    report.mutants = collectSourceSites(subjects, options).map(({ site, ignored }) =>
-      (ignored !== undefined ? ignoredSiteResult(site, ignored) : interruptedSiteResult(site, options.signal!)).result);
-    return { report: finishRewrites(report, options) };
-  };
+  const interrupted = () => ({ report: interruptedComparisonReport(plan, options) });
   // Beside a session, which runs the suite on its own, the recording run stands for the baseline when it passes.
   // Otherwise the plain baseline runs first, so a failing suite is reported as before.
+  if (options.signal?.aborted) return interrupted();
   const baselineStart = Date.now();
   if (!options.traceIsBaseline) options.onProgress?.('Running baseline tests...');
   const recorded = options.traceIsBaseline ? await attempt({ tracing: true, isBaseline: true }) : null;
@@ -2650,9 +2681,9 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     ? `Baseline passed (${baseline.tests.length} tests, ${baselineElapsed}s).`
     : `Recorded comparisons (${baseline.tests.length} tests, ${baselineElapsed}s).`);
   report.baseline = { status: 'passed', tests: baseline.tests.length };
-  if (plainBaseline) {
-    Object.defineProperty(report, baselineRunSymbol, { value: { status: plainBaseline.status, tests: plainBaseline.tests, plain: true }, enumerable: false, configurable: true });
-  }
+  Object.defineProperty(report, baselineRunSymbol, {
+    value: { status: baseline.status, tests: baseline.tests, plain: !!plainBaseline }, configurable: true,
+  });
 
   const recordStart = Date.now();
   if (!(recorded?.status === 'passed')) options.onProgress?.('Recording comparison observations...');
@@ -2708,10 +2739,12 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
 }
 
 // Prepares focused comparison trials (boundaries, integer thresholds, variable-RHS margins, displaced thresholds,
-// and Lean-checked deterministic skips) directly from an already-recorded Playwright dual-realm baseline trace.
+// and Lean-checked deterministic skips) directly from an already-recorded baseline trace.
 export function prepareAnalysisFromTrace(project: string, files: string[] | undefined, options: AnalysisOptions, recordedBaseline: RecordedBaseline): PreparedAnalysis {
   const root = canonicalPath(project);
-  const { subjects, extraction } = collectComparisons(root, files, { ...options, mutators: undefined, runner: 'vitest' });
+  const { subjects, extraction } = recordedBaseline.subjects && recordedBaseline.extraction
+    ? { subjects: recordedBaseline.subjects, extraction: recordedBaseline.extraction }
+    : options.comparisonPlan ?? collectComparisons(root, files, { ...options, mutators: undefined, runner: 'vitest' });
   const report: AnalysisReportState = {
     schemaVersion: 1,
     runner: options.runner ?? 'playwright',
@@ -2736,7 +2769,11 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
     enumerable: false,
     configurable: true,
   });
-  const allScopedSubjects = selectScope(root, files, options).map(({ file }) => {
+  if (report.runner === 'vitest') {
+    report.timings = { ...options.comparisonPlan?.report.timings, recordingMs: 0 };
+    report.capabilities = { operandRecording: !!recordedBaseline.trace, thresholdSynthesis: !!recordedBaseline.trace };
+  }
+  const allScopedSubjects = report.runner === 'vitest' ? subjects : selectScope(root, files, options).map(({ file }) => {
     const input = readFileSync(inside(root, file));
     return { file, input, digest: sha(input), sites: [] };
   });
@@ -2985,6 +3022,28 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
       if (!known && !rewriteCount && report.runner === 'vitest' && options.traceIsBaseline && !options.signal?.aborted) {
         options.onProgress?.('Using source-rewrite for edits without a definitive Vitest warm session verdict.');
       }
+      if (!known && report.runner === 'vitest' && report[baselineRunSymbol]?.plain === false && !options.signal?.aborted) {
+        plainFallbackBaseline ??= await attempt({ isBaseline: true });
+        if (plainFallbackBaseline.status === 'passed') {
+          Object.defineProperty(report, baselineRunSymbol, {
+            value: { status: 'passed', tests: plainFallbackBaseline.tests, plain: true }, configurable: true,
+          });
+        } else if (!cutBySignal(options.signal, plainFallbackBaseline)) {
+          if (auditIgnored) {
+            result.status = 'ignored';
+            result.evidence = 'ignored';
+            result.statusReason = trial.ignored;
+            result.auditStatus = 'unevaluated';
+          } else {
+            result.status = 'unevaluated';
+            result.statusReason = 'The plain Vitest baseline did not pass before source-rewrite';
+          }
+          report.evaluation = 'incomplete';
+          report.mutants.push(result);
+          completedTrials++;
+          continue;
+        }
+      }
       const source = known || options.signal?.aborted ? null : await attempt({ trial, ...rewriteTiming });
       if (source) rewriteCount++;
       let referenceBaseline: { tests?: TestCaseInfo[] } = baseline;
@@ -3004,8 +3063,15 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
       }
       if (!known && plainFallbackBaseline?.status === 'passed') referenceBaseline = plainFallbackBaseline;
       if (interrupted) {
-        result.status = 'unevaluated';
-        result.statusReason = `Interrupted by signal (${options.signal!.reason || 'SIGTERM'})`;
+        if (auditIgnored) {
+          result.status = 'ignored';
+          result.evidence = 'ignored';
+          result.statusReason = trial.ignored;
+          result.auditStatus = 'unevaluated';
+        } else {
+          result.status = 'unevaluated';
+          result.statusReason = `Interrupted by signal (${options.signal!.reason || 'SIGTERM'})`;
+        }
         report.mutants.push(result);
         completedTrials++;
         continue;

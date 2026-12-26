@@ -6,7 +6,7 @@ import { frontendExtension, selectScope, supportedExtensions, unsupportedSources
 import { createTypeContext } from './type-equivalence.mjs';
 import { canonicalPath, inside } from './vitest.mjs';
 import { candidateKey } from './candidate-key.mjs';
-import type { AnalysisOptions } from './analysis.mjs';
+import type { AnalysisOptions, ComparisonInputs } from './analysis.mjs';
 import type { CreateTypeContextOptions } from './type-equivalence.mjs';
 import type { CandidateLike, DiagnosticRecord, ExtractionRecord, PriorKilledEntry, SourceLocation } from './types.mjs';
 export { candidateKey };
@@ -158,7 +158,7 @@ export function noSitesHint(project: string, files: string[] | undefined, option
 }
 
 // Preview all scoped mutation candidates without executing any test runner.
-export function listCandidates(project: string, files: string[] | undefined, options: ListOptions = {}): CandidateListing {
+export function listCandidates(project: string, files: string[] | undefined, options: ListOptions = {}, inputs?: ComparisonInputs): CandidateListing {
   const root = canonicalPath(project);
   files ??= [];
   const profile = options.mutators ?? 'targeted';
@@ -166,7 +166,7 @@ export function listCandidates(project: string, files: string[] | undefined, opt
   const strategy = parseShardingStrategy(options.sharding);
 
   const excludedRuleSet = new Set((options['exclude-rule'] ?? []).map((r: unknown) => String(r).trim()).filter(Boolean));
-  const { subjects, extraction } = collectComparisons(root, files, { ...options, mutators: undefined } as AnalysisOptions);
+  const { subjects, extraction } = inputs ?? collectComparisons(root, files, { ...options, mutators: undefined } as AnalysisOptions);
   const boundaryKeys = new Set<string>();
   const candidates: ListedCandidate[] = [];
   const excludedComparisonParents: CandidateLike[] = [];
@@ -204,11 +204,9 @@ export function listCandidates(project: string, files: string[] | undefined, opt
     }
   }
 
-  const scoped = selectScope(root, files, options);
-  const targets = scoped.filter(subject => !frontendExtension.test(subject.file)).map(subject => ({
-    ...subject,
-    input: readFileSync(inside(root, subject.file)),
-  }));
+  const scoped = inputs?.targets ?? selectScope(root, files, options);
+  const targets = scoped.filter(subject => !frontendExtension.test(subject.file)).map(subject =>
+    'input' in subject ? subject as ComparisonInputs['targets'][number] : { ...subject, input: readFileSync(inside(root, subject.file)) });
   const typeContext = options['type-check']
     ? createTypeContext(root, targets.map(t => t.file), {
       tsconfig: options.tsconfig,
@@ -284,10 +282,10 @@ export function listCandidates(project: string, files: string[] | undefined, opt
 
 const derivedShardKeysSymbol = Symbol.for('targeted-mutation-ts/derived-shard-keys');
 
-export function computeShardSelection(project: string, files: string[] | undefined, options: ListOptions = {}): { keys: Set<string>; meta: ShardMeta | undefined; boundarySwapKeys?: Set<string>; derivedKeys?: Set<string> } | null {
+export function computeShardSelection(project: string, files: string[] | undefined, options: ListOptions = {}, inputs?: ComparisonInputs): { keys: Set<string>; meta: ShardMeta | undefined; boundarySwapKeys?: Set<string>; derivedKeys?: Set<string> } | null {
   const shard = typeof options.shard === 'string' ? parseShard(options.shard) : options.shard as ShardSpec | undefined;
   if (!shard) return null;
-  const listed = listCandidates(project, files, { ...options, shard: `${shard.index}/${shard.total}` });
+  const listed = listCandidates(project, files, { ...options, shard: `${shard.index}/${shard.total}` }, inputs);
   const derivedKeys = listed[derivedShardKeysSymbol];
   const boundarySwapKeys = new Set(
     listed.mutants

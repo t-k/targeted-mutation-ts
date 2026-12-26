@@ -1,0 +1,3 @@
+Profile: targeted, full
+Concurrency: 1, 2
+Isolate: true, false

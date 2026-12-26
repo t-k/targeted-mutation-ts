@@ -1,3 +1,4 @@
+import { readExtrasReplyFile, writeAtomicJson, type RecordingOutcome } from './comparison-handoff.mjs';
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, rmSync } from 'node:fs';
 import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
@@ -8,7 +9,7 @@ import type { ReturnComparison, ReturnEffect, ReturnRecords } from './return-eff
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, staffLanes, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
 import { capturePolicy, createHitLedger, withoutExplainedStops } from './trial-control.mjs';
 import type { CapturePolicy, KnownHits } from './trial-control.mjs';
-import { combinedTrialMs, createDeadlineGrant, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
+import { combinedTrialMs, createDeadlineGrant, createPlanningWaitGrant, planningWaitBudgetMs, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import type { AgreementEntry, CoveragePlan, ReachedRun, StartedModule, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 import { classifyVitestSessionSupport, disableProjectFsModuleCache, inside, resolveVitestRunnerEntry, runnerPackage, selectExactVitestFiles, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 import type { ThresholdShift } from './value-threshold.mjs';
@@ -47,6 +48,7 @@ interface SessionInput {
   workerEnv?: boolean;
   verifyTrials?: number;
   awaitsExtras?: boolean;
+  recording?: { foreignMarker: string; runtimeComparisonKeys: string[]; runtimeSwitchFiles: string[]; sampledPriorCount: number; sampledPriorKeys: string[] };
   runTimeout?: number;
   baselineTimeout?: number;
   baselineWorkers?: number;
@@ -107,6 +109,8 @@ type SessionRecord = TrialRun['records'][number] & Parameters<typeof indexReach>
   observed?: Record<string, unknown> | null;
   returned?: ReturnRecords;
   loadedFiles?: unknown;
+  comparisonFile?: string;
+  valuesCapped?: boolean;
 };
 
 interface CompletedRun {
@@ -245,15 +249,33 @@ const handleFatalSessionError = (label: string, err: unknown): void => {
 process.on('uncaughtException', err => handleFatalSessionError('Uncaught exception in Vitest session', err));
 process.on('unhandledRejection', err => handleFatalSessionError('Unhandled rejection in Vitest session', err));
 
-// The parent writes the list when the focused analysis has planned its trials, or an empty one when it has none.
-async function extrasFromParent(): Promise<DerivedEdit[]> {
+function publishRecording(baseline: CompletedRun, recording: NonNullable<SessionInput['recording']>) {
+  const { foreignMarker, ...metadata } = recording;
+  const reason = existsSync(foreignMarker) ? 'foreign-realm'
+    : baseline.records.some(row => row.valuesCapped) ? 'values-capped'
+    : baseline.records.some(row => !row.comparisonFile || !existsSync(row.comparisonFile)) ? 'payload-failed' : undefined;
+  const outcome: RecordingOutcome = reason ? { version: 1, status: 'unavailable', reason } : {
+    version: 1, status: 'recorded', tests: baseline.snapshot.tests,
+    files: baseline.records.map(row => row.comparisonFile!), ...metadata,
+  };
+  writeAtomicJson(resolve(temporary, 'comparisons.json'), outcome);
+  return outcome.status === 'recorded' ? 'recorded' : 'fallback';
+}
+
+async function extrasFromParent(mode: 'recorded' | 'fallback'): Promise<DerivedEdit[]> {
   const path = resolve(temporary, 'extras.json');
-  for (let waited = 0; waited < 600_000 && !existsSync(path); waited += 25) await new Promise(resolveWait => setTimeout(resolveWait, 25));
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'));
-  } catch {
-    return [];
+  const deadline = Date.now() + planningWaitBudgetMs(mode, baselineTimeout);
+  let delay = 2;
+  while (Date.now() < deadline && !abortSession) {
+    if (existsSync(path)) {
+      const reply = readExtrasReplyFile(path);
+      if (reply?.status === 'ready') return reply.extras as DerivedEdit[];
+      throw new Error(reply?.reason ?? 'Missing extras reply');
+    }
+    await new Promise(resolveWait => setTimeout(resolveWait, delay));
+    delay = delay === 2 ? 5 : Math.min(20, delay * 2);
   }
+  throw new Error(abortSession ? 'Planning interrupted' : 'Planning timed out');
 }
 
 const laneTimes = { trialRunMs: 0, controlRunMs: 0, cleanProbeMs: 0, freshRunMs: 0 };
@@ -522,6 +544,7 @@ function chooseTests(specs: VitestSpec[], tests: Map<string, TestIdentity>, plan
 let exitStatus = 1;
 const sessionStarted = performance.now();
 let extrasWaitMs = 0;
+let abortSession = false;
 try {
   const vitestPkgPath = runnerPackage(workspace, 'vitest', config);
   process.env.TMT_VITEST_MANIFEST = vitestPkgPath;
@@ -601,7 +624,7 @@ try {
   }
   for (const { name, config } of baselineLane.context.projects) if (config.isolate === false) sharedProjects.add(name);
   const sessionStartMs = performance.now() - sessionStarted;
-  const baselineState = { phase: 'baseline', capture: capturePolicy('baseline') };
+  const baselineState = { phase: 'baseline', foreignMarker: input.recording?.foreignMarker, capture: capturePolicy('baseline') };
   const baselineStarted = Date.now();
   const baseline = await run(specs, baselineState, baselineLane, baselineTimeout) as CompletedRun;
   const baselineTiming = baselineLane.timing;
@@ -637,6 +660,7 @@ try {
     });
   } else {
     record({ baselinePassedAt: Date.now(), baseline: { status: 'passed', tests: baseline.snapshot.tests.length, elapsedMs: baselineTime } });
+    const planningMode = input.recording ? publishRecording(baseline, input.recording) : 'fallback';
     // The baseline is on record before its lane is replaced: a teardown that overruns then ends the session as an
     // error after a passing baseline, not as a baseline that never ran.
     if (distinctBaselineLane) {
@@ -718,7 +742,7 @@ try {
       if (!id || failedMutants.some(m => m.id === id)) return;
       failedMutants.push(mutantSummaryById.get(id) ?? { id });
     };
-    let abortSession = false;
+
     const totals: SessionTotals = { inWorker: 0, isolated: 0, sampled: 0, mismatches: [], inWorkerUsed: false, fallbackReasons: Object.create(null), workerStopReasons: Object.create(null), stopEvents: [] };
     // Decides a list of reached trials: inside workers where that holds, in fresh runs for the rest.
     // What a surviving edit changed in the code its tests run, with the tests by name.
@@ -1147,9 +1171,10 @@ try {
       // Threshold edits of the focused analysis: each names a comparison and how far its right side moves.
       const extras: PendingEntry[] = [];
       const extrasWaitStartedAt = Date.now();
-      const derived = await extrasFromParent();
+      const grantPlanning = createPlanningWaitGrant(grantDeadline, baselineTimeout);
+      grantPlanning(planningMode);
+      const derived = await extrasFromParent(planningMode);
       extrasWaitMs = Date.now() - extrasWaitStartedAt;
-      grantDeadline(extrasWaitMs);
       for (const [index, extra] of derived.entries()) {
         const active = shiftSwitches.get(`${extra.file}:${extra.at}`);
         const plan = active === undefined ? null : baselineCoverage(active);

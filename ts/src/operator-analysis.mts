@@ -1,9 +1,11 @@
+import { isComparisonRecord, resolveVitestRecordingRoute, type RecordingOutcome } from './comparison-handoff.mjs';
+import { needsProbePreload } from './probe.mjs';
 import { hasUnevaluatedSurvivor, onlyUnstableVerdicts } from './cli-gate.mjs';
 import { sanitizeText } from './config-schema.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { analyze, analyzeNodeAsync, baselineRunSymbol, collectComparisons, completeAnalysis, prepareAnalysis, prepareAnalysisFromTrace, sourceTrialsAsync, verdict, type AnalysisOptions } from './analysis.mjs';
+import { analyze, analyzeNodeAsync, baselineRunSymbol, collectComparisons, comparisonInputs, completeAnalysis, interruptedComparisonReport, planComparisons, type ComparisonPlan, prepareAnalysis, prepareAnalysisFromTrace, sourceTrialsAsync, verdict, type AnalysisOptions } from './analysis.mjs';
 import type { AnalysisReport, ByteSpan, DiagnosticRecord, ExtractionRecord, MutantRecord, PriorKilledEntry, SourceLocation, TestCaseResult } from './types.mjs';
 import { analyzeNodeInstrumentedAsync } from './node-test-instrumented.mjs';
 import { isSampledPriorMutant, matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
@@ -421,6 +423,7 @@ async function besideSession(project: string, files: string[], options: AnyRecor
     'copy-exclude': options['copy-exclude'], dialect: options.dialect, 'isolated-trials': options['isolated-trials'],
     concurrency: options.concurrency, 'verify-trials': options['verify-trials'], timeout: options.timeout, signal: stop.signal, extras,
     ...sessionPassThrough(options),
+    ...(options.comparisonPlan ? { comparisonTargets: (options.comparisonPlan as ComparisonPlan).targets } : {}),
     ...(options['sample-prior-killed'] !== undefined ? { onStaticSampled: (count: number) => resolveStaticSampled(count) } : {}),
   })).then((report) => ({ report }), (error: unknown) => ({ error })).finally(() => {
     signal?.removeEventListener('abort', onOuterAbort);
@@ -458,6 +461,137 @@ async function besideSession(project: string, files: string[], options: AnyRecor
     return { prepared, ended, stopped: true, extras: listed, derivedSampledPriorKeys, ...outcome };
   }
   return { prepared, ended, extras: listed, derivedSampledPriorKeys, ...await started };
+}
+
+type RecordingRoute = { route: 'session' | 'separate'; reason?: string };
+
+function readSessionTrace(outcome: Extract<RecordingOutcome, { status: 'recorded' }>, plan: ComparisonPlan) {
+  try {
+    const tests = outcome.tests as Array<TestCaseResult & { id: string }>;
+    const passed = new Map(tests.filter(test => test.status === 'passed').map(test => [test.id, test]));
+    if (!passed.size || !outcome.files.length || new Set(outcome.files).size !== outcome.files.length) return null;
+    const records = outcome.files.map(file => JSON.parse(readFileSync(file, 'utf8')));
+    if (!records.every(isComparisonRecord)) return null;
+    const { rows, overflowSites } = comparisonRecordsToTrace(records, passed, plan.subjects);
+    return {
+      subjects: plan.subjects, extraction: plan.extraction, baseline: { status: 'passed', tests },
+      trace: rows, overflowSites, runtimeComparisonKeys: outcome.runtimeComparisonKeys, runtimeSwitchFiles: outcome.runtimeSwitchFiles,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function reproducedBaseline(session: SessionReport, plain: { status: string; tests?: unknown[] }) {
+  const failed = failedTests(plain as Parameters<typeof failedTests>[0]);
+  if (!failed.length && !['failed', 'timeout'].includes(plain.status)) return null;
+  return { ...session.baseline!, status: 'failed', ...(failed.length ? { failedTests: failed } : {}) };
+}
+
+async function recordedSession(project: string, files: string[], options: AnyRecord, run: OperatorRunDeps, profile: string,
+  stopsSession: (report: SessionReport) => boolean, route: RecordingRoute): Promise<BesideSessionResult> {
+  const signal = options.signal as AbortSignal | undefined;
+  const focused = shareAfterFailedTrialTracker(options, { ...options, runner: 'vitest', mutators: undefined, traceIsBaseline: true });
+  const plan = options.comparisonPlan as ComparisonPlan;
+  const sessionAbort = new AbortController();
+  const sessionSignal = signal ? AbortSignal.any([signal, sessionAbort.signal]) : sessionAbort.signal;
+  let failure: { error: unknown } | undefined;
+  const prepare = async (stop?: AbortSignal) => {
+    // The attempt retained by completeAnalysis must survive normal session teardown.
+    const pending = new AbortController();
+    const cancel = () => pending.abort(stop?.reason);
+    stop?.addEventListener('abort', cancel, { once: true });
+    try {
+      return await run.prepareAnalysis(project, files, shareAfterFailedTrialTracker(options, {
+        ...focused, signal: signal ? AbortSignal.any([signal, pending.signal]) : pending.signal,
+      }));
+    } catch (error) {
+      failure = { error };
+      sessionAbort.abort();
+      throw error;
+    } finally {
+      stop?.removeEventListener('abort', cancel);
+    }
+  };
+  const separate = (reason: string) => {
+    Object.assign(route, { route: 'separate', reason });
+    return besideSession(project, files, options, run, profile, stopsSession);
+  };
+  const derivedSampledPriorKeys = new Set<string>();
+  let extras: ShiftExtra[] = [];
+  const stopped = (report: SessionReport): BesideSessionResult => ({
+    prepared: { report }, ended: report, stopped: true, extras, derivedSampledPriorKeys,
+  });
+  const interrupted = () => stopped(interruptedComparisonReport(plan, focused));
+  if (signal?.aborted) return interrupted();
+  if (!plan.keys.length) return separate('no-comparisons');
+  if (options.deterministic) return separate('deterministic');
+  if (plan.targets.some(target => needsProbePreload(plan.root, target.file, target.input))) return separate('commonjs');
+  let prepared: PreparedAnalysis | undefined;
+  let recordingCancelled = false;
+  let staticSampled = 0;
+  const list = (analysis: PreparedAnalysis) => shiftTrials(analysis, {
+    sampledPriorKeys: derivedSampledPriorKeys,
+    remainingSampleBudget: Math.max(0, Number(options['sample-prior-killed'] ?? 0) - staticSampled),
+  });
+  let session = await run.analyzeConventional(project, files, shareAfterFailedTrialTracker(options, {
+    ...options, signal: sessionSignal, mutators: profile, comparisonTargets: plan.targets, comparisonKeys: plan.keys,
+    onStaticSampled(count: number) { staticSampled = count; },
+    async onBaselineRecorded(outcome: RecordingOutcome, stop: AbortSignal) {
+      if (stop.aborted || signal?.aborted) throw new Error('Planning interrupted');
+      if (outcome.status === 'recorded') {
+        for (const key of outcome.sampledPriorKeys ?? []) derivedSampledPriorKeys.add(key);
+        staticSampled = outcome.sampledPriorCount ?? staticSampled;
+      }
+      const trace = outcome.status === 'recorded' ? readSessionTrace(outcome, plan) : null;
+      if (trace) {
+        prepared = (run.prepareAnalysisFromTrace ?? prepareAnalysisFromTrace)(project, files, focused, trace);
+      } else {
+        Object.assign(route, { route: 'separate', reason: outcome.status === 'unavailable' ? outcome.reason : 'payload-failed' });
+        if (options.concurrency === 1) return [];
+        prepared = await prepare(stop);
+        if (stop.aborted && !signal?.aborted) {
+          recordingCancelled = true;
+          prepared = undefined;
+          throw new Error('Planning interrupted');
+        }
+        if (!prepared.trials && prepared.report && stopsSession(prepared.report)) sessionAbort.abort();
+      }
+      extras = list(prepared);
+      if (stop.aborted || signal?.aborted) throw new Error('Planning interrupted');
+      return extras;
+    },
+  }));
+  if (failure) throw failure.error;
+  if (recordingCancelled && !signal?.aborted) {
+    session = { ...session };
+    delete session.interrupted;
+  }
+  const interruptedSession = (): BesideSessionResult => {
+    const ended = interruptedComparisonReport(plan, { ...focused, signal: signal?.aborted ? signal : AbortSignal.abort('SIGTERM') });
+    return { prepared: { report: ended }, ended, extras, derivedSampledPriorKeys, report: { ...session, evaluation: 'incomplete' } };
+  };
+  if (!prepared?.trials && (signal?.aborted || (session.interrupted && !sessionAbort.signal.aborted))) return interruptedSession();
+  if (session.unsupportedSession) return separate(session.unsupportedReason ?? 'missing-recorder');
+  if (session.evaluation === 'baseline_error') {
+    if (session.baseline?.status === 'timeout') return separate('baseline-timeout');
+    const suspects = suspectTestFiles(session);
+    const plain = suspects.length
+      ? await (run.runPlainTests ?? runPlainTests)(project, suspects, options)
+      : await sourceTrialsAsync(plan.root, plan.subjects, focused)({ isBaseline: true });
+    if (signal?.aborted) return interruptedSession();
+    const baseline = reproducedBaseline(session, plain);
+    if (!baseline) return separate('baseline-not-reproduced');
+    return stopped({ ...session, baseline, extraction: plan.extraction, operatorExecution: 'session' });
+  }
+  if (!prepared) {
+    if (route.route === 'session') Object.assign(route, { route: 'separate', reason: 'session-ended' });
+    prepared = await prepare();
+    // The session has closed. Reserve sampled prior keys, but no shifts can be sent now.
+    list(prepared);
+  }
+  const ended = prepared.trials ? null : prepared.report ?? null;
+  return { prepared, ended, stopped: !!ended && stopsSession(ended), extras, derivedSampledPriorKeys, report: session };
 }
 
 const RELATIONAL_COMPLEMENT: Record<string, string> = { '<': '>=', '<=': '>', '>': '<=', '>=': '<' };
@@ -985,11 +1119,15 @@ export async function analyzeOperators(
 ): Promise<SessionReport> {
   const startedAt = Date.now();
   const profile = (options.mutators as string | undefined) ?? 'targeted';
-  const shardSelection = options.shard ? computeShardSelection(project, files, { ...options, mutators: profile }) : null;
+  const vitest = (options.runner ?? 'vitest') === 'vitest';
+  const recording: RecordingRoute = { route: resolveVitestRecordingRoute() };
+  const inputs = vitest && !options.audit && (recording.route === 'session' || run.prepareAnalysis === prepareAnalysis)
+    ? comparisonInputs(project, files, { ...options, mutators: undefined }) : undefined;
+  const shardSelection = options.shard ? computeShardSelection(project, files, { ...options, mutators: profile }, inputs) : null;
   let checkpointStore: CheckpointStore | null = null;
   if (options.checkpoint) {
     const root = canonicalPath(project);
-    const targets = selectScope(root, files, options).map(subject => ({
+    const targets = inputs?.targets ?? selectScope(root, files, options).map(subject => ({
       ...subject, input: readFileSync(inside(root, subject.file)),
     }));
     const { context, filesHash, sourceHash, fixtureHash, envHash, optionsHash } = computeCampaignContextDetails(targets, { ...options, mutators: profile }, root);
@@ -1021,6 +1159,9 @@ export async function analyzeOperators(
     if (hint) out.noSitesHint = hint;
     if (runOptions.audit && !out.audit) {
       out.audit = { reexecuted: out.mutants.filter(m => (m.evidence === 'reexecuted' && m.status !== 'unevaluated') || m.auditStatus !== undefined).length };
+    }
+    if (vitest && !runOptions.audit) {
+      out.trials = { ...(out.trials as object), comparisonRecording: recording };
     }
     applyAfterFailedTrialTotals(out, runOptions);
     if (out.evaluation === 'evaluated' && (onlyUnstableVerdicts(out.mutants ?? []) || hasUnevaluatedSurvivor(out.mutants ?? []))) out.evaluation = 'incomplete';
@@ -1068,7 +1209,7 @@ export async function analyzeOperators(
         process.stderr.write(`${probeWarning}\n`);
       }
     }
-    const out = await run.analyze(project, files, { ...runOptions, mutators: profile, probeReachability, ...(isPwFallback ? { deferCheckpointRecord: true } : {}) });
+    const out = await run.analyze(project, files, { ...runOptions, comparisonPlan: undefined, mutators: profile, probeReachability, ...(isPwFallback ? { deferCheckpointRecord: true } : {}) });
     // A timeout keeps its reported status, but restoring it would bypass source confirmation.
     const unconfirmed = new Set<OperatorMutant>();
     const annotated = runOptions.runner === 'playwright'
@@ -1110,8 +1251,12 @@ export async function analyzeOperators(
     }
     return rewriting(fallbackReason);
   }
-  const { prepared, ended, stopped, extras, derivedSampledPriorKeys, report: session, error } = await besideSession(project, files, runOptions, run, profile,
-    report => report.evaluation === 'baseline_error' || (report.extraction ?? []).some((file) => file.path === 'diagnostic'));
+  if (inputs) runOptions.comparisonPlan = planComparisons(project, files, { ...runOptions, mutators: undefined }, inputs);
+  const stopsSession = (report: SessionReport) => report.evaluation === 'baseline_error' ||
+    (report.evaluation !== 'no_sites' && (report.extraction ?? []).some(file => file.path === 'diagnostic'));
+  const { prepared, ended, stopped, extras, derivedSampledPriorKeys, report: session, error } = recording.route === 'session'
+    ? await recordedSession(project, files, runOptions, run, profile, stopsSession, recording)
+    : await besideSession(project, files, runOptions, run, profile, stopsSession);
   // The focused recording can time out after the parallel session has already evaluated edits.
   if (stopped && ended?.evaluation === 'baseline_error' && ended.baseline?.status === 'timeout' &&
       session?.baseline?.status === 'passed') {
@@ -1153,14 +1298,14 @@ export async function analyzeOperators(
     if (!suspects.length) return fallback(String(session.baseline?.output || session.sessionFailure?.reason || 'the warm baseline did not pass'));
     (options.onProgress as ((msg: string) => void) | undefined)?.(`Baseline tests failed in the session; running ${suspects.length} test file(s) again outside it...`);
     const plain = await (run.runPlainTests ?? runPlainTests)(project, suspects, runOptions);
-    const failed = failedTests(plain as Parameters<typeof failedTests>[0]);
-    if (!failed.length && !['failed', 'timeout'].includes(plain.status)) return fallback('baseline failures did not reproduce outside the session');
+    const baseline = reproducedBaseline(session, plain);
+    if (!baseline) return fallback('baseline failures did not reproduce outside the session');
     return carryBaseline(finalize({
       ...session,
       mutators: profile,
       operatorExecution: 'session',
       ...(prepared?.report?.extraction ? { extraction: prepared.report.extraction } : {}),
-      baseline: { ...session.baseline!, status: 'failed', ...(failed.length ? { failedTests: failed } : {}) },
+      baseline,
     }), session);
   }
   const sessionSampled = session[sampledPriorKeysSymbol] as Iterable<string> | undefined;
@@ -1207,8 +1352,14 @@ export async function analyzeOperators(
   }
   const focused = carryBaseline({ ...completed, mutators: profile }, completed);
   if (session.evaluation === 'no_sites') return carryBaseline(finalize({ ...focused, operatorExecution: 'session' }), focused);
-  // A comparison boundary appears in both parts. The focused result carries the missing input, so it is the one kept.
-  const boundaries = new Set(focused.mutants.map((mutant: OperatorMutant) => `${mutant.location.file}:${mutant.edit![0]}:${mutant.replacement}`));
+  // Prefer focused evidence unless interruption left only a placeholder for a settled swap.
+  const boundaryKey = (m: OperatorMutant) => `${m.location.file}:${m.edit![0]}:${m.replacement}`;
+  if (focused.interrupted) {
+    const settledSwaps = new Set(session.mutants.flatMap(m => m.operatorSwap && definitive.has(m.status)
+      ? [`${m.location.file}:${m.operatorSwap.join(':')}`] : []));
+    focused.mutants = focused.mutants.filter(m => m.status !== 'unevaluated' || !settledSwaps.has(boundaryKey(m)));
+  }
+  const boundaries = new Set(focused.mutants.map(boundaryKey));
   const added = session.mutants.filter((mutant: OperatorMutant) => !(mutant.operatorSwap &&
     boundaries.has(`${mutant.location.file}:${mutant.operatorSwap.join(':')}`)));
   const combinedDiagnostics = [...(focused.diagnostics ?? []), ...(session.diagnostics ?? [])];

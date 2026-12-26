@@ -1,9 +1,10 @@
+import { readRecordingOutcomeFile, writeAtomicJson, type RecordingOutcome, type ExtrasReply } from './comparison-handoff.mjs';
 import { warmNodeOptions, warmOomReason } from './trial-memory.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, copyFileSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { latestTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
@@ -72,6 +73,9 @@ interface ConventionalMutant extends MutantRecord {
 interface ConventionalOptions {
   mutators?: string;
   extras?: unknown;
+  comparisonTargets?: (ScopeEntry & { input: Buffer })[];
+  comparisonKeys?: string[];
+  onBaselineRecorded?: (outcome: RecordingOutcome, signal: AbortSignal) => Promise<unknown[]>;
   'type-check'?: boolean | 'auto';
   tsconfig?: string;
   onTypeCheckWarning?: (message: string) => void;
@@ -155,11 +159,12 @@ export async function analyzeConventional(project: string, files: string[], opti
   const root = canonicalPath(project);
   const profile = options.mutators ?? 'targeted';
   const prefix = '.tmt-session-' + randomUUID();
-  const targets = selectScope(root, files, options).map((subject: ScopeEntry) => ({
+  const targets = options.comparisonTargets ?? selectScope(root, files, options).map((subject: ScopeEntry) => ({
     ...subject, input: readFileSync(inside(root, subject.file)),
   }));
   const originals = new Map<string, Buffer>(targets.map(({ file, input }: { file: string; input: Buffer }) => [file, input]));
-  const awaitsExtras = options.extras !== undefined;
+  const recording = options.onBaselineRecorded;
+  const awaitsExtras = options.extras !== undefined || !!recording;
   const typeContext = options['type-check']
     ? createTypeContext(root, targets.map((t) => t.file), {
       tsconfig: options.tsconfig,
@@ -167,10 +172,12 @@ export async function analyzeConventional(project: string, files: string[], opti
       silent: options['type-check'] === 'auto',
     })
     : null;
-  const { sources, mutants: rawPrepared, returnSites } = prepareBuiltinSwitches(targets, {
+  const { sources, mutants: rawPrepared, returnSites, runtimeComparisonKeys } = prepareBuiltinSwitches(targets, {
     dialect: options.dialect,
     returns: true,
     shifts: awaitsExtras,
+    recordComparisons: !!recording,
+    foreignMarker: recording ? prefix : undefined,
     excludeRules: options['exclude-rule'],
     typeContext,
     targeted: true,
@@ -241,6 +248,12 @@ export async function analyzeConventional(project: string, files: string[], opti
   const runnable = prepared.filter(mutant => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id) && !priorKilledById.has(mutant.id));
   const runnableIds = new Set(runnable.map(mutant => mutant.id));
   const sessionRunnable = runnable.filter(mutant => !(mutant.sharedWith && runnableIds.has(mutant.sharedWith)));
+  if (recording) {
+    const inserted = new Set(runtimeComparisonKeys);
+    const reason = !sessionRunnable.some(mutant => !mutant.parametric) ? 'no-static-mutants'
+      : options.comparisonKeys?.some(key => !inserted.has(key)) ? 'missing-recorder' : undefined;
+    if (reason) return { ...report, unsupportedSession: true, unsupportedReason: reason };
+  }
   const hasDerivedExtras = Boolean(awaitsExtras && options.derivedShardKeys?.size && prepared.some(mutant => mutant.parametric));
   if (!mutants.length && !hasDerivedExtras) {
     return {
@@ -341,10 +354,11 @@ export async function analyzeConventional(project: string, files: string[], opti
   checkRunnerBeforeCopy(root, 'vitest', options.config);
   return withCopy(root, async (workspace: string, temp: string) => {
     const copyMs = Date.now() - copyStarted;
+    const foreignMarker = resolve(temp, 'foreign-realm');
     for (const { file, output } of sources) {
       const path = inside(workspace, file);
       if (!readFileSync(path).equals(originals.get(file)!)) throw new Error(`Source changed during analysis: ${file}`);
-      writeFileSync(path, output);
+      writeFileSync(path, recording ? output.replaceAll(JSON.stringify(prefix), () => JSON.stringify(foreignMarker)) : output);
     }
     const setup = resolve(workspace, prefix + '-setup.mjs');
     const workerRunner = resolve(workspace, prefix + '-runner.mjs');
@@ -360,6 +374,8 @@ export async function analyzeConventional(project: string, files: string[], opti
     const sessionConcurrency = options.concurrency ?? Math.max(1, availableParallelism() - 1);
     writeFileSync(manifest, JSON.stringify({
       workspace, originalRoot: root, setup, workerRunner, output, temporary: temp, awaitsExtras, deadlineExtensionFile,
+      ...(recording ? { recording: { foreignMarker, runtimeComparisonKeys, runtimeSwitchFiles: sources.map(source => source.file),
+        sampledPriorCount: sampledPriorIds.size, sampledPriorKeys: [...sampledPriorKeys] } } : {}),
       ...(options['after-failed-trial'] ? { afterFailedTrial: options['after-failed-trial'] } : {}),
       mutants: sessionRunnable.map(({ id, location, parametric, targeted }) => ({
         id,
@@ -399,20 +415,46 @@ export async function analyzeConventional(project: string, files: string[], opti
     let extraLocations: unknown[] = [];
     let extrasError = null;
     let checkpointError = null;
-    if (awaitsExtras) {
-      void Promise.resolve(options.extras).then(list => list ?? [], () => []).then(list => {
-        if (finished || sessionAbort.signal.aborted) return;
-        try {
-          if (Array.isArray(list)) extraLocations = list;
-          writeFileSync(extras + '.part', JSON.stringify(list));
-          renameSync(extras + '.part', extras);
-        } catch (writeError) {
-          if (!finished && !sessionAbort.signal.aborted) {
-            extrasError = writeError;
-            sessionAbort.abort();
-          }
-        }
-      });
+    let recordingTimer: ReturnType<typeof setTimeout> | undefined;
+    let planning: Promise<void> | undefined;
+    const reply = (payload: ExtrasReply) => {
+      if (finished || sessionAbort.signal.aborted) return;
+      try {
+        if (payload.status === 'ready') extraLocations = payload.extras;
+        writeAtomicJson(extras, payload);
+      } catch (error) {
+        extrasError = error;
+        sessionAbort.abort();
+      }
+    };
+    const plan = async (list: Promise<unknown>) => {
+      try {
+        const edits = await list;
+        if (!Array.isArray(edits)) throw new Error('Invalid derived edits');
+        reply({ version: 1, status: 'ready', extras: edits });
+      } catch (error) {
+        reply({ version: 1, status: 'failed', reason: String(error) });
+      }
+    };
+    if (recording) {
+      const path = resolve(temp, 'comparisons.json');
+      const poll = (delay: number) => {
+        recordingTimer = setTimeout(() => {
+          if (finished || sessionAbort.signal.aborted) return;
+          if (!existsSync(path)) return poll(delay === 2 ? 5 : Math.min(20, delay * 2));
+          planning = plan((async () => {
+            const outcome = readRecordingOutcomeFile(path);
+            if (!outcome || (outcome.status === 'recorded' && outcome.files.some(file => dirname(file) !== temp))) {
+              return recording({ version: 1, status: 'unavailable', reason: 'payload-failed' }, sessionAbort.signal);
+            }
+            return recording(outcome, sessionAbort.signal);
+          })());
+        }, delay);
+        recordingTimer.unref?.();
+      };
+      poll(2);
+    } else if (awaitsExtras) {
+      void plan(Promise.resolve(options.extras));
     }
     let progressTimer = null;
     let pollProgress = null;
@@ -523,6 +565,9 @@ export async function analyzeConventional(project: string, files: string[], opti
     } finally {
       if (progressTimer) clearInterval(progressTimer);
       finished = true;
+      clearTimeout(recordingTimer);
+      sessionAbort.abort();
+      await planning;
       liveSessionFinished = true;
       options.signal?.removeEventListener('abort', onAbort);
     }

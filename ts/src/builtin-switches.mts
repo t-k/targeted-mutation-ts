@@ -119,6 +119,7 @@ interface BuiltinSwitchOptions {
   // Note what the functions around targeted edits return, for a session that compares it.
   returns?: boolean;
   trackWorkerSnapshots?: boolean;
+  foreignMarker?: string;
   trackLoadedFile?: boolean;
   strykerOnly?: boolean;
   skipTmtIgnore?: boolean;
@@ -147,7 +148,7 @@ interface HelperSyntax {
   dynamic: (name: string) => string;
   annotation: string;
 }
-const helpers = ({ params, dynamic, annotation }: HelperSyntax, on: string, cover: string, shift: string, scope: string, cmp: string, loadedComparisons: string[] = [], fileId: string = '', opt: string = '', cond: string = '', rel: string = '', prop: string = '', mark: string = '', path: string = '', handler: string = '', option: string = '') => `
+const helpers = ({ params, dynamic, annotation }: HelperSyntax, on: string, cover: string, shift: string, scope: string, cmp: string, loadedComparisons: string[] = [], fileId: string = '', opt: string = '', cond: string = '', rel: string = '', prop: string = '', mark: string = '', path: string = '', handler: string = '', option: string = '', foreignMarker?: string) => `
 function ${shift}(${params('value')}) {
   var scope = ${scope}, by = (scope.__stryker__ && scope.__stryker__.shift) || 0;
   if (typeof by !== 'object') return value + by;
@@ -187,11 +188,9 @@ function ${cover}(${annotation ? '..._ids: string[]' : ''}) {
   }
 })();
 ${loadedComparisons.length ? `function ${cmp}(${params('site, op, lhs, rhs')}) {
-  var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
-  var state = scope[scope.Symbol.for('targeted-mutation-ts/session')];
-  var rec = state && (state.phase === 'baseline' || state.phase === 'boot');
-  var safe = rec && typeof lhs === 'number' && typeof rhs === 'number' && lhs % 1 === 0 && rhs % 1 === 0 &&
-    lhs >= -9007199254740991 && lhs <= 9007199254740991 && rhs >= -9007199254740991 && rhs <= 9007199254740991;
+  var run = ${dynamic(cmp)}.run;
+  if (!run) ${dynamic(cmp)}.run = run = (function() {
+  var scope = ${scope}, sessionKey = scope.Symbol.for('targeted-mutation-ts/session');
   function diffCmp(${params('a1, b1, a2, b2')}) {
     var r1 = ((a1 % 4) + 4) % 4, q1 = (a1 - r1) / 4;
     var s1 = ((b1 % 4) + 4) % 4, p1 = (b1 - s1) / 4;
@@ -210,6 +209,13 @@ ${loadedComparisons.length ? `function ${cmp}(${params('site, op, lhs, rhs')}) {
     if (type === 'string') return value.length > 256 ? null : [type, value];
     try { return type === 'object' && value ? ['Date', scope.String(scope.Date.prototype.getTime.call(value))] : null; } catch (notDate) { return null; }
   }
+  return function(${params('site, op, lhs, rhs')}) {
+  var ns = scope.__stryker__ || (scope.__stryker__ = {});
+  var state = scope[sessionKey];
+  ${foreignMarker ? 'if (!state) ' + cmp + 'Foreign(scope);' : ''}
+  var rec = state && (state.phase === 'baseline' || state.phase === 'boot');
+  var safe = rec && typeof lhs === 'number' && typeof rhs === 'number' && lhs % 1 === 0 && rhs % 1 === 0 &&
+    lhs >= -9007199254740991 && lhs <= 9007199254740991 && rhs >= -9007199254740991 && rhs <= 9007199254740991;
   var result, threw = true;
   try {
     result = op === '<' ? lhs < rhs : op === '<=' ? lhs <= rhs : op === '>' ? lhs > rhs : lhs >= rhs;
@@ -220,7 +226,7 @@ ${loadedComparisons.length ? `function ${cmp}(${params('site, op, lhs, rhs')}) {
       try {
         ${mark}
         var map = ns.comparisons || (ns.comparisons = {});
-        var test = state.phase === 'boot' ? '' : (ns.currentTestId || '');
+        var test = state.phase === 'boot' ? '' : ((ns.comparisonTest ? ns.comparisonTest() : ns.currentTestId) || '');
         var byTest = map[site] || (map[site] = {});
         var slot = byTest[test] || (byTest[test] = { rows: [], overflow: false, invalid: false });
         // JSON serializes -0 as 0, but selecting the other operand can change its sign.
@@ -228,7 +234,8 @@ ${loadedComparisons.length ? `function ${cmp}(${params('site, op, lhs, rhs')}) {
         if (threw || !safe) {
           slot.invalid = true;
           var left = threw ? null : keep(lhs), right = left && keep(rhs);
-          if (!right || (slot.values && slot.values.length >= 1024)) slot.opaque = true;
+          if (!right) slot.opaque = true;
+          else if (slot.values && slot.values.length >= 1024) slot.opaque = ns.valuesCapped = true;
           else (slot.values || (slot.values = [])).push([left, right, result]);
         } else if (slot.rows.length < 1024) {
           slot.rows.push([lhs, rhs, result]);
@@ -247,9 +254,21 @@ ${loadedComparisons.length ? `function ${cmp}(${params('site, op, lhs, rhs')}) {
       } catch (ignoreRecErr) {}
     }
   }
+  };
+  })();
+  return run(site, op, lhs, rhs);
 }
+${foreignMarker ? `function ${cmp}Foreign(${params('scope')}) {
+  try {
+    var key = 'targeted-mutation-ts/foreign';
+    if (scope[key]) return;
+    scope[key] = true;
+    if (scope.process) scope.process.getBuiltinModule('fs').writeFileSync(${JSON.stringify(foreignMarker)}, '');
+  } catch (ignored) {}
+}` : ''}
 (function() {
   var scope = ${scope}, ns = scope.__stryker__ || (scope.__stryker__ = {});
+  ${foreignMarker ? "if (!scope[scope.Symbol.for('targeted-mutation-ts/session')]) " + cmp + "Foreign(scope);" : ''}
   var loaded = ns.loadedComparisons || (ns.loadedComparisons = []);
   var items = ${JSON.stringify(loadedComparisons)};
   for (var i = 0; i < items.length; i++) if (loaded.indexOf(items[i]) < 0) loaded.push(items[i]);
@@ -995,7 +1014,7 @@ function asStatementStart(mutant: IdentifiedMutant, text: string): string {
   return risky ? ' void 0, ' + edited : mutant.mutated;
 }
 
-export function renderBuiltinSwitches(input: Buffer | string, file: string, selected: (line: number) => boolean = () => true, options: BuiltinSwitchOptions = {}): { output: string; mutants: RenderedMutant[]; returnSites?: Map<string, ReturnSite> } {
+export function renderBuiltinSwitches(input: Buffer | string, file: string, selected: (line: number) => boolean = () => true, options: BuiltinSwitchOptions = {}): { output: string; mutants: RenderedMutant[]; runtimeComparisonKeys?: string[]; returnSites?: Map<string, ReturnSite> } {
   const text = input.toString();
   const all = collectMutations(text, file, { ...options, selected }) as unknown as MutationRecord[];
   const bytes = byteOffsets(text);
@@ -1382,12 +1401,12 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
   const mark = options.trackWorkerSnapshots ? 'if (ns.tmtBeforeObservation) ns.tmtBeforeObservation();' : '';
   const output = mutants.length
     ? rendered + helpers(syntax, on, cover, shift, scope, cmp, loadedComparisons, options.trackLoadedFile ? file : '',
-      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark, usedPath ? path : '', usedHandler ? handler : '', usedOption ? option : '') + (returnGroups.length ? returnHelper(returned, scope, syntax) : '') + (probed.length ? probe(syntax, see, table, cover, scope, probed, mark) : '')
+      usedOpt ? opt : '', usedCond ? cond : '', usedRel ? rel : '', usedProp ? prop : '', mark, usedPath ? path : '', usedHandler ? handler : '', usedOption ? option : '', options.foreignMarker) + (returnGroups.length ? returnHelper(returned, scope, syntax) : '') + (probed.length ? probe(syntax, see, table, cover, scope, probed, mark) : '')
     : text;
   // Ignored mutations are reported in source order with the others and get no switch unless auditing tmt:ignore.
   const reported = [...rawMutants, ...found.filter((mutation) => mutation.ignored !== undefined && !shouldAuditIgnore(mutation)).map(identified)]
     .sort((a, b) => a.start - b.start || b.end - a.end);
-  return { output, ...(options.returns ? { returnSites } : {}), mutants: reported.map((mutant): RenderedMutant => {
+  return { output, ...(loadedComparisons.length ? { runtimeComparisonKeys: loadedComparisons } : {}), ...(options.returns ? { returnSites } : {}), mutants: reported.map((mutant): RenderedMutant => {
     const reportStart = mutant.reportOffset ?? mutant.start;
     const line = lineOf(reportStart);
     const edit: ByteSpan = [bytes[mutant.start], bytes[mutant.end]];
@@ -1442,8 +1461,9 @@ export function ignoredSwaps(input: Buffer | string, file: string, options: Buil
 // The targeted profile: its own rules, and the comparison boundaries the focused analysis asks about.
 export const targetedOrBoundary = (mutation: MutationRecord, text: string): boolean => mutation.targeted !== undefined || boundarySwap(mutation, text);
 
-export function prepareBuiltinSwitches(subjects: SwitchSubject[], options: BuiltinSwitchOptions = {}): { sources: PreparedSource[]; mutants: RenderedMutant[]; returnSites: Map<string, ReturnSite> } {
+export function prepareBuiltinSwitches(subjects: SwitchSubject[], options: BuiltinSwitchOptions = {}): { sources: PreparedSource[]; runtimeComparisonKeys: string[]; mutants: RenderedMutant[]; returnSites: Map<string, ReturnSite> } {
   const sources: PreparedSource[] = [];
+  const runtimeComparisonKeys = new Set<string>();
   const mutants: RenderedMutant[] = [];
   const returnSites = new Map<string, ReturnSite>();
   const { typeContext, ...restOptions } = options;
@@ -1453,7 +1473,8 @@ export function prepareBuiltinSwitches(subjects: SwitchSubject[], options: Built
     if (!rendered.mutants.length) continue;
     if (rendered.output !== input.toString()) sources.push({ file, output: rendered.output });
     mutants.push(...rendered.mutants);
+    for (const key of rendered.runtimeComparisonKeys ?? []) runtimeComparisonKeys.add(key);
     for (const [id, site] of rendered.returnSites ?? []) returnSites.set(id, site);
   }
-  return { sources, mutants, returnSites };
+  return { sources, mutants, returnSites, runtimeComparisonKeys: [...runtimeComparisonKeys] };
 }

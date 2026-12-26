@@ -6,7 +6,10 @@ EXTENDS Naturals, FiniteSets
 \* m3: needs isolated fallback
 Mutants == {"m1", "m2", "m3"}
 
+CONSTANT Fault
+
 VARIABLES
+  observed,
   phase,
   sessionLog,
   checkpoint,
@@ -14,9 +17,10 @@ VARIABLES
   resumed,
   reused
 
-vars == <<phase, sessionLog, checkpoint, isolatedProgressEmitted, resumed, reused>>
+vars == <<observed, phase, sessionLog, checkpoint, isolatedProgressEmitted, resumed, reused>>
 
 TypeOK ==
+  /\ observed \in BOOLEAN
   /\ phase \in {"baseline", "warm", "isolated", "interrupted", "done"}
   /\ sessionLog \subseteq Mutants
   /\ checkpoint \subseteq Mutants
@@ -25,6 +29,7 @@ TypeOK ==
   /\ reused \subseteq Mutants
 
 Init ==
+  /\ observed = FALSE
   /\ phase = "baseline"
   /\ sessionLog = {}
   /\ checkpoint = {}
@@ -35,15 +40,16 @@ Init ==
 BaselinePassed ==
   /\ phase = "baseline"
   /\ phase' = "warm"
-  /\ UNCHANGED <<sessionLog, checkpoint, isolatedProgressEmitted, resumed, reused>>
+  /\ UNCHANGED <<observed, sessionLog, checkpoint, isolatedProgressEmitted, resumed, reused>>
 
 \* Session finishes warm phase: writes non-sampled settled warm verdict (m1) to sessionLog
 \* before entering isolated fallback. m2 (sampled) stays pending.
 FinishWarm ==
+  /\ (observed \/ Fault = "ResultFirst")
   /\ phase = "warm"
   /\ sessionLog' = sessionLog \cup ({"m1"} \ reused)
   /\ phase' = "isolated"
-  /\ UNCHANGED <<checkpoint, isolatedProgressEmitted, resumed, reused>>
+  /\ UNCHANGED <<observed, checkpoint, isolatedProgressEmitted, resumed, reused>>
 
 \* Parent poll syncs any completed sessionLog entries to durable checkpoint BEFORE emitting isolated progress.
 ParentSyncAndEmitIsolatedProgress ==
@@ -51,7 +57,7 @@ ParentSyncAndEmitIsolatedProgress ==
   /\ ~isolatedProgressEmitted
   /\ checkpoint' = checkpoint \cup sessionLog
   /\ isolatedProgressEmitted' = TRUE
-  /\ UNCHANGED <<phase, sessionLog, resumed, reused>>
+  /\ UNCHANGED <<observed, phase, sessionLog, resumed, reused>>
 
 \* Isolated trial finishes for m2 or m3 and parent syncs it.
 FinishFreshTrial(m) ==
@@ -60,7 +66,7 @@ FinishFreshTrial(m) ==
   /\ m \notin sessionLog
   /\ sessionLog' = sessionLog \cup {m}
   /\ checkpoint' = checkpoint \cup {m}
-  /\ UNCHANGED <<phase, isolatedProgressEmitted, resumed, reused>>
+  /\ UNCHANGED <<observed, phase, isolatedProgressEmitted, resumed, reused>>
 
 \* Operator sends SIGINT during isolated fallback: before temp dir cleanup, parent flushes sessionLog to checkpoint.
 InterruptDuringIsolated ==
@@ -69,7 +75,7 @@ InterruptDuringIsolated ==
   /\ checkpoint' = checkpoint \cup sessionLog
   /\ sessionLog' = {}
   /\ phase' = "interrupted"
-  /\ UNCHANGED <<isolatedProgressEmitted, resumed, reused>>
+  /\ UNCHANGED <<observed, isolatedProgressEmitted, resumed, reused>>
 
 \* Operator resumes with the same checkpoint file.
 ResumeFromCheckpoint ==
@@ -79,6 +85,7 @@ ResumeFromCheckpoint ==
   /\ resumed' = TRUE
   /\ isolatedProgressEmitted' = FALSE
   /\ phase' = "baseline"
+  /\ observed' = FALSE
   /\ UNCHANGED <<sessionLog, checkpoint>>
 
 \* All non-reused mutants are in sessionLog -> complete campaign.
@@ -87,9 +94,17 @@ CompleteCampaign ==
   /\ (Mutants \ reused) \subseteq sessionLog
   /\ checkpoint' = checkpoint \cup sessionLog
   /\ phase' = "done"
-  /\ UNCHANGED <<sessionLog, isolatedProgressEmitted, resumed, reused>>
+  /\ UNCHANGED <<observed, sessionLog, isolatedProgressEmitted, resumed, reused>>
+
+RecordObserved ==
+  /\ phase = "warm" /\ ~observed
+  /\ observed' = TRUE
+  /\ UNCHANGED <<phase, sessionLog, checkpoint, isolatedProgressEmitted, resumed, reused>>
+
+ObservedBeforeResult == sessionLog # {} => observed
 
 Next ==
+  \/ RecordObserved
   \/ BaselinePassed
   \/ FinishWarm
   \/ ParentSyncAndEmitIsolatedProgress

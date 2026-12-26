@@ -898,6 +898,110 @@
       "expect": "violation",
       "deadlock": true,
       "violates": "CompletedInventoryIntact"
+    },
+    {
+      "cfg": "VitestRecordingHandoff.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "VitestRecordingHandoffProgressOnlyReaderBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "Temporal"
+    },
+    {
+      "cfg": "VitestRecordingHandoffMissingIsEmptyBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "ExtrasNeedCompleteRecording"
+    },
+    {
+      "cfg": "VitestRecordingHandoffIncompleteAcceptedBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "ExtrasNeedCompleteRecording"
+    },
+    {
+      "cfg": "VitestRecordingHandoffSerialOverlapBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "OneSuiteAtATime"
+    },
+    {
+      "cfg": "VitestRecordingHandoffLateWriteBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "NoWriteAfterTempRemoved"
+    },
+    {
+      "cfg": "VitestRecordingHandoffWarmReferenceBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "KillNeedsPlainBaseline"
+    },
+    {
+      "cfg": "VitestRecordingHandoffFalseInterruptBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "InterruptNeedsAbort"
+    },
+    {
+      "cfg": "VitestRecordingHandoffLegacyReferenceBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "KillNeedsPlainBaseline"
+    },
+    {
+      "cfg": "VitestRecordingHandoffStartAfterAbortBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "NoStartAfterAbort"
+    },
+    {
+      "cfg": "VitestRecordingHandoffUnboundedRetryBefore.cfg",
+      "module": "VitestRecordingHandoff.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "AtMostOneRetry"
+    },
+    {
+      "cfg": "SessionExtrasFailedAsEmptyBefore.cfg",
+      "module": "SessionExtras.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "FailedIsDistinct"
+    },
+    {
+      "cfg": "SessionDeadlineExtensionLateGrantBefore.cfg",
+      "module": "SessionDeadlineExtension.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "BudgetBeforeWait"
+    },
+    {
+      "cfg": "SessionDeadlineExtensionDoubleGrantBefore.cfg",
+      "module": "SessionDeadlineExtension.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "PlanGrantedOnce"
+    },
+    {
+      "cfg": "VitestLiveCheckpointResultFirstBefore.cfg",
+      "module": "VitestLiveCheckpoint.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "ObservedBeforeResult"
     }
   ]
 }
