@@ -701,11 +701,12 @@ export function trialReason(status: string, run: RunResult, baseline: { tests?: 
 function trialInventory(run: RunResult, baseline: { tests?: TestCaseInfo[] }) {
   const runTests = run.tests ?? [];
   const baselineTests = new Map<string, TestCaseInfo>((baseline.tests ?? []).map((test) => [identity(test), test]));
-  // A module exception prevented registration only in the affected Node test files.
+  // A module exception prevented registration only in the affected test files.
   if (run.status === 'failed' && run.failedLoadFiles?.length) {
     const missing = new Set(run.failedLoadFiles);
     for (const [id, test] of baselineTests) {
-      if (typeof test.testFile === 'string' && missing.has(test.testFile)) baselineTests.delete(id);
+      const file = typeof test.testFile === 'string' ? test.testFile : typeof test.file === 'string' ? test.file : undefined;
+      if (file && missing.has(file)) baselineTests.delete(id);
     }
   }
   // A run that ended at its first failure lists fewer tests, or lists tests it did not start as skipped. The tests

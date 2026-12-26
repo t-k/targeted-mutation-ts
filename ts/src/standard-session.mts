@@ -538,13 +538,14 @@ try {
   // Projects that ask for `isolate: false` keep it in the baseline: starting a worker and its environment for each
   // test file can take longer than the tests.
   const sharedProjects = new Set<string>();
+  let userSerialProjects = false;
   createContext = async (lane: SessionLane) => {
     const workers = resolveWorkers(lane);
     const created: VitestContext = await createVitest('test', {
       ...(input.project?.length ? { project: input.project } : {}),
       root: workspace, config, watch: false, api: false, ui: false,
       ...vitestServerCacheOptions(version, fsModuleCacheDir),
-      pool: 'threads', ...(lane.sharesWorkers ? {} : { isolate: true }), maxConcurrency: 1, ...workers,
+      pool: 'threads', ...(lane.sharesWorkers ? {} : { isolate: true }), maxConcurrency: 1, maxWorkers: workers.maxWorkers,
       coverage: { enabled: false }, onConsoleLog: () => false, bail: 1,
       reporters: [{ onTestRunEnd(modules: ReportedModule[], errors: unknown[], reason: string) {
         lane.snapshot = snapshotVitestRun(workspace, modules, errors, reason);
@@ -560,6 +561,10 @@ try {
       await created.close();
       throw new Error(configSupport.reason ?? 'Unsupported Vitest configuration');
     }
+    if (lane.sharesWorkers) {
+      userSerialProjects = created.config?.fileParallelism === false ||
+        created.projects.some((project) => project.config?.fileParallelism === false);
+    }
     for (const project of created.projects) {
       Object.assign(project.config, { setupFiles: [setup, ...project.config.setupFiles],
         runner: workerRunner, pool: 'threads', isolate: !(lane.sharesWorkers && project.config.isolate === false), maxConcurrency: 1, ...workers, bail: 1 });
@@ -573,8 +578,8 @@ try {
   lanes.push(baselineLane);
   // The root config of a workspace runs its globalSetup once for all projects, whether or not they have their own.
   const hasGlobalSetup = (config: VitestProjectConfig | undefined) => (Array.isArray(config?.globalSetup) ? config.globalSetup.length > 0 : Boolean(config?.globalSetup));
-  const projectHasSharedStateConfig = hasGlobalSetup(baselineLane.context.config) || baselineLane.context.projects.some((project) =>
-    hasGlobalSetup(project.config) || project.config?.fileParallelism === false);
+  const projectHasSharedStateConfig = hasGlobalSetup(baselineLane.context.config) || userSerialProjects || baselineLane.context.projects.some((project) =>
+    hasGlobalSetup(project.config));
   const limits = laneLimits({ concurrency, isolatedTrials, sharedResources: projectHasSharedStateConfig || workerEnv });
   if (limits.oneInstanceAtATime) {
     closeWaitMs = Math.max(closeWaitMs, runTimeout);

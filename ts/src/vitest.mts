@@ -1343,6 +1343,7 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
     const bailed = bail && failed.length > 0;
     const complete = data.reason === 'passed' || data.reason === 'failed' || (bailed && data.reason === 'interrupted');
     const isTimeout = Boolean(data.timeout || failed.some(test => test.timeout));
+    const nonMutationErrorPattern = /heap limit|ERR_WORKER|SIG(?:KILL|TERM|ABRT|SEGV)|unexpected token|invalid config(?:uration)?\b|failed to load config|failed to (?:resolve|parse|transform)|worker (?:exited|terminated)/i;
     // Only a completed mutation run with runnable tests can attribute an unhandled exception to the edit.
     const runtimeFailure = trial && complete && result.status === 1 && passedCount + failed.length > 0 &&
       data.errors.length > 0 && data.unhandledDetails?.length === data.errors.length &&
@@ -1351,9 +1352,20 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
         data.unhandledDetails[i].name !== 'SyntaxError' &&
         typeof message === 'string' &&
         !environmentError.test(message) && !environmentError.test(data.unhandledDetails[i].code ?? '') &&
-        !/heap limit|ERR_WORKER|SIG(?:KILL|TERM|ABRT|SEGV)|unexpected token|invalid config(?:uration)?\b|failed to load config|failed to (?:resolve|parse|transform)|worker (?:exited|terminated)/i.test(message));
+        !nonMutationErrorPattern.test(message));
+    // A mutation that throws synchronously while loading a previously-passing test file (e.g. inside describe())
+    // is a runtime kill in both warm sessions and source-rewrite / --audit runs.
+    const fileRuntimeFailure = trial && complete && result.status === 1 &&
+      !oomReason(result.stderr + '\n' + result.stdout) &&
+      Array.isArray(data.fileErrors) && data.fileErrors.length > 0 &&
+      data.fileErrors.length === data.errors.length &&
+      data.fileErrors.every((entry: { name?: unknown; code?: unknown; message?: unknown }) =>
+        entry.name !== 'SyntaxError' &&
+        typeof entry.message === 'string' &&
+        !environmentError.test(entry.message) && !environmentError.test(String(entry.code ?? '')) &&
+        !nonMutationErrorPattern.test(entry.message));
     const status = isTimeout ? 'timeout'
-      : runtimeFailure ? 'failed'
+      : (runtimeFailure || fileRuntimeFailure) ? 'failed'
       : trial && result.status !== 0 && failed.length > 0 && (complete || hasWorkerError || Boolean(data.errors?.length)) ? 'failed'
       : !complete || data.errors.length ? 'error'
         : result.status === 1 && failed.length ? 'failed'
@@ -1377,6 +1389,7 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
       // A test the bail kept from starting stays `pending`; it has no result.
       tests: bailed ? (data.tests as VitestTestResult[]).filter(test => test.status !== 'pending') : data.tests,
       ...(bailed ? { bailed } : {}),
+      ...(fileRuntimeFailure ? { failedLoadFiles: [...new Set((data.fileErrors as Array<{ file?: string }>).map(e => e.file).filter((f): f is string => typeof f === 'string'))] } : {}),
       files: data.modules ?? [],
       errors,
       moduleErrors: data.moduleErrors ?? [],

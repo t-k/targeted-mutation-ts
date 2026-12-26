@@ -91,11 +91,11 @@ export function snapshotVitestRun(root: string, modules: Iterable<unknown>, unha
     if (loadErrors.length && moduleTests.length === 0 && !module.task?.result?.hooks && !(diag && diag.collectDuration > 0)) {
       moduleErrors.push(...loadErrors);
     }
-    for (const err of loadErrors) fileErrors.push({ file, message: String(err?.message ?? err) });
+    for (const err of loadErrors) fileErrors.push({ file, name: err?.name ?? 'Error', code: err?.code, message: String(err?.message ?? err) });
     errors.push(...loadErrors);
     for (const suite of module.children.allSuites()) {
       const suiteErrors = suite.errors();
-      for (const err of suiteErrors) fileErrors.push({ file, message: String(err?.message ?? err) });
+      for (const err of suiteErrors) fileErrors.push({ file, name: err?.name ?? 'Error', code: err?.code, message: String(err?.message ?? err) });
       errors.push(...suiteErrors);
     }
     for (const test of moduleTests) {
