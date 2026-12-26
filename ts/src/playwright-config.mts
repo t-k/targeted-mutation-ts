@@ -10,8 +10,12 @@ const defaultConfigs = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map(ext => 'play
 const probeEntry = fileURLToPath(new URL('./playwright-config-probe.mjs', import.meta.url));
 const PROBE_TIMEOUT_MS = 30_000;
 
+export function implicitPlaywrightConfig(root: string): string | undefined {
+  return defaultConfigs.find(file => existsSync(resolve(root, file)));
+}
+
 export function resolvePlaywrightConfig(root: string, name?: string): string {
-  const selected = name ?? defaultConfigs.find(file => existsSync(resolve(root, file)));
+  const selected = name ?? implicitPlaywrightConfig(root);
   if (!selected) throw new Error('Playwright runs require a project configuration file');
   return inside(root, selected);
 }

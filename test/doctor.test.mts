@@ -404,7 +404,7 @@ test('doctor keeps project defaults implicit and omits config for node', async t
 test('Playwright doctor includes fixture imports across projects and unknown directories', t => {
   for (const [config, count] of [
     ["projects: [{testDir:'one'}, {testDir:'two'}]", 2],
-    ["projects: [{ testDir: 'one', testMatch: '**/*.a.ts' }, { testDir: 'two', testMatch: '**/*.b.ts' }]", 2],
+    ["projects: [{ testDir: 'one', testMatch: '**/*.a.ts' }, { testDir: 'two', testMatch: '**/*.b.ts' }]", 0],
     ["projects: [{ testDir: 'one' }, { name: 'rest' }]", 3],
     ["testDir: base, projects: [{ testDir: 'one' }, { name: 'rest' }]", 3],
     ["testDir: 'two', projects: [{ testDir: 'one' }, { name: 'rest' }]", 2],
@@ -646,7 +646,7 @@ test('Playwright recommends scripts matched by literal testMatch patterns', t =>
       'integration/scroll-test.ts': "import { test } from '@playwright/test'",
       'other/scroll-test.ts': '',
       // Trigger the single-file recommendation instead of the small-suite shortcut.
-      ...Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`integration/${i}.spec.ts`, ''])),
+      ...Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`integration/${i}-test.ts`, ''])),
     });
     const report = diagnoseProject(root, [], { runner: 'playwright' });
     assert.equal(report.size.testFiles, 22);

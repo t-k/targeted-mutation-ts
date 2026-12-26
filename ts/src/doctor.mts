@@ -1,9 +1,10 @@
+import { implicitPlaywrightConfig } from './playwright-config.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { usesTurbopack, turbopackWarning, turbopackWorkaround } from './browser-diagnostics.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, matchesGlob, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { gitignoredCopyExclusions, nodeTestScript } from './project-config.mjs';
 import { defaultVitestConfig, filterExcludedFiles, workspaceVitestCoversPackage, isPackageOutputDirectory, listSource, vitestIncludes, withoutTestFiles } from './scope.mjs';
 import { listCandidates } from './shard.mjs';
@@ -80,7 +81,7 @@ interface PackageManifest {
   workspaces?: unknown;
 }
 
-const VITEST_CONFIG = /^(?:vite|vitest)(?:\.[^.]+)*\.config\.[cm]?[jt]s$|^vitest\.workspace\.(?:[cm]?[jt]s|json)$/i;
+const VITEST_CONFIG = /^(?!.*\.bench(?:mark)?\.config\.)(?:vite|vitest)(?:\.[^.]+)*\.config\.[cm]?[jt]s$|^vitest\.workspace\.(?:[cm]?[jt]s|json)$/i;
 const PLAYWRIGHT_CONFIG = /^playwright(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
 const STANDARD_PLAYWRIGHT_CONFIG = /^playwright\.config\.[cm]?[jt]s$/i;
 const E2E_TEST = /\.e2e\.(?:m?[jt]s|[jt]sx)$/i;
@@ -285,70 +286,104 @@ function configuredOptionEnabled(file: string, option: 'browser' | 'typecheck', 
   return visit(tree);
 }
 
-function playwrightTestDirs(file: string, patterns: string[], missingServer: () => void, ciChannel: () => void): (string | null)[] {
+type Expression = import('typescript').Expression;
+type Patterns = { globs: string[]; unknown: boolean };
+type SuiteRule = { dir: string | null; patterns?: Patterns; ignore?: Patterns; name?: string };
+
+function staticConfig(file: string, text: string) {
   const ts: typeof import('typescript') = loadTypeScript();
-  const tree = ts.createSourceFile(file, readText(file), ts.ScriptTarget.Latest);
-  // Missing properties inherit defaults. Unknown values must leave discovery unrestricted.
-  function option(object: import('typescript').ObjectLiteralExpression, key: string) {
+  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  const constants = unmodifiedConstants(ts, tree);
+  function unwrap(value: Expression): Expression {
+    const seen = new Set<string>();
+    while (true) {
+      if (ts.isAsExpression(value) || ts.isSatisfiesExpression(value) || ts.isParenthesizedExpression(value)) value = value.expression;
+      else if (ts.isIdentifier(value) && constants.has(value.text) && !seen.has(value.text)) {
+        seen.add(value.text);
+        value = constants.get(value.text)!;
+      } else return value;
+    }
+  }
+  function option(object: Expression | null | undefined, key: string) {
+    if (!object || !ts.isObjectLiteralExpression(object)) return undefined;
     for (let i = object.properties.length - 1; i >= 0; i--) {
       const property = object.properties[i];
       if (!property.name || ts.isComputedPropertyName(property.name)) return null;
       if ((ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === key) {
-        return ts.isPropertyAssignment(property) ? property.initializer : null;
+        if (ts.isShorthandPropertyAssignment(property)) return unwrap(property.name);
+        return ts.isPropertyAssignment(property) ? unwrap(property.initializer) : null;
       }
     }
     return undefined;
   }
-  function directory(object: import('typescript').ObjectLiteralExpression, fallback: string | null) {
-    const value = option(object, 'testDir');
-    if (value === undefined) return fallback;
-    return value && ts.isStringLiteral(value) ? resolve(dirname(file), value.text) : null;
+  function definition(value: Expression) {
+    const node = unwrap(value);
+    return ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+      ['defineConfig', 'defineProject'].includes(node.expression.text) && node.arguments.length === 1
+      ? unwrap(node.arguments[0]) : node;
   }
-
-  const constants = new Map<string, import('typescript').Expression>();
-  for (const statement of tree.statements) {
-    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
-    for (const declaration of statement.declarationList.declarations) {
-      if (ts.isIdentifier(declaration.name) && declaration.initializer) constants.set(declaration.name.text, declaration.initializer);
-    }
-  }
-  function discardModified(node: import('typescript').Node): void {
-    let target: import('typescript').Expression | undefined;
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target = node.left;
-    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Object' &&
-        node.expression.name.text === 'assign') target = node.arguments[0];
-    else if (ts.isDeleteExpression(node)) target = node.expression;
-    if (target) {
-      while (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target) || ts.isParenthesizedExpression(target)) target = target.expression;
-      if (ts.isIdentifier(target)) constants.delete(target.text);
-    }
-    ts.forEachChild(node, discardModified);
-  }
-  if (constants.size) discardModified(tree);
+  const configs: Expression[] = [];
   for (const statement of tree.statements) {
     let config: import('typescript').Expression | undefined;
     if (ts.isExportAssignment(statement)) config = statement.expression;
-    else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
+    else if (ts.isFunctionDeclaration(statement) &&
+        statement.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword) &&
+        statement.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword) &&
+        statement.body) {
+      for (const inner of statement.body.statements) {
+        if (ts.isReturnStatement(inner) && inner.expression) configs.push(definition(inner.expression));
+      }
+      continue;
+    } else if (ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression) &&
         statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
         statement.expression.left.getText(tree) === 'module.exports') config = statement.expression.right;
     if (!config) continue;
-    if (ts.isIdentifier(config)) config = constants.get(config.text) ?? config;
-    if (ts.isCallExpression(config) && ts.isIdentifier(config.expression) && config.expression.text === 'defineConfig' &&
-        config.arguments.length === 1) config = config.arguments[0];
-    if (!ts.isObjectLiteralExpression(config)) return [null];
-    if (option(config, 'webServer') === undefined) missingServer();
-    const match = option(config, 'testMatch');
-    if (match) {
-      for (const value of ts.isArrayLiteralExpression(match) ? match.elements : [match]) {
-        if (ts.isStringLiteralLike(value)) patterns.push(value.text.startsWith('**/') ? value.text : '**/' + value.text);
+    configs.push(definition(config));
+  }
+  return { ts, tree, configs, option, unwrap, definition };
+}
+
+// Playwright uses nocase and dot. Escape leading dots in both operands so Node's
+// globstar also crosses hidden ancestors such as .worktree.
+function globPath(path: string): string {
+  return posix(path).toLowerCase().replaceAll('/.', '/\0');
+}
+
+function playwrightRules(file: string, missingServer: () => void, ciChannel: () => void): SuiteRule[] {
+  const { ts, tree, configs, option, unwrap } = staticConfig(file, readText(file));
+  function directory(object: Expression, fallback: string | null) {
+    const value = option(object, 'testDir');
+    if (value === undefined) return fallback;
+    if (value && ts.isStringLiteralLike(value)) return resolve(dirname(file), value.text);
+    if (value && ts.isCallExpression(value) && ['path.join', 'path.resolve'].includes(value.expression.getText(tree))) {
+      const [base, ...parts] = value.arguments.map(unwrap);
+      if (base && ts.isIdentifier(base) && base.text === '__dirname' && parts.every(ts.isStringLiteralLike)) {
+        const combine = value.expression.getText(tree) === 'path.join' ? join : resolve;
+        return resolve(combine(dirname(file), ...parts.map(part => part.text)));
       }
     }
-    const base = directory(config, dirname(file));
+    return null;
+  }
+  function patterns(object: Expression, key: string, fallback?: Patterns): Patterns | undefined {
+    const match = option(object, key);
+    if (match === undefined) return fallback;
+    const values = !match ? [] : ts.isArrayLiteralExpression(match) ? match.elements.map(unwrap) : [match];
+    const globs = values.filter(ts.isStringLiteralLike).map(value => {
+      const pattern = value.text.replace(/^\.\//, '');
+      return globPath(pattern.startsWith('**/') ? pattern : '**/' + pattern);
+    });
+    return { globs, unknown: !match || globs.length !== values.length };
+  }
+  for (const config of configs) {
+    if (!ts.isObjectLiteralExpression(config)) return [{ dir: null }];
+    const server = option(config, 'webServer');
+    if (server === undefined || (server && (server.kind === ts.SyntaxKind.NullKeyword ||
+        (ts.isIdentifier(server) && server.text === 'undefined') ||
+        (ts.isArrayLiteralExpression(server) && !server.elements.length)))) missingServer();
+    const base = { name: '', dir: directory(config, dirname(file)), patterns: patterns(config, 'testMatch'), ignore: patterns(config, 'testIgnore') };
     const projects = option(config, 'projects');
     // Doctor never executes the project's config. Recognize direct CI conditionals here.
-    for (const entry of [config, ...(projects && ts.isArrayLiteralExpression(projects) ? projects.elements : [])]) {
+    for (const entry of [config, ...(projects && ts.isArrayLiteralExpression(projects) ? projects.elements.map(unwrap) : [])]) {
       if (!ts.isObjectLiteralExpression(entry)) continue;
       const use = option(entry, 'use');
       const channel = use && ts.isObjectLiteralExpression(use) && option(use, 'channel');
@@ -359,12 +394,20 @@ function playwrightTestDirs(file: string, patterns: string[], missingServer: () 
       }
     }
     if (projects === undefined) return [base];
-    if (!projects || !ts.isArrayLiteralExpression(projects)) return [base, null];
+    if (!projects || !ts.isArrayLiteralExpression(projects)) return [base, { dir: null }];
     if (!projects.elements.length) return [base];
-    if (base === null && option(config, 'testDir') !== undefined) return [null];
-    return projects.elements.flatMap(project => ts.isObjectLiteralExpression(project) ? [directory(project, base)] : [base, null]);
+    return projects.elements.map(unwrap).flatMap<SuiteRule>(project => {
+      if (!ts.isObjectLiteralExpression(project)) return [base, { dir: null }];
+      const name = option(project, 'name');
+      return [{
+        name: name === undefined ? '' : name && ts.isStringLiteralLike(name) ? name.text : undefined,
+        dir: directory(project, base.dir),
+        patterns: patterns(project, 'testMatch', base.patterns),
+        ignore: patterns(project, 'testIgnore', base.ignore),
+      }];
+    });
   }
-  return [null];
+  return [{ dir: null }];
 }
 
 export function playwrightChromiumProject(file: string): string | undefined {
@@ -624,10 +667,6 @@ function e2eTestGlobs(file: string): string[] | null {
   return null;
 }
 
-function defaultPlaywrightConfig(files: readonly string[]): string | undefined {
-  return files.find(file => STANDARD_PLAYWRIGHT_CONFIG.test(basename(file))) ?? files[0];
-}
-
 function isRunnablePlaywrightConfig(root: string, file: string): boolean {
   if (STANDARD_PLAYWRIGHT_CONFIG.test(basename(file))) return true;
   let text: string;
@@ -687,8 +726,10 @@ function isRunnablePlaywrightConfig(root: string, file: string): boolean {
 
 interface ProjectFiles {
   testPriority: Map<string, number>;
+  suiteConfig?: string;
   missingWebServer?: string;
   ciChannel?: boolean;
+  selectionMismatch: boolean;
   browser: boolean;
   typecheck: boolean;
   tests: string[];
@@ -696,7 +737,7 @@ interface ProjectFiles {
 }
 
 // What a trial copy would hold, by the rules the copy itself goes by, and the test files in it.
-function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport['runner'], gitignored: string[] = []): ProjectFiles {
+function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport['runner'], gitignored: string[], requested: string[]): ProjectFiles {
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...gitignored]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
   const testPriority = new Map<string, number>();
@@ -704,11 +745,14 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   let tests: string[] = [];
   const scripts = new Set<string>();
   const nestedConfigs: string[] = [];
+  const surveyPlaywright = runner.name === 'playwright' || runner.name === 'unknown';
   const activeConfig = options.config ?? defaultVitestConfig(runner.configFiles);
   const workspaceConfigs = !options.config ? runner.configFiles.filter(file => /^vitest\.workspace\.(?:[cm]?[jt]s|json)$/i.test(file)) : [];
   const configs = [...(activeConfig ? [activeConfig] : []), ...workspaceConfigs];
+  let suiteConfig: string | undefined;
   let missingWebServer: string | undefined;
   let ciChannel = false;
+  let selectionMismatch = false;
   const optionEnabled = (path: string, option: 'browser' | 'typecheck') => configuredOptionEnabled(path, option, options.project);
   let browser = runner.name === 'vitest' && configs.some(file => optionEnabled(resolve(root, file), 'browser'));
   let typecheck = runner.name === 'vitest' && configs.some(file => optionEnabled(resolve(root, file), 'typecheck'));
@@ -737,8 +781,8 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
         total.files++;
         byTop.set(top, total);
         if (output) continue;
-        if (runner.name === 'playwright' && SCRIPT_FILE.test(file)) scripts.add(path);
-        if (runner.name === 'playwright' && dir !== root && PLAYWRIGHT_CONFIG.test(entry.name)) nestedConfigs.push(file);
+        if (surveyPlaywright && SCRIPT_FILE.test(file)) scripts.add(path);
+        if (surveyPlaywright && dir !== root && PLAYWRIGHT_CONFIG.test(entry.name)) nestedConfigs.push(file);
         if ((!browser || !typecheck) && runner.name === 'vitest' && SCRIPT_FILE.test(file) &&
             projects.some(pattern => matchesGlob(path, pattern) || VITEST_CONFIG.test(entry.name) && matchesGlob(dir, pattern))) {
           browser ||= optionEnabled(path, 'browser');
@@ -764,6 +808,13 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
       Object.assign(runner, { name: 'node', configFiles: [], version: process.versions.node, installed: true, evidence: [`${evidence} imports node:test`] });
     } else if (evidence && !runner.others.includes('node')) runner.others.push('node');
   }
+  if (runner.name === 'unknown' && !options.config && nestedConfigs.some(file => isRunnablePlaywrightConfig(root, file))) {
+    Object.assign(runner, { name: 'playwright', evidence: nestedConfigs.slice(), installed: false });
+    for (const file of scripts) {
+      const name = posix(relative(root, file));
+      if (!NAMED_TEST.test(name) && E2E_TEST.test(name)) tests.push(name);
+    }
+  }
   if (runner.name === 'node') tests.push(...rootTests, ...nodeCandidates);
   if (runner.name === 'e2e') {
     const selected = options.config ?? runner.configFiles[0];
@@ -786,43 +837,60 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   }
   if (runner.name === 'playwright') {
     runner.configFiles = runner.configFiles.filter(file => isRunnablePlaywrightConfig(root, file));
-    const fellBackToNested = !runner.configFiles.length;
-    if (fellBackToNested) {
-      runner.configFiles = nestedConfigs.sort().filter(file => isRunnablePlaywrightConfig(root, file));
-    }
-    if (!runner.installed && !options.config && fellBackToNested) {
-      for (const config of runner.configFiles) {
-        try {
-          runner.version = vitestVersionString(runnerPackage(root, 'playwright', config));
-          runner.installed = true;
-          break;
-        } catch {
-          // Another workspace may own the Playwright installation.
-        }
-      }
-    }
+    if (!options.config) runner.configFiles.push(...nestedConfigs.sort().filter(file => isRunnablePlaywrightConfig(root, file)));
     const configs = options.config ? [options.config] : runner.configFiles;
-    const selected = options.config ?? defaultPlaywrightConfig(configs);
-    const candidates = new Set(tests);
-    const roots = configs.flatMap(file => {
-      const patterns: string[] = [];
-      const dirs = playwrightTestDirs(resolve(root, file), patterns, () => {
-        if (file === selected) missingWebServer = file;
-      }, () => {
-        if (file === selected) ciChannel = true;
-      });
-      if (patterns.length) {
-        for (const path of scripts) {
-          if (dirs.some(dir => (!dir || path.startsWith(dir + sep)) &&
-              patterns.some(pattern => matchesGlob(dir ? relative(dir, path) : path, pattern)))) {
-            candidates.add(posix(relative(root, path)));
+    const named = new Set(tests);
+    const scriptNames = new Map(Array.from(scripts, path => [path, posix(relative(root, path))]));
+    const filterSpecs = (options.project ?? []).map(name => ({
+      wildcard: name.includes('*'),
+      pattern: new RegExp('^' + name.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*') + '$', 'i'),
+    }));
+    const suites = configs.map(file => {
+      let missing = false;
+      let channel = false;
+      const configPath = resolve(root, file);
+      const parent = dirname(configPath);
+      const rules = playwrightRules(configPath, () => { missing = true; }, () => { channel = true; });
+      const candidates = new Map<string, number>();
+      const matchesProject = ({ name }: SuiteRule) => name !== undefined && filterSpecs.some(f => f.pattern.test(name));
+      const projectMatch = filterSpecs.length > 0 &&
+        filterSpecs.filter(f => !f.wildcard).every(f => rules.some(rule => rule.name !== undefined && f.pattern.test(rule.name))) &&
+        rules.some(matchesProject);
+      const active = projectMatch ? rules.filter(matchesProject) : rules;
+      const possible = !filterSpecs.length ? rules : rules.filter(rule => rule.name === undefined || matchesProject(rule));
+      const compatible = (projectMatch || !filterSpecs.length || rules.some(rule => rule.name === undefined)) &&
+        Boolean(options.test?.every(test => {
+          const path = resolve(root, test);
+          const name = posix(relative(root, path));
+          const matches = (pattern: string) => matchesGlob(globPath(path), pattern);
+          return possible.some(({ dir, patterns, ignore }) => (dir === null || path.startsWith(dir + sep)) &&
+            !ignore?.globs.some(matches) &&
+            (patterns?.globs.some(matches) || ((!patterns || patterns.unknown) && named.has(name))));
+        }));
+      function collect(widen: boolean) {
+        for (const [path, name] of scriptNames) {
+          const absolute = globPath(path);
+          const matches = (pattern: string) => matchesGlob(absolute, pattern);
+          for (const { dir, patterns, ignore } of active) {
+            if (dir !== null ? !path.startsWith(dir + sep) : !widen && !path.startsWith(parent + sep)) continue;
+            if (ignore?.globs.some(matches)) continue;
+            if (!patterns?.globs.some(matches) && !((!patterns || patterns.unknown) && named.has(name))) continue;
+            if (dir === null) {
+              candidates.set(name, candidates.get(name) ?? 0);
+              continue;
+            }
+            candidates.set(name, 2);
+            break;
           }
         }
       }
-      return dirs;
+      collect(Boolean(options.config));
+      const widened = !candidates.size && active.some(rule => rule.dir === null);
+      if (widened) collect(true);
+      return { file, missing, channel, candidates, projectMatch, compatible, widened };
     });
-    tests = [...candidates];
-    const restrict = roots.length > 0 && !roots.includes(null);
+    selectionMismatch = Boolean(options.test?.length && (filterSpecs.length || options.test.length > 1) &&
+      suites.length && !suites.some(suite => suite.compatible));
     const ts: typeof import('typescript') = loadTypeScript();
     const imports = new Map<string, string[]>();
     function dependencies(path: string) {
@@ -854,20 +922,64 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
       }
       return unknown ? 'unknown' : 'unit';
     }
+    // Rank explicit selections above confirmed Playwright imports and unconfirmed test names.
+    const candidates = new Set(suites.flatMap(suite => [...suite.candidates.keys()]));
+    const kinds = new Map(Array.from(candidates, name => [name, classify(resolve(root, name))]));
+    const implicit = implicitPlaywrightConfig(root);
+    const ranked = suites.map(suite => {
+      let score = 0;
+      for (const name of suite.candidates.keys()) {
+        const kind = kinds.get(name);
+        if (kind === 'unit') continue;
+        score = Math.max(score, kind === 'playwright' ? 2 : 1);
+      }
+      if (options.test?.length && options.test.every(test => suite.candidates.has(posix(test).replace(/^\.\//, '')))) score = 3;
+      const folder = dirname(resolve(root, suite.file));
+      const local = requested.some(source => resolve(root, source).startsWith(folder + sep)) ? folder.length : 0;
+      return { ...suite, score, local, fallback: suite.widened && score > 0, example: suite.file.split('/').includes('examples') };
+    });
+    const usableRoot = ranked.some(suite => STANDARD_PLAYWRIGHT_CONFIG.test(suite.file) && suite.score > 0);
+    const selected = ranked.sort((a, b) =>
+      Number(b.compatible) - Number(a.compatible) ||
+      Number(b.projectMatch) - Number(a.projectMatch) ||
+      Number(b.score === 3) - Number(a.score === 3) ||
+      (usableRoot ? Number(a.example) - Number(b.example) : 0) ||
+      b.score - a.score ||
+      Number(a.fallback) - Number(b.fallback) ||
+      b.local - a.local ||
+      Number(a.missing) - Number(b.missing) ||
+      Number(b.file === implicit) - Number(a.file === implicit) ||
+      Number(STANDARD_PLAYWRIGHT_CONFIG.test(basename(b.file))) - Number(STANDARD_PLAYWRIGHT_CONFIG.test(basename(a.file))))[0];
+    if (selected) {
+      suiteConfig = selected.file;
+      if (selected.missing) missingWebServer = selected.file;
+      ciChannel = selected.channel;
+      tests = [...selected.candidates.keys()];
+      if (nestedConfigs.includes(selected.file)) {
+        // A package can have its own Playwright version, even with a root installation.
+        for (const config of new Set([selected.file, ...runner.configFiles])) {
+          try {
+            runner.version = vitestVersionString(runnerPackage(root, 'playwright', config));
+            runner.installed = true;
+            break;
+          } catch {
+            // Another workspace may own the Playwright installation.
+          }
+        }
+      }
+    }
     const units = new Set<string>();
     let confirmed = false;
     tests = tests.filter(file => {
       const path = resolve(root, file);
-      const inDir = roots.some(dir => dir !== null && path.startsWith(dir + sep));
-      if (restrict && !inDir) return false;
-      const kind = classify(path);
+      const kind = selected ? kinds.get(file) : classify(path);
       const browserTest = kind === 'playwright';
       if (browserTest) confirmed = true;
       if (kind === 'unit') {
         if (dependencies(path).some(unitRunner)) return false;
         units.add(file);
       }
-      testPriority.set(file, (inDir ? 2 : 0) + Number(browserTest));
+      testPriority.set(file, (selected?.candidates.get(file) ?? 0) + Number(browserTest));
       return true;
     });
     if (confirmed) {
@@ -876,7 +988,7 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
   }
   const byBytes = bytes >= DEFAULT_LARGE_COPY_BYTES || files < DEFAULT_LARGE_COPY_FILES;
   const largest = [...byTop.values()].sort((a, b) => (byBytes ? b.bytes - a.bytes : b.files - a.files)).slice(0, 3);
-  return { testPriority, browser, typecheck, missingWebServer, ciChannel, tests: tests.sort(), copy: { files, bytes, largest } };
+  return { suiteConfig, testPriority, browser, typecheck, missingWebServer, ciChannel, selectionMismatch, tests: tests.sort(), copy: { files, bytes, largest } };
 }
 
 // Counts the edits of the targeted profile, file by file, until the time is used up. Large projects are sampled evenly.
@@ -1004,7 +1116,7 @@ function missingSelfExport(root: string, tests: string[], manifest: PackageManif
   }
 }
 
-function vitestWarnings(runner: DoctorReport['runner'], config: string, scripts: string, browser: boolean): DoctorWarning[] {
+function vitestWarnings(runner: DoctorReport['runner'], configs: string[], scripts: string, browser: boolean): DoctorWarning[] {
   const warnings: DoctorWarning[] = [];
   if (runner.version && /^[012]\./.test(runner.version)) {
     warnings.push({ code: 'vitest-version', level: 'warning', message: `Vitest ${printable(runner.version)} lacks onTestRunEnd, which the TMT reporter requires.`,
@@ -1013,7 +1125,82 @@ function vitestWarnings(runner: DoctorReport['runner'], config: string, scripts:
     warnings.push({ code: 'vitest-version', level: 'warning', message: `Vitest ${printable(runner.version)} is installed. Edits share a warm session on Vitest 4 and 5 only; on others every edit starts the suite again.`,
       suggestion: 'Upgrade Vitest, or keep the scope to a few files.' });
   }
-  if (/\bisolate\s*:\s*false\b/.test(config) || /--no-isolate\b|--isolate[= ]false\b/.test(scripts)) {
+  let globalSetup = false;
+  const disabled = new Set<string>();
+  for (const text of configs) {
+    const { ts, configs: roots, option, definition } = staticConfig('vitest.config.ts', text);
+    type VitestFlags = { isolate?: boolean; fileParallelism?: boolean; globalSetup?: boolean };
+    function inspect(test: Expression | null | undefined): VitestFlags {
+      const flags: VitestFlags = {};
+      if (option(test, 'globalSetup')) flags.globalSetup = true;
+      const fp = option(test, 'fileParallelism');
+      if (fp?.kind === ts.SyntaxKind.FalseKeyword) flags.fileParallelism = false;
+      else if (fp?.kind === ts.SyntaxKind.TrueKeyword) flags.fileParallelism = true;
+      const pools = option(test, 'poolOptions');
+      const scopes = [test, option(test, 'browser')];
+      if (pools && ts.isObjectLiteralExpression(pools)) {
+        for (const pool of pools.properties) {
+          if (pool.name && (ts.isIdentifier(pool.name) || ts.isStringLiteral(pool.name))) scopes.push(option(pools, pool.name.text));
+        }
+      }
+      let sawTrue = false;
+      for (const scope of scopes) {
+        const iso = option(scope, 'isolate');
+        if (iso?.kind === ts.SyntaxKind.FalseKeyword) { flags.isolate = false; break; }
+        if (iso?.kind === ts.SyntaxKind.TrueKeyword) sawTrue = true;
+      }
+      if (flags.isolate === undefined && sawTrue) flags.isolate = true;
+      return flags;
+    }
+    const applyFlags = (flags: VitestFlags) => {
+      if (flags.globalSetup) globalSetup = true;
+      if (flags.fileParallelism === false) disabled.add('fileParallelism');
+      if (flags.isolate === false) disabled.add('isolate');
+    };
+    const seen = new Set<Expression>();
+    function evaluate(value: Expression): VitestFlags {
+      const node = definition(value);
+      if (seen.has(node)) return {};
+      seen.add(node);
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'mergeConfig') {
+        const merged: VitestFlags = {};
+        for (const arg of node.arguments) {
+          const next = evaluate(arg);
+          if (next.globalSetup !== undefined) merged.globalSetup = next.globalSetup;
+          if (next.fileParallelism !== undefined) merged.fileParallelism = next.fileParallelism;
+          if (next.isolate !== undefined) merged.isolate = next.isolate;
+        }
+        return merged;
+      }
+      if (ts.isArrayLiteralExpression(node)) {
+        for (const el of node.elements) applyFlags(evaluate(el));
+        return {};
+      }
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'defineWorkspace') {
+        for (const arg of node.arguments) applyFlags(evaluate(arg));
+        return {};
+      }
+      if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+        if (!ts.isBlock(node.body)) return evaluate(node.body);
+        for (const statement of node.body.statements) {
+          if (ts.isReturnStatement(statement) && statement.expression) applyFlags(evaluate(statement.expression));
+        }
+        return {};
+      }
+      if (ts.isObjectLiteralExpression(node)) {
+        const test = option(node, 'test');
+        const flags = inspect(test);
+        const projects = option(test, 'projects');
+        if (projects && ts.isArrayLiteralExpression(projects)) {
+          for (const el of projects.elements) applyFlags(evaluate(el));
+        }
+        return flags;
+      }
+      return {};
+    }
+    for (const rootConfig of roots) applyFlags(evaluate(rootConfig));
+  }
+  if (disabled.has('isolate') || /--no-isolate\b|--isolate[= ]false\b/.test(scripts)) {
     warnings.push({ code: 'vitest-no-isolate', level: 'warning', message: 'The project sets isolate: false. Its baseline runs that way, but each edit runs in isolated workers: trials take longer than a usual run, and a test file that needs state another one leaves behind cannot be judged.',
       suggestion: 'Start with one source file and --related.' });
   }
@@ -1021,13 +1208,13 @@ function vitestWarnings(runner: DoctorReport['runner'], config: string, scripts:
     warnings.push({ code: 'vitest-browser', level: 'warning', message: 'Browser mode is enabled. Install the configured browser (such as Chromium) before running tests. Each edit starts a fresh suite.',
       suggestion: 'Point --config at a configuration without browser mode if the sources allow it.' });
   }
-  if (/\bglobalSetup\s*:/.test(config) || /\bfileParallelism\s*:\s*false\b/.test(config)) {
+  if (globalSetup || disabled.has('fileParallelism')) {
     warnings.push({ code: 'vitest-shared-resources', level: 'info', message: 'The suite uses globalSetup or turns off fileParallelism, so one Vitest instance is open at a time. If tests share a database or port, --concurrency 1 keeps them apart.' });
   }
   return warnings;
 }
 
-const NON_PRODUCTION_DIRECTORIES = new Set(['test-utils', 'benchmarks', 'bench', 'benchmark', '__benchmarks__']);
+const NON_PRODUCTION_DIRECTORIES = new Set(['__e2e__', 'e2e', ...TEST_DIRECTORIES, 'test-utils', 'benchmarks', 'bench', 'benchmark', '__benchmarks__']);
 const stripScriptExt = (file: string): string => file.replace(/\.(?:[cm]?[jt]s|[jt]sx)$/i, '');
 
 function findWorkspaceRoot(root: string): string | undefined {
@@ -1211,6 +1398,12 @@ interface RecommendationInput {
   hasRootVitestConfig?: boolean;
 }
 
+function workspaceNote(reason: string, hasExternalTsconfig: boolean | undefined, pkgRel?: string): string {
+  if (!hasExternalTsconfig) return reason;
+  if (pkgRel) return `Run from the workspace root (tsconfig.json references paths outside ${printable(pkgRel)}). ${reason}`;
+  return `${reason} Note: tsconfig.json references paths outside this directory; run from the workspace root so the trial copy includes them.`;
+}
+
 function recommend({ root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, autoProject, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel, hasRootVitestConfig }: RecommendationInput): DoctorReport['recommended'] & { selectedTest?: string; nextProject?: string; nextConfig?: string } {
   const runnerFlags = runner === 'vitest' || runner === 'unknown' ? [] : ['--runner', runner];
   const rootTests = runner === 'node' ? tests.filter(file => ROOT_TEST.test(file)) : [];
@@ -1219,11 +1412,7 @@ function recommend({ root, testPriority, project, runner, tests, requested, esti
   const autoProjectFlags = autoProject ? ['--project', autoProject] : [];
   const tail = [...selection, ...pinned.flatMap(file => ['--test', scopedPath(file)]), ...copyFlags, '--progress'];
   const tailWithAutoProject = [...selection, ...autoProjectFlags, ...pinned.flatMap(file => ['--test', scopedPath(file)]), ...copyFlags, '--progress'];
-  const withWorkspaceNote = (reason: string): string => {
-    if (!hasExternalTsconfig) return reason;
-    if (pkgRel) return `Run from the workspace root (tsconfig.json references paths outside ${printable(pkgRel)}). ${reason}`;
-    return `${reason} Note: tsconfig.json references paths outside this directory; run from the workspace root so the trial copy includes them.`;
-  };
+  const withWorkspaceNote = (reason: string) => workspaceNote(reason, hasExternalTsconfig, pkgRel);
   if (runner === 'unknown' || !estimate.perFile.length) {
     return { command: command('analyze', project, ...(requested.length ? requested.map(scopedPath) : pkgRel ? [pkgRel] : []), ...runnerFlags, ...selection, '--list'),
       reason: withWorkspaceNote(runner === 'unknown' ? 'No supported test runner was found; --list shows the edits without running tests.' : 'No edit was found in the scope; --list shows what was looked at.') };
@@ -1304,7 +1493,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const git = gitBase(root);
   const ignored = git.repository ? gitignoredCopyExclusions(root) : [];
   const appliedGitignore = options['copy-exclude-gitignore'] ? ignored : [];
-  const { testPriority, tests: found, copy, browser, typecheck, missingWebServer, ciChannel } = surveyFiles(root, options, runner, appliedGitignore);
+  const { suiteConfig, testPriority, tests: found, copy, browser, typecheck, missingWebServer, ciChannel, selectionMismatch } = surveyFiles(root, options, runner, appliedGitignore, files);
   const tests = options.test?.length ? options.test.map(posix) : found;
   const exclusions = resolveCopyExclusions(root, [...(options['copy-exclude'] ?? []), ...appliedGitignore]);
   const inclusions = resolveCopyInclusions(root, options['copy-include']);
@@ -1312,15 +1501,24 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const scope = files.length ? files : sources;
   const estimate = estimateEdits(root, scope, options.scanBudgetMs ?? 10_000);
   const argument = options.projectArgument ?? '.';
-  const configText = (options.config ? [options.config] : runner.configFiles).map(file => withoutComments(readText(resolve(root, file)))).join('\n');
+  const activePlaywrightConfig = options.config ?? suiteConfig;
+  const configFiles = activePlaywrightConfig ? [activePlaywrightConfig] : runner.configFiles;
+  const configs = configFiles.map(file => readText(resolve(root, file)));
+  const configText = configs.map(withoutComments).join('\n');
   const scriptText = Object.values(manifest.scripts ?? {}).filter(script => typeof script === 'string').join('\n');
 
   const warnings: DoctorWarning[] = [];
   if (runner.name === 'playwright' || runner.name === 'e2e') {
-    const local = options.config ? readManifest(dirname(resolve(root, options.config))) : manifest;
-    const next = local.dependencies?.next ?? local.devDependencies?.next ?? manifest.dependencies?.next ?? manifest.devDependencies?.next;
-    const dirs = options.config ? [dirname(resolve(root, options.config)), root] : [root];
-    const mergedScripts = { ...manifest.scripts, ...local.scripts };
+    const folder = activePlaywrightConfig ? dirname(resolve(root, activePlaywrightConfig)) : root;
+    let owner = folder;
+    while (owner.startsWith(root + sep) && !statSync(join(owner, 'package.json'), { throwIfNoEntry: false })?.isFile()) {
+      owner = dirname(owner);
+    }
+    const local = owner === root ? manifest : readManifest(owner);
+    const fallback = runner.name === 'e2e' ? manifest : undefined;
+    const next = local.dependencies?.next ?? local.devDependencies?.next ?? fallback?.dependencies?.next ?? fallback?.devDependencies?.next;
+    const dirs = fallback ? [folder, owner, root] : [folder, owner];
+    const mergedScripts = { ...fallback?.scripts, ...local.scripts };
     if (usesTurbopack(next, mergedScripts, configText, false, dirs)) {
       warnings.push({ code: 'next-turbopack', level: 'warning', message: turbopackWarning, suggestion: turbopackWorkaround });
     }
@@ -1345,14 +1543,14 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const workspaceRoot = hasExternalTsconfig || emptyBrowser ? findWorkspaceRoot(root) : undefined;
   const pkgRel = workspaceRoot ? posix(relative(workspaceRoot, root)) : undefined;
   const scoped = (file: string) => scopePath(pkgRel, file, workspaceRoot);
-  let selectedConfig = runner.name === 'node' || options.configFromProject ? undefined : options.config;
+  let selectedConfig = runner.name === 'node' || options.configFromProject ? undefined : options.config ?? suiteConfig;
+  if (!options.config && suiteConfig && suiteConfig === implicitPlaywrightConfig(root)) selectedConfig = undefined;
   if (runner.name === 'playwright') {
     if (tests.some(file => /\b(?:toMatchSnapshot|toHaveScreenshot)\b/.test(withoutComments(readText(resolve(root, file)))))) {
       warnings.push({ code: 'playwright-snapshots', level: 'warning', message: 'Snapshot or screenshot comparisons can fail across operating systems or browser versions.',
         suggestion: 'Run the selected Playwright tests directly first and confirm they pass before starting mutation analysis.' });
     }
     if (!options.config && !runner.configFiles.some(file => /^playwright\.config\.[cm]?[jt]s$/.test(file))) {
-      selectedConfig = defaultPlaywrightConfig(runner.configFiles);
       warnings.push({ code: 'playwright-config', level: 'warning', message: 'No default Playwright configuration found at the project root.',
         suggestion: runner.configFiles.length ? runner.configFiles.map(file => '--config ' + shellArgument(scoped(file))).join(' or ') : 'Pass --config <path> to select the browser suite.' });
     }
@@ -1418,7 +1616,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     if (typecheck && (!runner.version || /^[45]\./.test(runner.version))) warnings.push({ code: 'vitest-typecheck', level: 'warning',
       message: 'Vitest typecheck.enabled prevents warm sessions. Analysis falls back to slower source-rewrite trials.',
       suggestion: typecheckAdvice });
-    warnings.push(...vitestWarnings(runner, configText, scriptText, browser));
+    warnings.push(...vitestWarnings(runner, configs, scriptText, browser));
     if (/^3\./.test(runner.version ?? '') && estimate.edits > SMALL_SCOPE_EDITS) {
       warnings.push({ code: 'vitest-large-scope', level: 'info', message: `Vitest ${printable(runner.version)} starts a fresh suite for each of ${plural(estimate.edits, 'edit')}.`,
         suggestion: 'Start with one source file or use --shard 0/10.' });
@@ -1498,8 +1696,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
       const major = Number(String(version).match(/^[~^]?(\d+)\./)?.[1]);
       if (!workspaceVitestCoversPackage(workspaceRoot, root, major)) selectedConfig = defaultVitestConfig(runner.configFiles);
     } else {
-      selectedConfig ??= options.config ?? (runner.name === 'e2e' ? runner.configFiles[0]
-        : runner.configFiles.find(file => /^playwright\.config\.[cm]?[jt]s$/.test(file)));
+      selectedConfig ??= activePlaywrightConfig ?? (runner.name === 'e2e' ? runner.configFiles[0] : undefined);
     }
   }
   const workspaceSuite = emptyBrowser && pkgRel;
@@ -1515,11 +1712,8 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const explicitProjectFlags = supportsProject && options.project?.length
     ? options.project.flatMap(name => ['--project', name])
     : [];
-  const pwConfigForProjects = runner.name === 'playwright'
-    ? (options.config ?? selectedConfig ?? defaultPlaywrightConfig(runner.configFiles))
-    : undefined;
-  const autoChromiumProject = runner.name === 'playwright' && !options.project?.length && !testArgs.length && !options.test?.length && pwConfigForProjects
-    ? playwrightChromiumProject(resolve(root, pwConfigForProjects))
+  const autoChromiumProject = runner.name === 'playwright' && !options.project?.length && !testArgs.length && !options.test?.length && activePlaywrightConfig
+    ? playwrightChromiumProject(resolve(root, activePlaywrightConfig))
     : undefined;
   const baseSelection = [
     ...(exclusionsOnly ? ['--related'] : []),
@@ -1531,6 +1725,15 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const recommendedCopy = largeCopy && ignored.length
     ? copyFlags.map((arg, i) => copyFlags[i - 1] === '--copy-include' ? scoped(arg) : arg) : [];
   const { selectedTest = tests[0], nextProject = projectArg, nextConfig, ...recommended } = recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection: baseSelection, autoProject: autoChromiumProject, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel, hasRootVitestConfig: Boolean(options.config || runner.configFiles.length > 0) });
+  if (selectionMismatch) {
+    const message = 'No single Playwright configuration matches all requested tests and project filters.';
+    warnings.push({ code: 'playwright-selection-mismatch', level: 'warning', message });
+    recommended.command = recommended.command.replace(/--progress$/, '--list');
+    recommended.reason = workspaceNote(message, hasExternalTsconfig, pkgRel);
+  } else if (missingWebServer && recommended.command.endsWith('--progress')) {
+    recommended.command = recommended.command.replace(/--progress$/, '--list');
+    recommended.reason = workspaceNote('Preview edits without running tests until a managed Playwright webServer is configured.', hasExternalTsconfig, pkgRel);
+  }
   const nextTest = runner.name === 'node' && tests.length > LARGE_SUITE_FILES && !testArgs.length && !options.test?.length
     ? ['--test', scoped(selectedTest)] : [];
   const nextConfigFlags = nextConfig ? ['--config', nextConfig] : [];
@@ -1543,7 +1746,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
     recommended,
-    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', nextProject, ...(pkgRel && !workspaceSuite ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...nextConfigFlags, ...baseSelection, ...nextTest, ...(pkgRel ? recommendedCopy : [])),
+    ...(git.base && !selectionMismatch && !missingWebServer && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', nextProject, ...(pkgRel && !workspaceSuite ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...nextConfigFlags, ...baseSelection, ...nextTest, ...(pkgRel ? recommendedCopy : [])),
       reason: nextTest.length
         ? `Later: only the lines changed since ${printable(git.base)} (adjust --test to match the files you change).`
         : `Later: only the lines changed since ${printable(git.base)}.` } } : {}),
