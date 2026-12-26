@@ -788,7 +788,7 @@ export function makeAttempt(root: string, subjects: AnalysisSubject[], runner: T
   const startedAt = performance.now();
   const execute = (workspace: string, temp: string, fresh = true) => {
     if (fresh) settings.onCopy?.(Math.max(0, Math.round(performance.now() - startedAt)));
-    const setupStartedAt = performance.now();
+    const setupStartedAt = settings.onStart ? performance.now() : 0;
     const trace = tracing ? resolve(temp, 'trace.jsonl') : undefined;
     if (trace) mkdirSync(pendingTraceDirectory(trace));
     const files = subjects.map(subject => ({ subject, file: inside(workspace, subject.file) }));

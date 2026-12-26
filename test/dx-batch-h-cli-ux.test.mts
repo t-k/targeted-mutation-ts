@@ -269,7 +269,7 @@ describe('Proposal #4: timeout dominance hint and node isolatedReasons', () => {
         isolatedReasons: stats.isolatedReasons,
       },
     });
-    assert.match(text, /Isolated fallback \(3 edits\): 2 cannot-run-again, 1 own-process\./);
+    assert.match(text, /Isolated fallback \(3 edits\): 2 cannot-run-again, 1 own-process \(tests need their own process\)\./);
     assert.match(text, /test\/server\.test\.mjs: cannot-run-again \(port-in-use\) x2/);
     assert.match(text, /test\/child\.test\.mjs: own-process \(child-process\) x1/);
 

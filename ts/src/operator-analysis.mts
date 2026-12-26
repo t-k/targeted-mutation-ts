@@ -1252,8 +1252,13 @@ export async function analyzeOperators(
     return rewriting(fallbackReason);
   }
   if (inputs) runOptions.comparisonPlan = planComparisons(project, files, { ...runOptions, mutators: undefined }, inputs);
-  const stopsSession = (report: SessionReport) => report.evaluation === 'baseline_error' ||
-    (report.evaluation !== 'no_sites' && (report.extraction ?? []).some(file => file.path === 'diagnostic'));
+  const stopsSession = (report: SessionReport) => {
+    if (report.evaluation === 'baseline_error') return true;
+    const extraction = report.extraction ?? [];
+    if (!extraction.length) return false;
+    if (report.evaluation === 'no_sites') return extraction.every(file => file.path === 'diagnostic');
+    return extraction.some(file => file.path === 'diagnostic');
+  };
   const { prepared, ended, stopped, extras, derivedSampledPriorKeys, report: session, error } = recording.route === 'session'
     ? await recordedSession(project, files, runOptions, run, profile, stopsSession, recording)
     : await besideSession(project, files, runOptions, run, profile, stopsSession);

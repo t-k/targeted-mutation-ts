@@ -103,7 +103,7 @@ interface PersistentHookState {
 }
 
 interface TrialState {
-  capture: CapturePolicy;
+  capture?: CapturePolicy;
   phase: string;
   active?: string;
   shift?: ThresholdShift;
@@ -137,7 +137,7 @@ interface TrialsSession {
   hookRunner: string;
   // What earlier rounds learned about the hits of a test file, and the module that compares them.
   known?: Record<string, KnownHits>;
-  controlRules: string;
+  controlRules?: string;
 }
 
 interface RunSummary {
@@ -470,7 +470,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
           getHooks: VitestTestRunner.getSuiteHooks ?? runnerApi.getHooks ?? fallback.getHooks,
         }, path, persistentHooks);
         const known = state.known?.[module];
-        const rules = await import(/* @vite-ignore */ state.controlRules) as typeof import('./trial-control.mjs');
+        const rules = state.controlRules ? await import(/* @vite-ignore */ state.controlRules) as typeof import('./trial-control.mjs') : null;
         let expectation: HitExpectation | undefined = known?.expectation;
         const queue = [...plans];
         if (known?.probe) {
@@ -478,9 +478,9 @@ export default class StandardMutationRunner extends VitestTestRunner {
           currentMutant = known.probe.stops[0]?.plan.id ?? plans[0].id;
           emit({ control: currentMutant });
           const probeStarted = performance.now();
-          const probe = await inner({ phase: 'control', capture: rules.capturePolicy('probe') }, undefined, known.tests);
+          const probe = await inner({ phase: 'control', capture: rules?.capturePolicy('probe') }, undefined, known.tests);
           const cleanProbeMs = performance.now() - probeStarted;
-          if (isClean(probe, known.tests.length)) {
+          if (rules && isClean(probe, known.tests.length)) {
             const cleanRun = rules.runHits(globals.__stryker__!.mutantCoverage);
             const learned = expectation = rules.learnCleanRun(known.expectation, cleanRun, known.tests, known.probe.rebase);
             const retried = known.probe.stops.filter(({ plan, seen }) => rules.controlMatches(plan, learned, seen)).map(({ plan }) => plan);
@@ -501,7 +501,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
           const selected = plan.static ? undefined : plan.tests;
           const active = plan.active ?? plan.id;
           const trialStarted = performance.now();
-          const trial = await inner({ phase: 'trial', capture: rules.capturePolicy('trial', plan), active, shift: plan.shift, hitLimit: plan.hitLimit, staticActivation: plan.static }, selected, plan.tests);
+          const trial = await inner({ phase: 'trial', capture: rules?.capturePolicy('trial', plan), active, shift: plan.shift, hitLimit: plan.hitLimit, staticActivation: plan.static }, selected, plan.tests);
           const trialRunMs = performance.now() - trialStarted;
           const hits = globals.__stryker__!.hitCount;
           // For an edit whose tests all passed, the switches each test reached say what the edit changed on the way.
@@ -546,14 +546,14 @@ export default class StandardMutationRunner extends VitestTestRunner {
           // trial ran in an environment that an earlier run, or the trial itself, had changed. Once clean runs of
           // this file have been compared, the hits are judged per test, with those that vary by themselves known.
           const controlStarted = performance.now();
-          const control = await inner({ phase: 'control', capture: rules.capturePolicy('control', plan, Boolean(reached)) }, selected, plan.tests);
+          const control = await inner({ phase: 'control', capture: rules?.capturePolicy('control', plan, Boolean(reached)) }, selected, plan.tests);
           const controlRunMs = performance.now() - controlStarted;
           const perTest = globals.__stryker__!.mutantCoverage?.perTest ?? {};
           const outside = globals.__stryker__!.mutantCoverage?.static?.[active] ?? 0;
           const seen: Record<string, number> = { ...(outside ? { '': outside } : {}),
             ...Object.fromEntries(Object.entries(perTest).filter(([, counts]) => counts[active]).map(([test, counts]) => [test, counts[active]])) };
           const controlHits = Object.values(seen).reduce((sum, count) => sum + count, 0);
-          const hitsMatch = expectation ? rules.controlMatches(plan, expectation, seen) : controlHits === plan.hits;
+          const hitsMatch = expectation && rules ? rules.controlMatches(plan, expectation, seen) : controlHits === plan.hits;
           if (!isClean(control, expected) || !hitsMatch) {
             const detail = control.timeout ? 'control-timeout'
               : control.unhandled ? 'control-unhandled'

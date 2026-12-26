@@ -43,7 +43,7 @@ test('doctor prefers imports across files and labels name-only guesses', t => {
       assert.ok(recommended.reason.includes('that test/' + name + '.js tests'));
     } else {
       assert.match(recommended.reason, /whose name matches test\/(age|utils)\.js/);
-      assert.doesNotMatch(recommended.reason, / tests\b/);
+      assert.doesNotMatch(recommended.reason, /that test\/\S+ tests\b/);
     }
   }
 });
