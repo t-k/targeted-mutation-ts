@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { usesTurbopack, turbopackWarning, turbopackWorkaround } from './browser-diagnostics.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, openSync, readSync, existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { gitignoredCopyExclusions, nodeTestScript } from './project-config.mjs';
 import { defaultVitestConfig, filterExcludedFiles, workspaceVitestCoversPackage, isPackageOutputDirectory, listSource, vitestIncludes, withoutTestFiles } from './scope.mjs';
@@ -1509,7 +1509,24 @@ function findSubpackageVitestConfig(root: string, file: string): { dir: string; 
   return undefined;
 }
 
+function exclusionCandidate(root: string, file: string): boolean {
+  if (/(?:^|\/)benchmarks?\/|\.tst\.tsx?$|\.min\.[cm]?[jt]sx?$/i.test(file)) return true;
+  try {
+    const fd = openSync(resolve(root, file), 'r');
+    try {
+      const buffer = Buffer.alloc(4096);
+      const header = buffer.toString('utf8', 0, readSync(fd, buffer)).split(/\r?\n/);
+      return header.some(line => line.length >= 2000 || /^\s*(?:\/\/|\/\*|\*).*?(?:@ts-nocheck|@generated|auto[- ]?generated|do not edit|c8 ignore start|istanbul ignore file)/i.test(line));
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 interface RecommendationInput {
+  candidates: Set<string>;
   root?: string;
   testPriority: Map<string, number>;
   project: string;
@@ -1532,7 +1549,7 @@ function workspaceNote(reason: string, hasExternalTsconfig: boolean | undefined,
   return `${reason} Note: tsconfig.json references paths outside this directory; run from the workspace root so the trial copy includes them.`;
 }
 
-function recommend({ root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, autoProject, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel, hasRootVitestConfig }: RecommendationInput): DoctorReport['recommended'] & { selectedTest?: string; nextProject?: string; nextConfig?: string } {
+function recommend({ candidates, root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, autoProject, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel, hasRootVitestConfig }: RecommendationInput): DoctorReport['recommended'] & { selectedTest?: string; autoTestCount?: number; nextProject?: string; nextConfig?: string } {
   const runnerFlags = runner === 'vitest' || runner === 'unknown' ? [] : ['--runner', runner];
   const rootTests = runner === 'node' ? tests.filter(file => ROOT_TEST.test(file)) : [];
   const pinned = !explicitTests && rootTests.length === tests.length ? rootTests : [];
@@ -1593,14 +1610,15 @@ function recommend({ root, testPriority, project, runner, tests, requested, esti
       reason: withWorkspaceNote('Runs the scope you named.'),
     };
   }
-  const production = estimate.perFile.filter(entry => !isInside(entry.file, NON_PRODUCTION_DIRECTORIES));
-  const first = pickBest(production.length ? production : estimate.perFile);
+  const ordinary = estimate.perFile.filter(entry => !candidates.has(entry.file));
+  const production = ordinary.filter(entry => !isInside(entry.file, NON_PRODUCTION_DIRECTORIES));
+  const first = pickBest(production.length ? production : ordinary.length ? ordinary : estimate.perFile);
   const test = first.test?.test;
   const evidence = test ? first.test?.imported ? ` that ${printable(test)} tests` : ` whose name matches ${printable(test)}` : '';
   const singleFileReason = `Starts with one file of ${plural(first.edits, 'edit')}${evidence}. Widen the scope once this works.`;
   const subRec = subpackageCommand([first.file], singleFileReason, test);
   if (subRec) return subRec;
-  if (tests.length <= SMALL_SUITE_FILES && estimate.edits <= SMALL_SCOPE_EDITS && !copyFlags.length) {
+  if (!candidates.size && tests.length <= SMALL_SUITE_FILES && estimate.edits <= SMALL_SCOPE_EDITS && !copyFlags.length) {
     return {
       command: command('analyze', project, ...(pkgRel ? [pkgRel] : []), ...runnerFlags, ...(pkgRel && runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tailWithAutoProject),
       reason: withWorkspaceNote(`The project is small enough to analyze as a whole: ${plural(estimate.edits, 'edit')}.`),
@@ -1609,6 +1627,7 @@ function recommend({ root, testPriority, project, runner, tests, requested, esti
   const autoTestFlags = explicitTests ? [] : runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', scopedPath(test)] : [];
   return {
     selectedTest: test,
+    autoTestCount: autoTestFlags.includes('--test') ? 1 : undefined,
     command: command('analyze', project, scopedPath(first.file), ...runnerFlags, ...autoTestFlags, ...(autoTestFlags.includes('--test') ? tail : tailWithAutoProject)),
     reason: withWorkspaceNote(singleFileReason),
   };
@@ -1628,6 +1647,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const sources = filterExcludedFiles(root, withoutTestFiles(root, listSource(root, exclusions, root, inclusions), tests, { runner: runner.name, config: options.config }), options.exclude).sort();
   const scope = files.length ? files : sources;
   const estimate = estimateEdits(root, scope, options.scanBudgetMs ?? 10_000);
+  const candidates = new Set(scope.map(posix).filter(file => exclusionCandidate(root, file)));
   const argument = options.projectArgument ?? '.';
   const activePlaywrightConfig = options.config ?? suiteConfig;
   const configFiles = activePlaywrightConfig ? [activePlaywrightConfig] : runner.configFiles;
@@ -1797,6 +1817,12 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     (bytes >= 10 * 1024 ** 2 || files >= 1000) && (/^(?:website|examples|\.tmt-pkg|docs|coverage|dist|build)$/i.test(path) || /\.(?:zip|gz|tgz|bz2|xz|7z|zst)$/i.test(path)));
   if (bulky.length) warnings.push({ code: 'copy-exclusions', level: 'info', message: 'Large assets are copied for trials.',
     suggestion: 'If tests do not need them, use ' + bulky.map(({ path }) => '--copy-exclude ' + shellArgument(printable(path))).join(' ') });
+  if (!files.length && candidates.size) {
+    const flags = [...candidates].map(scoped).filter(file => printable(file) === file).slice(0, 12).map(file => '--exclude ' + shellArgument(file));
+    const omitted = candidates.size - flags.length;
+    warnings.push({ code: 'exclude-candidates', level: 'info', message: `Found ${plural(candidates.size, 'possible exclusion')} among generated, ignored, minified, type-test or benchmark files.`,
+      suggestion: flags.length ? `To skip these files, use ${flags.join(' ')}${omitted ? ` (+${omitted} more)` : ''}.` : undefined });
+  }
   const examples = scope.filter(file => posix(file).split('/').slice(0, -1).includes('examples')).length;
   if (examples >= 10) warnings.push({ code: 'example-sources', level: 'info', message: `The scope includes ${examples} example files.`,
     suggestion: "To skip these examples, use --exclude '**/examples/**'." });
@@ -1863,7 +1889,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const recommendation = autoSelect && hint ? [...baseSelection, '--project', hint.preferred] : baseSelection;
   const recommendedCopy = largeCopy && ignored.length
     ? copyFlags.map((arg, i) => copyFlags[i - 1] === '--copy-include' ? scoped(arg) : arg) : [];
-  const { selectedTest = tests[0], nextProject = projectArg, nextConfig, ...recommended } = recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection: recommendation, autoProject: autoChromiumProject, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel, hasRootVitestConfig: Boolean(options.config || runner.configFiles.length > 0) });
+  const { autoTestCount, selectedTest = tests[0], nextProject = projectArg, nextConfig, ...recommended } = recommend({ candidates, root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection: recommendation, autoProject: autoChromiumProject, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel, hasRootVitestConfig: Boolean(options.config || runner.configFiles.length > 0) });
   if (selectionMismatch) {
     const message = 'No single Playwright configuration matches all requested tests and project filters.';
     warnings.push({ code: 'playwright-selection-mismatch', level: 'warning', message });
@@ -1872,6 +1898,9 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   } else if (missingWebServer && recommended.command.endsWith('--progress')) {
     recommended.command = recommended.command.replace(/--progress$/, '--list');
     recommended.reason = workspaceNote('Preview edits without running tests until a managed Playwright webServer is configured.', hasExternalTsconfig, pkgRel);
+  }
+  if ((autoTestCount ?? tests.length) < found.length && recommended.command.endsWith('--progress')) {
+    recommended.reason += ' Limiting the run to selected tests may show extra gaps that other test files would catch.';
   }
   const nextTest = runner.name === 'node' && tests.length > LARGE_SUITE_FILES && !testArgs.length && !options.test?.length
     ? ['--test', scoped(selectedTest)] : [];

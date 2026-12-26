@@ -6,6 +6,12 @@
 
 **Targeted mutation testing for JavaScript and TypeScript**: `targeted-mutation` finds the tests your suite is missing. It watches the values your tests actually pass through comparisons, tries the smallest wrong implementation those values cannot tell apart from yours, and prints the test that would catch it.
 
+## Quick start
+
+1. Run `npx targeted-mutation doctor` from your project root.
+2. Copy and run the command under **Start with**.
+3. Add `--format text` for human-readable output when piping or redirecting. Both commands default to JSON when stdout is not a TTY.
+
 > Other languages: [Rust](https://github.com/t-k/targeted-mutation) · [Go](https://github.com/t-k/targeted-mutation-go) · [Kotlin](https://github.com/t-k/targeted-mutation-kotlin) · [F\* and Pulse](https://github.com/t-k/targeted-mutation-fstar) · [Python](https://github.com/t-k/targeted-mutation-python) · [Swift](https://github.com/t-k/targeted-mutation-swift) · [C](https://github.com/t-k/targeted-mutation-c)
 
 ```ts

@@ -696,6 +696,19 @@ export function groupBaselineErrors(
   return groups;
 }
 
+export function changedScopeHints(scope: Pick<import('./scope.mjs').ScopeEntry, 'file' | 'changed'>[], advice: readonly string[] = []): string[] {
+  const hints = scope.slice(0, 10).map(({ file, changed }) => {
+    const lines = changed?.slice(0, 8).map(([start, end]) => start === end ? String(start) : `${start}-${end}`).join(',');
+    const summary = lines ? ':' + lines : changed ? ' (deletions only)' : ' (all lines)';
+    const omitted = changed && changed.length > 8 ? ` (+${changed.length - 8} more)` : '';
+    const path = oneLine(file).replaceAll('\\', '/').replace(/[\u2028\u2029]/g, ' ');
+    return `Changed since the selected revision: ${path}${summary}${omitted}`;
+  });
+  const more = scope.length - hints.length;
+  if (more) hints.push(`+${more} more changed file${more === 1 ? '' : 's'}`);
+  return [...advice, ...hints];
+}
+
 function describeBaseline(baseline: ReportedBaseline = {}, runner?: string): string[] {
   const collectedLine = formatCollectedFiles(baseline.files);
   if (baseline.status === 'timeout' && baseline.suiteTimedOut !== false) {

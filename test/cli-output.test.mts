@@ -397,3 +397,32 @@ test('external evidence keeps assertion advice for identical returns', () => {
     assert.equal(text.includes('add an assertion on what this value decides'), !('effects' in evidence), text);
   }
 });
+
+test('changed scope hints show diff ranges alongside baseline failures', async () => {
+  const { changedScopeHints } = await import('../src/cli-output.mjs');
+  const hints = changedScopeHints([{ file: 'src/a.ts', changed: [[2, 2], [5, 8]] }, { file: 'new.ts' }, { file: 'removed.ts', changed: [] }]);
+  for (const render of [renderText, renderMarkdown]) {
+    const output = render({ evaluation: 'baseline_error', baseline: { status: 'failed', hints, failedTests: [{ file: 'a.test.ts', name: 'broken' }] } });
+    assert.match(output, /broken/);
+    assert.match(output, /src\/a.ts:2,5-8/);
+    assert.match(output, /new.ts \(all lines\)/);
+    assert.match(output, /removed.ts \(deletions only\)/);
+  }
+});
+
+test('changed scope hints follow advice and bound files and ranges on one line', async () => {
+  const { changedScopeHints } = await import('../src/cli-output.mjs');
+  for (const [files, ranges, controls] of [
+    [1, 1, false], [300, 9, true], [300, 8, false], [1, 9, false], [300, 1, true],
+    [1, 8, true], [10, 8, true], [10, 1, false], [10, 9, true],
+  ] as const) {
+    const changed = Array.from({ length: ranges }, (_, i): [number, number] => [2*i+1, 2*i+1]);
+    const scope = Array.from({ length: files }, (_, i) => ({ file: (controls ? 'src\\a\nb\tc\x1b[31m' : 'src/') + i + '.ts', changed }));
+    const hints = changedScopeHints(scope, ['Fix tsconfig.json']);
+    assert.equal(hints[0], 'Fix tsconfig.json');
+    assert.equal(hints.length, 1 + Math.min(files, 10) + Number(files > 10));
+    if (files > 10) assert.equal(hints.at(-1), '+290 more changed files');
+    assert.ok(hints[1].includes(controls ? 'src/a b c0.ts:' : 'src/0.ts:'));
+    assert.equal(hints[1].split(':').at(-1), (ranges === 1 ? '1' : '1,3,5,7,9,11,13,15') + (ranges > 8 ? ' (+1 more)' : ''));
+  }
+});

@@ -210,3 +210,12 @@ test('no sites suggests supported extensions and nearest edit lines', () => with
   assert.match(analyze('--list', '--lines', 'near.ts:1'), /Nearest edit site.*near.ts: lines 2\./);
   assert.match(analyze('--lines', 'near.ts:1'), /Nearest edit site.*near.ts: lines 2\./);
 }));
+
+test('standard suggests the full mutator profile', () => {
+  const profile = (name: string) => cli('analyze', 'fixtures/eligibility', '--list', '--mutators', name);
+  const result = profile('standard');
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(profile('unknown').stderr, /Did you mean/);
+  assert.equal(profile('full').status, 0);
+  assert.match(result.stderr, /Expected --mutators targeted\|full\. Did you mean "--mutators full"\?/);
+});

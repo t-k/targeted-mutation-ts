@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { browserBaselineSummary, chooseFormat, countGateGaps, editDistance, formatInstrumentedFailure, instrumentedLine, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
+import { browserBaselineSummary, changedScopeHints, chooseFormat, countGateGaps, editDistance, formatInstrumentedFailure, instrumentedLine, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 import type { AnalysisReport, DiagnosticRecord, ExtractionRecord, MutantRecord, WeakenedSummary } from '../src/types.mjs';
 import { evaluateAnalyzeGate, signalExitCode } from '../src/cli-gate.mjs';
@@ -129,7 +129,7 @@ interface RunValues {
   skipKilledMap?: Map<string, unknown>;
   emptyScope?: boolean;
   onTypeCheckWarning?: (message: unknown) => void;
-  onChangedScope?: (scope: Array<{ file: string; selected: (line: number) => boolean }>) => void;
+  onChangedScope?: (scope: import('../src/scope.mjs').ScopeEntry[]) => void;
   onProgress?: (message: string) => void;
   signal?: AbortSignal;
   [key: string]: unknown;
@@ -377,7 +377,10 @@ try {
       warnOrThrowConfigOption('related', '--related requires Vitest');
     }
     if (runValues.verbose && runValues['only-gaps']) throw new Error('--verbose cannot be combined with --only-gaps');
-    if (runValues.mutators !== undefined && !['targeted', 'full'].includes(runValues.mutators)) throw new Error('Expected --mutators targeted|full');
+    if (runValues.mutators !== undefined && !['targeted', 'full'].includes(runValues.mutators)) {
+      const suggestion = runValues.mutators === 'standard' ? '. Did you mean "--mutators full"?' : '';
+      throw new Error('Expected --mutators targeted|full' + suggestion);
+    }
     const session = runValues.runner !== 'node' && runValues.runner !== 'e2e' && !runValues.witnesses && !runValues.audit;
     const vitestSession = session && runValues.runner !== 'playwright';
     const nodeWorkers = runValues.runner === 'node' && !runValues.witnesses && !runValues.audit;
@@ -616,8 +619,10 @@ try {
     runValues.onTypeCheckWarning = onTypeCheckWarning;
     const changedLines = new Map<string, (line: number) => boolean>();
     let sawChangedScope = false;
-    if (runValues.since !== undefined) runValues.onChangedScope = (scope: Array<{ file: string; selected: (line: number) => boolean }>) => {
+    let changedScope: import('../src/scope.mjs').ScopeEntry[] = [];
+    if (runValues.since !== undefined) runValues.onChangedScope = (scope: typeof changedScope) => {
       sawChangedScope = true;
+      changedScope = scope;
       for (const { file, selected } of scope) changedLines.set(file, selected);
     };
     if (runValues.progress) runValues.onProgress = logProgress;
@@ -811,7 +816,7 @@ try {
       }
     } catch (error: unknown) {
       const hint = error instanceof Error && /^Install Vitest /.test(error.message) ? missingVitestHint(validated.root) : undefined;
-      throw hint ? new Error(`${(error as Error).message}\n${hint}`, { cause: error }) : error;
+      throw hint ? new Error(`${hint}\n${(error as Error).message}`, { cause: error }) : error;
     } finally {
       relatedCopy?.dispose();
     }
@@ -883,14 +888,14 @@ try {
         result.baseline?.output,
       ].filter(Boolean).map(String).join('\n');
       const tsconfigHint = detectExternalTsconfigErrorHint(baselineText);
-      const hints = [
+      const hints = changedScopeHints(changedScope, [
         ...(tsconfigHint ? [tsconfigHint] : []),
         ...(gitignoredExclusions.length
           ? detectGitignoreBaselineHints(result.baseline, gitignoredExclusions, runValues['copy-include'] ?? [])
           : []),
         ...detectSubdirProjectBaselineHints(result.baseline, project, rawFiles),
         ...detectTestSelectionBaselineHints(result.baseline, merged.files, runValues, result.relatedTests),
-      ];
+      ]);
       if (hints.length) {
         const mergedHints = [...new Set([...(result.baseline?.hints ?? []), ...hints])];
         result = { ...result, baseline: { status: result.baseline?.status ?? 'error', tests: result.baseline?.tests ?? 0, ...result.baseline, hints: mergedHints } };

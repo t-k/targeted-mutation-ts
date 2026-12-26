@@ -207,7 +207,7 @@ describe('O-2: first-run guidance', () => {
         const result = cli(['analyze', root, 'src/a.mjs', ...extra]);
         assert.equal(result.status, 1);
         assert.match(result.stderr, /Install Vitest in the project/);
-        assert.match(result.stderr, /--runner node/);
+        assert.match(result.stderr.split("\n")[0], /--runner node/);
       }
     });
     withProject(files('jest'), root => {
