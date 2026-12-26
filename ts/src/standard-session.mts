@@ -894,6 +894,7 @@ try {
             ...(event.activeMutant !== undefined ? { activeMutant: event.activeMutant } : {}),
             reason: event.reason,
             detail: event.detail,
+            ...(event.error ? { error: event.error } : {}),
             ...(event.failedTests ? { failedTests: event.failedTests } : {}),
             ...(event.tests ? { tests: event.tests } : {}),
             ...(event.expectedHits !== undefined ? { expectedHits: event.expectedHits } : {}),
