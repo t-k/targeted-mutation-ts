@@ -1,0 +1,14 @@
+Extension	Package	Runner
+js	commonjs	node
+js	absent	node
+cjs	module	node
+mjs	commonjs	node
+js	module	node
+ts	absent	node
+cjs	commonjs	vitest
+ts	commonjs	vitest
+ts	module	vitest
+cjs	absent	vitest
+js	absent	vitest
+mjs	module	vitest
+mjs	absent	vitest

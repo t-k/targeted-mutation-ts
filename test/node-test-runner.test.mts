@@ -437,6 +437,9 @@ test('file-only trials distinguish exit status, signals and errors inside long s
   assert.match(stderr, /^Error: expected log/);
   assert.match(stderr, /ECONNREFUSED/);
   assert.equal(run("console.error('TypeError: log'); console.error('x'.repeat(3000)); console.error('EADDRINUSE'); console.error('y'.repeat(3000)); process.exitCode = 1").status, 'error');
-  assert.equal(run("console.error('TypeError: expected log'); throw new Error('load failed')").status, 'error');
+  assert.equal(run("console.error('TypeError: expected log'); throw new Error('load failed')").status, 'failed');
+  assert.equal(run("throw Object.assign(new Error('bad'), { name: 'RequestError' })").status, 'failed');
+  assert.equal(run("throw new Error('EACCES')").status, 'error');
+  assert.equal(run("throw new Error('ENOENT')").status, 'error');
   assert.equal(run("import test from 'node:test'; import assert from 'node:assert/strict'; test('logs enoent then fails', () => { console.error('warn: ENOENT config.json'); assert.equal(1, 2); });").status, 'failed');
 });

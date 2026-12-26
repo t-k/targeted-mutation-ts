@@ -1213,7 +1213,7 @@ try {
       if ((result.diagnostics?.length ?? 0) === 0) {
         process.stderr.write(`Note: No test gaps reported; skipped creating ${runValues['emit-todos']}.\n`);
       } else {
-        reports.push({ path: runValues['emit-todos'], content: todos.renderTodos(result), flag: 'wx' });
+        reports.push({ path: runValues['emit-todos'], content: todos.renderTodos(result, resolve(runValues['emit-todos']), validated.root), flag: 'wx' });
       }
     }
     // The last one, because it names the exit code: an error in writing another output changes that to 1.

@@ -249,3 +249,39 @@ describe('Wave 2B: instrumented --runner node (operand recording, threshold synt
     }
   });
 });
+
+for (const [body, expected] of [
+  ["throw new Error('Warning code must not be empty')", 'killed'],
+  ["throw new SyntaxError('invalid source')", 'error'],
+  ["require('./missing.cjs')", 'error'],
+]) {
+  it(`classifies a CJS load failure from ${body}`, t => {
+    const dir = makeFixture({
+      'package.json': '{"type":"commonjs"}',
+      'lib.js': `const limit = Number('100'); if (!(limit >= 100)) { ${body}; }`,
+      'test.js': "require('./lib.js'); require('node:test')('loaded', () => {});",
+    });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const result = spawnSync(process.execPath, [cli, 'analyze', dir, 'lib.js', '--runner', 'node', '--test', 'test.js', '--format', 'json'], { encoding: 'utf8', timeout: 30000 });
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.mutants.find(m => m.rule === 'comparison-boundary/v1')?.status, expected, result.stdout);
+    assert.equal(report.evaluation, expected === 'error' ? 'incomplete' : 'evaluated');
+    assert.equal(result.status, expected === 'error' ? 3 : 0, result.stderr);
+  });
+}
+
+for (const explicit of [true, false]) {
+  it(`audit limits a hanging trial with the ${explicit ? 'explicit' : 'adaptive'} timeout`, t => {
+    const dir = makeFixture({
+      'package.json': '{}',
+      'lib.js': "module.exports = (x, y) => x >= y;",
+      'test.js': "const ok = require('./lib'); require('node:test')('check', () => { if (!ok(1, 1)) for (;;) {} });",
+    });
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const result = spawnSync(process.execPath, [cli, 'analyze', dir, 'lib.js', '--runner', 'node', '--test', 'test.js', '--audit', '--format', 'json', ...(explicit ? ['--timeout', '2'] : [])], { encoding: 'utf8', timeout: 20000 });
+    assert.ifError(result.error);
+    const mutant = JSON.parse(result.stdout).mutants[0];
+    assert.equal(mutant.status, 'timeout', result.stdout);
+    assert.match(JSON.stringify(mutant), explicit ? /after 2s/ : /after (?:[5-9]|1\d)s/);
+  });
+}

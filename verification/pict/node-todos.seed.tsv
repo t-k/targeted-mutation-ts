@@ -1,0 +1,7 @@
+Extension	Package	Runner
+js	commonjs	node
+js	absent	node
+cjs	module	node
+mjs	commonjs	node
+js	module	node
+ts	absent	node

@@ -252,7 +252,7 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
       }
       const errorHeadings = [...diagnostic.matchAll(/^\s*((?:\w*Error|ERR_\w+)(?: \[[^\]]+\])?:.*)$/gm)].map(m => m[1]);
       const terminalError = errorHeadings.at(-1) ?? '';
-      if (trialFailure && /^(?:Type|Range|Reference|Assertion|URI|Eval|Aggregate)Error(?: \[ERR_ASSERTION\])?:/.test(terminalError)) {
+      if (trialFailure && /^\w*Error(?: \[(?:ERR_ASSERTION|[A-Za-z_]\w*Error)\])?:/.test(terminalError)) {
         failedLoadFiles.push(file);
         runtimeFailures.push(message);
         continue;

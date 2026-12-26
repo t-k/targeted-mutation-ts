@@ -479,6 +479,10 @@ async function analyzeAudit(project: string, files: string[], options: NodeInstr
     return suiteTimeoutReport(options, extraction, loadCheck.baseline, loadCheck.suiteMs);
   }
   const { unloaded } = loadCheck;
+  if (loadCheck.passed && !options['after-failed-trial']) {
+    auditOptions['baseline-timeout'] = options['baseline-timeout'] ?? options.timeout ?? 60;
+    auditOptions.timeout = adaptiveTrialTimeoutSeconds(options.timeout, loadCheck.suiteMs);
+  }
   if (!unloaded.size) return analyzePlain(project, files, auditOptions);
 
   warnUnloaded(unloaded);

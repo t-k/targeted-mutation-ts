@@ -398,8 +398,14 @@ describe('classification of trials and cut runs', () => {
     assert.equal(run('TypeError: undefined is not iterable', true).status, 'failed');
     assert.equal(run('TypeError: undefined is not iterable', false).status, 'error');
     assert.equal(run('Error: Cannot find module xyz', true).status, 'error');
-    assert.equal(run('Error: unknown', true).status, 'error');
-    for (const reason of ['EADDRINUSE', 'ERR_UNKNOWN_BUILTIN_MODULE', 'connect ECONNREFUSED', 'socket hang up', 'SyntaxError', 'ENOMEM', 'EACCES', 'EMFILE', 'ERR_MODULE_NOT_FOUND', 'Cannot find package']) {
+    assert.equal(run('Error: unknown', true).status, 'failed');
+    for (const reason of [
+      'EADDRINUSE', 'ERR_UNKNOWN_BUILTIN_MODULE', 'connect ECONNREFUSED', 'socket hang up', 'SyntaxError', 'ENOMEM', 'EACCES', 'EMFILE',
+      'ERR_MODULE_NOT_FOUND', 'Cannot find package', 'EISDIR', 'ENOTDIR', 'EBUSY', 'ERR_DLOPEN_FAILED',
+      'TSError: Unable to compile TypeScript', 'TransformError: bad syntax',
+      'Error: Transform failed with 1 error:', 'Error: Transform failed with 2 errors:',
+      'Error: Build failed with 1 error:', 'Error: Build failed with 2 errors:',
+    ]) {
       assert.equal(run('TypeError: expected log\n' + reason, true).status, 'error', reason);
     }
     assert.equal(run('Error: listen EADDRINUSE', true).status, 'error');

@@ -20,7 +20,7 @@ const gapTest = test("test('far away', () => { assert.equal(large(20), true); as
 const cleanTest = test("test('both sides', () => { assert.equal(large(10), true); assert.equal(large(9), false); });");
 const subject = 'export const large = n => n >= 10;\n';
 // One edit makes the module throw while it loads, which is neither a kill nor a survivor. The other line leaves a gap.
-const brokenSubject = `const limit = Number('100');\nif (!(limit >= 100)) throw new Error('load boom');\n${subject}`;
+const brokenSubject = `const limit = Number('100');\nif (!(limit >= 100)) throw new SyntaxError('load boom');\n${subject}`;
 
 async function withProject(files: Record<string, string>, run: (root: string) => Promise<void>): Promise<void> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'tmt-exit-')));

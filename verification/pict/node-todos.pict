@@ -1,0 +1,3 @@
+Extension: js, cjs, mjs, ts
+Package: commonjs, module, absent
+Runner: node, vitest
