@@ -1,6 +1,19 @@
 {
   "models": [
     {
+      "cfg": "JsonCompact.cfg",
+      "module": "JsonCompact.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "JsonCompactNoGuard.cfg",
+      "module": "JsonCompact.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "Idempotent"
+    },
+    {
       "cfg": "RewriteProbe.cfg",
       "module": "RewriteProbe.tla",
       "expect": "pass",

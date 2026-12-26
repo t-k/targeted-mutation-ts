@@ -1,0 +1,3 @@
+Section	Entry	Count
+mutants	object	repeated
+diagnostics	string	empty

@@ -33,7 +33,7 @@ const keys: Record<string, keyof typeof kinds> = {
   timeout: 'count', baselineTimeout: 'count', baselineWorkers: 'count', concurrency: 'count', verifyTrials: 'count',
   related: 'boolean', copyExcludeGitignore: 'boolean', typeCheck: 'boolean', deterministic: 'boolean', displaceThresholds: 'boolean',
   isolatedTrials: 'boolean', progress: 'boolean', failOnGaps: 'boolean', requireExercised: 'boolean', verbose: 'boolean',
-  onlyGaps: 'boolean', auditIgnores: 'boolean',
+  onlyGaps: 'boolean', compactJson: 'boolean', auditIgnores: 'boolean',
 };
 const merge = (config: Record<string, unknown>) => mergeProjectConfig(config, {}, []);
 

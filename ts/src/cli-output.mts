@@ -402,6 +402,7 @@ Output & Baselines:
                                 Errors, incomplete runs and signals keep their exit codes.
   --ignore-likely-equivalent    Do not exit with code 2 for likely-equivalent gaps alone (still reported in tally).
   --require-exercised           Exit with code 1 when the selected scope has no edit sites or no edit is exercised by tests.
+  --compact-json                Minify JSON and share reached tests through a test catalog.
   --json-out FILE               Also write the JSON report to FILE (can be combined with --format text).
   --sarif-out FILE              Also write the SARIF report to FILE (can be combined with --format text).
   --emit-todos FILE             Write a test-todo scaffold (it.todo / test.fixme) from reported gaps to FILE.

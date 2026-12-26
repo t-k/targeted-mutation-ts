@@ -1,3 +1,4 @@
+import { expandCompactReport } from './json-compact.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -237,6 +238,7 @@ function findNearestEntries(entries: ExplainEntry[], locQuery: LocationQuery, li
 }
 
 export function resolveExplainTarget(report: RenderableReport | null | undefined, query: unknown): ExplainEntry {
+  report = expandCompactReport(report);
   const trimmed = String(query ?? '').trim();
   if (!trimmed) throw new Error('Expected a mutant ID, site ID, finding ID, or file:line[:col] location to explain.');
   const { findingEntries, mutantEntries } = collectExplainIndexes(report);

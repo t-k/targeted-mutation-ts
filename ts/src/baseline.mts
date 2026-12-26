@@ -1,3 +1,4 @@
+import { expandCompactReport } from './json-compact.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -1371,7 +1372,7 @@ function* readPriorReports(paths: string[], root: string | null) {
     }
     let parsed: BaselineReport;
     try {
-      parsed = JSON.parse(readFileSync(filePath, 'utf8')) as BaselineReport;
+      parsed = expandCompactReport(JSON.parse(readFileSync(filePath, 'utf8'))) as BaselineReport;
     } catch (err: unknown) {
       throw new Error(`Invalid JSON in --skip-killed-from ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
     }

@@ -71,7 +71,7 @@ const SHARED_KEYS = new Map<string, ValueKind>([
   ['copyExclude', STRINGS], ['copyInclude', STRINGS], ['copyExcludeGitignore', BOOLEAN],
   ['excludeRules', STRINGS], ['typeCheck', BOOLEAN], ['deterministic', BOOLEAN], ['displaceThresholds', BOOLEAN],
   ['isolatedTrials', BOOLEAN], ['verifyTrials', COUNT], ['progress', BOOLEAN],
-  ['failOnGaps', BOOLEAN], ['requireExercised', BOOLEAN], ['verbose', BOOLEAN], ['onlyGaps', BOOLEAN],
+  ['failOnGaps', BOOLEAN], ['requireExercised', BOOLEAN], ['compactJson', BOOLEAN], ['verbose', BOOLEAN], ['onlyGaps', BOOLEAN],
   ['afterFailedTrial', STRING], ['auditIgnores', BOOLEAN], ['skipKilledFrom', STRINGS],
   ['checkpointFiles', STRINGS], ['checkpointEnv', STRINGS], ['workerEnv', WORKER_ENV],
 ]);

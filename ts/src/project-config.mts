@@ -851,6 +851,7 @@ export function mergeProjectConfig(configObj: ProjectConfigRecord | null | undef
     assignFromConfig('fail-on-gaps', effectiveConfig.failOnGaps);
   }
   if (values['require-exercised'] === undefined && effectiveConfig.requireExercised === true) assignFromConfig('require-exercised', true);
+  if (values['compact-json'] === undefined && effectiveConfig.compactJson === true) assignFromConfig('compact-json', true);
   if (values.verbose === undefined && values['only-gaps'] !== true && effectiveConfig.verbose === true) assignFromConfig('verbose', true);
   if (values['only-gaps'] === undefined && values.verbose !== true && effectiveConfig.onlyGaps === true) assignFromConfig('only-gaps', true);
   if (values['after-failed-trial'] === undefined && typeof effectiveConfig.afterFailedTrial === 'string') assignFromConfig('after-failed-trial', effectiveConfig.afterFailedTrial);

@@ -1,0 +1,3 @@
+Section: mutants, diagnostics
+Entry: string, object
+Count: empty, single, repeated

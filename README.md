@@ -134,6 +134,8 @@ npx targeted-mutation analyze --no-fail-on-gaps --json-out vitest-report.json . 
 npx targeted-mutation analyze --runner playwright --skip-killed-from vitest-report.json --progress --checkpoint .tmt-pw.jsonl --timeout 120 . src
 ```
 
+Use `--compact-json` (or `"compactJson": true`) with `--format json` or `--json-out` to remove indentation and replace repeated `reachedTests` with zero-based `reachedTestIds` into a shared `testCatalog`. Both `explain` and `--skip-killed-from` read either format.
+
 > **What `--skip-killed-from` answers:** Skipping unit-killed edits answers *"does at least one test layer catch this regression?"* while cutting browser cost dramatically. It intentionally hides whether the browser E2E suite independently asserts on those unit-killed behaviors; omit `--skip-killed-from` (or scope a focused `--lines` run) when assessing E2E coverage on its own.
 
 #### Two-stage runs: unit tests, then integration tests

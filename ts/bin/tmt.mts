@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { serializeReportJson } from '../src/json-compact.mjs';
 import { sanitizeText } from '../src/config-schema.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
@@ -103,6 +104,7 @@ interface RunValues {
   'no-fail-on-gaps'?: boolean;
   'ignore-likely-equivalent'?: boolean;
   'require-exercised'?: boolean;
+  'compact-json'?: boolean;
   'json-out'?: string;
   'sarif-out'?: string;
   'emit-todos'?: string;
@@ -191,6 +193,7 @@ const CLI_OPTIONS = {
   'no-fail-on-gaps': { type: 'boolean' },
   'ignore-likely-equivalent': { type: 'boolean' },
   'require-exercised': { type: 'boolean' },
+  'compact-json': { type: 'boolean' },
   'json-out': { type: 'string' },
   'sarif-out': { type: 'string' },
   'emit-todos': { type: 'string' },
@@ -1198,7 +1201,7 @@ try {
     // a configuration written as code may have set another one.
     process.exitCode = computedExitCode;
     logProgress(formatProgressSummary(result));
-    const jsonPayload = (format === 'json' || runValues['json-out']) ? JSON.stringify(result, null, 2) : null;
+    const jsonPayload = (format === 'json' || runValues['json-out']) ? serializeReportJson(result, { compact: runValues['compact-json'] }) : null;
     let sarifPayload: string | null = null;
     if (sarif && (format === 'sarif' || runValues['sarif-out'])) {
       const { renderSarif, sarifUriPrefix } = sarif;
