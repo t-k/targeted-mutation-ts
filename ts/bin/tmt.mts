@@ -669,6 +669,7 @@ try {
       restoreGracefulSignal = setGracefulSignalHandler(signal => signalCount <= 1 || signalExitCode(interruption.signal ?? (signal as InterruptSignal)));
     }
     let relatedBaselineError: CliReport | null = null;
+    let sinceRelated: { test?: string[]; testProjects?: string[]; testSpecs: RelatedSpec[] } | null = null;
     try {
       if (runValues.related && !runValues.list) {
         const { selectScope } = await import('../src/scope.mjs');
@@ -749,7 +750,6 @@ try {
       }
       // Without a selection of its own, a `--since` run starts with the related test files (see src/since-related.mjs).
       const { narrowsToRelated, relatedSelection, wholeSuiteReason } = await import('../src/since-related.mjs');
-      let sinceRelated: ReturnType<typeof relatedSelection> = null;
       let suiteFiles: number | undefined;
       if (!relatedBaselineError && narrowsToRelated(runValues)) {
         const { selectScope } = await import('../src/scope.mjs');
@@ -843,7 +843,10 @@ try {
       const { strengthenAssertions, withoutSourceEdits } = await import('../src/assertion-strength.mjs');
       if (runValues['suggest-assertions'] && result.evaluation === 'evaluated') {
         const started = Date.now();
-        result = await strengthenAssertions(realpathSync(project), result, runValues);
+        const assertionOptions = sinceRelated && !result.relatedTests?.wholeSuite
+          ? { ...runValues, testProjects: sinceRelated.testProjects, testSpecs: sinceRelated.testSpecs }
+          : runValues;
+        result = await strengthenAssertions(realpathSync(project), result, assertionOptions);
         const suggestAssertionsMs = Date.now() - started;
         const timings = result.timings as Record<string, number> | undefined;
         result.timings = { ...timings, suggestAssertionsMs, totalMs: (timings?.totalMs ?? 0) + suggestAssertionsMs };

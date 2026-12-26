@@ -397,7 +397,7 @@ export function checkpointKeyForTrial(trial: CheckpointTrialLike): string {
   return `${file}:${edit[0]}:${edit[1]}:${rule}:${replacement}`;
 }
 
-export function openCheckpoint(path: string, context: string, metadata: CheckpointMetadata = {}) {
+export function openCheckpoint(path: string, context: string, metadata: CheckpointMetadata = {}, { overwrite = false }: { overwrite?: boolean } = {}) {
   mkdirSync(dirname(path), { recursive: true });
   const stored = new Map<string, CheckpointOutcome>();
   const appliedKeys = new Set<string>();
@@ -541,7 +541,7 @@ export function openCheckpoint(path: string, context: string, metadata: Checkpoi
     },
     record(key: string, outcome: CheckpointOutcome | null | undefined, diagnostic: DiagnosticRecord | undefined = undefined): boolean {
       if (!outcome || !REUSABLE_STATUSES.has(outcome.status)) return false;
-      if (stored.has(key)) return false;
+      if (!overwrite && stored.has(key)) return false;
       const sanitized = {
         status: outcome.status,
         ...(outcome.statusReason ? { statusReason: outcome.statusReason } : {}),

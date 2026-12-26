@@ -113,6 +113,7 @@ interface AssertionTrial {
 
 interface SessionRequest {
   testFile: string;
+  testSpecs?: readonly { file: string; project?: string }[];
   rewriteContent: string;
   collect: string;
   trial?: AssertionTrial;
@@ -190,6 +191,7 @@ interface AssertionRunner {
 interface PreparedCallEntry {
   id: string;
   testFile: string;
+  testSpecs?: readonly { file: string; project?: string }[];
   text: string;
   call: WeakCallMatch;
   attempt: AttemptFn;
@@ -198,6 +200,7 @@ interface PreparedCallEntry {
 interface PreparedEndTargetEntry {
   id: string;
   testFile: string;
+  testSpecs?: readonly { file: string; project?: string }[];
   text: string;
   target: TestEndTarget;
   attempt: AttemptFn;
@@ -1504,7 +1507,7 @@ async function withWarmAssertionSession<T>(
       clearTimeout(bootTimer);
       if (!ready) return null;
       let nextId = 1;
-      const runInSession = async ({ testFile, rewriteContent, collect, trial }: SessionRequest): Promise<SessionOutcome | null> => {
+      const runInSession = async ({ testFile, testSpecs, rewriteContent, collect, trial }: SessionRequest): Promise<SessionOutcome | null> => {
         if (broken || !child.connected) return null;
         const id = nextId++;
         const subject = trial ? subjectsByFile.get(trial.site.location.file) : null;
@@ -1518,6 +1521,7 @@ async function withWarmAssertionSession<T>(
           try {
             child.send({
               id, testFile, rewriteContent, collect,
+              ...(testSpecs?.length ? { testSpecs } : {}),
               ...(trial && subject ? { trial: { edit: trial.edit, replacement: trial.replacement }, subjectFile: subject.file, subjectDigest: subject.digest } : {}),
             });
           } catch {
@@ -1621,7 +1625,7 @@ export async function strengthenAssertions(root: string, report: AssertionReport
         const id = `${testFile}:${call.start}`;
         if (seenCallIds.has(id)) continue;
         seenCallIds.add(id);
-        calls.push({ id, testFile, text, call, attempt });
+        calls.push({ id, testFile, testSpecs, text, call, attempt });
       }
       if (calls.length < 4) {
         for (const call of weakExpectations(text, testFile, names, tsLib)) {
@@ -1629,14 +1633,14 @@ export async function strengthenAssertions(root: string, report: AssertionReport
           const id = `${testFile}:${call.start}`;
           if (seenCallIds.has(id)) continue;
           seenCallIds.add(id);
-          calls.push({ id, testFile, text, call, attempt });
+          calls.push({ id, testFile, testSpecs, text, call, attempt });
         }
       }
       if (endTargets.length < 2) {
         for (const target of testEndTargets(text, testFile, names, tsLib)) {
           if (endTargets.length >= 2) break;
           const id = `end:${testFile}:${target.insertAt}`;
-          endTargets.push({ id, testFile, text, target, attempt });
+          endTargets.push({ id, testFile, testSpecs, text, target, attempt });
         }
       }
     }
@@ -1668,14 +1672,14 @@ export async function strengthenAssertions(root: string, report: AssertionReport
     const skip = (next: UnsuggestedReason) => { reason = furthest(reason, next); };
     // Reserve at least one trial slot for Pass 2 end-of-test state inspection when Pass 2 targets exist.
     const pass1Limit = endTargets.length ? 3 : 4;
-    for (const { id, testFile, text, call, attempt } of calls) {
+    for (const { id, testFile, testSpecs, text, call, attempt } of calls) {
       if (tried >= maxEditRuns) return 'run-limit';
       if (perGapTried >= pass1Limit) break;
       const record = async () => {
         const key = randomUUID().replaceAll('-', '');
         const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
         const rewriteContent = recordingCall(text, call, key, collect);
-        const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect }) : null;
+        const sessionOutcome = sessionRun ? await sessionRun({ testFile, testSpecs, rewriteContent, collect }) : null;
         const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect });
         return valuesOf(outcome);
       };
@@ -1687,7 +1691,7 @@ export async function strengthenAssertions(root: string, report: AssertionReport
       const key = randomUUID().replaceAll('-', '');
       const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
       const rewriteContent = recordingCall(text, call, key, collect);
-      const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect, trial }) : null;
+      const sessionOutcome = sessionRun ? await sessionRun({ testFile, testSpecs, rewriteContent, collect, trial }) : null;
       const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect, trial });
       const edited = valuesOf(outcome);
       // The first time the call gives another comparable value with the edit. Where the edit keeps a test from making
@@ -1719,14 +1723,14 @@ export async function strengthenAssertions(root: string, report: AssertionReport
     }
     // Pass 2: if no direct call or weak expectation produced a suggestion, compare observable end-of-test local
     // state (Proxy stores, DOM elements, callback variables, event arrays).
-    for (const { id, testFile, text, target, attempt } of endTargets) {
+    for (const { id, testFile, testSpecs, text, target, attempt } of endTargets) {
       if (tried >= maxEditRuns) return 'run-limit';
       if (perGapTried >= 4) break;
       const record = async () => {
         const key = randomUUID().replaceAll('-', '');
         const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
         const rewriteContent = recordingTestEndState(text, target, key, collect);
-        const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect }) : null;
+        const sessionOutcome = sessionRun ? await sessionRun({ testFile, testSpecs, rewriteContent, collect }) : null;
         const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect });
         return valuesOf(outcome);
       };
@@ -1738,7 +1742,7 @@ export async function strengthenAssertions(root: string, report: AssertionReport
       const key = randomUUID().replaceAll('-', '');
       const collect = posix.join(posix.dirname(testFile.split(sep).join('/')), `.tmt-values-${key}.jsonl`);
       const rewriteContent = recordingTestEndState(text, target, key, collect);
-      const sessionOutcome = sessionRun ? await sessionRun({ testFile, rewriteContent, collect, trial }) : null;
+      const sessionOutcome = sessionRun ? await sessionRun({ testFile, testSpecs, rewriteContent, collect, trial }) : null;
       const outcome = sessionOutcome ?? await attempt({ witness: { rewrite: { file: testFile, content: rewriteContent } }, collect, trial });
       const edited = valuesOf(outcome);
       if (edited.length !== original.length) { skip('edited-value-not-comparable'); continue; }

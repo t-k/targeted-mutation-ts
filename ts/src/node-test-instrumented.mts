@@ -245,7 +245,7 @@ export function createSelectionControls(baselineOrder: string[], run: (files: st
 }
 
 function toReportedNonComparison(mutant: NodeMutant, profile: string): NodeMutant {
-  const { source: _src, operatorSwap: _swap, targeted: _t, fullDiagnostic: _fd, auditIgnoreReason: _air, ...reported } = mutant;
+  const { source: _src, operatorSwap: _swap, targeted: _t, fullDiagnostic: _fd, _cachedDiagnostic: _cd, auditIgnoreReason: _air, ...reported } = mutant;
   return profile === 'full'
     ? { ...reported, rule: reported.rule ?? reported.mutatorName }
     : { site: reported.id, rule: reported.mutatorName ?? reported.rule, ...reported, mutatorName: undefined };
@@ -1042,7 +1042,12 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
         ...(sampledPrior ? { priorKilled: priorProvenance(sampledPrior) } : {}),
       };
       nonCompResults.set(mutant.id, result);
-      if (status !== 'unevaluated') options.checkpointStore?.record(checkpointKeyForTrial(mutant), result, nonComparisonDiagnostic(result));
+      if (status !== 'unevaluated') {
+        const diag = nonComparisonDiagnostic(result);
+        if (typeof diag?.inapplicable !== 'string') {
+          options.checkpointStore?.record(checkpointKeyForTrial(mutant), result, diag);
+        }
+      }
     }
     done++;
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);

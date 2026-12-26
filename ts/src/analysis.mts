@@ -10,6 +10,7 @@ import { callableComparisonSites, isMinMaxBoundary, isZeroDiffBoundaryEquivalent
 import { marginGaps, thresholdGaps } from './threshold.mjs';
 import { extractLoopCounterNonNegative, subjectReachability, filterReachableThresholdGap, isBoundaryReachable } from './reachability.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
+import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { sanitizeText } from './config-schema.mjs';
 import { formatTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatInstrumentedFailure } from './cli-output.mjs';
 import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
@@ -110,6 +111,8 @@ interface CandidateLike {
   unobserved?: boolean;
   equivalenceHint?: string;
   equivalenceReason?: string;
+  auditIgnoreReason?: string;
+  [tmtIgnoreLineSymbol]?: string;
   [key: string]: unknown;
 }
 
@@ -127,6 +130,8 @@ interface BuiltinMutantLike {
   location: { file: string; line: number; column: number };
   source?: string;
   status?: string;
+  auditIgnoreReason?: string;
+  [tmtIgnoreLineSymbol]?: string;
   operatorSwap?: [number, string];
   targeted?: {
     form?: string;
@@ -541,17 +546,19 @@ function builtInSites(comparisons: CandidateLike[], input: Buffer, file: string,
     .map(mutant => ({ stableId: mutant.id, rule: mutant.mutatorName, original: mutant.original, replacement: mutant.replacement, edit: mutant.edit,
       reportLocation: mutant.location,
       left: [mutant.edit[0], mutant.edit[0]] as ByteSpan, right: [mutant.edit[1], mutant.edit[1]] as ByteSpan, source: mutant.source, unobserved: true,
+      ...(mutant.auditIgnoreReason !== undefined ? { auditIgnoreReason: mutant.auditIgnoreReason } : {}),
+      ...(mutant[tmtIgnoreLineSymbol] !== undefined ? { [tmtIgnoreLineSymbol]: mutant[tmtIgnoreLineSymbol] } : {}),
       ...(mutant.targeted?.equivalenceHint ? {
         equivalenceHint: mutant.targeted.equivalenceHint,
         equivalenceReason: mutant.targeted.equivalenceReason,
       } : {}) }));
 }
 
-function withProfileSites(comparisons: CandidateLike[], input: Buffer, file: string, { mutators, dialect, 'exclude-rule': excludeRules }: Record<string, unknown>, selected: (line: number) => boolean, typeEquivalence: unknown = null): CandidateLike[] {
+function withProfileSites(comparisons: CandidateLike[], input: Buffer, file: string, { mutators, dialect, 'exclude-rule': excludeRules, 'audit-ignores': auditIgnores }: Record<string, unknown>, selected: (line: number) => boolean, typeEquivalence: unknown = null): CandidateLike[] {
   const start = (candidate: CandidateLike) => (candidate.operatorEdit ?? candidate.edit)[0];
   // Without a session nothing is recorded, so the targeted or full edits run as plain source edits.
-  const added = mutators === 'full' ? builtInSites(comparisons, input, file, dialect as string | undefined, selected, { targeted: true, excludeRules, typeEquivalence })
-    : mutators === 'targeted' ? builtInSites(comparisons, input, file, dialect as string | undefined, selected, { targeted: true, excludeRules, typeEquivalence, keep: (mutation: BuiltinMutantLike) => mutation.targeted !== undefined })
+  const added = mutators === 'full' ? builtInSites(comparisons, input, file, dialect as string | undefined, selected, { targeted: true, excludeRules, typeEquivalence, auditIgnores: Boolean(auditIgnores) })
+    : mutators === 'targeted' ? builtInSites(comparisons, input, file, dialect as string | undefined, selected, { targeted: true, excludeRules, typeEquivalence, auditIgnores: Boolean(auditIgnores), keep: (mutation: BuiltinMutantLike) => mutation.targeted !== undefined })
       : [];
   return added.length ? [...comparisons, ...added].sort((a, b) => start(a) - start(b)) : comparisons;
 }
@@ -1044,6 +1051,9 @@ const isBoundaryEquivalentShift = (operator: string, threshold: number, alternat
   (operator === '>=' || operator === '<') ? alternate === threshold + 1 : alternate === threshold - 1;
 
 export function matchComparisonSiteIgnore(subject: AnalysisSubject, site: CandidateSite, ruleName: string, replacement: string, directivesByFile = new Map<string, Map<number, unknown>>()): IgnoreMatch | undefined {
+  if (ruleName === site.rule && site.auditIgnoreReason !== undefined && site[tmtIgnoreLineSymbol] !== undefined) {
+    return { reason: site.auditIgnoreReason, key: site[tmtIgnoreLineSymbol] };
+  }
   let directives = directivesByFile.get(subject.file);
   if (!directives) {
     directives = tmtIgnoreDirectives(subject.input.toString('utf8'), undefined, subject.file);
@@ -2005,6 +2015,7 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
         ...(actualStatus === 'killed' ? { auditTests: mutant!.tests!.filter((test) => test.status === 'failed').map(testcase) } : {}),
         [tmtIgnoreLineSymbol]: ignored!.key,
       });
+      if (actualStatus === 'error') report.evaluation = 'incomplete';
       trialCompleted(site, actualStatus, durationMs);
       continue;
     }
@@ -2489,6 +2500,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
     if (result.status === 'error' || result.status === 'unevaluated' || ('auditStatus' in result && result.auditStatus === 'error')) report.evaluation = 'incomplete';
     if (diagnostic) report.diagnostics.push(diagnostic);
   }
+  report.diagnostics = suppressEnclosingDiagnostics(report.diagnostics, report.mutants);
   if (options.signal?.aborted) {
     report.evaluation = 'incomplete';
     report.interrupted = true;

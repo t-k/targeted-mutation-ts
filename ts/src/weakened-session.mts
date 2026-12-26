@@ -67,7 +67,7 @@ interface WeakenedSessionRequest {
   close?: boolean;
   id?: string | number;
   testFiles?: string[];
-  testSpecs?: string[];
+  testSpecs?: Array<{ project?: string; file: string }>;
   file?: string;
   edit?: [number, number];
   replacement?: string;

@@ -2,6 +2,7 @@ import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { canonicalPath, copyPathIsExcluded, inside, isLinkedWorktree, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
@@ -445,6 +446,41 @@ export function defaultVitestConfig(names: string[]): string | undefined {
     ?? names.find(name => /^vite\.config\.[cm]?[jt]s$/i.test(name));
 }
 
+function parseVitestMajor(raw: unknown): number | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const spec = raw.trim();
+  if (!spec || spec.includes('||') || spec.includes('<')) return undefined;
+  const match = /^(?:[~^]|>=?)?\s*(\d+)(?:\.|\b)/.exec(spec);
+  if (!match) return undefined;
+  const major = Number(match[1]);
+  return Number.isFinite(major) ? major : undefined;
+}
+
+function detectVitestMajor(root: string): number | undefined {
+  try {
+    const req = createRequire(resolve(root, 'package.json'));
+    const pkg = req('vitest/package.json') as { version?: unknown };
+    const major = parseVitestMajor(pkg?.version);
+    if (major !== undefined) return major;
+  } catch {
+    // Vitest is not installed in node_modules; fall back to package.json range.
+  }
+  try {
+    const pkgPath = resolve(root, 'package.json');
+    if (existsSync(pkgPath)) {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
+        devDependencies?: Record<string, unknown>;
+        dependencies?: Record<string, unknown>;
+        peerDependencies?: Record<string, unknown>;
+      };
+      return parseVitestMajor(pkg.devDependencies?.vitest ?? pkg.dependencies?.vitest ?? pkg.peerDependencies?.vitest);
+    }
+  } catch {
+    // Ignore unreadable or invalid package.json.
+  }
+  return undefined;
+}
+
 // Drops the files a directory, a glob or project discovery found that are tests: by name, by directory, or because
 // `--test` selects them. A file written out on the command line does not pass through here.
 export function withoutTestFiles(root: string, files: string[], tests: string[] = [], { runner, config }: { runner?: unknown; config?: string } = {}): string[] {
@@ -452,7 +488,10 @@ export function withoutTestFiles(root: string, files: string[], tests: string[] 
   if (!runner || runner === 'vitest') {
     const names = readdirSync(root);
     const active = config ?? defaultVitestConfig(names);
-    const workspaceConfigs = !config ? names.filter(name => VITEST_WORKSPACE_FILE.test(name)) : [];
+    const vitestMajor = !config ? detectVitestMajor(root) : undefined;
+    const workspaceConfigs = !config && (vitestMajor === undefined || vitestMajor < 4)
+      ? names.filter(name => VITEST_WORKSPACE_FILE.test(name))
+      : [];
     const configFiles = [...(active ? [active] : []), ...workspaceConfigs];
     patterns = configFiles.flatMap(file => vitestIncludes(resolve(root, file), root));
   }

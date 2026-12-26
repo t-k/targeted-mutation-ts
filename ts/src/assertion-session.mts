@@ -3,7 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { canonicalPath, classifyVitestSessionSupport, disableProjectFsModuleCache, inside, invalidateVitestSessionModules, runnerPackage, selectExactVitestFiles, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
+import { canonicalPath, classifyVitestSessionSupport, disableProjectFsModuleCache, inside, invalidateVitestSessionModules, runnerPackage, selectExactVitestFiles, selectVitestSpecs, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Warm Vitest 4/5 child process for `--suggest-assertions`: runs with `cwd: workspace` in an isolated process
 // communicating over a dedicated Node IPC channel (so config stdout cannot corrupt protocol messages, Vitest's
@@ -36,6 +36,7 @@ interface AssertionSessionRequest {
   close?: boolean;
   id?: string | number;
   testFile: string;
+  testSpecs?: Array<{ project?: string; file: string }>;
   rewriteContent: string;
   collect: string;
   trial?: { edit: [number, number]; replacement: string };
@@ -104,7 +105,7 @@ try {
     const reqMsg = rawMsg as AssertionSessionRequest;
     if (reqMsg.close) { doneResolve(); return; }
     queue = queue.then(async () => {
-      const { id, testFile, rewriteContent, collect, trial, subjectFile, subjectDigest } = reqMsg;
+      const { id, testFile, testSpecs, rewriteContent, collect, trial, subjectFile, subjectDigest } = reqMsg;
       const absTest = inside(workspace, testFile);
       const origTest = readFileSync(absTest);
       const absSubject = subjectFile ? inside(workspace, subjectFile) : null;
@@ -115,20 +116,26 @@ try {
           reply({ id, error: `Source changed during analysis: ${subjectFile}` });
           return;
         }
-        if (!specCache.has(absTest)) {
-          const specs = selectExactVitestFiles(workspace, await instance.globTestSpecifications([absTest]), [absTest]);
+        const specKey = testSpecs?.length
+          ? JSON.stringify([absTest, ...testSpecs.map(spec => `${spec.project ?? ''}\0${inside(workspace, spec.file)}`).sort()])
+          : absTest;
+        if (!specCache.has(specKey)) {
+          const allSpecs = await instance.globTestSpecifications([absTest]);
+          const specs = testSpecs?.length
+            ? selectVitestSpecs(workspace, allSpecs, testSpecs)
+            : selectExactVitestFiles(workspace, allSpecs, [absTest]);
           if (!specs.length) {
             reply({ id, unsupported: true });
             return;
           }
-          specCache.set(absTest, specs);
+          specCache.set(specKey, specs);
         }
         writeFileSync(absTest, rewriteContent);
         if (absSubject && origSubject && trial) writeFileSync(absSubject, applyEdit(origSubject, trial.edit, trial.replacement));
         clearWarmVitestState(instance);
         const filesToInvalidate = absSubject ? [absTest, absSubject] : [absTest];
         invalidateVitestSessionModules(instance, filesToInvalidate);
-        await instance.runTestSpecifications(specCache.get(absTest) ?? []);
+        await instance.runTestSpecifications(specCache.get(specKey) ?? []);
         const collected = existsSync(absCollect) ? readFileSync(absCollect, 'utf8') : '';
         reply({ id, collected });
       } catch (error: unknown) {

@@ -993,7 +993,7 @@ export async function analyzeOperators(
       ...subject, input: readFileSync(inside(root, subject.file)),
     }));
     const { context, filesHash, sourceHash, fixtureHash, envHash, optionsHash } = computeCampaignContextDetails(targets, { ...options, mutators: profile }, root);
-    const store = openCheckpoint(options.checkpoint as string, context, { mutators: profile, filesHash, sourceHash, fixtureHash, envHash, optionsHash });
+    const store = openCheckpoint(options.checkpoint as string, context, { mutators: profile, filesHash, sourceHash, fixtureHash, envHash, optionsHash }, { overwrite: Boolean(options.audit) });
     checkpointStore = store;
     if (store.invalidationReason) {
       (options.onProgress as ((msg: string) => void) | undefined)?.(`Checkpoint invalidated (${store.invalidationReason}); starting fresh.`);

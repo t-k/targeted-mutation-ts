@@ -91,7 +91,7 @@ interface RunnerModuleApi {
   getHooks?: (suite: RunnerSuite) => SuiteHooks | undefined;
 }
 interface PersistentHookState {
-  byCallsite: Map<string, Array<{ name: HookName; fn: unknown }>>;
+  byCallsite: Map<string, Array<{ name: HookName; fn: unknown; index: number }>>;
   reEvaluated: Set<string>;
 }
 
@@ -363,6 +363,7 @@ const isClean = (run: RunSummary & { unhandled: number }, expected: number): boo
 export default class StandardMutationRunner extends VitestTestRunner {
   #baselineSuitePatch?: { suite: SuiteCollector; originalOn: (name: HookName, ...fn: unknown[]) => unknown };
   #baselineSeen = new Set<string>();
+  #baselineHookCounts = new Map<HookName, number>();
   #baselineRunnerApi?: Partial<RunnerModuleApi>;
 
   #restoreBaselineSuiteOn() {
@@ -379,11 +380,14 @@ export default class StandardMutationRunner extends VitestTestRunner {
     try { current = getCurrentSuite(); } catch { return; }
     if (!current || typeof current.on !== 'function' || this.#baselineSuitePatch?.suite === current) return;
     this.#restoreBaselineSuiteOn();
+    this.#baselineHookCounts = new Map();
     const origOn = current.on;
     this.#baselineSuitePatch = { suite: current, originalOn: origOn };
     const persistentHooks = (globals[persistentHooksKey] ??= { byCallsite: new Map(), reEvaluated: new Set() }) as PersistentHookState;
     current.on = (name: HookName, ...fns: unknown[]) => {
       if (HOOK_NAMES.includes(name) && fns.length) {
+        const startIndex = this.#baselineHookCounts.get(name) ?? 0;
+        this.#baselineHookCounts.set(name, startIndex + fns.length);
         const site = hookCallsite(new Error().stack, this);
         if (site && !persistentHooks.reEvaluated.has(site)) {
           if (persistentHooks.byCallsite.has(site) && !this.#baselineSeen.has(site)) {
@@ -395,7 +399,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
               list = [];
               persistentHooks.byCallsite.set(site, list);
             }
-            for (const fn of fns) list.push({ name, fn });
+            for (let i = 0; i < fns.length; i++) list.push({ name, fn: fns[i], index: startIndex + i });
           }
           this.#baselineSeen.add(site);
         }
@@ -563,8 +567,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
     const quiet = Object.create(this) as VitestRunner;
     let selected: Set<string> | undefined;
     let seenThisRun = new Set<string>();
-    const setupHookCounts = new Map<HookName, number>();
-    let collectingSetup = false;
+    const hookCounts = new Map<HookName, number>();
     let patchedSuite: SuiteCollector | undefined;
     let originalOn: ((name: HookName, ...fn: unknown[]) => unknown) | undefined;
     const restoreSuiteOn = () => {
@@ -585,7 +588,8 @@ export default class StandardMutationRunner extends VitestTestRunner {
       originalOn = origOn;
       current.on = (name: HookName, ...fns: unknown[]) => {
         if (HOOK_NAMES.includes(name) && fns.length) {
-          if (collectingSetup) setupHookCounts.set(name, (setupHookCounts.get(name) ?? 0) + fns.length);
+          const startIndex = hookCounts.get(name) ?? 0;
+          hookCounts.set(name, startIndex + fns.length);
           const site = hookCallsite(new Error().stack, this);
           if (site && !persistentHooks.reEvaluated.has(site)) {
             if (persistentHooks.byCallsite.has(site) && !seenThisRun.has(site)) {
@@ -598,7 +602,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
                 list = [];
                 persistentHooks.byCallsite.set(site, list);
               }
-              for (const fn of fns) list.push({ name, fn });
+              for (let i = 0; i < fns.length; i++) list.push({ name, fn: fns[i], index: startIndex + i });
             }
             seenThisRun.add(site);
           }
@@ -614,33 +618,36 @@ export default class StandardMutationRunner extends VitestTestRunner {
       onTestArtifactRecord: async (_test: unknown, artifact: unknown) => artifact,
       onCollectStart: (file: RunnerFile) => base.onCollectStart.call(quiet, file),
       importFile: (filepath: string, source: string) => {
-        collectingSetup = source === 'setup';
         hookDefaultSuite();
         return base.importFile.call(quiet, filepath, source);
       },
       onCollected: (files: RunnerFile[]) => {
         restoreSuiteOn();
         // Re-attach hooks registered once by external modules (such as @testing-library/* auto-cleanup)
-        // that Node's module cache does not re-evaluate on subsequent warm runs.
+        // that Node's module cache does not re-evaluate on subsequent warm runs, preserving original order.
         if (getHooks && persistentHooks.byCallsite.size > 0) {
           for (const file of files) {
             const fileHooks = getHooks(file);
             if (!fileHooks) continue;
-            const missingByName = new Map<HookName, unknown[]>();
+            const missingByName = new Map<HookName, Array<{ fn: unknown; index: number }>>();
             for (const [callsite, entries] of persistentHooks.byCallsite) {
               if (seenThisRun.has(callsite) || persistentHooks.reEvaluated.has(callsite)) continue;
-              for (const { name, fn } of entries) {
+              for (const { name, fn, index } of entries) {
                 let bucket = missingByName.get(name);
                 if (!bucket) {
                   bucket = [];
                   missingByName.set(name, bucket);
                 }
-                bucket.push(fn);
+                bucket.push({ fn, index });
               }
             }
-            for (const [name, fns] of missingByName) {
+            for (const [name, entries] of missingByName) {
               const target = fileHooks[name];
-              if (Array.isArray(target)) target.splice(setupHookCounts.get(name) ?? 0, 0, ...fns);
+              if (!Array.isArray(target)) continue;
+              entries.sort((a, b) => a.index - b.index);
+              for (const { fn, index } of entries) {
+                target.splice(Math.min(index, target.length), 0, fn);
+              }
             }
           }
         }
@@ -669,7 +676,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
       await reset(trial);
       selected = tests ? new Set(tests) : undefined;
       seenThisRun = new Set();
-      setupHookCounts.clear();
+      hookCounts.clear();
       const expected = new Set(baselineTests);
       quiet.cancelRun = false;
       const before = unhandled.count;
