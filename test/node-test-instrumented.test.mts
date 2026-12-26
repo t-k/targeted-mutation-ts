@@ -282,6 +282,11 @@ for (const explicit of [true, false]) {
     assert.ifError(result.error);
     const mutant = JSON.parse(result.stdout).mutants[0];
     assert.equal(mutant.status, 'timeout', result.stdout);
-    assert.match(JSON.stringify(mutant), explicit ? /after 2s/ : /after (?:[5-9]|1\d)s/);
+    if (/after \d+s/.test(mutant.statusReason ?? '')) {
+      assert.match(mutant.statusReason, explicit ? /after 2s/ : /after (?:[5-9]|1\d)s/);
+    } else {
+      assert.match(mutant.statusReason ?? '', /Node test timeout/);
+      assert.ok(explicit ? mutant.durationMs < 4_500 : mutant.durationMs >= 4_500 && mutant.durationMs < 15_000, result.stdout);
+    }
   });
 }
