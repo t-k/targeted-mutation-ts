@@ -298,3 +298,121 @@ describe('baseline v2 stable IDs and suppression', () => {
     assert.equal(refreshed.findings[1].reason, 'legacy debt');
   });
 });
+
+it('keeps sibling IDs stable and migrates only matching old replacements', () => {
+  let seed = 36;
+  const original = ['(a, b)', '(a && (b, true))', 'false', 'true'].map(replacement => ({
+    kind: 'INPUT GAP', expression: 'a && b', rule: 'ignored-operand/v1', location: { file: 'a.ts' }, mutations: [{ replacement }],
+  }));
+  const ids = annotateFindingIds(original).map(d => d.findingId);
+  const legacy = serializeBaseline(original);
+  legacy.findings.forEach((entry, i) => {
+    entry.id = findingId({ ...original[i], mutations: [] }, i);
+    entry.reason = String(i);
+  });
+  const old = parseBaselineWithReasons(JSON.stringify(legacy));
+  for (let i = 0; i < 150; i++) {
+    const remaining = original.flatMap((item, index) => {
+      seed = Math.imul(seed, 1664525) + 1013904223 >>> 0;
+      return seed % 3 === 0 ? [] : [{ ...item, index, kind: seed % 3 === 1 ? item.kind : 'ASSERTION GAP' }];
+    });
+    for (const [j, d] of annotateFindingIds(remaining).entries()) {
+      if (d.kind === 'INPUT GAP') assert.equal(d.findingId, ids[remaining[j].index]);
+    }
+    const unchanged = remaining.filter(d => d.kind === 'INPUT GAP');
+    assert.deepEqual(applyBaseline({ diagnostics: unchanged }, old).suppressed?.ids, unchanged.map(d => legacy.findings[d.index].id));
+    assert.deepEqual(serializeBaseline(unchanged, old.reasons, old.entries).findings.map(e => e.reason), unchanged.map(d => String(d.index)));
+  }
+  const comparison = { ...original[0], comparison: { expression: 'a > b' } };
+  const entry = serializeBaseline([comparison]).findings[0];
+  entry.id = findingId({ ...comparison, mutations: [] });
+  const prior = parseBaselineWithReasons(JSON.stringify({ version: 2, findings: [entry] }));
+  assert.deepEqual(applyBaseline({ diagnostics: [comparison] }, prior).suppressed?.ids, [entry.id]);
+  const empty = { ...original[0], mutations: [{ replacement: '' }], replacement: 'fallback' };
+  assert.equal(serializeBaseline([empty]).findings[0].replacement, '');
+  const current = serializeBaseline(original);
+  delete current.findings[0].replacement;
+  assert.deepEqual(applyBaseline({ diagnostics: original }, parseBaselineWithReasons(JSON.stringify(current))).diagnostics, []);
+  const other = { ...original[0], mutations: [], replacement: 'different' };
+  assert.equal(applyBaseline({ diagnostics: [other] }, old).diagnostics?.length, 1);
+  assert.equal(serializeBaseline([other]).findings[0].replacement, 'different');
+  assert.equal(findingId({ ...other, replacement: ' (a, b) ' }), ids[0]);
+});
+
+describe('replacement-aware baseline migration', () => {
+  const at = (line: number, replacement = '(a, b)') => ({
+    kind: 'INPUT GAP', expression: 'a && b', rule: 'ignored-operand/v1', location: { file: 'a.ts', line }, replacement,
+  });
+  const old = { ...at(10), replacement: undefined };
+  const parse = findings => parseBaselineWithReasons(JSON.stringify({ version: 2, findings }));
+  it('accepts historical metadata and bare IDs at the old ordinal', () => {
+    const id = findingId(old, 1);
+    const entry = { ...serializeBaseline([old]).findings[0], id, reason: 'keep' };
+    const diagnostics = [at(10, 'false'), at(20)];
+    for (const baseline of [parse([entry]), parse([id]), parseBaselineWithReasons(JSON.stringify([id])), new Set([id])]) {
+      assert.deepEqual(applyBaseline({ diagnostics }, baseline).diagnostics.map(d => d.location.line), [10]);
+    }
+    assert.deepEqual(serializeBaseline(diagnostics, parse([entry]).reasons, [entry]).findings.map(e => e.reason), ['', 'keep']);
+    assert.equal(applyBaseline({ diagnostics }, parse([{ ...entry, code: 'other' }])).diagnostics.length, 2);
+  });
+  it('reserves the second historical occurrence for the second duplicate', () => {
+    const entry = { ...serializeBaseline([at(20)]).findings[0], id: findingId(old, 1), reason: 'second' };
+    const diagnostics = [at(10), at(20)];
+    assert.deepEqual(applyBaseline({ diagnostics }, parse([entry])).diagnostics.map(d => d.location.line), [10]);
+    assert.deepEqual(serializeBaseline(diagnostics, parse([entry]).reasons, [entry]).findings.map(e => e.reason), ['', 'second']);
+  });
+  it('counts recorded places separately by replacement', () => {
+    const baseline = parse(serializeBaseline([at(10), at(20, '(a && (b, true))')]).findings);
+    const result = applyBaseline({ diagnostics: [at(20)] }, baseline, { partialScope: true, readSource: () => 'a && b; a && b;' });
+    assert.equal(result.diagnostics.length, 1);
+  });
+  it('preserves an ambiguous source ID while recording a different replacement', t => {
+    const root = mkdtempSync(resolve(tmpdir(), 'partial-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const path = resolve(root, 'baseline.json');
+    const sibling = at(20, 'false');
+    for (const prior of [old, at(10)]) {
+      const data = serializeBaseline([prior]);
+      writeFileSync(path, JSON.stringify(data));
+      const result = writeBaseline(path, [at(20), sibling], { ambiguousScope: true, readSource: () => 'a && b; a && b;' });
+      assert.deepEqual(result.unrecorded, [{ id: findingId(at(20)), file: 'a.ts', line: 20, baselineLine: 10 }]);
+      assert.deepEqual(result.findings.map(e => e.id), [findingId(prior), findingId(sibling)]);
+    }
+    const all = [at(10), at(20)];
+    const baseline = parse(serializeBaseline(all).findings);
+    const options = { partialScope: true, readSource: () => 'a && b; a && b;' };
+    assert.equal(applyBaseline({ diagnostics: [at(20)] }, baseline, options).diagnostics.length, 0);
+  });
+  it('limits historical kind migration to uncertain nullish inputs and counts preceding assertions', () => {
+    const prior = { ...old, kind: 'ASSERTION GAP', rule: 'nullish-fallback/v1' };
+    const next = { ...at(20), rule: prior.rule, uncertain: true };
+    const id = findingId(prior, 1);
+    const diagnostics = [{ ...prior, replacement: 'false' }, next];
+    assert.deepEqual(applyBaseline({ diagnostics }, new Set([id])).suppressed.ids, [id]);
+    assert.equal(serializeBaseline(diagnostics, new Map([[id, 'saved']])).findings[1].reason, 'saved');
+    for (const item of [{ ...next, uncertain: false }, { ...next, kind: 'OTHER' }, { ...next, rule: at(10).rule }]) {
+      const ids = new Set([findingId({ ...prior, rule: item.rule })]);
+      assert.equal(applyBaseline({ diagnostics: [item] }, ids).diagnostics.length, 1);
+    }
+  });
+  it('normalizes only unquoted replacement whitespace', () => {
+    const baseline = parse(serializeBaseline([at(10, 'f(  "a b")')]).findings);
+    assert.equal(applyBaseline({ diagnostics: [at(10, 'f( "a b")')] }, baseline).diagnostics.length, 0);
+    assert.equal(applyBaseline({ diagnostics: [at(10, 'f( "a  b")')] }, baseline).diagnostics.length, 1);
+  });
+  it('removes migrated IDs on partial writes even without reasons and after nullish kind moves', t => {
+    const root = mkdtempSync(resolve(tmpdir(), 'migration-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const path = resolve(root, 'baseline.json');
+    for (const reason of ['', 'keep', 'nullish']) {
+      const prior = reason === 'nullish' ? { ...at(10), rule: 'nullish-fallback/v1', kind: 'ASSERTION GAP' } : at(10);
+      const next = { ...prior, kind: 'INPUT GAP', uncertain: true, location: at(30).location };
+      const data = serializeBaseline([prior]);
+      data.findings[0].id = findingId({ ...prior, replacement: undefined });
+      data.findings[0].reason = reason;
+      writeFileSync(path, JSON.stringify(data));
+      const written = writeBaseline(path, [next], { partialInFile: true });
+      assert.deepEqual(written.findings.map(e => [e.id, e.reason]), [[findingId(next), reason]]);
+    }
+  });
+});

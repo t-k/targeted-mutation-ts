@@ -59,6 +59,7 @@ interface BaselineEntry {
 }
 
 interface BaselineDiagnostic extends DiagnosticRecord {
+  replacement?: string;
   findingId?: string;
   site?: string;
   expression?: string;
@@ -598,6 +599,13 @@ export function normalizeComparisonExpression(value: unknown): string {
   return out;
 }
 
+function normalizeReplacementExpression(value: unknown): string {
+  // Slashes and template literals can carry significant internal whitespace.
+  return typeof value === 'string' && (value.includes('/') || value.includes('`'))
+    ? value.trim()
+    : normalizeComparisonExpression(value);
+}
+
 function normalizeCodeSnippet(diagnostic: BaselineDiagnostic): string {
   const raw = diagnostic.expression ??
     diagnostic.mutations?.[0]?.original ??
@@ -621,6 +629,10 @@ function findingIdFromBase(base: string, occurrence = 0): string {
   return `tmt-${createHash('sha256').update(payload).digest('hex').slice(0, 16)}`;
 }
 
+function replacementOf(diagnostic: BaselineDiagnostic): string | undefined {
+  return diagnostic.mutations?.[0]?.replacement ?? diagnostic.replacement;
+}
+
 // Stable finding key without line numbers so findings survive edits and line moves.
 // Comparison diagnostics include the normalized comparison expression so distinct comparisons
 // in the same file never collide on bare operator/threshold tokens.
@@ -630,6 +642,8 @@ export function findingKeyBase(diagnostic: BaselineDiagnostic): string {
   const rule = String(diagnostic.rule ?? diagnostic.mutations?.[0]?.rule ?? '');
   const code = normalizeCodeSnippet(diagnostic);
   const comparison = normalizeComparisonExpression(diagnostic.comparison?.expression);
+  const replacement = normalizeReplacementExpression(replacementOf(diagnostic));
+  if (replacement) return JSON.stringify([kind, file, rule, code, comparison, replacement]);
   return comparison
     ? JSON.stringify([kind, file, rule, code, comparison])
     : JSON.stringify([kind, file, rule, code]);
@@ -670,20 +684,76 @@ function legacyComparisonBase(entry: BaselineEntry | null | undefined): string |
   ]);
 }
 
-// Old IDs omitted the comparison. After a partial write, their ordinal can exceed the number of retained entries.
+// Old IDs omitted the replacement, and earlier IDs also omitted the comparison. After a partial write, their ordinal can exceed the number of retained entries.
 // Never migrate by expression alone. Verify the historical ID, then look up compatible entries in baseline order.
-function legacyComparisonLookup(entries: BaselineEntry[]): (diagnostic: BaselineDiagnostic, consumed: Set<string>) => BaselineEntry | undefined {
+function legacyFindingLookup(entries: BaselineEntry[], diagnostics: AnnotatedBaselineDiagnostic[], ids: Set<string>) {
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  function matchesCurrent(item: AnnotatedBaselineDiagnostic): boolean {
+    const current = byId.get(item.findingId);
+    return ids.has(item.findingId) && (!current || baselineEntryMatchesDiagnostic(current, item));
+  }
+  const direct = new Map<AnnotatedBaselineDiagnostic, string>();
+  const mismatches = new Map<AnnotatedBaselineDiagnostic, BaselineEntry>();
+  const reserved = new Set(diagnostics.filter(matchesCurrent).map(item => item.findingId));
+  const counts = new Map<string, number>();
+  function candidate(base: string, generation: string): string {
+    const key = generation + base;
+    const occurrence = counts.get(key) ?? 0;
+    counts.set(key, occurrence + 1);
+    return findingIdFromBase(base, occurrence);
+  }
+  // Reserve ordinal matches before a moved sibling can claim them through the metadata index.
+  for (const item of diagnostics) {
+    const candidates: string[] = [];
+    if (item.rule === 'nullish-fallback/v1' && (item.kind === 'ASSERTION GAP' || (item.kind === 'INPUT GAP' && item.uncertain))) {
+      const prior = { ...item, kind: 'ASSERTION GAP' };
+      candidates.push(candidate(findingKeyBase(prior), 'kind'), candidate(baselineEntryKeyBase(diagnosticEntry(prior)), 'prior'));
+      if (item.kind === 'ASSERTION GAP') candidates.length = 0;
+    }
+    const oldId = candidate(baselineEntryKeyBase(diagnosticEntry(item)), 'replacement');
+    if (normalizeReplacementExpression(replacementOf(item))) candidates.push(oldId);
+    const comparisonId = item.comparison?.expression ? candidate(legacyFindingKeyBase(item), 'comparison') : undefined;
+    if (matchesCurrent(item)) continue;
+    if (comparisonId) candidates.push(comparisonId);
+    for (const id of candidates) {
+      if (!ids.has(id) || reserved.has(id)) continue;
+      const entry = byId.get(id);
+      if (id === comparisonId && !baselineEntryHasMetadata(entry)) continue;
+      if (entry && !baselineEntryMatchesDiagnostic(entry, item, { allowNullishKindMigration: true })) {
+        mismatches.set(item, entry);
+        continue;
+      }
+      direct.set(item, id);
+      reserved.add(id);
+      break;
+    }
+  }
+  const byReplacement = historicalLookup(entries, entry => normalizeReplacementExpression(entry.replacement) ? baselineEntryKeyBase(entry) : null, reserved);
+  const byComparison = historicalLookup(entries, legacyComparisonBase, reserved);
+  return {
+    mismatches,
+    matchesCurrent,
+    find(item: AnnotatedBaselineDiagnostic, consumed: Set<string>): string | undefined {
+      const id = direct.get(item);
+      if (id && !consumed.has(id)) return id;
+      return byReplacement(item, consumed)?.id ?? byComparison(item, consumed)?.id;
+    },
+  };
+}
+
+function historicalLookup(entries: BaselineEntry[], baseOf: (entry: BaselineEntry) => string | null, reserved: Set<string>): (diagnostic: BaselineDiagnostic, consumed: Set<string>) => BaselineEntry | undefined {
   const groups = new Map<string, Map<string, BaselineEntry>>();
   const sizes = new Map<string, number>();
   const occurrences = new Map<string, number>();
   for (const entry of entries) {
-    const base = legacyComparisonBase(entry);
+    const base = baseOf(entry);
     if (base === null) continue;
     sizes.set(base, (sizes.get(base) ?? 0) + 1);
-    const key = baselineEntryKeyBase(entry);
+    const key = findingKeyBase({ kind: entry.kind, location: { file: entry.file }, rule: entry.rule,
+      expression: entry.code, comparison: { expression: entry.comparison }, replacement: entry.replacement });
     const occurrence = occurrences.get(key) ?? 0;
     occurrences.set(key, occurrence + 1);
-    if (entry.id === findingIdFromBase(key, occurrence)) continue;
+    if (reserved.has(entry.id) || entry.id === findingIdFromBase(key, occurrence)) continue;
     if (!groups.has(base)) groups.set(base, new Map());
     groups.get(base)!.set(entry.id, entry);
   }
@@ -700,10 +770,14 @@ function legacyComparisonLookup(entries: BaselineEntry[]): (diagnostic: Baseline
     }
   }
   const index = new Map<string, { items: Array<{ entry: BaselineEntry; order: number }>; start: number }>();
-  const keyOf = (file: unknown, expression: unknown): string => JSON.stringify([normalizePosixPath(file), normalizeComparisonExpression(expression)]);
+  const keyOf = (file: unknown, expression: unknown, rule: unknown, code: unknown, replacement: unknown): string => {
+    const comparison = normalizeComparisonExpression(expression);
+    return JSON.stringify(comparison ? [normalizePosixPath(file), comparison, replacement === undefined ? null : normalizeReplacementExpression(replacement)]
+      : [normalizePosixPath(file), rule, code, normalizeReplacementExpression(replacement)]);
+  };
   for (const [order, entry] of entries.entries()) {
     if (!legacy.has(entry)) continue;
-    const key = keyOf(entry.file, entry.comparison);
+    const key = keyOf(entry.file, entry.comparison, entry.rule, entry.code, entry.replacement);
     if (!index.has(key)) index.set(key, { items: [], start: 0 });
     index.get(key)!.items.push({ entry, order });
   }
@@ -712,18 +786,22 @@ function legacyComparisonLookup(entries: BaselineEntry[]): (diagnostic: Baseline
     const file = diagnostic.location?.file;
     let first: { entry: BaselineEntry; order: number } | undefined;
     // An older entry can omit the file. Preserve the order between that bucket and the file-specific one.
-    for (const path of file ? [file, ''] : ['']) {
-      const bucket = index.get(keyOf(path, diagnostic.comparison?.expression));
-      if (!bucket) continue;
-      const { items } = bucket;
-      while (bucket.start < items.length && consumed.has(items[bucket.start].entry.id)) bucket.start++;
-      for (let i = bucket.start; i < items.length; i++) {
-        const { entry, order } = items[i];
-        if (first && order > first.order) break;
-        if (entry.id === diagnostic.findingId || consumed.has(entry.id)) continue;
-        if (baselineEntryMatchesDiagnostic(entry, diagnostic)) {
-          first = items[i];
-          break;
+    const replacement = replacementOf(diagnostic);
+    const values = diagnostic.comparison?.expression && replacement !== undefined ? [replacement, undefined] : [replacement];
+    for (const value of values) {
+      for (const path of file ? [file, ''] : ['']) {
+        const bucket = index.get(keyOf(path, diagnostic.comparison?.expression, diagnostic.rule ?? diagnostic.mutations?.[0]?.rule, normalizeCodeSnippet(diagnostic), value));
+        if (!bucket) continue;
+        const { items } = bucket;
+        while (bucket.start < items.length && consumed.has(items[bucket.start].entry.id)) bucket.start++;
+        for (let i = bucket.start; i < items.length; i++) {
+          const { entry, order } = items[i];
+          if (first && order > first.order) break;
+          if (entry.id === diagnostic.findingId || consumed.has(entry.id)) continue;
+          if (baselineEntryMatchesDiagnostic(entry, diagnostic)) {
+            first = items[i];
+            break;
+          }
         }
       }
     }
@@ -757,12 +835,8 @@ function baselineEntryMatchesDiagnostic(entry: BaselineEntry, diagnostic: Baseli
       return false;
     }
   }
-  const diagReplacement = diagnostic.mutations?.[0]?.replacement !== undefined
-    ? String(diagnostic.mutations[0].replacement)
-    : '';
-  if (entry.replacement !== undefined && diagReplacement && String(entry.replacement) !== diagReplacement) {
-    return false;
-  }
+  const diagReplacement = replacementOf(diagnostic);
+  if (typeof entry.replacement === 'string' && normalizeReplacementExpression(entry.replacement) !== normalizeReplacementExpression(diagReplacement)) return false;
   return true;
 }
 
@@ -776,7 +850,7 @@ function diagnosticEntry(item: AnnotatedBaselineDiagnostic, reason = ''): Baseli
     rule: item.rule ?? item.mutations?.[0]?.rule ?? undefined,
     code: normalizeCodeSnippet(item),
     ...(item.comparison?.expression ? { comparison: item.comparison.expression } : {}),
-    ...(item.mutations?.[0]?.replacement !== undefined ? { replacement: String(item.mutations[0].replacement) } : {}),
+    ...(typeof replacementOf(item) === 'string' ? { replacement: replacementOf(item) } : {}),
     reason,
   };
 }
@@ -787,7 +861,7 @@ function isSurvivorFamily(entry: BaselineEntry): boolean {
 
 function editPosition(entry: BaselineEntry): string | undefined {
   if (!isSurvivorFamily(entry) || entry.line === undefined || entry.column === undefined) return;
-  return JSON.stringify([normalizePosixPath(entry.file), entry.line, entry.column, entry.rule, entry.replacement]);
+  return JSON.stringify([normalizePosixPath(entry.file), entry.line, entry.column, entry.rule, normalizeReplacementExpression(entry.replacement)]);
 }
 
 function indexPositions(entries: BaselineEntry[]): Map<string, BaselineEntry[]> {
@@ -812,7 +886,7 @@ function sameFamilyEdit(a: BaselineEntry, b: BaselineEntry): boolean {
 }
 
 function familyKey(entry: BaselineEntry): string {
-  return JSON.stringify([normalizePosixPath(entry.file), entry.rule, entry.replacement, entry.code, normalizeComparisonExpression(entry.comparison)]);
+  return JSON.stringify([normalizePosixPath(entry.file), entry.rule, normalizeReplacementExpression(entry.replacement), entry.code, normalizeComparisonExpression(entry.comparison)]);
 }
 
 // Each recorded position within a family contributes one ordinal, even in files written with duplicate classifications.
@@ -847,31 +921,20 @@ function familyOccurrences(baselineEntries: BaselineEntry[]): (item: BaselineEnt
   };
 }
 
-export function serializeBaseline(diagnostics: BaselineDiagnostic[], existingReasons: Map<string, string> = new Map(), existingEntries: BaselineEntry[] = []): { version: number; findings: BaselineEntry[] } {
+export function serializeBaseline(diagnostics: BaselineDiagnostic[], existingReasons: Map<string, string> = new Map(), existingEntries: BaselineEntry[] = [], migrations = new Map<string, string>()): { version: number; findings: BaselineEntry[] } {
   const annotated = annotateFindingIds(diagnostics);
-  const legacyNullishCounts = new Map<string, number>();
-  const entriesById = new Map<string, BaselineEntry>(existingEntries.map(e => [e.id, e]));
-  const findLegacy = legacyComparisonLookup(existingEntries);
-  const consumedLegacyReasonIds = new Set<string>();
+  const entriesById = new Map(existingEntries.map(e => [e.id, e]));
+  const legacy = legacyFindingLookup(existingEntries, annotated, new Set([...entriesById.keys(), ...existingReasons.keys()]));
+  const consumed = new Set<string>();
   return {
     version: BASELINE_VERSION,
     findings: annotated.map(item => {
       let reason = existingReasons.get(item.findingId) ?? '';
-      if (item.rule === 'nullish-fallback/v1' && (item.kind === 'ASSERTION GAP' || (item.kind === 'INPUT GAP' && item.uncertain))) {
-        const legacyDiag = { ...item, kind: 'ASSERTION GAP' };
-        const legacyBase = findingKeyBase(legacyDiag);
-        const legacyOcc = legacyNullishCounts.get(legacyBase) ?? 0;
-        legacyNullishCounts.set(legacyBase, legacyOcc + 1);
-        if (!reason && item.kind === 'INPUT GAP') {
-          reason = existingReasons.get(findingId(legacyDiag, legacyOcc)) ?? '';
-        }
-      }
-      if (!reason && normalizeComparisonExpression(item.comparison?.expression)) {
-        const legacyEntry = findLegacy(item, consumedLegacyReasonIds);
-        if (legacyEntry) {
-          consumedLegacyReasonIds.add(legacyEntry.id);
-          reason = existingReasons.get(legacyEntry.id) ?? entriesById.get(legacyEntry.id)?.reason ?? '';
-        }
+      const id = legacy.matchesCurrent(item) ? undefined : legacy.find(item, consumed);
+      if (id) {
+        consumed.add(id);
+        migrations.set(item.findingId, id);
+        reason ||= existingReasons.get(id) ?? entriesById.get(id)?.reason ?? '';
       }
       return diagnosticEntry(item, reason);
     }),
@@ -1082,7 +1145,8 @@ export function writeBaseline(path: string, diagnostics: BaselineDiagnostic[], o
     };
   }
 
-  const fresh = serializeBaseline(diagnostics, existingReasons, existingEntries);
+  const migrations = new Map<string, string>();
+  const fresh = serializeBaseline(diagnostics, existingReasons, existingEntries, migrations);
   const previousPositions = indexPositions(existingEntries);
   const nextOccurrence = familyOccurrences(existingEntries);
   const currentPositions = indexPositions(fresh.findings);
@@ -1109,17 +1173,27 @@ export function writeBaseline(path: string, diagnostics: BaselineDiagnostic[], o
   // unrecorded under a later full run, so every finding of such a key is left out and the recorded entries stay.
   const unrecorded: Array<{ id: string; file: string; line?: number; baselineLine?: number }> = [];
   const ambiguousKeys = new Set<string>();
+  const ambiguousEntryKeys = new Set<string>();
+  const ambiguousSources = new Set<string>();
   if (!replace && ambiguousScope && existingEntries.length > 0) {
     const unambiguous = createPartialScopeGuard(existingEntries, options);
     const existingById = new Map(existingEntries.map(entry => [entry.id, entry]));
+    for (const [current, source] of migrations) {
+      const entry = existingById.get(source);
+      if (entry && !existingById.has(current)) existingById.set(current, entry);
+    }
     fresh.findings.forEach((item, index) => {
       const entry = existingById.get(item.id);
-      if (entry && !unambiguous(entry, diagnostics[index])) ambiguousKeys.add(baselineEntryKeyBase(item));
+      if (entry && !unambiguous(entry, diagnostics[index])) {
+        ambiguousKeys.add(partialScopeKey(item));
+        ambiguousEntryKeys.add(partialScopeKey(entry));
+      }
     });
     if (ambiguousKeys.size) {
       finalFindings = fresh.findings.filter(item => {
-        if (!ambiguousKeys.has(baselineEntryKeyBase(item))) return true;
+        if (!ambiguousKeys.has(partialScopeKey(item))) return true;
         const entry = existingById.get(item.id);
+        if (entry) ambiguousSources.add(entry.id);
         unrecorded.push({
           id: item.id,
           file: item.file,
@@ -1136,12 +1210,16 @@ export function writeBaseline(path: string, diagnostics: BaselineDiagnostic[], o
       ? new Set([...scopedFiles].map(normalizePosixPath))
       : null;
     const freshIds = new Set(finalFindings.map(item => item.id));
+    for (const item of finalFindings) {
+      const source = migrations.get(item.id);
+      if (source) freshIds.add(source);
+    }
     const freshPositions = indexPositions(finalFindings);
     const preserved = existingEntries.filter(entry => {
       const position = editPosition(entry);
       if (partialInFile && position && freshPositions.get(position)?.some(item => item.kind !== entry.kind && sameFamilyEdit(entry, item))) return false;
       if (freshIds.has(entry.id)) return false;
-      if (ambiguousKeys.has(baselineEntryKeyBase(entry))) return true;
+      if (ambiguousSources.has(entry.id) || ambiguousEntryKeys.has(partialScopeKey(entry)) || ambiguousKeys.has(partialScopeKey(entry))) return true;
       if (partialInFile) return true;
       if (!normalizedScope) return false;
       const entryFile = normalizePosixPath(entry.file);
@@ -1588,6 +1666,10 @@ function baselineEntryKeyBase(entry: BaselineEntry): string {
   return comparison ? JSON.stringify([kind, file, rule, code, comparison]) : JSON.stringify([kind, file, rule, code]);
 }
 
+function partialScopeKey(entry: BaselineEntry): string {
+  return JSON.stringify([baselineEntryKeyBase(entry), normalizeReplacementExpression(entry.replacement)]);
+}
+
 function countOccurrences(text: string, snippet: string): number {
   let count = 0;
   for (let at = text.indexOf(snippet); at !== -1; at = text.indexOf(snippet, at + snippet.length)) count++;
@@ -1605,7 +1687,7 @@ function createPartialScopeGuard(baselineEntries: BaselineEntry[], { readSource,
   const recordedPlaces = new Map<string, Set<string | number>>();
   for (const entry of baselineEntries) {
     if (!baselineEntryHasMetadata(entry)) continue;
-    const base = baselineEntryKeyBase(entry);
+    const base = partialScopeKey(entry);
     if (!recordedPlaces.has(base)) recordedPlaces.set(base, new Set());
     recordedPlaces.get(base)!.add(entry.line ?? 'unknown');
   }
@@ -1637,7 +1719,7 @@ function createPartialScopeGuard(baselineEntries: BaselineEntry[], { readSource,
     // Nothing to count (an `UNTESTED CHANGE` carries no code, the file cannot be read, or the code is not
     // spelled this way in it): the question cannot be put, and the entry is applied as it always was.
     if (occurrences === 0) return true;
-    return (recordedPlaces.get(baselineEntryKeyBase(entry))?.size ?? 0) >= occurrences;
+    return (recordedPlaces.get(partialScopeKey(entry))?.size ?? 0) >= occurrences;
   };
 }
 
@@ -1650,14 +1732,12 @@ export function applyBaseline(report: BaselineReport, baseline: Set<string> | Pa
     return { ...report, diagnostics: annotated };
   }
   const entriesById = new Map<string, BaselineEntry>(baselineEntries.map(entry => [entry.id, entry]));
-  const findLegacy = legacyComparisonLookup(baselineEntries);
+  const legacy = legacyFindingLookup(baselineEntries, annotated, baselineIds);
   const kept: AnnotatedBaselineDiagnostic[] = [];
   const suppressedIds: string[] = [];
   const suppressedReasons: Record<string, string> = {};
   const suppressedSites = new Set<string>();
   const suppressedEditKeys = new Set<string>();
-  const legacyNullishCounts = new Map<string, number>();
-  const legacyComparisonCounts = new Map<string, number>();
   const positions = indexPositions(baselineEntries);
   // A stale duplicate may give a new row a direct ID too. Prefer the direct ID still at its recorded position.
   const anchoredDuplicates = new Set<string>();
@@ -1675,7 +1755,7 @@ export function applyBaseline(report: BaselineReport, baseline: Set<string> | Pa
   const migrated: Array<{ from: string; to: string; file: string; comparison: string | undefined }> = [];
   const mismatched: ReturnType<typeof mismatchDetails>[] = [];
   function mismatchDetails(id: string, entry: BaselineEntry, diagnostic: AnnotatedBaselineDiagnostic) {
-    const replacement = diagnostic.mutations?.[0]?.replacement;
+    const replacement = replacementOf(diagnostic);
     return {
       id, findingId: diagnostic.findingId, file: normalizePosixPath(diagnostic.location?.file),
       ...(entry.comparison ? { expectedComparison: entry.comparison } : {}),
@@ -1711,23 +1791,6 @@ export function applyBaseline(report: BaselineReport, baseline: Set<string> | Pa
   }
 
   for (const diagnostic of annotated) {
-    let legacyNullishId: string | null = null;
-    if (diagnostic.rule === 'nullish-fallback/v1' && (diagnostic.kind === 'ASSERTION GAP' || (diagnostic.kind === 'INPUT GAP' && diagnostic.uncertain))) {
-      const legacyDiag = { ...diagnostic, kind: 'ASSERTION GAP' };
-      const legacyBase = findingKeyBase(legacyDiag);
-      const legacyOcc = legacyNullishCounts.get(legacyBase) ?? 0;
-      legacyNullishCounts.set(legacyBase, legacyOcc + 1);
-      legacyNullishId = findingId(legacyDiag, legacyOcc);
-    }
-    const diagComparison = normalizeComparisonExpression(diagnostic.comparison?.expression);
-    let legacyComparisonId: string | null = null;
-    if (diagComparison) {
-      const legacyBase = legacyFindingKeyBase(diagnostic);
-      const legacyOcc = legacyComparisonCounts.get(legacyBase) ?? 0;
-      legacyComparisonCounts.set(legacyBase, legacyOcc + 1);
-      legacyComparisonId = findingIdFromBase(legacyBase, legacyOcc);
-    }
-
     let matchedId: string | null = null;
     if (baselineIds.has(diagnostic.findingId) && !consumedIds.has(diagnostic.findingId)) {
       const entry = entriesById.get(diagnostic.findingId);
@@ -1737,41 +1800,18 @@ export function applyBaseline(report: BaselineReport, baseline: Set<string> | Pa
         mismatched.push(mismatchDetails(diagnostic.findingId, entry, diagnostic));
       }
     }
-    if (!matchedId && legacyNullishId && diagnostic.kind === 'INPUT GAP' && baselineIds.has(legacyNullishId) && !consumedIds.has(legacyNullishId)) {
-      const entry = entriesById.get(legacyNullishId);
-      if (!entry || baselineEntryMatchesDiagnostic(entry, diagnostic, { allowNullishKindMigration: true })) {
-        matchedId = legacyNullishId;
-      }
-    }
-    if (!matchedId && diagComparison) {
-      // First check the legacy occurrence-based ID; if a new comparison was inserted above it,
-      // also search unconsumed legacy v2 entries whose metadata & comparison expression match.
-      const candidateLegacyIds: string[] = [];
-      if (legacyComparisonId && legacyComparisonId !== diagnostic.findingId && baselineIds.has(legacyComparisonId) && !consumedIds.has(legacyComparisonId)) {
-        candidateLegacyIds.push(legacyComparisonId);
-      }
-      let matchedLegacyEntry: BaselineEntry | undefined;
-      for (const candidateId of candidateLegacyIds) {
-        const entry = entriesById.get(candidateId);
-        if (entry && baselineEntryHasMetadata(entry) && baselineEntryMatchesDiagnostic(entry, diagnostic)) {
-          matchedLegacyEntry = entry;
-          break;
-        }
-      }
-      matchedLegacyEntry ??= findLegacy(diagnostic, consumedIds);
-      if (matchedLegacyEntry) {
-        matchedId = matchedLegacyEntry.id;
+    if (!matchedId) {
+      matchedId = legacy.find(diagnostic, consumedIds) ?? null;
+      const mismatch = legacy.mismatches.get(diagnostic);
+      if (matchedId) {
         migrated.push({
-          from: matchedLegacyEntry.id,
+          from: matchedId,
           to: diagnostic.findingId,
           file: normalizePosixPath(diagnostic.location?.file),
           comparison: diagnostic.comparison?.expression,
         });
-      } else if (candidateLegacyIds.length) {
-        const entry = entriesById.get(candidateLegacyIds[0]);
-        if (entry && baselineEntryHasMetadata(entry)) {
-          mismatched.push(mismatchDetails(candidateLegacyIds[0], entry, diagnostic));
-        }
+      } else if (mismatch) {
+        mismatched.push(mismatchDetails(mismatch.id, mismatch, diagnostic));
       }
     }
     reserve(diagnostic, matchedId);

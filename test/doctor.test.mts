@@ -770,3 +770,12 @@ test('doctor limits parse exclusions to fully scanned broken subtrees', t => {
   const report = diagnoseProject(makeProject(t, { 'bad\nfile.ts': 'export const = ;', 'other.ts': 'export const = ;' }), []);
   assert.match(report.warnings.find(w => w.code === 'unparsed-files')!.suggestion!, /use --exclude other\.ts\.$/);
 });
+
+test('doctor explains unsupported Jest suites including tsdx', t => {
+  const other = diagnoseProject(makeProject(t, {}, { dependencies: { mocha: '*' } }));
+  assert.doesNotMatch(renderDoctor(other), /Jest is not supported/);
+  for (const manifest of [{ dependencies: { jest: '*', mocha: '*' } }, { dependencies: { jest: '*' } }, { devDependencies: { tsdx: '*' } }, { scripts: { test: 'tsdx test' } }, { scripts: { unit: 'jest' } }]) {
+    const report = diagnoseProject(makeProject(t, {}, manifest));
+    assert.match(renderDoctor(report), /Jest is not supported.*Vitest.*node:test.*Playwright/);
+  }
+});

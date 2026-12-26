@@ -1740,12 +1740,14 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     warnings.push({ code: 'several-runners', level: 'info', message: `The project also uses ${runner.others.join(' and ')}. One run takes one runner.`,
       suggestion: `Pass --runner ${runner.others[0]} for the other suite.` });
   }
-  const unsupported = ['tape', 'tap', 'mocha', 'ava', 'jest'].find(name =>
+  const unsupported = ['jest', 'tsdx', 'tape', 'tap', 'mocha', 'ava'].find(name =>
     manifest.devDependencies?.[name] || manifest.dependencies?.[name] || new RegExp(`(?:^|[\\s;&|/])${name}(?=$|[\\s;&|])`, 'm').test(scriptText));
   const incompatible = unsupported && (runner.name === 'unknown' || runner.name === 'node' && !nodeTestScript(manifest.scripts) &&
     !tests.slice(0, MAX_SCANNED_TESTS).some(file => importsNodeTest(root, file)));
   if (incompatible) warnings.push({ code: 'unsupported-runner', level: 'warning',
-    message: `Found ${unsupported}. --runner node supports node:test and cannot interpret ${unsupported} assertions individually.`,
+    message: unsupported === 'jest' || unsupported === 'tsdx'
+      ? `Found ${unsupported}. Jest is not supported. Supported runners include Vitest, node:test and Playwright.`
+      : `Found ${unsupported}. --runner node supports node:test and cannot interpret ${unsupported} assertions individually.`,
     suggestion: 'Use --list or select node:test files with --test.' });
   if (runner.name === 'vitest') {
     if (typecheck && (!runner.version || /^[45]\./.test(runner.version))) warnings.push({ code: 'vitest-typecheck', level: 'warning',

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { applyBaseline, serializeBaseline } from '../src/baseline.mjs';
+import { applyBaseline, findingId, parseBaselineWithReasons, serializeBaseline, writeBaseline } from '../src/baseline.mjs';
 import { computeCampaignContextDetails } from '../src/checkpoint.mjs';
 import { validateAndExpandInputs } from '../src/project-config.mjs';
 import { listSource, matchesExcludePattern } from '../src/scope.mjs';
@@ -556,10 +556,82 @@ test('a partial run reads each occurrence of the recorded code in the file', () 
   assert.equal(apply([bare], baselineOf([bare]), one + one).diagnostics.length, 1);
 });
 
+const beforeReplacement = (line: number) => gap(line, { mutations: [{ ...gap(line).mutations[0], replacement: undefined }] });
+const beforeComparison = (line: number) => ({ ...beforeReplacement(line), comparison: undefined });
+
+test('mixed IDs leave the historical match available for the second diagnostic', () => {
+  const data = serializeBaseline([gap(1), gap(2)]);
+  data.findings[1].id = findingId(beforeReplacement(2));
+  const result = applyBaseline({ diagnostics: [gap(1), gap(2)] }, parseBaselineWithReasons(JSON.stringify(data)));
+  assert.equal(result.suppressed.baseline, 2);
+});
+
+test('mixed IDs preserve reasons across three partial writes for generated sibling positions', t => {
+  const root = project({});
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'baseline.json');
+  for (let line = 2; line <= 21; line++) {
+    const data = serializeBaseline([gap(1), gap(line)]);
+    data.findings[0].reason = line % 2 ? 'first' : '';
+    data.findings[1].reason = 'second';
+    data.findings[1].id = findingId(beforeReplacement(line), line % 3);
+    writeFileSync(path, JSON.stringify(data));
+    const expected = data.findings.map(e => [e.id, e.reason]).reverse();
+    for (let round = 0; round < 3; round++) {
+      const result = writeBaseline(path, [gap(1)], { partialInFile: true });
+      assert.deepEqual(result.findings.map(e => [e.id, e.reason]), expected);
+    }
+  }
+});
+
+test('bare IDs without comparisons cannot suppress a different comparison', () => {
+  const id = findingId(beforeComparison(1));
+  const diagnostics = [gap(1, { comparison: { expression: 'score >= 80' } })];
+  for (const baseline of [new Set([id]), ...[[id], { version: 2, findings: [id] }].map(data => parseBaselineWithReasons(JSON.stringify(data)))]) {
+    assert.equal(applyBaseline({ diagnostics }, baseline).suppressed.baseline, 0);
+  }
+});
+
+test('regexp whitespace distinguishes replacements even during historical migration', () => {
+  const regex = (replacement: string) => gap(1, { mutations: [{ ...gap(1).mutations[0], replacement }] });
+  const a = regex('/a  b/');
+  const b = regex('/a b/');
+  assert.notEqual(findingId(a), findingId(b));
+  for (const id of [findingId(a), findingId(beforeReplacement(1))]) {
+    const entry = { ...serializeBaseline([a]).findings[0], id };
+    assert.equal(applyBaseline({ diagnostics: [b] }, { ids: new Set([id]), entries: [entry], reasons: new Map() }).suppressed.baseline, 0);
+  }
+});
+
+test('historical lookup bounds metadata reads across replacements of one comparison', () => {
+  const diagnostics = Array.from({ length: 150 }, (_, i) => gap(i + 1, {
+    mutations: [{ ...gap(i + 1).mutations[0], replacement: String(i) }],
+  }));
+  let reads = 0;
+  const entries = serializeBaseline(diagnostics).findings.map((entry, i) => ({
+    ...entry, id: findingId(beforeComparison(i + 1), diagnostics.length + i), reason: String(i),
+    get replacement() { reads++; return entry.replacement; },
+  }));
+  const result = serializeBaseline([...diagnostics].reverse(), new Map(), entries);
+  assert.deepEqual(result.findings.map(e => e.reason), diagnostics.map((_, i) => String(i)).reverse());
+  assert.ok(reads < 25 * diagnostics.length, String(reads));
+});
+
+test('ambiguous scoped writes preserve both siblings without replacement metadata', t => {
+  const data = serializeBaseline([beforeReplacement(1), beforeReplacement(2)]);
+  const root = project({ 'baseline.json': JSON.stringify(data) });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const result = writeBaseline(join(root, 'baseline.json'), [gap(3)], {
+    scopedFiles: new Set(['src/a.ts']), ambiguousScope: true, readSource: () => 'age >= 18;'.repeat(3),
+  });
+  assert.deepEqual(result.findings.map(e => e.id), data.findings.map(e => e.id));
+});
+
 test('an entry found by migrating an older ID passes the same partial-run guard', () => {
   // A baseline written before the comparison became part of the ID: the ID of the key without it.
-  const { findings } = serializeBaseline([gap(10, { comparison: undefined })]);
-  const legacy = { ids: new Set([findings[0].id]), reasons: new Map(), entries: [{ ...findings[0], comparison: 'age >= 18' }] };
+  const { findings } = serializeBaseline([gap(10)]);
+  findings[0].id = findingId(beforeComparison(10));
+  const legacy = { ids: new Set([findings[0].id]), reasons: new Map(), entries: findings };
   const line = 'export const f = (age) => age >= 18;\n';
   const once = applyBaseline({ diagnostics: [gap(15)] }, legacy, { partialScope: true, readSource: () => line });
   assert.equal(once.diagnostics.length, 0);

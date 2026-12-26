@@ -380,3 +380,20 @@ test('function summaries count only omitted all-killed groups', async t => {
     }
   }
 });
+
+test('assertion advice depends on whether the return value changed', () => {
+  for (const status of ['same', 'changed']) {
+    const gap = { kind: 'ASSERTION GAP', site: 'a', location, rule: survivor.rule, returnValue: { status } };
+    const text = renderText({ runner: 'vitest', evaluation: 'evaluated', baseline: { tests: 1 }, mutants: [survivor], diagnostics: [gap] });
+    assert.equal(text.includes('add a test input where this difference reaches the return value or a side effect'), status === 'same', text);
+    assert.equal(text.includes('add an assertion on what this value decides'), status !== 'same', text);
+  }
+});
+
+test('external evidence keeps assertion advice for identical returns', () => {
+  for (const evidence of [{ strengthens: { kind: 'state' } }, { uiDiffs: [{}] }, { effects: { nowRuns: [{ location }] }, uiDiffs: [] }]) {
+    const gap = { kind: 'ASSERTION GAP', site: 'a', location, rule: survivor.rule, returnValue: { status: 'same' }, ...evidence };
+    const text = renderText({ runner: 'vitest', evaluation: 'evaluated', baseline: { tests: 1 }, mutants: [survivor], diagnostics: [gap] });
+    assert.equal(text.includes('add an assertion on what this value decides'), !('effects' in evidence), text);
+  }
+});

@@ -8,7 +8,7 @@ const gap = (expression, line = 1) => ({
   kind: 'INPUT GAP', rule: 'comparison-boundary/v1', location: { file: 'src/a.mjs', line },
   comparison: { expression }, mutations: [{ rule: 'comparison-boundary/v1', original: '>', replacement: '>=' }],
 });
-const legacyId = (item, ordinal) => findingId({ ...item, comparison: undefined }, ordinal);
+const legacyId = (item, ordinal) => findingId({ ...item, comparison: undefined, mutations: [{ original: item.mutations[0].original }] }, ordinal);
 const baseline = (entries): any => ({
   entries, ids: new Set(entries.map(e => e.id)), reasons: new Map(entries.map(e => [e.id, e.reason])),
 });
@@ -65,4 +65,20 @@ test('historical fallback does not scan every other entry per comparison', () =>
   const result = applyBaseline({ diagnostics: reversed }, old);
   assert.equal(result.suppressed.baseline, input.length);
   assert.ok(reads < input.length * 50, `read comparison metadata ${reads} times`);
+});
+
+test('non-comparison lookups index distinct replacements in one file', () => {
+  const input = Array.from({ length: 300 }, (_, i) => ({
+    kind: 'INPUT GAP', rule: 'ignored-operand/v1', location: { file: 'a.ts' }, expression: 'a && b', replacement: String(i),
+  }));
+  let reads = 0;
+  const entries = serializeBaseline(input).findings.map((entry, i) => ({
+    ...entry, id: findingId({ ...input[i], replacement: undefined }, i), reason: String(i),
+    get replacement() { reads++; return entry.replacement; },
+  }));
+  const old = baseline(entries);
+  const reversed = input.toReversed();
+  assert.equal(applyBaseline({ diagnostics: reversed }, old).suppressed.baseline, input.length);
+  assert.deepEqual(serializeBaseline(reversed, old.reasons, entries).findings.map(e => e.reason), reversed.map(d => d.replacement));
+  assert.ok(reads < input.length * 50, String(reads));
 });

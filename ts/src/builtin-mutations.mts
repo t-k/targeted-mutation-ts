@@ -42,6 +42,7 @@ interface TsNode {
   whenTrue: TsNode;
   whenFalse: TsNode;
   initializer?: TsNode;
+  incrementor?: TsNode;
   declarationList: TsNode & { declarations: TsNode[]; flags: number };
   declarations: TsNode[];
   parameters: TsNode[];
@@ -460,6 +461,15 @@ export function collectMutations(
   const isAssignment = (node: TsNode): boolean => ts.isBinaryExpression(node) &&
     node.operatorToken.kind >= K.FirstAssignment && node.operatorToken.kind <= K.LastAssignment;
   const isLogical = (node: TsNode): boolean => ts.isBinaryExpression(node) && logical.has(operatorOf(node)!);
+  function isDiscarded(node: TsNode): boolean {
+    const [parent, child] = up(node);
+    if (ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)) return true;
+    if (ts.isForStatement(parent)) return parent.initializer === child || parent.incrementor === child;
+    if (operatorOf(parent) === ',') return parent.left === child || isDiscarded(parent);
+    if (ts.isConditionalExpression(parent) && parent.condition !== child) return isDiscarded(parent);
+    return isLogical(parent) && parent.right === child && isDiscarded(parent);
+  }
+
   const isBinary = (node: TsNode): boolean => ts.isBinaryExpression(node) && !isAssignment(node) && !isLogical(node) &&
     node.operatorToken.kind !== K.CommaToken;
   const isString = (node: TsNode): boolean => ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node);
@@ -1389,7 +1399,7 @@ export function collectMutations(
       // The fallback of a search that finds something in every text never runs.
       if (alwaysTruthy && operator !== '&&') return;
       const rightNode = strip(node.right);
-      edit(targetedRules.ignored, 'right', `(${left} ${operator} (${right}, ${ignoredValue[operator]}))`, {
+      if (!isDiscarded(node)) edit(targetedRules.ignored, 'right', `(${left} ${operator} (${right}, ${ignoredValue[operator]}))`, {
         ...more,
         ...(isPureRight && (source(strip(node.right)) === ignoredValue[operator] ||
           (boolean && (operator === '&&' ? !writtenFalsy(node.right) : writtenFalsy(node.right)))) ? {

@@ -1,0 +1,3 @@
+Context: statement, init, inc, comma, ret, assign, condition, arg, forTest, commaRight
+Op: and, or, nullish
+Depth: 0, 1, 3

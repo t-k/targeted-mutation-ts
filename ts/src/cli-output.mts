@@ -782,7 +782,9 @@ function formatAssertionDetails(gap: ReportedGap): string[] {
     lines.push(`  the edit gives another value in: ${where || '(unknown test)'}${operands}`);
   }
   if (!gap.equivalenceHint) {
-    lines.push('  add an assertion on what this value decides');
+    lines.push(gap.returnValue?.status === 'same' && !gap.strengthens && !gap.uiDiffs?.length
+      ? '  add a test input where this difference reaches the return value or a side effect'
+      : '  add an assertion on what this value decides');
   }
   return lines;
 }
