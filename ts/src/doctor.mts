@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { usesTurbopack, turbopackWarning, turbopackWorkaround } from './browser-diagnostics.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, matchesGlob, relative, resolve, sep } from 'node:path';
 import { gitignoredCopyExclusions, nodeTestScript } from './project-config.mjs';
 import { defaultVitestConfig, filterExcludedFiles, workspaceVitestCoversPackage, isPackageOutputDirectory, listSource, vitestIncludes, withoutTestFiles } from './scope.mjs';
@@ -1116,7 +1116,135 @@ function missingSelfExport(root: string, tests: string[], manifest: PackageManif
   }
 }
 
-function vitestWarnings(runner: DoctorReport['runner'], configs: string[], scripts: string, browser: boolean): DoctorWarning[] {
+function projectConfigFiles(root: string, pattern: string, budget: { entries: number; files: number }) {
+  const inside = (path: string) => {
+    const rel = relative(root, path);
+    return !isAbsolute(rel) && rel.split(sep)[0] !== '..';
+  };
+  const files: string[] = [];
+  function add(target: string) {
+    try {
+      let file = canonicalPath(target);
+      if (!inside(file)) return;
+      if (statSync(file).isDirectory()) {
+        const name = defaultVitestConfig(readdirSync(file).sort());
+        if (!name) return;
+        file = canonicalPath(join(file, name));
+        if (!inside(file)) return;
+      }
+      if (statSync(file).isFile()) {
+        files.push(file);
+        budget.files--;
+      }
+    } catch {
+      // Ignore missing or unreadable project references.
+    }
+  }
+  if (!inside(pattern) || !budget.files) return files;
+  const segments = relative(root, pattern).split(sep);
+  const first = segments.findIndex(segment => /[*?[\]{()]/.test(segment));
+  if (first < 0) {
+    add(pattern);
+    return files;
+  }
+  const start = resolve(root, ...segments.slice(0, first));
+  const maxDepth = segments.includes('**') ? 16 : segments.length;
+  const includeHidden = segments.some(segment => segment.startsWith('.'));
+  const queue = [{ dir: start, depth: first + 1 }];
+  for (const { dir, depth } of queue) {
+    try {
+      if (!inside(canonicalPath(dir))) continue;
+      const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+      for (const entry of entries) {
+        if (!budget.files || !budget.entries) return files;
+        budget.entries--;
+        if (entry.name === 'node_modules' || entry.name === '.git' || (!includeHidden && entry.name.startsWith('.'))) continue;
+        const path = join(dir, entry.name);
+        if (matchesGlob(relative(root, path), relative(root, pattern))) add(path);
+        if (entry.isDirectory() && depth < maxDepth) queue.push({ dir: path, depth: depth + 1 });
+      }
+    } catch {
+      // A glob may include inaccessible directories.
+    }
+  }
+  return files;
+}
+
+function vitestProjectHint(root: string, file: string) {
+  const path = resolve(root, file);
+  const config = staticConfig(path, readText(path));
+  const { ts, option, definition } = config;
+  const [base] = config.configs;
+  const test = option(base, 'test');
+  const projects = option(test, 'projects');
+  if (!projects || !ts.isArrayLiteralExpression(projects)) return;
+  const names: string[] = [];
+  let browser = false;
+  function inspect(project: Expression | undefined, read: typeof option) {
+    const suite = read(project, 'test');
+    const local = read(suite, 'browser');
+    const ext = read(project, 'extends');
+    const inherited = local === undefined && ext !== undefined && ext?.kind !== ts.SyntaxKind.FalseKeyword;
+    if (inherited && ext?.kind !== ts.SyntaxKind.TrueKeyword) return;
+    const mode = inherited ? option(test, 'browser') : local;
+    const enabled = (inherited ? option : read)(mode, 'enabled');
+    if (enabled?.kind === ts.SyntaxKind.TrueKeyword) {
+      browser = true;
+      return;
+    }
+    if (mode !== undefined && enabled?.kind !== ts.SyntaxKind.FalseKeyword) return;
+    const name = read(suite, 'name');
+    if (name && ts.isStringLiteralLike(name) && !name.text.includes('\0') && /^[^!*-][^*]*$/.test(name.text) && !names.includes(name.text)) names.push(name.text);
+  }
+  const elements = projects.elements.map(definition);
+  const negations = elements
+    .filter((entry): entry is import('typescript').StringLiteralLike => ts.isStringLiteralLike(entry) && entry.text.startsWith('!'))
+    .map(entry => entry.text.slice(1).replace(/^(?:\.\/)+/, '').replace(/\/+$/, ''));
+  const isNegated = (target: string) => {
+    if (!negations.length) return false;
+    const rel = posix(relative(root, target));
+    const dirRel = posix(relative(root, dirname(target)));
+    return negations.some(pattern => matchesGlob(rel, pattern) || matchesGlob(dirRel, pattern) || rel.startsWith(pattern + '/'));
+  };
+  const budget = { entries: 4096, files: 128 };
+  for (const entry of elements) {
+    if (!ts.isStringLiteralLike(entry)) {
+      inspect(entry, option);
+      continue;
+    }
+    if (entry.text.startsWith('!')) continue;
+    for (const target of projectConfigFiles(root, resolve(root, entry.text), budget)) {
+      if (isNegated(target)) continue;
+      const nested = staticConfig(target, readText(target));
+      inspect(nested.configs[0], nested.option);
+    }
+  }
+  if (!browser || !names.length) return;
+  const preferred = names.find(name => !/e2e|end[-_ ]?to[-_ ]?end/i.test(name)) ?? names[0];
+  return { preferred, suggestion: `Pass --project ${shellArgument(preferred)} to target a non-browser project (available: ${names.map(shellArgument).join(', ')}).` };
+}
+
+function workspaceRunnerHint(root: string) {
+  let dir = root;
+  for (let depth = 0; depth < 5; depth++) {
+    if (dirname(dir) === dir || existsSync(join(dir, '.git'))) break;
+    dir = dirname(dir);
+    try {
+      if (!statSync(join(dir, 'pnpm-workspace.yaml'), { throwIfNoEntry: false })?.isFile() && !readManifest(dir).workspaces) continue;
+      const config = readdirSync(dir, { withFileTypes: true }).filter(entry => entry.isFile()).map(entry => entry.name).sort()
+        .find(name => /^(?:vitest|playwright|e2e)\.config\.[cm]?[jt]s$/i.test(name));
+      if (config) {
+        const parent = shellArgument(posix(relative(root, dir)));
+        const child = shellArgument(posix(relative(dir, root)));
+        return `Run from the monorepo root ${parent} (found ${config}). From here, run npx targeted-mutation doctor ${parent} ${child}`;
+      }
+    } catch {
+      // The parent directory may not be readable.
+    }
+  }
+}
+
+function vitestWarnings(runner: DoctorReport['runner'], configs: string[], scripts: string, browser: boolean, suggestion = 'Point --config at a configuration without browser mode if the sources allow it.'): DoctorWarning[] {
   const warnings: DoctorWarning[] = [];
   if (runner.version && /^[012]\./.test(runner.version)) {
     warnings.push({ code: 'vitest-version', level: 'warning', message: `Vitest ${printable(runner.version)} lacks onTestRunEnd, which the TMT reporter requires.`,
@@ -1206,7 +1334,7 @@ function vitestWarnings(runner: DoctorReport['runner'], configs: string[], scrip
   }
   if (browser) {
     warnings.push({ code: 'vitest-browser', level: 'warning', message: 'Browser mode is enabled. Install the configured browser (such as Chromium) before running tests. Each edit starts a fresh suite.',
-      suggestion: 'Point --config at a configuration without browser mode if the sources allow it.' });
+      suggestion });
   }
   if (globalSetup || disabled.has('fileParallelism')) {
     warnings.push({ code: 'vitest-shared-resources', level: 'info', message: 'The suite uses globalSetup or turns off fileParallelism, so one Vitest instance is open at a time. If tests share a database or port, --concurrency 1 keeps them apart.' });
@@ -1504,6 +1632,13 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const activePlaywrightConfig = options.config ?? suiteConfig;
   const configFiles = activePlaywrightConfig ? [activePlaywrightConfig] : runner.configFiles;
   const configs = configFiles.map(file => readText(resolve(root, file)));
+  const { config: vitestFile = defaultVitestConfig(runner.configFiles) } = options;
+  const externalTsconfigPreview = externalTsconfig(root);
+  const workspaceRootPreview = externalTsconfigPreview ? findWorkspaceRoot(root) : undefined;
+  const coveredByRootVitest = Boolean(workspaceRootPreview && runner.name === 'vitest' && !options.config &&
+    workspaceVitestCoversPackage(workspaceRootPreview, root, Number(String(runner.version ?? manifest.devDependencies?.vitest ?? manifest.dependencies?.vitest).match(/^[~^]?(\d+)\./)?.[1])));
+  const hint = runner.name === 'vitest' && !options.project?.length && vitestFile && !coveredByRootVitest
+    ? vitestProjectHint(root, vitestFile) : undefined;
   const configText = configs.map(withoutComments).join('\n');
   const scriptText = Object.values(manifest.scripts ?? {}).filter(script => typeof script === 'string').join('\n');
 
@@ -1597,7 +1732,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   }
   if (runner.name === 'unknown') {
     warnings.push({ code: 'runner-unknown', level: 'warning', message: 'No Vitest, node:test, e2e or Playwright setup was found in this directory.',
-      suggestion: manifest.workspaces ? 'This looks like a workspace root: run doctor on the package that holds the tests.' : 'Pass --runner vitest|node|playwright|e2e if the project uses one of them.' });
+      suggestion: workspaceRunnerHint(root) ?? (manifest.workspaces ? 'This looks like a workspace root: run doctor on the package that holds the tests.' : 'Pass --runner vitest|node|playwright|e2e if the project uses one of them.') });
   } else if (runner.installed === false) {
     warnings.push({ code: 'runner-not-installed', level: 'warning', message: `${runner.name === 'e2e' ? 'e2e' : runner.name === 'vitest' ? 'Vitest' : 'Playwright'} is not installed here.`, suggestion: 'Install the dependencies of the project first.' });
   }
@@ -1616,7 +1751,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     if (typecheck && (!runner.version || /^[45]\./.test(runner.version))) warnings.push({ code: 'vitest-typecheck', level: 'warning',
       message: 'Vitest typecheck.enabled prevents warm sessions. Analysis falls back to slower source-rewrite trials.',
       suggestion: typecheckAdvice });
-    warnings.push(...vitestWarnings(runner, configs, scriptText, browser));
+    warnings.push(...vitestWarnings(runner, configs, scriptText, browser || Boolean(hint), hint?.suggestion));
     if (/^3\./.test(runner.version ?? '') && estimate.edits > SMALL_SCOPE_EDITS) {
       warnings.push({ code: 'vitest-large-scope', level: 'info', message: `Vitest ${printable(runner.version)} starts a fresh suite for each of ${plural(estimate.edits, 'edit')}.`,
         suggestion: 'Start with one source file or use --shard 0/10.' });
@@ -1712,7 +1847,8 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   const explicitProjectFlags = supportsProject && options.project?.length
     ? options.project.flatMap(name => ['--project', name])
     : [];
-  const autoChromiumProject = runner.name === 'playwright' && !options.project?.length && !testArgs.length && !options.test?.length && activePlaywrightConfig
+  const autoSelect = !options.project?.length && !testArgs.length && !options.test?.length;
+  const autoChromiumProject = runner.name === 'playwright' && autoSelect && activePlaywrightConfig
     ? playwrightChromiumProject(resolve(root, activePlaywrightConfig))
     : undefined;
   const baseSelection = [
@@ -1722,9 +1858,10 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     ...testArgs.flatMap(file => ['--test', scoped(file)]),
     ...(pkgRel ? (options['copy-include'] ?? []).flatMap(file => ['--copy-include', scoped(file)]) : []),
   ];
+  const recommendation = autoSelect && hint ? [...baseSelection, '--project', hint.preferred] : baseSelection;
   const recommendedCopy = largeCopy && ignored.length
     ? copyFlags.map((arg, i) => copyFlags[i - 1] === '--copy-include' ? scoped(arg) : arg) : [];
-  const { selectedTest = tests[0], nextProject = projectArg, nextConfig, ...recommended } = recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection: baseSelection, autoProject: autoChromiumProject, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel, hasRootVitestConfig: Boolean(options.config || runner.configFiles.length > 0) });
+  const { selectedTest = tests[0], nextProject = projectArg, nextConfig, ...recommended } = recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection: recommendation, autoProject: autoChromiumProject, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel, hasRootVitestConfig: Boolean(options.config || runner.configFiles.length > 0) });
   if (selectionMismatch) {
     const message = 'No single Playwright configuration matches all requested tests and project filters.';
     warnings.push({ code: 'playwright-selection-mismatch', level: 'warning', message });

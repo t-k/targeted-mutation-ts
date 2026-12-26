@@ -401,8 +401,8 @@ try {
     }
     if (runValues.runner === 'e2e' && runValues.concurrency !== undefined) {
       if (Number(runValues.concurrency) !== 1) warnOrThrowConfigOption('concurrency', '--runner e2e runs serially and supports only --concurrency 1');
-    } else if (runValues.concurrency !== undefined && !vitestSession && !runValues.witnesses && runValues.runner !== 'node') {
-      warnOrThrowConfigOption('concurrency', '--concurrency applies to Vitest sessions, --runner node, and --witnesses, not to --audit or Playwright');
+    } else if (Number(runValues.concurrency) > 1 && !vitestSession && !runValues.witnesses && runValues.runner !== 'node') {
+      warnOrThrowConfigOption('concurrency', '--concurrency applies to Vitest sessions, --runner node, and --witnesses. --audit and Playwright support only --concurrency 1');
     }
     if (runValues['undo-changes'] && (runValues.since === undefined || runValues.witnesses)) {
       throw new Error('--undo-changes requires --since REV and does not apply to --witnesses');
