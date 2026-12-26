@@ -1116,9 +1116,8 @@ export function matchingTest(
         && isCompatibleTestHierarchy(source, test.slice(suiteDir.length));
     });
   const best = candidates.sort((a, b) =>
-    ((priority.get(b.test) ?? 0) & 1) - ((priority.get(a.test) ?? 0) & 1) ||
-    Number(b.imported) - Number(a.imported) ||
     (priority.get(b.test) ?? 0) - (priority.get(a.test) ?? 0) ||
+    Number(b.imported) - Number(a.imported) ||
     Number(b.sameName) - Number(a.sameName) ||
     Number(b.exactName) - Number(a.exactName) ||
     shared(b.test) - shared(a.test))[0];
@@ -1199,8 +1198,8 @@ function recommend({ root, testPriority, project, runner, tests, requested, esti
     const importCache = new Map<string, Set<string>>();
     const matches = entries.map(entry => ({ ...entry, test: matchingTest(entry.file, tests, testPriority, root, importCache, suiteDir) }));
     const withTest = matches.filter(entry => entry.test);
-    const confirmedPw = withTest.filter(entry => Boolean((testPriority.get(entry.test?.test ?? '') ?? 0) & 1));
-    const pool = confirmedPw.length ? confirmedPw : withTest;
+    const maxPriority = withTest.reduce((max, entry) => Math.max(max, testPriority.get(entry.test?.test ?? '') ?? 0), 0);
+    const pool = maxPriority > 0 ? withTest.filter(entry => (testPriority.get(entry.test?.test ?? '') ?? 0) === maxPriority) : withTest;
     const imports = pool.filter(entry => entry.test?.imported);
     return (imports.length ? imports : pool.length ? pool : matches).sort((a, b) =>
       (testPriority.get(b.test?.test ?? '') ?? 0) - (testPriority.get(a.test?.test ?? '') ?? 0) || distance(a) - distance(b) || (a.file < b.file ? -1 : 1))[0];
