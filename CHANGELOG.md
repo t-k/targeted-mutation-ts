@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.20.0
+
+### Added
+
+- **Single warm-session Vitest comparison recording (`TMT_VITEST_RECORDING=session`):** opt-in route that records comparison observations inside the Vitest warm session baseline and hands them to the planner via atomic `comparisons.json` / `extras.json` exchange (verified with `VitestRecordingHandoff.tla` and 11 negative counterexample models), eliminating the separate recording copy and baseline run while falling back cleanly on foreign realms (`vm`, child processes, workers), value caps, or recorder-only baseline failures.
+- **Compact JSON reports (`--compact-json` / `"compactJson": true`):** deduplicates repeated `reachedTests` entries into a top-level `testCatalog` with integer `reachedTestIds` indices (reducing large multi-test JSON reports by up to 96%) with lossless non-destructive fallback for unsupported rows and transparent expansion in `tmt explain` and `--skip-killed-from` (verified with `JsonCompact.tla`).
+- **Targeted regex global-flag rule (`replace-multiplicity/v1`):** mutates `str.replace(/.../g, ...)` by dropping the `g` flag (skipping single-match anchored patterns without `m` or top-level alternation) and reports `INPUT GAP` diagnostics when tests only exercise single-match inputs.
+- **Guard-based equivalence hints and low-confidence collection fallbacks:** `sequence-end/v1` marks guarded single-element `xs.length === 1 && xs[0]` accesses as `likely-equivalent`, `equality-constant/v1` recognizes truthiness-guarded `if (!x) return; x === ""` checks, and `nullish-fallback/v1` assigns `low` confidence to `x || {}` and `x || []` fallbacks.
+- **Detailed Vitest `timings` and `--runner node` timeout/fallback diagnostics:** JSON `timings` adds phase-level breakdowns (`sessionPrepareMs`, `typeCheckMs`, `sessionCopyMs`, `sessionStartMs`, `extrasWaitMs`, `trialRunMs`, `controlRunMs`, `cleanProbeMs`, `freshRunMs`, `recordingCopyMs`, `recordingStartMs`, `rewriteRunMs`); `--runner node` classifies timeouts into post-failure hangs, hook/async runtime error hangs, and silent hangs (`TimeoutEvidence.tla`), while isolated fallback summaries explain worker stop reasons (`late-error`, `open-handles`, `writes-files`, `own-process`, `changes-globals`, etc.) and suggest `--isolated-trials` when no warm trial ran.
+- **README Quick Start and sharper CLI/`doctor` guidance:** added a Quick Start section to `README.md`, improved `tmt doctor` exclusions for generated/benchmark/type-test files, prioritized `node:test` scripts over Vitest defaults, warned when `--test` narrows the suite, and added `--mutators standard` (`Did you mean "--mutators full"?`) and `--since` scope diagnostics.
+
+### Changed
+
+- **Faster Vitest warm sessions and `--runner node` trials:** scoped Vitest worker coverage and return-value capture per execution phase (`CapturePolicy`), cached per-file ASTs with `byteOffsets` in reachability analysis, and added early bail-out on `--runner node` trial test failures (verified with `NodeTrialEarlyBail.tla` and completed-file `testFile`-scoped inventory checks) so open-handle hangs after a failing test settle in ~0.3–1.4s instead of waiting for the full timeout.
+- **Replacement-aware baseline finding IDs:** baseline v2 `findingId` hashes now include normalized edit replacements (with automatic migration from legacy replacement-free baselines) to prevent sibling edits on the same expression from colliding.
+- **Default `--progress` during `--audit`:** `--audit` now enables stderr progress updates by default (suppressible with `--quiet` / `--no-progress`), and `Files:` summaries include 0-edit files (capped at 10) with Markdown cell escaping.
+
+### Fixed
+
+- **Targeted advice and deduplication accuracy:** required compound right-hand differences in `nullish-fallback/v1` advice with boolean-context truthy guidance, deduplicated strict `===`/`!==` right-operand drops, suppressed recursive discarded-value logical right drops, preserved external assertion advice when `returnValue.status === 'same'`, and summarized non-evaluated candidates in `--suggest-assertions`.
+- **`--runner node` trial classification, adaptive `--audit` timeouts, and CommonJS todos:** classified module-load plain `Error` throws as `killed` (keeping syntax/transform/loader errors as `error`), applied adaptive trial timeouts under `--runner node --audit` while preserving `--baseline-timeout`, and walked to the nearest `package.json` when emitting CommonJS `--emit-todos` outputs for `.js`/`.cjs`.
+- **Actionable error recovery:** `Source file not found` suggests nearest matching files (`Did you mean ...`), and `tmt doctor` detects unsupported Jest / `tsdx` suites with clear guidance.
+
 ## 0.19.1
 
 ### Fixed
