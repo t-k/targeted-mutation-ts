@@ -19,6 +19,7 @@ interface TargetedMeta {
   pureRight?: boolean;
   rightFalsy?: string;
   possibleFalsy?: string[];
+  collectionFallback?: boolean;
   key?: string;
   boundKind?: string;
   pruned?: string;
@@ -85,6 +86,7 @@ interface SeenAgreement {
 }
 
 export interface GapDiagnostic extends DiagnosticRecord {
+  collectionFallback?: boolean;
   site?: string;
   expression?: string;
   missing?: string;
@@ -161,6 +163,7 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
   if (rule === rules.prefixSubstring) {
     return `a test in which ${side} contains the ${operator === 'startsWith' ? 'prefix somewhere other than the start' : 'suffix somewhere other than the end'}`;
   }
+  if (rule === rules.replaceMultiplicity && form === 'dropGlobal') return `a test in which the pattern matches at least twice in ${side}`;
   if (rule === rules.replaceMultiplicity) return `a test in which ${side} contains the searched text more than once`;
   if (rule === rules.clampBound) {
     return `a test in which the value ${boundKind === 'upper' ? 'exceeds the upper' : 'falls below the lower'} clamp bound of \`${clip(expression)}\``;
@@ -293,7 +296,7 @@ function withoutOption({ option, left }: TargetedMeta, tests: GapTest[]): string
 export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDiagnostic | null {
   const mutant = mutantInput as MutantInput & GapMutant;
   const seen = seenInput as SeenAgreement | null | undefined;
-  if (!mutant.targeted || mutant.status !== 'survived' || (!seen && !advice[mutant.mutatorName])) return null;
+  if (!mutant.targeted || mutant.status !== 'survived' || (!seen && mutant.targeted.form !== 'dropGlobal' && !advice[mutant.mutatorName])) return null;
   const baseRule = String(mutant.mutatorName ?? '').replace(/\/v\d+$/, '');
   const colSuffix = Number.isInteger(mutant.location?.column) && mutant.location!.column > 0
     ? `@${mutant.location!.column}`
@@ -310,6 +313,7 @@ export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDi
     : undefined;
   const common = {
     site: mutant.id, location: mutant.location, rule: mutant.mutatorName, expression: mutant.original,
+    ...(mutant.targeted.collectionFallback ? { collectionFallback: true } : {}),
     ...(mutant.mutatorName === 'ignored-operand/v1' && mutant.targeted?.form === 'left' && Array.isArray(mutant.targeted.leftSpan) ? {
       leftSpan: mutant.targeted.leftSpan,
       logicalOperator: mutant.targeted.operator,
@@ -337,6 +341,11 @@ export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDi
       : seen && !seen.realCopy && seen.nonPlain ? advice.spreadCoercion
         : advice[rules.copy];
     return { kind: 'ASSERTION GAP', ...common, advice: note };
+  }
+  if (mutant.targeted.form === 'dropGlobal') {
+    const missing = missingInput(mutant.targeted, mutant.original, mutant.mutatorName, mutant.replacement);
+    return { kind: 'INPUT GAP', ...common, uncertain: true, missing,
+      advice: `add ${missing} or assert the full replacement result` };
   }
   if (!seen) return { kind: 'ASSERTION GAP', ...common, advice: advice[mutant.mutatorName] };
   const inapplicable = seen.nonPlain && !seen.realCopy && !seen.differing.length && !seen.outside ? inapplicableReason(mutant.targeted) : undefined;

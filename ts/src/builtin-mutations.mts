@@ -1352,7 +1352,13 @@ export function collectMutations(
         ...(operator === '===' || operator === '!==' ? { strictEquality: true } : {}),
       };
       edit(targetedRules.constant, 'true', `(${left}, ${right}, true)`, meta);
-      edit(targetedRules.constant, 'false', `(${left}, ${right}, false)`, meta);
+      edit(targetedRules.constant, 'false', `(${left}, ${right}, false)`, {
+        ...meta,
+        ...(operator === '===' && guardedEmptyString(node) ? {
+          equivalenceHint: 'likely-equivalent',
+          equivalenceReason: 'the preceding guard exits for every falsy value, including the empty string',
+        } : {}),
+      });
       // typeof never returns an empty string. Only share a selected, non-ignored pure constant.
       if (activeConstants.has(`${begin(node)}:${node.end}:${operator === '!=' || operator === '!=='}`)) {
         const a = strip(node.left);
@@ -1426,8 +1432,10 @@ export function collectMutations(
       if (typeEquivalence?.isNullishFallbackEquivalent?.(begin(leftNode), leftNode.end, rightFalsy)) return;
       const possibleFalsy = typeEquivalence?.possibleNullishFallbackFalsy?.(begin(leftNode), leftNode.end) ?? null;
       const constTableName = operator === '??' ? findNonFalsyConstTableName(leftNode) : null;
+      const fallback = withoutTypeAssertion(node.right);
       const fallbackMore = {
         ...more,
+        ...(operator === '||' && (ts.isObjectLiteralExpression(fallback) || ts.isArrayLiteralExpression(fallback)) ? { collectionFallback: true } : {}),
         ...(rightFalsy ? { rightFalsy } : {}),
         ...(possibleFalsy?.length ? { possibleFalsy } : {}),
         ...(constTableName ? {
@@ -1633,6 +1641,22 @@ export function collectMutations(
       Boolean(c.name && ts.isIdentifier(c.name) && c.name.text === expectedName);
   }
 
+  function hasTopLevelAlternative(pattern: string, unicodeSets: boolean): boolean {
+    let groups = 0;
+    let classes = 0;
+    for (let i = 0; i < pattern.length; i++) {
+      const ch = pattern[i];
+      if (ch === '\\') i++;
+      else if (ch === '[' && (!classes || unicodeSets)) classes++;
+      else if (classes) {
+        if (ch === ']') classes--;
+      } else if (ch === '(') groups++;
+      else if (ch === ')') groups--;
+      else if (ch === '|' && !groups) return true;
+    }
+    return false;
+  }
+
   function hasUnescapedTrailingDollar(pattern: string): boolean {
     if (!pattern.endsWith('$')) return false;
     let slashes = 0;
@@ -1798,6 +1822,18 @@ export function collectMutations(
         lengthOneHint);
     } else if ((name === 'startsWith' || name === 'endsWith') && args.length === 1 && !staysInPlace(args[0])) {
       probed(node, name, [callee.expression, args[0]])(targetedRules.prefixSubstring, 'includes', rename(node, callee.name, 'includes'));
+    } else if (name === 'replace' && args.length === 2 && ts.isRegularExpressionLiteral(strip(args[0]))) {
+      const literal = strip(args[0]);
+      const raw = source(literal);
+      const close = raw.lastIndexOf('/');
+      const pattern = raw.slice(1, close);
+      const flags = raw.slice(close + 1);
+      if (!flags.includes('g') || flags.includes('y')) return;
+      if (!flags.includes('m') && (pattern.startsWith('^') || hasUnescapedTrailingDollar(pattern)) &&
+          !hasTopLevelAlternative(pattern, flags.includes('v'))) return;
+      add(targetedRules.replaceMultiplicity, literal, raw.slice(0, close + 1) + flags.replace('g', ''), undefined, {
+        targeted: { operator: 'regexReplace', form: 'dropGlobal', left: source(callee.expression) },
+      });
     } else if ((name === 'replace' || name === 'replaceAll') && args.length === 2 && !ts.isRegularExpressionLiteral(strip(args[0])) &&
         !isGlobalRegExp(args[0]) && !staysInPlace(args[0]) && !staysInPlace(args[1])) {
       const swapped = name === 'replace' ? 'replaceAll' : 'replace';
@@ -2327,6 +2363,24 @@ export function collectMutations(
     return found;
   }
 
+  function guardedEmptyString(node: TsNode): boolean {
+    const left = strip(node.left);
+    const right = strip(node.right);
+    const subject = ts.isIdentifier(left) ? left : right;
+    const literal = subject === left ? right : left;
+    if (!ts.isStringLiteral(literal) || literal.text !== '' || !ts.isIdentifier(subject) || !isSafeGuardIdentifier(subject)) return false;
+    const [stmt, child] = up(node);
+    if (!(ts.isReturnStatement(stmt) || ts.isExpressionStatement(stmt) || ts.isIfStatement(stmt)) || stmt.expression !== child ||
+        !ts.isBlock(stmt.parent)) return false;
+    const statements = stmt.parent.statements;
+    const guard = statements[statements.indexOf(stmt) - 1];
+    if (!guard || !ts.isIfStatement(guard) || guard.elseStatement || !alwaysExits(guard.thenStatement)) return false;
+    const condition = strip(guard.expression);
+    if (!ts.isPrefixUnaryExpression(condition) || condition.operator !== K.ExclamationToken) return false;
+    const value = strip(condition.operand);
+    return ts.isIdentifier(value) && value.text === subject.text;
+  }
+
   function lengthOneGuardHint(receiverNode: TsNode, accessNode: TsNode): Record<string, string> | undefined {
     if (insideWith(accessNode)) return undefined;
     const recv = strip(receiverNode);
@@ -2395,6 +2449,15 @@ export function collectMutations(
       scan(body);
       return escaped;
     };
+
+    // Only accept the first evaluation on the right, before any possible intervening effect.
+    let [and, rhs] = up(accessNode);
+    if (isBinary(and) && and.left === rhs && ['===', '!=='].includes(operatorOf(and) ?? '')) [and, rhs] = up(and);
+    if (ts.isBinaryExpression(and) && operatorOf(and) === '&&' && and.right === rhs) {
+      const check = strip(and.left);
+      if (ts.isBinaryExpression(check) && operatorOf(check) === '===' && isLengthCheck(check, targetName, false) &&
+          !hasPriorAliasOrEscape(begin(check)) && !mayMutateOrShadowTarget(check, targetName)) return hint;
+    }
 
     // Walk enclosing statements/blocks within the same function without crossing function boundaries.
     let child = accessNode;

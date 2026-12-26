@@ -241,7 +241,7 @@ An endless loop costs the time limit twice, once in the shared process (5 times 
 | `copy-dropped/v1` | `[...list]`, `{ ...record }` as the whole literal | `(list)`, `(record)` | the tests change the copy and look at the original, compare the two objects, or rely on converting a non-array iterable / non-plain object |
 | `spread-property-drop/v1` | `{ ...base, k1: v1, k2: v2 }` (single leading spread, static non-`__proto__` keys) | drop one explicit property at a time | `base[k]` is missing or differs from `v` under `Object.is` (impure same-value initializers are reported as uncertain) |
 | `prefix-to-substring/v1` | `s.startsWith(p)`, `s.endsWith(p)` | `s.includes(p)` | `s` contains `p` somewhere other than the start or end |
-| `replace-multiplicity/v1` | `s.replace(a, b)`, `s.replaceAll(a, b)` where `a` is text | the other of the two | `s` contains the searched text more than once |
+| `replace-multiplicity/v1` | `s.replace(a, b)`, `s.replaceAll(a, b)` where `a` is text, or `s.replace(/pattern/g, b)` | swap the methods for text or remove the regex flag `g` | the text or pattern matches at least twice in `s` |
 | `clamp-bound/v1` | `Math.min(Math.max(x, lo), hi)`, `Math.max(Math.min(x, hi), lo)` | drop the outer (or literal inner) clamp bound | `x` above the dropped upper bound or below the dropped lower bound |
 | `literal-set-prune/v1` | `[v1, v2, ...].includes(x)` (2–16 primitive literals) | remove the last literal that is unique under SameValueZero; one edit stands for the whole list | `x` matches the removed element |
 | `merge-precedence/v1` | `{ ...a, ...b }` | `{ ...b, ...a }` | `a` and `b` share an own key (string or Symbol) with different values |

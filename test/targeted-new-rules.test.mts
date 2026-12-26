@@ -223,7 +223,7 @@ function f() { return makeObj().startsWith(arg()); }
   assert.deepEqual([...customRes], [42, 'TypeError', true, 0]);
 });
 
-test('prefix-to-substring and replace-multiplicity skip RegExp literals and unsupported call shapes', () => {
+test('method swaps skip RegExp literals and unsupported call shapes', () => {
   for (const snippet of [
     'const f = (s) => s.startsWith("a", 1);',
     'const f = (s) => s?.startsWith("a");',
@@ -233,7 +233,7 @@ test('prefix-to-substring and replace-multiplicity skip RegExp literals and unsu
     'const f = (s) => s.replace("a");',
   ]) {
     const { mutants } = render(snippet);
-    assert.equal(mutants.filter(m => m.mutatorName === targetedRules.prefixSubstring || m.mutatorName === targetedRules.replaceMultiplicity).length, 0, snippet);
+    assert.equal(mutants.filter(m => m.mutatorName === targetedRules.prefixSubstring || (m.mutatorName === targetedRules.replaceMultiplicity && m.targeted?.form !== 'dropGlobal')).length, 0, snippet);
   }
 });
 

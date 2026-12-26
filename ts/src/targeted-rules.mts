@@ -20,7 +20,7 @@ const table = {
   copy: { id: 'copy-dropped/v1', summary: 'the original in place of its copy' },
   spreadDrop: { id: 'spread-property-drop/v1', summary: 'an object spread update without one of its properties' },
   prefixSubstring: { id: 'prefix-to-substring/v1', summary: 'includes for startsWith and endsWith' },
-  replaceMultiplicity: { id: 'replace-multiplicity/v1', summary: 'replaceAll for replace' },
+  replaceMultiplicity: { id: 'replace-multiplicity/v1', summary: 'replace one match instead of all, or all instead of one' },
   clampBound: { id: 'clamp-bound/v1', summary: 'a Math.min/Math.max clamp without one bound' },
   literalSetPrune: { id: 'literal-set-prune/v1', summary: '[...].includes(x) without one literal' },
   mergePrecedence: { id: 'merge-precedence/v1', summary: '{ ...b, ...a } for { ...a, ...b }' },

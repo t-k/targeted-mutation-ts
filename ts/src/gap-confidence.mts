@@ -4,6 +4,7 @@ export type Confidence = 'high' | 'medium' | 'low';
 
 interface JudgedGap {
   kind?: unknown;
+  collectionFallback?: boolean;
   equivalenceHint?: unknown;
   note?: unknown;
   ignoreSelector?: unknown;
@@ -22,6 +23,7 @@ export function confidenceOf(gap: JudgedGap): { confidence: Confidence; confiden
   if (gap.strengthens) return judged('high', 'a value the test can see changes with the edit, and the test passes');
   if (gap.equivalenceHint || (gap.note && gap.ignoreSelector)) return judged('low', 'the edit may change nothing a test can see');
   if (gap.returnValue?.status === 'same') return judged('low', 'the difference disappears inside the function: it returns the same with the edit (side effects are not compared)');
+  if (gap.kind === 'INPUT GAP' && gap.collectionFallback) return judged('low', 'fallback is an object or array literal and primitive falsy inputs may be outside the caller contract');
   if (gap.uncertain) return judged('low', 'the recording cannot tell whether a test already has the input');
   if (gap.kind === 'INPUT GAP' && (gap.witness || gap.untestedInputs)) return judged('high', 'every evaluation was recorded, and none has the named input');
   return judged('medium', gap.kind === 'INPUT GAP' ? 'no recorded evaluation tells the edit from the original'
