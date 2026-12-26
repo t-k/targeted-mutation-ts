@@ -103,6 +103,7 @@ npx targeted-mutation analyze src/cart.ts          # selected files, directories
 npx targeted-mutation analyze --lines src/cart.ts:10-40
 npx targeted-mutation analyze --since origin/main  # edits on lines changed since a revision (also flags weakened tests)
 npx targeted-mutation analyze --since origin/main --no-related    # run every test file, not the related ones first (Vitest)
+npx targeted-mutation analyze --project main . src                # run only a named Vitest project (repeatable; also Playwright/e2e)
 npx targeted-mutation analyze --since origin/main --undo-changes  # also: which changes do the tests pass without?
 npx targeted-mutation analyze --suggest-assertions # also: the exact value a weak assertion should compare with (Vitest)
 npx targeted-mutation analyze --mutators full      # full built-in StrykerJS-compatible mutation set (no StrykerJS required)

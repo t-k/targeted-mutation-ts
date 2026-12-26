@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.19.0
+
+### Added
+
+- **Vitest `--project <name>` support:** filter Vitest runs, `--related` discovery, `--audit`, `--suggest-assertions`, and `tmt doctor` to one or more Vitest projects (including wildcards and `!` negations), so selecting a Node project in a monorepo alongside a `browser` project keeps warm sessions active.
+- **Per-worker single-copy reuse for source-rewrite runs (`--audit` and Node fallback):** Vitest and `node:test` source-rewrite workers reuse one clean trial copy per worker by restoring only the mutated source file between trials (verified with `CopyReuse.tla`, module-cache isolation, original-source change checks, and automatic retirement/permission recovery on dirty or errored runs), cutting copy overhead dramatically on large repositories.
+- **Source reachability probe & prebuilt-bundle detection for Playwright and `e2e`:** when Playwright falls back with `no-runtime-switch-observations` or when `--runner e2e` encounters a prebuilt server (`next start`, `vite preview`, etc.), a single reachability probe detects unreached bundles early, warns immediately to `stderr`, marks affected mutants `unevaluated` (`incomplete`, exit code `3`), and avoids wasting trials; `tmt doctor` also warns on prebuilt serve commands and monorepo `dist` exports.
+- **Richer `explain`, `doctor`, and CLI diagnostics:**
+  - `explain` supports `/` boundary suffix path lookup (e.g. `explain file.ts:23`), suggests up to 3 nearest mutation lines when a queried line has none, and prints a concise 1-line usage error when the ID is omitted.
+  - Text and Markdown reports suggest `--timeout` / `--concurrency` when timeouts account for ≥50% of trial time, group repeated identical `baseline_error` messages, display top `node` isolated-fallback test files and reasons (`trials.isolatedReasons`), show the first sanitized error line on `workerStops`, and warn when all target files are unloaded (`unloadedFiles`).
+  - `tmt doctor` detects Vitest `projects` globs (with symlink realpath guards and child `dir`/`include`), prefers AST-verified direct imports and PascalCase/kebab-case stem matches, filters runnable Playwright configs via AST, suggests `--project chromium` for multi-browser Playwright configs, respects `e2e.config.*` `tests` globs, and guides source-less monorepo E2E/subpackage setups.
+
+### Changed
+
+- **Streaming `--checkpoint` on `--runner node`:** completed trials are flushed immediately to the JSONL checkpoint file (surviving `SIGKILL`/OOM) with full diagnostics, without persisting `unevaluated` or `inapplicable` outcomes, and without leaking internal fields into JSON output; `--audit --checkpoint` warns once on `stderr`, sets `resumed: false, reused: 0`, and appends fresh audit outcomes.
+- **Adaptive `--runner node` trial timeouts and improved browser ETA:** `--runner node` caps per-trial timeouts from measured durations of the tests that actually reach each edit (bounded by `[5s, suiteTimeout]`); Playwright warm ETA accounts for control runs and fixed overhead (without double-counting `serverStatic`), and `e2e` initial ETA accounts for failure assertion wait time.
+- **`full` and `targeted` deduplication (without affecting `standard` StrykerJS parity):** `full` deduplicates pure `typeof` string/template empty-string mutations, `while (true)` `BooleanLiteral` duplicates of `ConditionalExpression`, and pure `.length`/`.size`/`.byteLength` equality duplicates; `targeted` `arithmetic-swap/v1` skips equivalent `*` ↔ `/` swaps when the right-hand side is always `±1`.
+- **Consistent browser & CLI option validation:** `--runner e2e --audit` executes each mutant once instead of twice; `--runner e2e --deterministic` and `--runner node --deterministic` warn once on `stderr`; `--runner e2e --isolated-trials` explains why it is unnecessary; `--witnesses --list` exits with code `1`; framework config files (`astro.config.*`, `next.config.*`, etc.) are excluded from default auto-discovery.
+
+### Fixed
+
+- **Vitest warm session reliability (`--concurrency 1` and Testing Library auto-cleanup):** preserved external-module hooks (such as `@testing-library/react` / `@testing-library/vue` `afterEach(cleanup)`) in their exact original registration order across warm runs without duplicating local hooks; stopped mistaking TMT's own `--concurrency 1` `fileParallelism: false` override for a user shared-resource config so a single infinite-loop mutant no longer aborts the entire session; made `firstErrorLine` exception-safe for `Object.create(null)` throws.
+- **Vitest `--shard`, `--test`, `--related`, and `--audit` parity:** kept sharded comparison boundary/threshold mutations in warm sessions (eliminating 7×–8× shard slowdowns); enforced exact `--test` file matching across Vitest CLI, `assertion-session`, and `weakened-session` so suffix-colliding siblings (e.g. `formatDistance/test.ts` vs `intlFormatDistance/test.ts`) are never pulled in; classified `describe()`-time runtime throws and mixed failure + worker OOM runs consistently as `killed`; returned structured `baseline_error` with external-`tsconfig` hints when `--related` fails; skipped baselines on empty shards across all runners; ignored deprecated `vitest.workspace.*` on Vitest 4+.
+- **`--runner node` & `--runner e2e` trial accuracy:** classified failed-parent missing subtests and late `uncaughtException`/`unhandledRejection` failures as `killed` on `node:test`; scoped `--runner node --shard` instrumentation to sharded sites (preventing out-of-shard files from appearing in `unloadedFiles`); classified early-exiting `APP_UNREACHABLE` crashes on `e2e` as `error` (not `timeout`) and adapted startup hints for `server()` configs; marked errored browser `--audit-ignores` trials `incomplete` and audited non-comparison `tmt:ignore` sites on source-rewrite paths.
+- **Scoped baselines, `doctor` shell quoting, and TypeScript 7 hints:** included `--related` in baseline `scopeDigest` (preserving legacy compatibility); used bash 3.2-compatible 3-digit octal ANSI-C escapes in `shellArgument`; added `typescript@6` guidance alongside reinstall instructions when TypeScript 7 is loaded without the bundled compiler.
+
 ## 0.18.0
 
 ### Added
