@@ -1,6 +1,7 @@
+import type { NodeTestEvent } from './node-test.mjs';
 import { workspaceName } from './vitest-reporter.mjs';
 import { pathToFileURL } from 'node:url';
-import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 
 // The events of `node:test` in the form that `classifyNodeTestEvents` reads. The runner of a trial in processes of
@@ -101,6 +102,44 @@ export const lateTestError = /triggered an (?:uncaughtException|unhandledRejecti
 // Check every chunk before the runner discards the middle of long diagnostics.
 export const environmentError = /\b(?:EADDRINUSE|EADDRNOTAVAIL|ECONNREFUSED|ECONNRESET|ECONNABORTED|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|EMFILE|ENFILE|ENOSPC|ENOMEM|EAGAIN|ENOENT|EACCES|EPERM|EROFS|EIO|EISDIR|ENOTDIR|EBUSY|ERR_DLOPEN_FAILED|ERR_UNKNOWN_BUILTIN_MODULE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PACKAGE_[A-Z_]+|ERR_UNSUPPORTED_DIR_IMPORT|ERR_UNKNOWN_FILE_EXTENSION|Cannot find (?:module|package)|SyntaxError|TSError|TransformError|Unable to compile TypeScript|(?:Transform|Build) failed with \d+ errors?|socket hang up|out of memory)\b/i;
 
+// Failures `node:test` attributes to a test or suite although no assertion in its body rejected.
+export const runtimeFailureTypes = new Set(['hookFailed', 'uncaughtException', 'unhandledRejection']);
+
+// A supervisor timeout can terminate the runner before it publishes the final report.
+// Empty markers retain only the kind of failure, once per file. Report replay uses the same logic in memory.
+export function timeoutRecorder(report?: string) {
+  const seen = new Set<string>();
+  let timedOut = false;
+  function record(entry?: Pick<NodeTestEvent, 'type' | 'testType' | 'todo' | 'skip' | 'error'>) {
+    if (timedOut) return;
+    if (entry?.error?.failureType === 'testTimeoutFailure') {
+      timedOut = true;
+      return;
+    }
+    if (entry && (entry.type !== 'test:fail' || entry.todo !== undefined || entry.skip !== undefined)) return;
+    const kind = entry?.error?.failureType;
+    const runtime = !entry || (kind !== undefined && runtimeFailureTypes.has(kind));
+    if (!runtime && (entry.testType !== 'test' || entry.error?.exitCode !== undefined || entry.error?.signal ||
+      kind === 'cancelledByParent' || kind === 'subtestsFailed')) return;
+    const suffix = runtime ? '.runtime' : '.failure';
+    if (seen.has(suffix)) return;
+    seen.add(suffix);
+    if (!report) return;
+    try { writeFileSync(report + suffix, ''); } catch { /* Diagnostics must not interrupt the run. */ }
+  }
+  record.resetFile = () => {
+    if (timedOut) return;
+    if (report) {
+      for (const suffix of seen) {
+        try { rmSync(report + suffix, { force: true }); } catch { /* Best-effort diagnostics. */ }
+      }
+    }
+    seen.clear();
+  };
+  record.snapshot = () => ({ timedOut, priorFailure: seen.has('.failure'), priorRuntimeError: seen.has('.runtime') });
+  return record;
+}
+
 // Trial entry point. The supervisor owns process-group cleanup, including escalation to SIGKILL.
 async function runTrial(manifestPath: string) {
   const { run } = await import('node:test');
@@ -108,6 +147,7 @@ async function runTrial(manifestPath: string) {
     workspace: string; files: string[]; timeout: number; report: string; bail?: boolean; execArgv?: string[];
   };
   const workspace = canonicalPath(root);
+  const recordTimeoutEvidence = timeoutRecorder(report);
   const events: Array<RunnerEventEntry | Record<string, unknown>> = [];
   const stderr = new Map<string, string>();
   const environmentFiles = new Set<string>();
@@ -120,6 +160,7 @@ async function runTrial(manifestPath: string) {
   let fileHasFailedTest = false;
 
   function finishFile() {
+    recordTimeoutEvidence.resetFile();
     clearTimeout(timer);
     timer = undefined;
     suspectFailure = false;
@@ -164,6 +205,7 @@ async function runTrial(manifestPath: string) {
           }
           stderr.set(file, text.length <= 2000 ? text : text.slice(0, 1000) + '\n' + text.slice(-1000));
         } else if (type === 'test:diagnostic' && lateTestError.test(data.message)) {
+          recordTimeoutEvidence();
           events.push({ type, file: normalizeFile(workspace, data.file), message: data.message });
         } else if (type === 'test:summary') {
           if (!data.file) passed = data.success;
@@ -176,10 +218,12 @@ async function runTrial(manifestPath: string) {
           const entry = serializeTestEvent(workspace, type, data);
           if (type === 'test:start' && suites.has(location(data))) entry.testType = 'suite';
           events.push(entry);
-          if (type !== 'test:fail' || entry.todo !== undefined || entry.skip !== undefined) continue;
+          if (type !== 'test:fail') continue;
+          recordTimeoutEvidence(entry);
+          if (entry.todo !== undefined || entry.skip !== undefined) continue;
           const error = entry.error;
           const kind = error?.failureType;
-          const runtime = kind === 'hookFailed' || kind === 'uncaughtException' || kind === 'unhandledRejection';
+          const runtime = (kind !== undefined && runtimeFailureTypes.has(kind));
           runtimeFailure ||= runtime;
           const cause = (data.details?.error as { cause?: { name?: string } })?.cause;
           suspectFailure ||= environmentError.test([cause?.name, error?.code, error?.message].join(' '));

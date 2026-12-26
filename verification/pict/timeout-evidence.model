@@ -1,0 +1,3 @@
+Mode: baseline, trial
+Evidence: hookFailed, unhandledRejection, testCodeFailure, diagnostic
+Position: before, completed, after

@@ -426,3 +426,61 @@ test('changed scope hints follow advice and bound files and ranges on one line',
     assert.equal(hints[1].split(':').at(-1), (ranges === 1 ? '1' : '1,3,5,7,9,11,13,15') + (ranges > 8 ? ' (+1 more)' : ''));
   }
 });
+
+test('isolated fallback explains worker problems and suggests isolation only when no warm trial ran', () => {
+  for (const [reason, explanation] of Object.entries({
+    'late-error': 'uncaughtException/unhandledRejection after a test finished',
+    'open-handles': 'active timers or handles left open',
+    'writes-files': 'modified workspace files',
+    'child-process': 'spawned a subprocess or worker',
+    port: 'bound a network socket',
+    'vm-context': 'created a separate VM context',
+    'changes-globals': 'tests modify global state',
+  })) {
+    for (const inWorker of [0, 1]) {
+      const text = renderText({ ...reports.Clean, trials: { isolated: 1, inWorker, fallbackReasons: { [reason]: 1 } } });
+      assert.ok(text.includes(`Isolated fallback (1 edit): 1 ${reason} (${explanation}).`), text);
+      assert.equal(text.includes('--isolated-trials'), inWorker === 0);
+    }
+  }
+});
+
+test('unknown fallback reasons cannot inject terminal controls', () => {
+  let seed = 12345;
+  const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+  for (let i = 0; i < 100; i++) {
+    const controls = Array.from({ length: 8 }, () => {
+      const code = next() % 65;
+      return String.fromCharCode(code < 32 ? code : code + 95);
+    }).join('');
+    const reason = `unknown${controls}\x1b[31mend`;
+    const text = renderText({ ...reports.Clean, trials: { isolated: 1, inWorker: 0, fallbackReasons: { [reason]: 1 } } });
+    assert.match(text, /Isolated fallback \(1 edit\): 1 unknown[^\p{Cc}]*end\./u);
+    assert.doesNotMatch(text, /--isolated-trials/);
+  }
+});
+
+test('isolated fallback keeps stop details, counts and legacy hints', () => {
+  for (const reason of ['worker-stopped', 'cannot-run-again', 'control-differs', 'server-restart-limit']) {
+    const trials = { inWorker: 0, isolated: 3, fallbackReasons: { [reason]: 1, other: 2 }, workerStopReasons: { closed: 1 } };
+    const detail = reason === 'worker-stopped' ? ' (1 edit after closed)' : '';
+    assert.ok(renderText({ ...reports.Clean, trials }).includes(`Isolated fallback (3 edits): 2 other, 1 ${reason}${detail}. Use --isolated-trials to skip warm attempts.`));
+  }
+});
+
+test('isolated fallback requires both edits and reasons and orders ties by name', () => {
+  for (const trials of [{ isolated: 0, fallbackReasons: { port: 1 } }, { isolated: 1 }]) {
+    assert.doesNotMatch(renderText({ ...reports.Clean, trials }), /Isolated fallback/);
+  }
+  const trials = { isolated: 4, inWorker: 0, fallbackReasons: { zebra: 1, alpha: 1, middle: 2 } };
+  assert.match(renderText({ ...reports.Clean, trials }), /Isolated fallback \(4 edits\): 2 middle, 1 alpha, 1 zebra\./);
+});
+
+test('worker stop details stay on one line and own-process needs no isolation hint', () => {
+  const trials = { isolated: 1, inWorker: 0, fallbackReasons: { 'worker-stopped': 1 },
+    workerStopReasons: { 'a\nb\tc\x1b[31md\u2028e\u2029f': 1 } };
+  assert.ok(renderText({ ...reports.Clean, trials }).includes('1 edit after a b cd e f'));
+  const own = renderText({ ...reports.Clean, trials: { isolated: 1, inWorker: 0, fallbackReasons: { 'own-process': 1 } } });
+  assert.match(own, /own-process \(tests need their own process\)/);
+  assert.doesNotMatch(own, /--isolated-trials/);
+});

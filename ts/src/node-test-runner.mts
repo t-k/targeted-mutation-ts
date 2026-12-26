@@ -1,19 +1,19 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { run } from 'node:test';
-import { canonicalPath, environmentError, lateTestError, isTestEvent, normalizeFile, serializeTestEvent, type RunnerEventEntry } from './node-test-events.mjs';
+import { canonicalPath, environmentError, lateTestError, isTestEvent, normalizeFile, runtimeFailureTypes, serializeTestEvent, timeoutRecorder, type RunnerEventEntry } from './node-test-events.mjs';
 
 const manifestPath = process.argv[2];
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
 const workspace = canonicalPath(manifest.workspace);
 const files = Array.isArray(manifest.files) ? manifest.files : [];
 const reportPath = manifest.report;
+const recordTimeoutEvidence = timeoutRecorder(reportPath);
 const timeout = typeof manifest.timeout === 'number' && manifest.timeout > 0 ? manifest.timeout : undefined;
 const execArgv = Array.isArray(manifest.execArgv) && manifest.execArgv.length ? manifest.execArgv : undefined;
 
 // One run per file, in the given order, until a file fails: a trial needs one failure, not all of them.
 const bail = manifest.bail === true && files.length > 0;
 
-const RUNTIME_FAILURES = new Set(['hookFailed', 'uncaughtException', 'unhandledRejection']);
 const events: Array<RunnerEventEntry | Record<string, unknown>> = [];
 const stderrByFile = new Map<string, string>();
 const environmentFiles = new Set<string>();
@@ -36,6 +36,7 @@ async function runFiles(selected: string[]): Promise<{ summary: RunSummary | nul
   });
   for await (const { type, data } of stream) {
     if (type === 'test:diagnostic' && lateTestError.test(data.message)) {
+      recordTimeoutEvidence();
       events.push({ type, file: normalizeFile(workspace, data.file), message: data.message });
       continue;
     }
@@ -52,6 +53,7 @@ async function runFiles(selected: string[]): Promise<{ summary: RunSummary | nul
       if (!data.file) {
         ownSummary = { success: Boolean(data.success), counts: { ...data.counts } };
       } else {
+        recordTimeoutEvidence.resetFile();
         events.push({
           type: 'test:file-summary',
           file: normalizeFile(workspace, data.file),
@@ -65,7 +67,8 @@ async function runFiles(selected: string[]): Promise<{ summary: RunSummary | nul
     if (!isTestEvent(type)) continue;
     const entry = serializeTestEvent(workspace, type, data);
     // Node 22 and 24 count a file whose suite failed in an `after` hook as successful.
-    if (type === 'test:fail' && entry.todo === undefined && RUNTIME_FAILURES.has(entry.error?.failureType ?? '')) runtimeFailure = true;
+    if (type === 'test:fail' && entry.todo === undefined && runtimeFailureTypes.has(entry.error?.failureType ?? '')) runtimeFailure = true;
+    if (type === 'test:fail') recordTimeoutEvidence(entry);
     events.push(entry);
   }
   return { summary: ownSummary, failed: ownSummary?.success !== true || runtimeFailure };

@@ -1,0 +1,6 @@
+Mode	Evidence	Position
+baseline	hookFailed	before
+trial	hookFailed	before
+baseline	testCodeFailure	completed
+trial	hookFailed	after
+baseline	testCodeFailure	after

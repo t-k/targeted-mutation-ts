@@ -1,0 +1,14 @@
+Mode	Evidence	Position
+baseline	hookFailed	before
+trial	hookFailed	before
+baseline	testCodeFailure	completed
+trial	hookFailed	after
+baseline	testCodeFailure	after
+baseline	diagnostic	before
+trial	unhandledRejection	after
+trial	testCodeFailure	before
+baseline	unhandledRejection	before
+trial	unhandledRejection	completed
+trial	diagnostic	completed
+trial	hookFailed	completed
+baseline	diagnostic	after

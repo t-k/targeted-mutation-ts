@@ -1002,6 +1002,19 @@
       "expect": "violation",
       "deadlock": true,
       "violates": "ObservedBeforeResult"
+    },
+    {
+      "cfg": "TimeoutEvidence.cfg",
+      "module": "TimeoutEvidence.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "TimeoutEvidenceUnfrozen.cfg",
+      "module": "TimeoutEvidence.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "FrozenEvidence"
     }
   ]
 }

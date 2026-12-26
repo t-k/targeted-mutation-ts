@@ -433,7 +433,7 @@ export function chooseFormat(requested: string | undefined, terminal: boolean): 
 
 // Test names and runner output come from the analyzed project and can carry terminal control sequences.
 const printable = (value: unknown): string => stripVTControlCharacters(String(value)).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '?');
-const oneLine = (value: unknown): string => printable(stripVTControlCharacters(String(value)).replace(/[\r\n\t]+/g, ' '));
+const oneLine = (value: unknown): string => printable(stripVTControlCharacters(String(value)).replace(/[\r\n\t\u2028\u2029]+/g, ' '));
 const noEditableLines = (profile = 'targeted') =>
   `The changed lines contain no editable expressions for --mutators ${profile}.` +
   (profile === 'full' ? '' : ' To check other expressions on these lines, use --mutators full.');
@@ -1523,16 +1523,31 @@ function describeTimeoutDominance(report: RenderableReport): string | null {
   return `Note: ${plural(timedOut.length, 'timed-out edit')} accounted for ${sharePct}% (~${timeoutSec}s) of trial time. Consider ${concurrencyHint} to reduce total runtime.`;
 }
 
+const fallbackExplanations = new Map([
+  ['own-process', 'tests need their own process'],
+  ['changes-globals', 'tests modify global state'],
+  ['late-error', 'uncaughtException/unhandledRejection after a test finished'],
+  ['open-handles', 'active timers or handles left open'],
+  ['writes-files', 'modified workspace files'],
+  ['child-process', 'spawned a subprocess or worker'],
+  ['port', 'bound a network socket'],
+  ['vm-context', 'created a separate VM context'],
+]);
+
 function describeIsolatedFallback(trials: ReportedTrials | undefined): string | null {
-  const byCount = (counts: Record<string, number>): Array<[string, number]> =>
-    Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const reasons = byCount(trials?.fallbackReasons ?? {});
+  const byCount = (counts?: Record<string, number>): Array<[string, number]> =>
+    counts ? Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])) : [];
+  const reasons = byCount(trials?.fallbackReasons);
   if (!trials?.isolated || !reasons.length) return null;
-  const stops = byCount(trials.workerStopReasons ?? {}).map(([detail, count]) => `${plural(count, 'edit')} after ${printable(detail)}`).join(', ');
+  const stops = byCount(trials.workerStopReasons).map(([detail, count]) => `${plural(count, 'edit')} after ${oneLine(detail)}`).join(', ');
   const breakdown = reasons
-    .map(([reason, count]) => `${count} ${printable(reason)}${reason === 'worker-stopped' && stops ? ` (${stops})` : ''}`)
+    .map(([reason, count]) => {
+      const detail = reason === 'worker-stopped' ? stops : fallbackExplanations.get(reason);
+      return `${count} ${oneLine(reason)}${detail ? ` (${detail})` : ''}`;
+    })
     .join(', ');
-  const hint = trials.inWorker === 0 && reasons.some(([reason]) => ['cannot-run-again', 'control-differs', 'worker-stopped', 'server-restart-limit'].includes(reason))
+  const hint = trials.inWorker === 0 && reasons.some(([reason]) =>
+    (reason !== 'own-process' && fallbackExplanations.has(reason)) || ['cannot-run-again', 'control-differs', 'worker-stopped', 'server-restart-limit'].includes(reason))
     ? ' Use --isolated-trials to skip warm attempts.' : '';
   return `Isolated fallback (${plural(trials.isolated, 'edit')}): ${breakdown}.${hint}`;
 }

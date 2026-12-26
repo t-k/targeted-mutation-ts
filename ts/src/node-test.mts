@@ -1,5 +1,5 @@
 import { trialNodeOptions, oomReason } from './trial-memory.mjs';
-import { environmentError, lateTestError, type SerializedError } from './node-test-events.mjs';
+import { environmentError, lateTestError, runtimeFailureTypes, timeoutRecorder, type SerializedError } from './node-test-events.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
@@ -130,11 +130,14 @@ export interface NodeTestSettings {
   bail?: boolean;
 }
 
-// Failures `node:test` attributes to a test or suite although no assertion in its body rejected.
-const RUNTIME_FAILURES = new Set(['hookFailed', 'uncaughtException', 'unhandledRejection']);
-
 // A structured test can deliberately exercise missing paths or refused connections.
 const ENVIRONMENT_ERRORS = new Set(['EADDRINUSE', 'EMFILE', 'ENFILE', 'ENOSPC', 'ENOMEM', 'EAGAIN']);
+
+function timeoutReason(failed: boolean, runtime: boolean): string {
+  if (failed) return 'after a test failure, likely open handles or unresolved promises';
+  if (runtime) return 'after a hook failure or async runtime error such as uncaughtException/unhandledRejection';
+  return 'without a test failure, likely an infinite loop or hanging test';
+}
 
 // Classify structured events emitted by `node:test`'s `run()` into TMT's standard run outcome shape.
 export function classifyNodeTestEvents(report: NodeTestReport | null | undefined, exitCode: number | null, expectedFiles: string[] = [], { trial = false }: { trial?: boolean } = {}): NodeTestOutcome {
@@ -176,7 +179,7 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
   // Because `concurrency: 1` runs one test file at a time, a single nesting stack keeps
   // helper-registered subtests attached to their enclosing suite even when `data.file` points to the helper.
   let stack: Array<{ file: string; suite: boolean; name: string; nesting: number; firstChild: number; hasChildren: boolean }> = [];
-  let timedOut = false;
+  const evidence = timeoutRecorder();
   // Tests seen since the last file summary: they belong to the file that the next one names.
   let unowned: NodeTestCaseOutcome[] = [];
 
@@ -186,7 +189,9 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
   for (const event of report.events) {
     const file = event.file ? String(event.file) : '';
     if (event.type === 'test:diagnostic') {
-      if (file && event.message && lateTestError.test(event.message)) {
+      if (event.message && lateTestError.test(event.message)) {
+        evidence();
+        if (!file) continue;
         lateErrors.set(file, event.message);
         const exception = /This activity created the error "([\s\S]*)" (?:and would have|which triggered)/.exec(event.message)?.[1];
         if (exception && environmentError.test(exception)) {
@@ -198,6 +203,7 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
       continue;
     }
     if (event.type === 'test:file-summary') {
+      evidence.resetFile();
       if (file) {
         executedFiles.add(file);
         if (typeof event.durationMs === 'number') fileDurations[file] = event.durationMs;
@@ -242,7 +248,7 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
     const failureType = event.error?.failureType;
     const errorMessage = event.error?.message ?? '';
 
-    if (failureType === 'testTimeoutFailure') timedOut = true;
+    if (event.type === 'test:fail') evidence(event);
 
     // A file-level load error in `node:test` (`isolation: 'process'`) emits a top-level `test:fail`
     // named after the file at line 1, column 1 with no child tests and no assertion error code.
@@ -288,7 +294,7 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
       }
     }
 
-    const isRuntimeFailure = failureType !== undefined && RUNTIME_FAILURES.has(failureType);
+    const isRuntimeFailure = failureType !== undefined && runtimeFailureTypes.has(failureType);
     const isEnvironmentError = event.type === 'test:fail' && event.todo === undefined && event.skip === undefined &&
       ENVIRONMENT_ERRORS.has(event.error?.code ?? '');
     if (isRuntimeFailure && trial) {
@@ -382,8 +388,9 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
 
   const hasSummary = Boolean(report.summary);
 
+  const { timedOut, priorFailure, priorRuntimeError } = evidence.snapshot();
   if (timedOut) {
-    return { status: 'timeout', statusReason: 'Node test timeout', tests, files, errors, moduleErrors, fileErrors };
+    return { status: 'timeout', statusReason: `Node test timeout ${timeoutReason(priorFailure, priorRuntimeError)}`, tests, files, errors, moduleErrors, fileErrors };
   }
   if (!hasSummary || errors.length || moduleErrors.length) {
     return {
@@ -470,7 +477,7 @@ export function nodeTestCommand(
   const report = resolve(temp, 'node-test-report.json');
   const pid = resolve(temp, 'node-test.pid');
   const obsDir = recordObservations ? resolve(temp, 'node-obs') : null;
-  rmSync(report, { force: true });
+  for (const path of [report, report + '.failure', report + '.runtime']) rmSync(path, { force: true });
   if (obsDir) {
     rmSync(obsDir, { recursive: true, force: true });
     mkdirSync(obsDir, { recursive: true });
@@ -547,7 +554,7 @@ function nodeTestOutcome(
     return {
       status: 'timeout',
       suiteTimedOut: true,
-      statusReason: `Node test runner timed out after ${Math.round(timeout / 1000)}s`,
+      statusReason: `Node test runner timed out after ${Math.round(timeout / 1000)}s (${timeoutReason(existsSync(report + '.failure'), existsSync(report + '.runtime'))})`,
       output,
       tests: [],
       files: expectedFiles,

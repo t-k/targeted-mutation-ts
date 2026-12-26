@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { analyzeNodeAsync, verdict } from '../src/analysis.mjs';
-import { alignNodeTrial, classifyNodeTestEvents, runNodeTest } from '../src/node-test.mjs';
+import { alignNodeTrial, classifyNodeTestEvents, runNodeTest, type NodeTestReport } from '../src/node-test.mjs';
+import { timeoutRecorder } from '../src/node-test-events.mjs';
 import { mergeProjectConfig } from '../src/project-config.mjs';
 
 const pictRows = readFileSync(new URL('../verification/pict/node-test-runner.tsv', import.meta.url), 'utf8')
@@ -235,6 +236,7 @@ describe('isAdult', () => {
     const timeoutRun = runNodeTest(dir, dir, { testFiles: ['test/math.test.mjs'], timeout: 1_500 });
     assert.equal(timeoutRun.status, 'timeout');
     assert.match(timeoutRun.statusReason, /Node test (?:runner timed out|timeout)/);
+    assert.match(timeoutRun.statusReason, /without a test failure/);
     assert.equal(verdict(timeoutRun, passRun), 'timeout');
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -470,11 +472,13 @@ for (const [mode, event, env] of [
       writeFileSync(join(root, 'target.mjs'), 'export const f = a => a > 1;');
       const report = await analyzeNodeAsync(root, ['target.mjs'], { runner: 'node', test: ['a.mjs'], timeout: 1 });
       assert.equal(report.evaluation, 'baseline_error');
+      assert.match((report.baseline as { statusReason: string }).statusReason, /after a test failure/);
       assert.ok(Date.now() - start >= 900);
       return;
     }
     const result = runNodeTest(root, root, { testFiles: ['a.mjs'], trial: mode === 'trial', timeout: early ? 10_000 : 800 });
     assert.equal(result.status, early ? 'failed' : 'timeout');
+    if (!early) assert.match(result.statusReason, event === 'fail' ? /after a test failure/ : /without a test failure/);
     if (early) {
       assert.ok(Date.now() - start < 2000);
       assert.throws(() => process.kill(Number(readFileSync(join(root, 'worker.pid'))), 0), { code: 'ESRCH' });
@@ -630,3 +634,57 @@ for (const missing of [true, false]) {
     assert.equal(verdict({ ...result, tests: aligned.tests }, { tests: aligned.baselineTests }), expected);
   });
 }
+
+test('Node timeout reasons distinguish earlier failures from the timeout itself', () => {
+  const report: NodeTestReport = buildSyntheticEvents('', 'Timeout', '').report;
+  const reason = () => classifyNodeTestEvents(report, 1).statusReason;
+  assert.match(reason(), /without a test failure/);
+  report.events.unshift({ type: 'test:diagnostic', file: 'a.mjs', message: 'triggered an unhandledRejection event.' });
+  assert.match(reason(), /after a hook failure or async runtime error/);
+  report.events.unshift({ type: 'test:fail', file: 'a.mjs', name: 'bad', testType: 'test', error: { failureType: 'testCodeFailure' } });
+  assert.match(reason(), /after a test failure/);
+});
+
+const evidenceRows = readFileSync(new URL('../verification/pict/timeout-evidence.tsv', import.meta.url), 'utf8')
+  .trim().split(/\r?\n/).slice(1).map(row => row.split('\t'));
+
+for (const [mode, kind, position] of evidenceRows) {
+  test(`timeout evidence agrees for ${mode} ${kind} ${position}`, t => {
+    const root = mkdtempSync(join(tmpdir(), 'timeout-evidence-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const path = join(root, 'report');
+    const record = timeoutRecorder(path);
+    const file = position === 'completed' ? 'a.mjs' : 'b.mjs';
+    const failure = (failureType: string) => ({
+      type: 'test:fail', file, name: 'case', nesting: 0, testNumber: 1, line: 2, column: 1,
+      testType: failureType === 'hookFailed' ? 'suite' : 'test', error: { failureType, message: 'failed' },
+    });
+    const timeout = { ...failure('testTimeoutFailure'), file: 'b.mjs' };
+    const evidence = kind === 'diagnostic' ? { type: 'test:diagnostic', message: 'triggered an unhandledRejection event.' } : failure(kind);
+    const events = position === 'after' ? [timeout, evidence] : position === 'completed'
+      ? [evidence, { type: 'test:file-summary', file }, timeout] : [evidence, timeout];
+    for (const event of events) {
+      if ('error' in event) record(event);
+      else if (event.type === 'test:diagnostic') record();
+      else record.resetFile();
+    }
+    record.resetFile();
+    const result = classifyNodeTestEvents({ events }, 1, [], { trial: mode === 'trial' });
+    const failed = position === 'before' && kind === 'testCodeFailure';
+    const runtime = position === 'before' && !failed;
+    assert.match(result.statusReason, failed ? /after a test failure/ : runtime ? /hook failure or async runtime error/ : /without a test failure/);
+    assert.equal(existsSync(path + '.failure'), failed);
+    assert.equal(existsSync(path + '.runtime'), runtime);
+  });
+}
+
+test('timeout evidence excludes a failed file before a hanging file', t => {
+  const root = mkdtempSync(join(tmpdir(), 'timeout-files-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'a.mjs'), "import test from 'node:test'; test('bad', () => { throw Error('bad'); });");
+  writeFileSync(join(root, 'b.mjs'), "import test from 'node:test'; test('hang', () => { while (true) {} });");
+  const result = runNodeTest(root, root, { testFiles: ['a.mjs', 'b.mjs'], timeout: 1500 });
+  assert.equal(result.status, 'timeout');
+  assert.match(result.statusReason, /^Node test runner timed out after \d+s/);
+  assert.match(result.statusReason, /without a test failure/);
+});
