@@ -371,7 +371,7 @@ export function sessionPassThrough(options: AnyRecord): AnyRecord {
   for (const name of SESSION_OPTIONS_WHEN_TRUTHY) if (options[name]) passed[name] = options[name];
   for (const name of SESSION_OPTIONS_WHEN_DEFINED) if (options[name] !== undefined) passed[name] = options[name];
   for (const name of SESSION_OPTIONS_WHEN_NOT_EMPTY) {
-    const value = options[name];
+    const value = name === 'project' ? options.project ?? options.testProjects : options[name];
     if (Array.isArray(value) && value.length) passed[name] = value;
   }
   return shareAfterFailedTrialTracker(options, passed);
@@ -916,9 +916,10 @@ export function annotatePlaywrightSourceRewriteFallback(report: SessionReport, f
   for (const mutant of mutants) {
     // A supervisor timeout has no test result. Only a fresh JSON test result can confirm a rewrite.
     const run = mutant.run;
-    const testTimeout = mutant.status === 'timeout' && run?.status === 'timeout' &&
+    const effectiveStatus = mutant.auditStatus ?? mutant.status;
+    const testTimeout = effectiveStatus === 'timeout' && run?.status === 'timeout' &&
       Array.isArray(run.tests) && run.tests.some(test => test?.status === 'timedOut' && test.id && test.file);
-    if ((mutant.status === 'killed' || testTimeout) && mutant.evidence !== 'prior-report' && !mutant[checkpointRestoredSymbol]) {
+    if ((effectiveStatus === 'killed' || testTimeout) && mutant.evidence !== 'prior-report' && !mutant[checkpointRestoredSymbol]) {
       const file = mutant.location?.file;
       if (file) confirmedFiles.add(file);
       const key = mutant.site ?? mutant.id;
@@ -937,7 +938,7 @@ export function annotatePlaywrightSourceRewriteFallback(report: SessionReport, f
     return Boolean((key && confirmedSites.has(key)) || (file && confirmedFiles.has(file)));
   };
   const isSettledExternally = (mutant: OperatorMutant): boolean =>
-    mutant.evidence === 'prior-report' || Boolean(mutant[checkpointRestoredSymbol]) || mutant.status === 'ignored';
+    mutant.evidence === 'prior-report' || Boolean(mutant[checkpointRestoredSymbol]) || (mutant.status === 'ignored' && mutant.auditStatus === undefined);
   let hasUnconfirmedMutant = false;
   const unconfirmedSites = new Set<string>();
   const updatedMutants = mutants.map(mutant => {
@@ -945,8 +946,9 @@ export function annotatePlaywrightSourceRewriteFallback(report: SessionReport, f
     hasUnconfirmedMutant = true;
     unconfirmed?.add(mutant);
     const key = mutant.site ?? mutant.id;
-    if (mutant.status !== 'survived') return mutant;
+    if ((mutant.auditStatus ?? mutant.status) !== 'survived') return mutant;
     if (key) unconfirmedSites.add(key);
+    if (mutant.auditStatus !== undefined) return { ...mutant, sourceVerdict: 'survived', auditStatus: 'unevaluated' };
     return {
       ...mutant,
       sourceVerdict: 'survived',

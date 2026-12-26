@@ -160,6 +160,7 @@ interface PlaywrightSessionOptions {
   exclude?: string[];
   shardKeys?: Set<string>;
   shardBoundaryKeys?: Set<string>;
+  derivedShardKeys?: Set<string>;
   checkpointStore?: {
     get: (key: string) => (Record<string, unknown> & { evidence?: string; diagnostic?: DiagnosticRecord }) | undefined;
     record: (key: string, outcome: Record<string, unknown>, diagnostic?: DiagnosticRecord) => boolean;
@@ -895,7 +896,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
   const runnable = prepared.filter((mutant) => mutant.status === undefined && inShard(mutant) && !cachedById.has(mutant.id) && !priorKilledById.has(mutant.id));
   const runnableIds = new Set(runnable.map((mutant) => mutant.id));
   const sessionRunnable = runnable.filter((mutant) => !(mutant.sharedWith && runnableIds.has(mutant.sharedWith)));
-  const hasComparisons = prepared.some((mutant) => mutant.parametric);
+  const hasComparisons = (!shardKeys || Boolean(shardBoundaryKeys?.size) || Boolean(options.derivedShardKeys?.size)) && prepared.some((mutant) => mutant.parametric);
   if (!mutants.length && !hasComparisons) {
     return {
       ...report,

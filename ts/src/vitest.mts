@@ -1317,13 +1317,13 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
     const workerFailure = trial ? oomReason(result.stderr + '\n' + result.stdout) : undefined;
     let missingWorkerError: string | undefined = trial && !data.errors?.length ? workerFailure : undefined;
     const failed = (data.tests as TestCaseResult[]).filter(test => test.status === 'failed');
+    const hasWorkerError = Boolean(workerFailure) || (data.errors ?? []).some((e: unknown) =>
+      /heap limit|out of memory|ENOMEM|ERR_WORKER|SIG(?:KILL|TERM|ABRT|SEGV)|allocation failed|worker (?:exited|terminated)/i.test(String(e)));
     if (testsToRun.length) {
       const expected = new Set<string>(testsToRun.map(file => relative(root, file)));
       const actual = new Set<string>(data.modules);
       const missing = [...expected].filter(file => !actual.has(file));
       const unexpected = [...actual].filter(file => !expected.has(file));
-      const hasWorkerError = Boolean(workerFailure) || (data.errors ?? []).some((e: unknown) =>
-        /heap limit|out of memory|ENOMEM|ERR_WORKER|SIG(?:KILL|TERM|ABRT|SEGV)|allocation failed|worker (?:exited|terminated)/i.test(String(e)));
       const partialFailure = trial && result.status !== 0 && hasWorkerError &&
         failed.length > 0 && failed.every(test => test.file !== undefined && actual.has(test.file));
       if (unexpected.length || (missing.length && !partialFailure)) {
@@ -1354,7 +1354,7 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
         !/heap limit|ERR_WORKER|SIG(?:KILL|TERM|ABRT|SEGV)|unexpected token|invalid config(?:uration)?\b|failed to load config|failed to (?:resolve|parse|transform)|worker (?:exited|terminated)/i.test(message));
     const status = isTimeout ? 'timeout'
       : runtimeFailure ? 'failed'
-      : trial && result.status !== 0 && failed.length > 0 ? 'failed'
+      : trial && result.status !== 0 && failed.length > 0 && (complete || hasWorkerError || Boolean(data.errors?.length)) ? 'failed'
       : !complete || data.errors.length ? 'error'
         : result.status === 1 && failed.length ? 'failed'
           : result.status === 0 && passedCount > 0 && !failed.length ? 'passed' : 'error';

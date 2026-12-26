@@ -1,3 +1,4 @@
+import { candidateKey } from './candidate-key.mjs';
 import { hasUnevaluatedSurvivor, survivorReason, unloadedReason } from './cli-gate.mjs';
 import { inventoryReason } from './test-inventory.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -488,7 +489,7 @@ interface PlannedTrial {
 }
 
 // The callers keep their own views of the trials and subjects, so only the shared parts are named here.
-interface PreparedAnalysis extends Pick<PreparedTrials, 'sitesWithoutReliableCoverage'> {
+interface PreparedAnalysis extends Pick<PreparedTrials, 'sitesWithoutReliableCoverage' | 'unloadedFiles' | 'observationsIncomplete'> {
   report: AnalysisReportState;
   options?: Record<string, unknown>;
   subjects?: Array<{ file: string; input: Buffer }>;
@@ -2543,6 +2544,11 @@ export async function prepareAnalysis(project: string, files: string[] | undefin
     };
   }
   if (!subjects.length) return { report };
+  const { shardKeys, derivedShardKeys } = options;
+  if (shardKeys && !subjects.some(subject => subject.sites.some(site => {
+    const key = candidateKey(site);
+    return shardKeys.has(key) || derivedShardKeys?.has(key);
+  }))) return { report };
 
   const specification = options.spec ? JSON.parse(readFileSync(inside(root, options.spec), 'utf8')) : {};
   if (report.runner === 'playwright' || report.runner === 'e2e') return { report: await analyzeBrowserRewrites(root, subjects, report, options, report.runner === 'e2e' ? {} : specification) };
@@ -2780,6 +2786,73 @@ export async function completeAnalysis(prepared: PreparedTrials, settled?: (tria
   }
 }
 
+function focusedResult(trial: FocusedTrial, sourceBytes: Buffer | undefined, predicted: boolean, observationsIncomplete: boolean): FocusedResult {
+  const { site } = trial;
+  const editOriginal = sourceBytes && Array.isArray(trial.edit)
+    ? sourceBytes.subarray(trial.edit[0], trial.edit[1]).toString('utf8')
+    : (site.original ?? site.operator);
+  const mutantId = trial.rule === site.rule
+    ? site.id
+    : `${site.id}:${trial.rule}:${trial.edit[0]}:${trial.edit[1]}:${trial.replacement}`;
+  return {
+    id: mutantId, site: site.id, location: site.location, rule: trial.rule, operator: site.operator,
+    original: editOriginal,
+    ...(trial.rule === 'comparison-boundary/v1' && !observationsIncomplete && integerBoundaryPinned(trial)
+      ? { integerBoundaryPinned: true } : {}),
+    edit: trial.edit, replacement: trial.replacement, equivalentOnSafeIntegers: trial.equivalentOnSafeIntegers,
+    status: trial.ignored !== undefined ? 'ignored' : predicted ? 'survived' : 'unevaluated',
+    evidence: trial.ignored !== undefined ? 'ignored' : predicted ? 'predicted' : 'reexecuted',
+    ...(trial.ignored !== undefined ? { statusReason: trial.ignored } : {}),
+    ...(trial.ignoredSourceLine !== undefined ? { [tmtIgnoreLineSymbol]: trial.ignoredSourceLine } : {}),
+  };
+}
+
+function applyFocusedReachability(trial: FocusedTrial, result: FocusedResult, { report, sitesWithoutReliableCoverage, unloadedFiles, observationsIncomplete }: Pick<PreparedTrials, 'report' | 'sitesWithoutReliableCoverage' | 'unloadedFiles' | 'observationsIncomplete'>) {
+  const { site } = trial;
+  // Operator edits are never traced, so reach is unknown and a surviving run stands as survived.
+  if (result.status === 'survived' && !site.unobserved && !sitesWithoutReliableCoverage?.has(site.id) &&
+      (report.instrumented!.stable === false || (trial.observation.rows.length === 0 && !observationsIncomplete))) {
+    result.sourceVerdict = 'survived';
+    result.status = report.instrumented!.stable === false ? 'unstable'
+      : trial.observation.loaded ? 'unreached' : 'unevaluated';
+    if (result.status === 'unstable' && typeof report.instrumented!.statusReason === 'string') {
+      result.statusReason = report.instrumented!.statusReason;
+    }
+    if (result.status === 'unreached') delete result.reachedTests;
+    else if (result.status === 'unevaluated') {
+      if (unloadedFiles?.has(site.location.file)) result.baselineUnloaded = true;
+      result.statusReason ??= result.baselineUnloaded ? unloadedReason : survivorReason;
+    }
+  }
+}
+
+function focusedDiagnostic(trial: FocusedTrial, result: FocusedResult, root: string, report: AnalysisReportState, observationsIncomplete: boolean) {
+  const unreachableReason = result.status === 'survived' ? unreachableBoundaryReason(trial, observationsIncomplete) : null;
+  const gap = unreachableReason !== null ? null
+    : diagnose(trial, result, root, report.runner, observationsIncomplete) ?? unexplainedSurvivor(trial, result);
+  if (gap && !observationsIncomplete && trial.rule === 'comparison-boundary/v1') markMinMaxBoundary(gap, trial);
+  if (gap && result.uiDiffs?.length) gap.uiDiffs = result.uiDiffs;
+  if (gap && result.priorKilled) gap.priorKilled = result.priorKilled;
+  return { gap, unreachableReason };
+}
+
+// Streaming Node checkpoints must carry the same verdict and standalone diagnostic as a completed trial.
+export function focusedCheckpointOutcome(prepared: PreparedAnalysis, index: number, entry: SettledTrial, root: string, input: Buffer | undefined) {
+  const trial = prepared.trials![index] as FocusedTrial & PlannedTrial;
+  const incomplete = prepared.observationsIncomplete ?? false;
+  const result = { ...focusedResult(trial, input, false, incomplete), ...entry, tests: entry.tests as unknown[] | undefined };
+  applyFocusedReachability(trial, result, prepared);
+  const { gap } = focusedDiagnostic(trial, result, root, prepared.report, incomplete);
+  return { result, gap: gap && { ...gap, mutations: [focusedMutation(result)] } };
+}
+
+function focusedMutation(result: FocusedResult) {
+  return {
+    rule: result.rule, edit: result.edit, replacement: result.replacement, evidence: result.evidence,
+    ...(result.original !== undefined ? { original: result.original } : {}),
+  };
+}
+
 async function finishTrials({ root, report, options, attempt, baseline, baselineMs, traced, trace, trials, skips, subjects, sitesWithoutReliableCoverage, unloadedFiles, observationsIncomplete = false }: PreparedTrials, settled: (trial: never) => object | null | undefined = () => undefined): Promise<AnalysisReportState> {
   report.evaluation = 'evaluated';
   let plainFallbackBaseline: RunResult | null = null;
@@ -2798,23 +2871,7 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
     const predicted = skips.has(index);
     const { site } = trial;
     const sourceBytes = inputByFile.get(site.location?.file);
-    const editOriginal = sourceBytes && Array.isArray(trial.edit)
-      ? sourceBytes.subarray(trial.edit[0], trial.edit[1]).toString('utf8')
-      : (site.original ?? site.operator);
-    const mutantId = trial.rule === site.rule
-      ? site.id
-      : `${site.id}:${trial.rule}:${trial.edit[0]}:${trial.edit[1]}:${trial.replacement}`;
-    const result: FocusedResult = {
-      id: mutantId, site: site.id, location: site.location, rule: trial.rule, operator: site.operator,
-      original: editOriginal,
-      ...(trial.rule === 'comparison-boundary/v1' && !observationsIncomplete && integerBoundaryPinned(trial)
-        ? { integerBoundaryPinned: true } : {}),
-      edit: trial.edit, replacement: trial.replacement, equivalentOnSafeIntegers: trial.equivalentOnSafeIntegers,
-      status: trial.ignored !== undefined ? 'ignored' : predicted ? 'survived' : 'unevaluated',
-      evidence: trial.ignored !== undefined ? 'ignored' : predicted ? 'predicted' : 'reexecuted',
-      ...(trial.ignored !== undefined ? { statusReason: trial.ignored } : {}),
-      ...(trial.ignoredSourceLine !== undefined ? { [tmtIgnoreLineSymbol]: trial.ignoredSourceLine } : {}),
-    };
+    const result = focusedResult(trial, sourceBytes, predicted, observationsIncomplete);
     const auditIgnored = trial.ignored !== undefined && options['audit-ignores'] === true;
     if (trial.ignored !== undefined && !auditIgnored) {
       return { kind: 'final' as const, result };
@@ -2826,7 +2883,7 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
       edit: trial.edit,
       rule: trial.rule,
       operator: site.operator,
-      original: editOriginal,
+      original: result.original,
       replacement: trial.replacement,
     };
     const isSampledPrior = isSampledPriorMutant(options.sampledPriorKeys, priorCandidate);
@@ -2953,21 +3010,7 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
       }
     }
 
-    // Operator edits are never traced, so reach is unknown and a surviving run stands as survived.
-    if (result.status === 'survived' && !site.unobserved && !sitesWithoutReliableCoverage?.has(site.id) &&
-        (report.instrumented!.stable === false || (trial.observation.rows.length === 0 && !observationsIncomplete))) {
-      result.sourceVerdict = 'survived';
-      result.status = report.instrumented!.stable === false ? 'unstable'
-        : trial.observation.loaded ? 'unreached' : 'unevaluated';
-      if (result.status === 'unstable' && typeof report.instrumented!.statusReason === 'string') {
-        result.statusReason = report.instrumented!.statusReason;
-      }
-      if (result.status === 'unreached') delete result.reachedTests;
-      else if (result.status === 'unevaluated') {
-        if (unloadedFiles?.has(site.location.file)) result.baselineUnloaded = true;
-        result.statusReason ??= result.baselineUnloaded ? unloadedReason : survivorReason;
-      }
-    }
+    applyFocusedReachability(trial, result, { report, sitesWithoutReliableCoverage, unloadedFiles, observationsIncomplete });
     if (audit) {
       const status = focusedAuditStatus(audit.source, audit.probe, predicted, result.status);
       result.audit = { status, ...audit };
@@ -2976,12 +3019,7 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
     report.mutants.push(result);
     // The runner broke down in this trial, which is neither a kill nor a survivor: the analysis is not complete.
     if (result.status === 'error') report.evaluation = 'incomplete';
-    const unreachableReason = result.status === 'survived' ? unreachableBoundaryReason(trial, observationsIncomplete) : null;
-    const gap = unreachableReason !== null ? null
-      : diagnose(trial, result, root, report.runner, observationsIncomplete) ?? unexplainedSurvivor(trial, result);
-    if (gap && !observationsIncomplete && trial.rule === 'comparison-boundary/v1') markMinMaxBoundary(gap, trial);
-    if (gap && result.uiDiffs?.length) gap.uiDiffs = result.uiDiffs;
-    if (gap && result.priorKilled) gap.priorKilled = result.priorKilled;
+    const { gap, unreachableReason } = focusedDiagnostic(trial, result, root, report, observationsIncomplete);
     if (options.checkpointStore && result.status !== 'unevaluated') {
       options.checkpointStore.record(checkpointKeyForTrial(result), result, gap ?? undefined);
     }
@@ -2996,10 +3034,7 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
       }
       const duplicate = trial.adjustment === undefined && (report.diagnostics as GapDiagnostic[]).find((other) => other.site === gap.site && other.kind === gap.kind &&
         (gap.kind !== 'INPUT GAP' || (gap.witness && other.witness ? gap.witness.operands.every((value, index) => value === other.witness!.operands[index]) : !gap.witness && !other.witness)));
-      const mutationEntry = {
-        rule: result.rule, edit: result.edit, replacement: result.replacement, evidence: result.evidence,
-        ...(result.original !== undefined ? { original: result.original } : {}),
-      };
+      const mutationEntry = focusedMutation(result);
       if (duplicate) {
         if (gap.tests) {
           const existing = new Set(duplicate.tests!.map(identity));

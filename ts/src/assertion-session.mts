@@ -3,7 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { canonicalPath, classifyVitestSessionSupport, disableProjectFsModuleCache, inside, invalidateVitestSessionModules, runnerPackage, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
+import { canonicalPath, classifyVitestSessionSupport, disableProjectFsModuleCache, inside, invalidateVitestSessionModules, runnerPackage, selectExactVitestFiles, vitestDisableFsCachePlugin, vitestServerCacheOptions } from './vitest.mjs';
 
 // Warm Vitest 4/5 child process for `--suggest-assertions`: runs with `cwd: workspace` in an isolated process
 // communicating over a dedicated Node IPC channel (so config stdout cannot corrupt protocol messages, Vitest's
@@ -116,7 +116,7 @@ try {
           return;
         }
         if (!specCache.has(absTest)) {
-          const specs = await instance.globTestSpecifications([absTest]);
+          const specs = selectExactVitestFiles(workspace, await instance.globTestSpecifications([absTest]), [absTest]);
           if (!specs.length) {
             reply({ id, unsupported: true });
             return;

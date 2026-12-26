@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { analyzeNodeAsync, collectComparisons, nodeBaselineError, baselineRunSymbol, completeAnalysis, cutBySignal, defaultNodeConcurrency, prepareAnalysisFromTrace, sourceTrialsAsync, trialReason, verdict, type AnalysisOptions } from './analysis.mjs';
+import { analyzeNodeAsync, collectComparisons, nodeBaselineError, baselineRunSymbol, completeAnalysis, focusedCheckpointOutcome, cutBySignal, defaultNodeConcurrency, prepareAnalysisFromTrace, sourceTrialsAsync, trialReason, verdict, type AnalysisOptions } from './analysis.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
@@ -951,6 +951,30 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   options.onProgress?.(`Baseline passed (${baseline.tests.length} tests${formatBaselineElapsed(baselineMs)}). Running ${totalActive} reached trial(s)${eta}...`);
   let done = 0;
 
+  // A survivor without recorded operands stands where the recording may have missed them.
+  const undecidedSites = ((focusedPrep.subjects ?? []) as unknown as ScopeSubject[]).filter(({ file }) => undecided.has(file)).flatMap(({ sites }) => sites.map(site => site.id));
+  const standingPrep = undecidedSites.length ? {
+    ...focusedPrep,
+    sitesWithoutReliableCoverage: new Set([...(focusedPrep.sitesWithoutReliableCoverage ?? []), ...undecidedSites]),
+  } satisfies Parameters<typeof completeAnalysis>[0] : focusedPrep;
+  const inputs = new Map(allSubjects.map(subject => [subject.file, subject.input]));
+  const nonComparisonDiagnostic = (res: NodeMutant): DiagnosticRecord | undefined => {
+    if (res.status !== 'survived') return undefined;
+    const seen = buildNamedAgreement(agreement.get(res.id), passedTests);
+    const gap = res._cachedDiagnostic ?? targetedGap(res, seen) ?? fullBuiltinGap(res, seen);
+    if (gap && !(hasUntrackedChild && gap.kind === 'INPUT GAP')) return gap;
+    if (profile === 'targeted' || (mayMissHits(res.location?.file) && (res.targeted || gap))) {
+      return {
+        kind: 'SURVIVED',
+        site: res.id,
+        location: res.location,
+        rule: res.mutatorName ?? res.rule,
+        ...(res.original !== undefined ? { expression: res.original } : {}),
+        mutations: [{ rule: res.mutatorName ?? res.rule, edit: res.edit, replacement: res.replacement, evidence: res.evidence }],
+      };
+    }
+  };
+
   const runFocused = async ({ index, trial, cov, switchId }: (typeof focusedTasks)[number], lane?: RewriteLane) => {
     if (options.signal?.aborted) return;
     const { runResult, status, durationMs } = await runTrial(trial, switchId, trial.site.id ?? '', lane);
@@ -965,7 +989,10 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       ...(reachedTests.length ? { reachedTests } : {}),
     };
     focusedVerdicts.set(index, entry);
-    if (trial.ignored === undefined) options.checkpointStore?.record(checkpointKeyForTrial(trial), entry);
+    if (trial.ignored === undefined && options.checkpointStore) {
+      const { result, gap } = focusedCheckpointOutcome(standingPrep, index, entry, root, inputs.get(trial.site.location.file));
+      if (result.status !== 'unevaluated') options.checkpointStore.record(checkpointKeyForTrial(trial), result, gap ?? undefined);
+    }
     done++;
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
   };
@@ -1015,7 +1042,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
         ...(sampledPrior ? { priorKilled: priorProvenance(sampledPrior) } : {}),
       };
       nonCompResults.set(mutant.id, result);
-      options.checkpointStore?.record(checkpointKeyForTrial(mutant), result);
+      if (status !== 'unevaluated') options.checkpointStore?.record(checkpointKeyForTrial(mutant), result, nonComparisonDiagnostic(result));
     }
     done++;
     options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
@@ -1041,12 +1068,6 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   const trialsMs = Date.now() - trialsStartedAt;
 
   const trialIndexMap = new Map(focusedTrials.map((t, i) => [t, i]));
-  // A survivor without recorded operands stands where the recording may have missed them.
-  const undecidedSites = ((focusedPrep.subjects ?? []) as unknown as ScopeSubject[]).filter(({ file }) => undecided.has(file)).flatMap(({ sites }) => sites.map(site => site.id));
-  const standingPrep = undecidedSites.length ? {
-    ...focusedPrep,
-    sitesWithoutReliableCoverage: new Set([...(focusedPrep.sitesWithoutReliableCoverage ?? []), ...undecidedSites]),
-  } satisfies Parameters<typeof completeAnalysis>[0] : focusedPrep;
   // The queue has already consulted and updated the checkpoint for every settled trial.
   const focusedPrepWithSampling = standingPrep.options
     ? { ...standingPrep, options: { ...standingPrep.options, checkpointStore: undefined, sampledPriorKeys } }
@@ -1060,21 +1081,8 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
   for (const mutant of nonComparisonMutants) {
     const res = nonCompResults.get(mutant.id) ?? { ...mutant, status: 'unevaluated', statusReason: 'Not evaluated' };
     nonCompMutantsFinal.push(toReportedNonComparison(res, profile));
-    if (res.status === 'survived') {
-      const seen = buildNamedAgreement(agreement.get(mutant.id), passedTests);
-      const gap = res._cachedDiagnostic ?? targetedGap(res, seen) ?? fullBuiltinGap(res, seen);
-      if (gap && !(hasUntrackedChild && gap.kind === 'INPUT GAP')) nonCompDiagnostics.push(gap);
-      else if (profile === 'targeted' || (mayMissHits(res.location?.file) && (res.targeted || gap))) {
-        nonCompDiagnostics.push({
-          kind: 'SURVIVED',
-          site: res.id,
-          location: res.location,
-          rule: res.mutatorName ?? res.rule,
-          ...(res.original !== undefined ? { expression: res.original } : {}),
-          mutations: [{ rule: res.mutatorName ?? res.rule, edit: res.edit, replacement: res.replacement, evidence: res.evidence }],
-        });
-      }
-    }
+    const gap = nonComparisonDiagnostic(res);
+    if (gap) nonCompDiagnostics.push(gap);
   }
 
   const mergedMutants = [...(completedFocused.mutants ?? []), ...nonCompMutantsFinal].sort(order);

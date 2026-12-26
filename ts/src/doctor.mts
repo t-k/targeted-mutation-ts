@@ -238,18 +238,43 @@ function configuredOptionEnabled(file: string, option: 'browser' | 'typecheck', 
         if (!property(field, 'name')) continue;
         if (!ts.isStringLiteral(field.initializer)) continue;
         const name = field.initializer.text;
-        const matches = (pattern: string) => {
-          const parts = pattern.split('*');
-          const expression = parts.map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-          return new RegExp('^' + expression + '$', 'i').test(name);
+        const selected = (name: string) => {
+          const matches = (pattern: string) => {
+            const parts = pattern.split('*');
+            const expression = parts.map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+            return new RegExp('^' + expression + '$', 'i').test(name);
+          };
+          const positive = projects.filter(pattern => !pattern.startsWith('!'));
+          const excluded = projects.some(pattern => pattern.startsWith('!') && matches(pattern.slice(1)));
+          return !excluded && (!positive.length || positive.some(matches));
         };
-        const positive = projects.filter(pattern => !pattern.startsWith('!'));
-        const excluded = projects.some(pattern => pattern.startsWith('!') && matches(pattern.slice(1)));
-        if (!excluded && (!positive.length || positive.some(matches))) continue;
+        if (selected(name)) continue;
         // Browser instances can be selected independently of their parent.
         return node.properties.some(p => {
           if (!property(p, option)) return visit(p);
-          return option === 'browser' && p.getText(tree).includes('instances') && visit(p);
+          if (option !== 'browser' || !ts.isObjectLiteralExpression(p.initializer)) return false;
+          const fields = p.initializer.properties;
+          if (!fields.some(f => property(f, 'enabled') && f.initializer.kind === ts.SyntaxKind.TrueKeyword)) return false;
+          return fields.some(f => {
+            if (!property(f, 'instances')) return false;
+            if (!ts.isArrayLiteralExpression(f.initializer)) return true;
+            return f.initializer.elements.some(instance => {
+              if (!ts.isObjectLiteralExpression(instance)) return true;
+              let instanceName: string | undefined;
+              let browser: string | undefined;
+              for (const field of instance.properties) {
+                if (ts.isSpreadAssignment(field) || (ts.isShorthandPropertyAssignment(field) && ['name', 'browser'].includes(field.name.text))) return true;
+                const isName = property(field, 'name');
+                if (!isName && !property(field, 'browser')) continue;
+                if (!ts.isStringLiteralLike(field.initializer)) return true;
+                const value = field.initializer.text;
+                if (isName) instanceName = value;
+                else browser = value;
+              }
+              return instanceName !== undefined ? selected(instanceName)
+                : browser !== undefined && (selected(browser) || selected(name + ' (' + browser + ')'));
+            });
+          });
         });
       }
     }
@@ -424,6 +449,34 @@ export function playwrightChromiumProject(file: string): string | undefined {
   return undefined;
 }
 
+function unmodifiedConstants(ts: typeof import('typescript'), tree: import('typescript').SourceFile) {
+  const constants = new Map<string, import('typescript').Expression>();
+  for (const statement of tree.statements) {
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.initializer) constants.set(declaration.name.text, declaration.initializer);
+    }
+  }
+  function discardModified(node: import('typescript').Node): void {
+    let target: import('typescript').Expression | undefined;
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target = node.left;
+    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Object' &&
+        node.expression.name.text === 'assign') target = node.arguments[0];
+    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
+        /^(?:copyWithin|fill|pop|push|reverse|shift|sort|splice|unshift)$/.test(node.expression.name.text)) target = node.expression.expression;
+    else if (ts.isDeleteExpression(node)) target = node.expression;
+    if (target) {
+      while (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target) || ts.isParenthesizedExpression(target)) target = target.expression;
+      if (ts.isIdentifier(target)) constants.delete(target.text);
+    }
+    ts.forEachChild(node, discardModified);
+  }
+  if (constants.size) discardModified(tree);
+  return constants;
+}
+
 const PREBUILT_SERVE_RE = /^(?:next\s+start|(?:vite|astro|nuxt|svelte-kit)\s+preview)(?=\s|$)/;
 const BUILD_STEP_RE = /^(?:(?:next|vite|astro|nuxt|svelte-kit|webpack|rollup|esbuild|tsup|turbo|tsc)\s+build|(?:npm|pnpm|yarn|bun)\s+(?:--filter(?:=|\s+)\S+\s+)?(?:run\s+)?build(?::[\w-]+)?)(?=\s|$)/;
 
@@ -431,9 +484,14 @@ export function detectPrebuiltServeCommand(configText: string, scripts: Record<s
   const ts: typeof import('typescript') = loadTypeScript();
   const tree = ts.createSourceFile('config.ts', configText, ts.ScriptTarget.Latest);
   const commands: string[] = [];
+  const constants = unmodifiedConstants(ts, tree);
   type Expr = import('typescript').Expression;
   function words(value: Expr): string {
     if (ts.isStringLiteralLike(value)) return value.text;
+    if (ts.isIdentifier(value)) {
+      const initializer = constants.get(value.text);
+      return initializer && ts.isStringLiteralLike(initializer) ? initializer.text : '';
+    }
     if (ts.isArrayLiteralExpression(value)) return value.elements.map(words).join(' ');
     return '';
   }
@@ -477,7 +535,10 @@ export function detectPrebuiltServeCommand(configText: string, scripts: Record<s
       const script = /^(?:npm|pnpm|yarn|bun)\s+(?:--filter(?:=|\s+)\S+\s+)?(?:run\s+)?([\w:.-]+)(?=\s|$)/.exec(raw)?.[1];
       if (BUILD_STEP_RE.test(raw)) yield raw;
       else if (script && typeof scripts[script] === 'string' && !visiting.has(script)) {
-        yield* steps(scripts[script], new Set([...visiting, script]));
+        const nested = new Set([...visiting, script]);
+        const pre = scripts['pre' + script];
+        if (typeof pre === 'string') yield* steps(pre, nested);
+        yield* steps(scripts[script], nested);
       } else {
         yield raw.replace(/^(?:npx|pnpm(?:\s+exec)?|yarn(?:\s+run)?|npm\s+run)\s+/, '');
       }
@@ -498,31 +559,7 @@ function e2eTestGlobs(file: string): string[] | null {
   if (!text) return null;
   const ts: typeof import('typescript') = loadTypeScript();
   const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
-  const constants = new Map<string, import('typescript').Expression>();
-  for (const statement of tree.statements) {
-    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
-    for (const declaration of statement.declarationList.declarations) {
-      if (ts.isIdentifier(declaration.name) && declaration.initializer) constants.set(declaration.name.text, declaration.initializer);
-    }
-  }
-  function discardModified(node: import('typescript').Node): void {
-    let target: import('typescript').Expression | undefined;
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target = node.left;
-    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Object' &&
-        node.expression.name.text === 'assign') target = node.arguments[0];
-    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-        /^(?:copyWithin|fill|pop|push|reverse|shift|sort|splice|unshift)$/.test(node.expression.name.text)) target = node.expression.expression;
-    else if (ts.isDeleteExpression(node)) target = node.expression;
-    if (target) {
-      while (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target) || ts.isParenthesizedExpression(target)) target = target.expression;
-      if (ts.isIdentifier(target)) constants.delete(target.text);
-    }
-    ts.forEachChild(node, discardModified);
-  }
-  if (constants.size) discardModified(tree);
-
+  const constants = unmodifiedConstants(ts, tree);
   const unwrap = (expr: import('typescript').Expression): import('typescript').Expression => {
     let current = expr;
     while (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current)) {

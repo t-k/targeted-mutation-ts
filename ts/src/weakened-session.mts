@@ -11,6 +11,7 @@ import {
   inside,
   invalidateVitestSessionModules,
   runnerPackage,
+  selectExactVitestFiles,
   selectVitestSpecs,
   vitestDisableFsCachePlugin,
   vitestServerCacheOptions,
@@ -208,9 +209,11 @@ try {
         clearWarmVitestState(instance);
         lastSnapshot = null;
         const filters = Array.isArray(testFiles) && testFiles.length ? testFiles : undefined;
-        if (testSpecs?.length) {
+        if (testSpecs?.length || filters) {
           const specs = await instance.globTestSpecifications(filters);
-          await instance.runTestSpecifications(selectVitestSpecs(workspace, specs, testSpecs));
+          await instance.runTestSpecifications(testSpecs?.length
+            ? selectVitestSpecs(workspace, specs, testSpecs)
+            : selectExactVitestFiles(workspace, specs, filters));
         } else {
           await instance.start(filters);
         }

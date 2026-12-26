@@ -134,6 +134,8 @@ interface SessionIpcResponse {
 
 interface AssertionOptions {
   project?: string[];
+  testProjects?: string[];
+  testSpecs?: readonly { file: string; project?: string }[];
   concurrency?: number;
   config?: string;
   timeout?: number;
@@ -1442,7 +1444,7 @@ async function withWarmAssertionSession<T>(
   checkRunnerBeforeCopy(root, 'vitest', options.config);
   return withCopy(root, async (workspace: string, temp: string) => {
     const configArg = options.config ?? '';
-    const child = spawn(process.execPath, [sessionWorker, workspace, configArg, ...(options.project ?? [])], {
+    const child = spawn(process.execPath, [sessionWorker, workspace, configArg, ...(options.project ?? options.testProjects ?? [])], {
       cwd: workspace,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       detached: process.platform !== 'win32',
@@ -1612,7 +1614,8 @@ export async function strengthenAssertions(root: string, report: AssertionReport
       const text = readFileSync(inside(root, testFile), 'utf8');
       const names = tests.filter(test => test.file === testFile).map(test => test.name).filter((n): n is string => typeof n === 'string');
       // A replay that fails may leave external state behind, like any failed trial.
-      const attempt = hookAfterFailedRunsAsync(runnerFactory(root, [subject], { ...options, concurrency, test: [testFile] }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options) as AttemptFn;
+      const testSpecs = options.testSpecs?.filter(spec => inside(root, spec.file) === inside(root, testFile));
+      const attempt = hookAfterFailedRunsAsync(runnerFactory(root, [subject], { ...options, concurrency, test: [testFile], testSpecs }) as Parameters<typeof hookAfterFailedRunsAsync>[0], root, options) as AttemptFn;
       for (const call of weakCalls(text, testFile, gap.location.file, names, tsLib, resolveContext)) {
         if (calls.length >= 4) break;
         const id = `${testFile}:${call.start}`;
