@@ -173,3 +173,71 @@ it('carries operand purity from prepared equality edits into diagnostics', () =>
     assert.equal(gap.pureOperands === true, expression === 'a === b', expression);
   }
 });
+
+it('checks enclosing-suppression across pairwise cases and seeded samples', () => {
+  const cases = [
+    ['or', 'right', 'false'],
+    ['and', 'right', 'true'],
+    ['coalesce', 'left', 'true'],
+    ['coalesce', 'nested', 'false'],
+    ['or', 'nested', 'true'],
+    ['and', 'left', 'false'],
+    ['coalesce', 'right', 'false'],
+    ['and', 'nested', 'false'],
+    ['or', 'right', 'true'],
+    ['and', 'left', 'true'],
+    ['or', 'left', 'false'],
+  ];
+  let seed = 3501;
+  const pick = (...values: string[]) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return values[Math.floor(seed / 2 ** 32 * values.length)];
+  };
+  for (let i = 0; i < 150; i++) cases.push([pick('or', 'and', 'coalesce'), pick('left', 'right', 'nested'), pick('true', 'false')]);
+  for (const [op, side, constantForm] of cases) {
+    const logicalOperator = op === 'or' ? '||' : op === 'and' ? '&&' : '??';
+    const outer = { site: 'drop', kind: 'INPUT GAP', rule: 'ignored-operand/v1', logicalOperator, operandForm: 'right' as const,
+      location: { file: 'a.ts', start: 0, end: 24 }, rightSpan: [14, 24] as [number, number], mutations: [{ replacement: `(a ${logicalOperator} (b, ${op === 'and'}))` }] };
+    const inner = { site: 'constant', strictEquality: true, kind: outer.kind, rule: 'equality-constant/v1', constantForm: constantForm as 'true' | 'false',
+      location: { file: 'a.ts', start: side === 'left' ? 0 : side === 'right' ? 14 : 15, end: side === 'left' ? 10 : 24 } };
+    const input = [outer, inner];
+    const covered = side === 'right' && ((op === 'or' && constantForm === 'false') || (op === 'and' && constantForm === 'true'));
+    const result = suppressEnclosingDiagnostics(input);
+    assert.deepEqual(result, covered ? [inner] : input);
+    assert.ok(result.every(d => input.includes(d)));
+    assert.deepEqual(suppressEnclosingDiagnostics(result), result);
+  }
+});
+
+it('links direct right drops using unwrapped UTF-8 spans and matching gap kinds', () => {
+  for (const op of ['||', '&&']) for (const eq of ['==', '!=', '===', '!==']) {
+    const input = Buffer.from(`const 値 = a ${op} ((b ${eq} 1));`);
+    const { mutants } = prepareBuiltinSwitches([{ file: 'a.ts', input, selected: () => true }],
+      { dialect: 'ts', targeted: true, keep: targetedOrBoundary });
+    const gap = (form: string) => targetedGap({ ...mutants.find(m => m.targeted?.form === form), status: 'survived' }, { agreeing: 1, differing: [] });
+    const drop = gap('right');
+    const constant = gap(String(op === '&&'));
+    assert.equal(drop.operandForm, 'right');
+    assert.equal(drop.logicalOperator, op);
+    assert.deepEqual(drop.rightSpan, [constant.location.start, constant.location.end]);
+    for (const other of [{ kind: 'ASSERTION GAP' }, { location: { ...constant.location, file: 'b.ts' } },
+      { location: { ...constant.location, end: constant.location.end - 1 } }, { constantForm: undefined, mutations: [] }]) {
+      assert.equal(suppressEnclosingDiagnostics([drop, { ...constant, ...other }]).length, 2);
+    }
+    for (const other of [{ rule: 'other/v1' }, { rightSpan: undefined }, { operandForm: undefined }]) {
+      assert.equal(suppressEnclosingDiagnostics([{ ...drop, ...other }, constant]).length, 2);
+    }
+    if (eq.length === 2) {
+      assert.equal(constant.strictEquality, undefined);
+      assert.deepEqual(suppressEnclosingDiagnostics([drop, constant], mutants), [drop, constant]);
+      assert.equal(mutants.find(m => m.id === drop.site).coveredBy, undefined);
+      continue;
+    }
+    assert.equal(constant.strictEquality, true);
+    const assertion = [drop, constant].map(item => ({ ...item, kind: 'ASSERTION GAP' }));
+    assert.deepEqual(suppressEnclosingDiagnostics(assertion), assertion.slice(1));
+    const second = { ...constant, site: 'second' };
+    assert.deepEqual(suppressEnclosingDiagnostics([drop, constant, second], mutants), [constant, second]);
+    assert.deepEqual(mutants.find(m => m.id === drop.site).coveredBy, { site: constant.site, rule: constant.rule });
+  }
+});

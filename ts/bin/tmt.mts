@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { browserBaselineSummary, chooseFormat, countGateGaps, formatInstrumentedFailure, instrumentedLine, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
+import { browserBaselineSummary, chooseFormat, countGateGaps, editDistance, formatInstrumentedFailure, instrumentedLine, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 import type { AnalysisReport, DiagnosticRecord, ExtractionRecord, MutantRecord, WeakenedSummary } from '../src/types.mjs';
 import { evaluateAnalyzeGate, signalExitCode } from '../src/cli-gate.mjs';
@@ -93,6 +93,8 @@ interface RunValues {
   tsconfig?: string;
   'no-config'?: boolean;
   progress?: boolean;
+  'no-progress'?: boolean;
+  quiet?: boolean;
   format?: string;
   'markdown-summary'?: boolean;
   verbose?: boolean;
@@ -179,6 +181,8 @@ const CLI_OPTIONS = {
   tsconfig: { type: 'string' },
   'no-config': { type: 'boolean' },
   progress: { type: 'boolean' },
+  quiet: { type: 'boolean' },
+  'no-progress': { type: 'boolean' },
   format: { type: 'string' },
   'markdown-summary': { type: 'boolean' },
   verbose: { type: 'boolean' },
@@ -212,20 +216,6 @@ const CLI_OPTIONS = {
   version: { type: 'boolean', short: 'v' },
 };
 
-function flagEditDistance(a: string, b: string): number {
-  const m = a.length;
-  const n = b.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    }
-  }
-  return dp[m][n];
-}
-
 function suggestCliFlag(unknownFlag: unknown): string | null {
   const query = String(unknownFlag ?? '').replace(/^-+/, '').toLowerCase();
   if (!query) return null;
@@ -237,7 +227,7 @@ function suggestCliFlag(unknownFlag: unknown): string | null {
   let bestDist = Infinity;
   for (const name of Object.keys(CLI_OPTIONS)) {
     if (Math.abs(query.length - name.length) > limit) continue;
-    const d = flagEditDistance(query, name);
+    const d = editDistance(query, name);
     if (d <= limit && d < bestDist) {
       best = `"--${name}"`;
       bestDist = d;
@@ -614,6 +604,7 @@ try {
         });
       }
     }
+    runValues.progress = !runValues.quiet && !runValues['no-progress'] && Boolean(runValues.progress || runValues.audit);
     const logProgress = runValues.progress ? (message: string) => process.stderr.write(`[tmt] ${sanitizeText(message)}\n`) : () => {};
     const seenTypeCheckWarnings = new Set<string>();
     const onTypeCheckWarning = (message: unknown): void => {
@@ -850,6 +841,10 @@ try {
         const suggestAssertionsMs = Date.now() - started;
         const timings = result.timings as Record<string, number> | undefined;
         result.timings = { ...timings, suggestAssertionsMs, totalMs: (timings?.totalMs ?? 0) + suggestAssertionsMs };
+      } else if (runValues['suggest-assertions']) {
+        const reason = result.evaluation === 'no_sites' ? 'no edit sites in the selected scope'
+          : result.evaluation === 'baseline_error' ? 'baseline tests failed' : 'evaluation did not finish';
+        result.assertionSuggestions = { checked: 0, suggested: 0, unsuggested: [], summary: `No assertion suggested: ${reason}.` };
       }
       withoutSourceEdits(result);
     }

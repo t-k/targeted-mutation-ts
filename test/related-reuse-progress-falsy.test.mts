@@ -340,7 +340,7 @@ test('Issue 3: PICT nullish-falsy-advice matrix narrows falsy candidates accurat
         const allFalsy = ['0', '0n', "''", 'false', 'NaN'];
         const base = typedFalsy ?? allFalsy;
         const expectedValues = rightFalsy ? base.filter(v => v !== rightFalsy) : base;
-        const suffix = !rightFalsy && rightSide === 'NonFalsyPure' ? " and not the right side's value" : '';
+        const suffix = !rightFalsy ? " and not the right side's value" : '';
         const expected = `a test in which \`x\` is ${formatExpectedList(expectedValues)}${suffix}`;
         assert.equal(gap.missing, expected, `row=${leftType}/${rightSide}/${typeCheck}/${operator}`);
       }
@@ -483,7 +483,7 @@ test('Review fix: literal 0 type omits NaN from advice, shadowed NaN is preserve
       original: source.slice(mutations[2].start, mutations[2].end), replacement: mutations[2].replacement,
       edit: [mutations[2].start, mutations[2].end], status: 'survived', targeted: mutations[2].targeted,
     }, { agreeing: 1, differing: [], unsure: [], outside: false, outsideUnsure: false });
-    assert.equal(shadowedGap.missing, 'a test in which `x` is 0 or NaN');
+    assert.equal(shadowedGap.missing, "a test in which `x` is 0 or NaN and not the right side's value");
 
     // Verify beginUse() blocks concurrent claim() and second beginUse().
     const copy = createCopy(dir);

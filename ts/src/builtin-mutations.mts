@@ -1337,7 +1337,10 @@ export function collectMutations(
       return;
     }
     if (isBinary(node) && ['===', '!==', '==', '!='].includes(operator)) {
-      const meta = isPureEqualityComparison(node.left, node.right) ? { pureOperands: true } : undefined;
+      const meta = {
+        ...(isPureEqualityComparison(node.left, node.right) ? { pureOperands: true } : {}),
+        ...(operator === '===' || operator === '!==' ? { strictEquality: true } : {}),
+      };
       edit(targetedRules.constant, 'true', `(${left}, ${right}, true)`, meta);
       edit(targetedRules.constant, 'false', `(${left}, ${right}, false)`, meta);
       // typeof never returns an empty string. Only share a selected, non-ignored pure constant.
@@ -1385,6 +1388,7 @@ export function collectMutations(
       });
       // The fallback of a search that finds something in every text never runs.
       if (alwaysTruthy && operator !== '&&') return;
+      const rightNode = strip(node.right);
       edit(targetedRules.ignored, 'right', `(${left} ${operator} (${right}, ${ignoredValue[operator]}))`, {
         ...more,
         ...(isPureRight && (source(strip(node.right)) === ignoredValue[operator] ||
@@ -1393,6 +1397,7 @@ export function collectMutations(
           equivalenceReason: 'The literal right operand already has the replacement value in this context.',
         } : {}),
         ...(!boolean && operator !== '&&' && writtenFalsy(node.right) && source(strip(node.right)) !== ignoredValue[operator] ? { unfit: true } : {}),
+        rightSpan: [begin(rightNode), rightNode.end],
         reportOffset: begin(node.right),
         selectionSpan: [begin(node.right), node.right.end],
       });
@@ -1403,7 +1408,6 @@ export function collectMutations(
       if (operator === '||' && alwaysBoolean(node.left)) return;
       // Where only the truth is used, a written falsy fallback makes `??` and `||` the same for every value.
       if (boolean && writtenFalsy(node.right)) return;
-      const rightNode = strip(node.right);
       const rawRightFalsy = falsyLiteralLabel(node.right);
       const rightFalsy = rawRightFalsy === 'NaN' && typeEquivalence?.hasLocalNaNBinding?.(begin(rightNode), rightNode.end)
         ? undefined

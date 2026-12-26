@@ -1,3 +1,4 @@
+import { editDistance } from './cli-output.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -384,6 +385,32 @@ export function missingVitestHint(root: string): string | undefined {
   return `The "${sanitizeText(found)}" script in package.json runs node:test. To use that runner, pass --runner node (or set "runner": "node" in ${CONFIG_JSON}).`;
 }
 
+function nearbySourceHint(root: string, candidate: string): string {
+  const parent = dirname(candidate);
+  const rel = relative(root, parent);
+  if (!candidate.startsWith(join(root, sep))) return '';
+  const name = basename(candidate);
+  const sourceExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+  const sourceOnly = sourceExtension.test(name);
+  let best = '';
+  let limit = 2;
+  try {
+    const directory = inside(root, parent);
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isFile() || (sourceOnly && !sourceExtension.test(entry.name))) continue;
+      if (Math.abs(name.length - entry.name.length) > limit) continue;
+      const distance = editDistance(name, entry.name);
+      if (distance < limit || (distance === limit && (!best || entry.name < best))) {
+        best = entry.name;
+        limit = distance;
+      }
+    }
+  } catch {
+    // Keep the missing-file diagnostic for inaccessible or external directories.
+  }
+  return best ? ` (Did you mean ${JSON.stringify(sanitizeText(join(rel, best)))}?)` : '';
+}
+
 // Validate CLI/config source, test, config, and spec paths on the real project root
 // BEFORE copying the project to a temporary directory.
 export function validateAndExpandInputs(project: string, files: string[] = [], options: {
@@ -580,7 +607,7 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
       const candidate = resolve(root, entry);
       const st = statSync(candidate, { throwIfNoEntry: false });
       if (!st) {
-        throw new Error(`Source file not found: ${entry}${hintDash(entry)}`);
+        throw new Error(`Source file not found: ${sanitizeText(entry)}${hintDash(entry) || nearbySourceHint(root, candidate)}`);
       }
       const targetDirOrFile = inside(root, entry);
       if (st.isDirectory()) {

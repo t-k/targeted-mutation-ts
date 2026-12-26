@@ -44,6 +44,9 @@ export interface DiagnosticRecord {
   location?: Partial<SourceLocation>;
   message?: string;
   leftSpan?: ByteSpan;
+  rightSpan?: ByteSpan;
+  strictEquality?: boolean;
+  operandForm?: 'right';
   logicalOperator?: string;
   pureOperands?: boolean;
   constantForm?: 'true' | 'false';
@@ -133,6 +136,7 @@ export interface AnalysisReport {
   runner: string;
   evaluation: string;
   extraction: ExtractionRecord[];
+  scannedFileList?: string[];
   mutants: MutantRecord[];
   diagnostics: DiagnosticRecord[];
   weakened?: WeakenedSummary;

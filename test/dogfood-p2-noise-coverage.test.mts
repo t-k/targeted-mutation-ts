@@ -278,6 +278,8 @@ test('O-4: the CLI reports the reason in JSON and, with --progress, on stderr', 
   assert.equal(checked.unsuggested.reduce((sum: number, entry: any) => sum + entry.count, 0), checked.checked);
   assert.ok(checked.unsuggested.some((entry: any) => entry.reason === 'no-comparable-expression'));
   assert.ok(stderr.includes(`[tmt] ${checked.summary}\n`), stderr);
+  const text = spawnSync(process.execPath, [cli, 'analyze', root, 'subject.ts', '--suggest-assertions', '--format', 'text'], { encoding: 'utf8' });
+  assert.ok(text.stdout.includes(checked.summary), text.stderr + text.stdout);
 }));
 
 test('O-4: a call the test writes with a variable is suggested as it was recorded', () => project({

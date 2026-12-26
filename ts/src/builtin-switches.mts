@@ -16,6 +16,7 @@ interface TargetedMeta {
   pureRight?: boolean;
   literalSide?: number;
   leftSpan?: ByteSpan;
+  rightSpan?: ByteSpan;
   key?: string;
   spreadKeys?: string[];
   pureProps?: boolean[];
@@ -1392,9 +1393,11 @@ export function renderBuiltinSwitches(input: Buffer | string, file: string, sele
       source: { edit: [bytes[mutant.placement[0]], bytes[mutant.placement[1]]], replacement: asStatementStart(mutant, text) },
       ...(mutant.operator ? { operatorSwap: [bytes[mutant.operator[0]], mutant.operator[1]] } : {}),
       ...(mutant.targeted ? {
-        targeted: mutant.targeted.leftSpan
-          ? { ...mutant.targeted, leftSpan: [bytes[mutant.targeted.leftSpan[0]], bytes[mutant.targeted.leftSpan[1]]] }
-          : mutant.targeted,
+        targeted: {
+          ...mutant.targeted,
+          ...(mutant.targeted.leftSpan ? { leftSpan: [bytes[mutant.targeted.leftSpan[0]], bytes[mutant.targeted.leftSpan[1]]] as ByteSpan } : {}),
+          ...(mutant.targeted.rightSpan ? { rightSpan: [bytes[mutant.targeted.rightSpan[0]], bytes[mutant.targeted.rightSpan[1]]] as ByteSpan } : {}),
+        },
       } : {}),
       ...(mutant.fullDiagnostic ? { fullDiagnostic: mutant.fullDiagnostic } : {}),
       ...(mutant.sharedWith ? { sharedWith: mutant.sharedWith } : {}),

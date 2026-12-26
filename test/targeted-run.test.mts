@@ -148,7 +148,7 @@ test('a gap is described only for a surviving targeted edit that was observed', 
   assert.equal(missing({ operator: '&&', form: 'left', left: 'a\n\t  .b' }), 'a test in which `a .b` is falsy');
   assert.equal(missing({ operator: '&&', form: 'left', left: 'x'.repeat(60) }), `a test in which \`${'x'.repeat(60)}\` is falsy`);
   assert.equal(missing({ operator: '&&', form: 'left', left: 'x'.repeat(61) }), `a test in which \`${'x'.repeat(57)}...\` is falsy`);
-  assert.equal(missing({ operator: '||', form: 'nullish', left: 'a\n  .b' + 'c'.repeat(80) }).length, 'a test in which `` is 0, 0n, \'\', false or NaN'.length + 60);
+  assert.equal(missing({ operator: '||', form: 'nullish', left: 'a\n  .b' + 'c'.repeat(80) }).length, 'a test in which `` is 0, 0n, \'\', false or NaN and not the right side\'s value'.length + 60);
   assert.match(missing({ operator: '??', form: 'or', left: 'a', pureRight: true }), /NaN and not the right side's value$/);
 });
 

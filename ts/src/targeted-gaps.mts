@@ -25,6 +25,8 @@ interface TargetedMeta {
   argName?: string;
   nonNegativeArg?: boolean;
   leftSpan?: ByteSpan;
+  rightSpan?: ByteSpan;
+  strictEquality?: boolean;
   equivalenceHint?: string;
   equivalenceReason?: string;
   guardExpression?: string;
@@ -207,7 +209,8 @@ function missingInput({ operator, form, boolean, left, right: rightExpr, rightTe
           : allFalsy.filter(value => value !== rightFalsy);
       return `a test in which ${side} is ${formatList(values)}`;
     }
-    return `a test in which ${side} is ${formatList(baseValues)}${pureRight ? ' and not the right side\'s value' : ''}`;
+    const condition = boolean === true ? 'the right side is truthy' : "not the right side's value";
+    return `a test in which ${side} is ${formatList(baseValues)} and ${condition}`;
   }
   const takesRight = ({ '&&': 'truthy', '||': 'falsy', '??': 'null or undefined' } as Record<string, string>)[operator!];
   if (form === 'left') return `a test in which ${side} is ${({ '&&': 'falsy', '||': 'truthy', '??': 'neither null nor undefined' } as Record<string, string>)[operator!]}`;
@@ -311,8 +314,14 @@ export function targetedGap(mutantInput: MutantInput, seenInput: unknown): GapDi
       leftSpan: mutant.targeted.leftSpan,
       logicalOperator: mutant.targeted.operator,
     } : {}),
+    ...(mutant.mutatorName === 'ignored-operand/v1' && mutant.targeted.form === 'right' ? {
+      operandForm: 'right' as const,
+      ...(Array.isArray(mutant.targeted.rightSpan) ? { rightSpan: mutant.targeted.rightSpan } : {}),
+      logicalOperator: mutant.targeted.operator,
+    } : {}),
     ...(mutant.mutatorName === 'equality-constant/v1' && (mutant.targeted?.form === 'true' || mutant.targeted?.form === 'false') ? {
       ...(mutant.targeted.pureOperands === true ? { pureOperands: true } : {}),
+      ...(mutant.targeted.strictEquality === true ? { strictEquality: true } : {}),
       constantForm: mutant.targeted.form as 'true' | 'false',
     } : {}),
     ...(useEquivalenceHint ? {

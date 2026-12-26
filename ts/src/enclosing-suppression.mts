@@ -46,8 +46,7 @@ function isRedundantOuterGap(diagnostic: DiagnosticRecord | null | undefined): b
   if (diagnostic?.kind !== 'INPUT GAP') return false;
   const rule = diagnostic.rule ?? diagnostic.mutations?.[0]?.rule;
   if (rule !== 'ignored-operand/v1') return false;
-  // Only suppress left-operand drop `(a, b)` when the direct left operand is already reported as always-constant.
-  // Never suppress right-operand drop `a && (b, true)` since that represents an independent test obligation.
+  // Legacy diagnostics without operand metadata can only identify a left drop.
   const replacement = String(diagnostic.mutations?.[0]?.replacement ?? '');
   return !replacement.includes('&&') && !replacement.includes('||') && !replacement.includes('??');
 }
@@ -101,9 +100,10 @@ function isSameGuard(gap: DiagnosticWithSpan, guard: DiagnosticWithSpan): boolea
 
 const isGuardGap = (diagnostic: DiagnosticRecord): boolean => diagnostic.rule === targetedRules.guardOutcome;
 
-// Suppress duplicate outer `ignored-operand/v1` (left-drop) INPUT GAP when its direct left operand
-// is already reported as an `equality-constant/v1` INPUT GAP with the same input obligation, and conditions already covered
-// by an equality constant or a false guard outcome.
+// Suppress duplicate outer `ignored-operand/v1` gaps when the dropped operand
+// has the same INPUT GAP or ASSERTION GAP as an equality constant. A right
+// drop still evaluates the comparison, so loose equality could add coercion.
+// Also suppress conditions covered by an equality constant or false guard.
 // When `mutants` is passed, records a JSON-serializable `coveredBy` link on the suppressed mutant
 // so reports and `explain` remain traceable without exposing a bare `survived` line in default text output.
 export function suppressEnclosingDiagnostics<D extends DiagnosticRecord>(reported: D[], mutants: SuppressibleMutant[] | null = null): D[] {
@@ -130,7 +130,15 @@ export function suppressEnclosingDiagnostics<D extends DiagnosticRecord>(reporte
     if (!hasSpan(outer)) return true;
     const form = outer.rule === 'ConditionalExpression' ? outer.mutations?.[0]?.replacement : undefined;
     let covering;
-    if (isRedundantOuterGap(outer)) {
+    if (outer.rule === 'ignored-operand/v1' && outer.operandForm === 'right') {
+      const expected = outer.logicalOperator === '||' ? 'false' : outer.logicalOperator === '&&' ? 'true' : undefined;
+      const span = outer.rightSpan;
+      if (span && expected) {
+        covering = constants.find(inner => inner.strictEquality === true && inner.kind === outer.kind && inner.location.file === outer.location.file &&
+          inner.location.start === span[0] && inner.location.end === span[1] &&
+          inferConstantForm(inner) === expected);
+      }
+    } else if (isRedundantOuterGap(outer)) {
       covering = constants.find(inner => inner.kind === 'INPUT GAP' && matchesDirectLeftObligation(outer, inner));
     } else if (form === 'true' || form === 'false') {
       covering = constants.find(inner => inner.pureOperands === true && isSameGuard(outer, inner) && inferConstantForm(inner) === form);

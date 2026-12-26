@@ -6,6 +6,20 @@ import { annotateFindingIds, baselineSuppressedSymbol } from './baseline.mjs';
 import { targetedRuleList } from './targeted-rules.mjs';
 import type { FunctionSummaryRow, SourceLocation } from './types.mjs';
 
+export function editDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => []);
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+  }
+  return dp[m][n];
+}
+
 export function formatRemainingEta(elapsedMs: number, done: number, total: number): string {
   if (done <= 0 || done >= total || elapsedMs <= 0) return '';
   return `, ~${Math.max(1, Math.round(elapsedMs / done * (total - done) / 1000))}s remaining`;
@@ -224,8 +238,9 @@ export interface RenderableReport {
   noSitesReason?: unknown;
   noSitesHint?: string;
   scannedFiles?: number;
+  scannedFileList?: string[];
   sessionFailure?: { reason?: unknown; activeMutants?: Array<{ id?: string; file?: string; line?: number }>; [key: string]: unknown };
-  shard?: { index: number; total: number };
+  shard?: { index: number; total: number; totalCandidates?: number; selectedCandidates?: number };
   audit?: { reexecuted: number; inconclusive?: number };
   sessionFallbackReason?: unknown;
   sourceApplication?: unknown;
@@ -306,7 +321,8 @@ Scope (analyze):
   --no-type-check               Disable automatic TypeScript type-based nullish suppression (or "typeCheck": false).
   --tsconfig FILE               Explicit tsconfig.json path for --type-check (defaults to nearest per file / references).
   --no-config                   Ignore targeted-mutation.config.{json,mjs} and package.json#targetedMutation.
-  --progress                    Print progress updates (copying, baseline, mutant completion) to stderr.
+  --progress                    Print progress updates to stderr (automatic with --audit).
+  --quiet, --no-progress        Suppress progress updates, including during --audit.
 
 Profiles (analyze):
   --mutators targeted|full      targeted (default) edits comparison boundaries and integer thresholds
@@ -419,7 +435,7 @@ const printable = (value: unknown): string => stripVTControlCharacters(String(va
 const oneLine = (value: unknown): string => printable(stripVTControlCharacters(String(value)).replace(/[\r\n\t]+/g, ' '));
 const noEditableLines = (profile = 'targeted') =>
   `The changed lines contain no editable expressions for --mutators ${profile}.` +
-  (profile === 'full' ? '' : ' Try --mutators full to include more expression types.');
+  (profile === 'full' ? '' : ' To check other expressions on these lines, use --mutators full.');
 export function runnerFailureReason({ statusReason, errors, output }: { statusReason?: unknown; errors?: readonly unknown[]; output?: unknown }): string {
   const detail = String(statusReason ?? '').trim() || String(errors?.[0] ?? '').trim();
   if (detail) return detail.split(/\r?\n/, 1)[0].trim();
@@ -979,17 +995,24 @@ interface FileSummaryRow {
   other: number;
 }
 
-function buildFileSummaryRows(mutants: ReportedMutant[], gaps: ReportedGap[]): FileSummaryRow[] {
+function buildFileSummaryRows(mutants: ReportedMutant[], gaps: ReportedGap[], { extraction = [], scannedFileList = [], profile }: RenderableReport) {
   const rows = new Map<string, FileSummaryRow>();
   const getRow = (file: unknown): FileSummaryRow => {
-    const key = printable(file || '(unknown)');
+    const key = String(file || '(unknown)');
     let row = rows.get(key);
     if (!row) {
-      row = { file: key, edits: 0, killed: 0, priorKilled: 0, gaps: 0, timeout: 0, unreached: 0, unevaluated: 0, other: 0 };
+      row = { file: oneLine(key).replace(/[\u2028\u2029]/g, ' '), edits: 0, killed: 0, priorKilled: 0, gaps: 0, timeout: 0, unreached: 0, unevaluated: 0, other: 0 };
       rows.set(key, row);
     }
     return row;
   };
+  if (profile !== 'witnesses') {
+    const files = new Set(scannedFileList);
+    for (const source of extraction) {
+      if (source.path !== 'diagnostic' && source.file) files.add(source.file);
+    }
+    if (files.size >= 2) files.forEach(getRow);
+  }
   for (const m of mutants) {
     const row = getRow(m.location?.file);
     row.edits++;
@@ -1009,7 +1032,20 @@ function buildFileSummaryRows(mutants: ReportedMutant[], gaps: ReportedGap[]): F
   for (const g of gaps) {
     getRow(g.location?.file).gaps++;
   }
-  return [...rows.values()];
+  const all = [...rows.values()];
+  const empty = all.filter(row => row.edits === 0);
+  const omitted = empty.length - 10;
+  return omitted > 0
+    ? { fileRows: [...all.filter(row => row.edits > 0), ...empty.slice(0, 10)], more: `... and ${plural(omitted, 'more file')} with 0 edits` }
+    : { fileRows: all, more: '' };
+}
+
+function suggestFull(report: RenderableReport): boolean {
+  if (report.mutators !== 'targeted' || report.profile === 'witnesses' || report.noSitesReason || report.noSitesHint) return false;
+  if ((report.shard?.totalCandidates ?? 0) > 0 && report.shard?.selectedCandidates === 0) return false;
+  const { extraction = [], scannedFiles = 0 } = report;
+  if (extraction.length) return extraction.some(source => source.path !== 'diagnostic');
+  return scannedFiles > 0;
 }
 
 function formatTally(mutants: ReportedMutant[]): string {
@@ -1236,7 +1272,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     const parts = [...unloadedCounts].map(([file, count]) => `${printable(file)} (${plural(count, 'unreached edit')}; consider --exclude)`);
     lines.push(`Unloaded by tests: ${parts.join(', ')}`);
   }
-  const fileRows = !isListed ? buildFileSummaryRows(mutants, renderedGaps) : [];
+  const { fileRows, more } = !isListed ? buildFileSummaryRows(mutants, renderedGaps, report) : { fileRows: [], more: '' };
   if (fileRows.length >= 2) {
     if (lines.length) lines.push('');
     lines.push('Files:');
@@ -1251,6 +1287,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
       if (r.other > 0) parts.push(`${r.other} other`);
       lines.push(`  ${r.file.padEnd(maxFileLen)}  ${r.edits} edits (${parts.join(', ')})`);
     }
+    if (more) lines.push(more);
   }
   const functionRows = !isListed && Array.isArray(report.functionSummary) ? report.functionSummary as FunctionSummaryRow[] : [];
   const note = omissionNote(functionRows);
@@ -1285,6 +1322,7 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
     } else {
       lines.push('No edit sites in the selected scope.');
     }
+    if (suggestFull(report)) lines.push('Try --mutators full to include more expression types.');
     if (report.noSitesHint) lines.push(flattenLines(report.noSitesHint).replaceAll('\t', ' '));
     return lines.join('\n');
   }
@@ -1483,8 +1521,33 @@ function describeIsolatedFallback(trials: ReportedTrials | undefined): string | 
   return `Isolated fallback (${plural(trials.isolated, 'edit')}): ${breakdown}.${hint}`;
 }
 
+const markdownCodeCell = (value: unknown): string => printable(value).replaceAll('|', '\\|').replaceAll('`', "'");
+
+function appendMarkdownFiles(lines: string[], report: RenderableReport, mutants: ReportedMutant[], renderedGaps: ReportedGap[]) {
+  const { fileRows, more } = buildFileSummaryRows(mutants, renderedGaps, report);
+  if (fileRows.length > 0) {
+    const showTimeoutCol = fileRows.some(r => r.timeout > 0);
+    if (showTimeoutCol) {
+      lines.push('', '| File | Edits | Killed | Gaps | Timeout | Unreached |', '|---|---:|---:|---:|---:|---:|');
+    } else {
+      lines.push('', '| File | Edits | Killed | Gaps | Unreached |', '|---|---:|---:|---:|---:|');
+    }
+    for (const r of fileRows) {
+      const killedCell = r.priorKilled > 0 ? `${r.killed} (+${r.priorKilled} prior)` : `${r.killed}`;
+      const fileCell = markdownCodeCell(r.file);
+      if (showTimeoutCol) {
+        lines.push(`| \`${fileCell}\` | ${r.edits} | ${killedCell} | ${r.gaps} | ${r.timeout} | ${r.unreached} |`);
+      } else {
+        lines.push(`| \`${fileCell}\` | ${r.edits} | ${killedCell} | ${r.gaps} | ${r.unreached} |`);
+      }
+    }
+  }
+  if (more) lines.push('', more);
+}
+
 export function renderMarkdown(report: RenderableReport, { summaryOnly = false }: { summaryOnly?: boolean } = {}): string {
   const lines = ['# targeted-mutation'];
+  if (report.assertionSuggestions?.suggested === 0) lines.push('', report.assertionSuggestions.summary);
   const skipped = (report.extraction ?? []).filter(file => file.path === 'diagnostic');
   if (skipped.length > 0) {
     lines.push('', '## Skipped files');
@@ -1511,6 +1574,8 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
     } else {
       lines.push('', 'No edit sites in the selected scope.');
     }
+    appendMarkdownFiles(lines, report, [], []);
+    if (suggestFull(report)) lines.push('', 'Try --mutators full to include more expression types.');
     if (report.noSitesHint) lines.push('', flattenLines(report.noSitesHint).replaceAll('\t', ' '));
     return lines.join('\n');
   }
@@ -1571,23 +1636,7 @@ export function renderMarkdown(report: RenderableReport, { summaryOnly = false }
     }
   }
 
-  const fileRows = buildFileSummaryRows(mutants, renderedGaps);
-  if (fileRows.length > 0) {
-    const showTimeoutCol = fileRows.some(r => r.timeout > 0);
-    if (showTimeoutCol) {
-      lines.push('', '| File | Edits | Killed | Gaps | Timeout | Unreached |', '|---|---:|---:|---:|---:|---:|');
-    } else {
-      lines.push('', '| File | Edits | Killed | Gaps | Unreached |', '|---|---:|---:|---:|---:|');
-    }
-    for (const r of fileRows) {
-      const killedCell = r.priorKilled > 0 ? `${r.killed} (+${r.priorKilled} prior)` : `${r.killed}`;
-      if (showTimeoutCol) {
-        lines.push(`| \`${r.file}\` | ${r.edits} | ${killedCell} | ${r.gaps} | ${r.timeout} | ${r.unreached} |`);
-      } else {
-        lines.push(`| \`${r.file}\` | ${r.edits} | ${killedCell} | ${r.gaps} | ${r.unreached} |`);
-      }
-    }
-  }
+  appendMarkdownFiles(lines, report, mutants, renderedGaps);
   const functionRows = report.evaluation !== 'listed' && Array.isArray(report.functionSummary) ? report.functionSummary as FunctionSummaryRow[] : [];
   if (functionRows.length > 0) {
     const cell = (value: unknown): string => printable(value).replaceAll('|', '\\|').replaceAll('`', "'");

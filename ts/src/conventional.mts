@@ -179,6 +179,7 @@ export async function analyzeConventional(project: string, files: string[], opti
   const prepared = rawPrepared as unknown as ConventionalMutant[];
   const report = {
     schemaVersion: 1, runner: 'vitest', mutators: profile,
+    scannedFileList: targets.map(target => target.file),
     extraction: [], mutants: [], diagnostics: [], evaluation: 'no_sites',
     ...(targets.length === 0 ? { noSitesReason: 'no-source-files' } : {}),
     selection: {
