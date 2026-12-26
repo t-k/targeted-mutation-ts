@@ -1199,29 +1199,36 @@ export function selectExactVitestFiles<T>(
   testProjects?: readonly string[],
 ): T[] {
   if (!testFiles?.length) return specs;
-  const expected = new Set(testFiles.map(file => inside(workspace, file)));
+  const order = new Map<string, number>();
+  for (const file of testFiles) {
+    const resolved = inside(workspace, file);
+    if (!order.has(resolved)) order.set(resolved, order.size);
+  }
   const allowedProjects = testProjects?.length ? new Set(testProjects.filter(Boolean)) : null;
   const matched = new Set<string>();
-  const chosen = specs.filter(spec => {
+  const chosen: Array<{ spec: T; index: number }> = [];
+  for (const spec of specs) {
     const typed = spec as VitestSpecification;
     let resolved: string;
     try {
       resolved = inside(workspace, typed.moduleId);
     } catch {
-      return false;
+      continue;
     }
-    if (!expected.has(resolved)) return false;
-    if (allowedProjects && !allowedProjects.has(typed.project.name ?? '')) return false;
+    const index = order.get(resolved);
+    if (index === undefined) continue;
+    if (allowedProjects && !allowedProjects.has(typed.project.name ?? '')) continue;
     matched.add(resolved);
-    return true;
-  });
-  const missing = [...expected]
+    chosen.push({ spec, index });
+  }
+  const missing = [...order.keys()]
     .filter(file => !matched.has(file))
     .map(file => relative(workspace, file).replaceAll('\\', '/'));
   if (missing.length) {
     throw new Error(`Vitest test selection mismatch (missing: ${missing.join(', ')}; unexpected: none)`);
   }
-  return chosen;
+  chosen.sort((a, b) => a.index - b.index);
+  return chosen.map(entry => entry.spec);
 }
 
 // How one Vitest run is started, shared by the blocking and the concurrent form.
@@ -1359,7 +1366,8 @@ export function vitestOutcome(root: string, { report, testsToRun, product, trial
       !oomReason(result.stderr + '\n' + result.stdout) &&
       Array.isArray(data.fileErrors) && data.fileErrors.length > 0 &&
       data.fileErrors.length === data.errors.length &&
-      data.fileErrors.every((entry: { name?: unknown; code?: unknown; message?: unknown }) =>
+      data.fileErrors.every((entry: { name?: unknown; code?: unknown; message?: unknown; hook?: unknown }) =>
+        !entry.hook &&
         entry.name !== 'SyntaxError' &&
         typeof entry.message === 'string' &&
         !environmentError.test(entry.message) && !environmentError.test(String(entry.code ?? '')) &&

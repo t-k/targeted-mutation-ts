@@ -126,7 +126,8 @@ test('shellArgument round-trips control characters and quotes through /bin/bash 
     'del\x7f0c1\u0080\u0085\u009b7end',
     "mix'\\'\r\n\f\v012",
   ];
-  for (const shell of ['/bin/bash', 'zsh']) {
+  const shells = ['/bin/bash', ...(spawnSync('zsh', ['-c', 'exit 0']).status === 0 ? ['zsh'] : [])];
+  for (const shell of shells) {
     for (const input of cases) {
       const quoted = shellArgument(input);
       assert.doesNotMatch(quoted, /[\u0000-\u001f\u007f-\u009f]/);

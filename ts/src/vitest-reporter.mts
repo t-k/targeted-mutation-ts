@@ -42,7 +42,7 @@ interface ReportedModule {
   project: { name: string };
   children: {
     allTests(): Iterable<ReportedTest>;
-    allSuites(): Iterable<{ errors(): ReportedError[] }>;
+    allSuites(): Iterable<{ errors(): ReportedError[]; task?: { result?: { hooks?: unknown } } }>;
   };
   task?: { result?: { hooks?: unknown } };
   errors(): ReportedError[];
@@ -88,14 +88,16 @@ export function snapshotVitestRun(root: string, modules: Iterable<unknown>, unha
     const diag = module.diagnostic?.();
     // File-level `beforeAll` / `afterAll` failures also appear in `module.errors()`, even in 0-test files,
     // but only after collection completed (`collectDuration > 0`, `task.result.hooks`, or collected tests).
-    if (loadErrors.length && moduleTests.length === 0 && !module.task?.result?.hooks && !(diag && diag.collectDuration > 0)) {
+    const moduleHookError = Boolean(module.task?.result?.hooks);
+    if (loadErrors.length && moduleTests.length === 0 && !moduleHookError && !(diag && diag.collectDuration > 0)) {
       moduleErrors.push(...loadErrors);
     }
-    for (const err of loadErrors) fileErrors.push({ file, name: err?.name ?? 'Error', code: err?.code, message: String(err?.message ?? err) });
+    for (const err of loadErrors) fileErrors.push({ file, name: err?.name ?? 'Error', code: err?.code, message: String(err?.message ?? err), ...(moduleHookError ? { hook: true } : {}) });
     errors.push(...loadErrors);
     for (const suite of module.children.allSuites()) {
       const suiteErrors = suite.errors();
-      for (const err of suiteErrors) fileErrors.push({ file, name: err?.name ?? 'Error', code: err?.code, message: String(err?.message ?? err) });
+      const suiteHookError = Boolean(suite.task?.result?.hooks);
+      for (const err of suiteErrors) fileErrors.push({ file, name: err?.name ?? 'Error', code: err?.code, message: String(err?.message ?? err), ...(suiteHookError ? { hook: true } : {}) });
       errors.push(...suiteErrors);
     }
     for (const test of moduleTests) {

@@ -704,7 +704,9 @@ function trialInventory(run: RunResult, baseline: { tests?: TestCaseInfo[] }) {
   // A module exception prevented registration only in the affected test files.
   if (run.status === 'failed' && run.failedLoadFiles?.length) {
     const missing = new Set(run.failedLoadFiles);
+    const presentIds = new Set(runTests.map(identity));
     for (const [id, test] of baselineTests) {
+      if (presentIds.has(id)) continue;
       const file = typeof test.testFile === 'string' ? test.testFile : typeof test.file === 'string' ? test.file : undefined;
       if (file && missing.has(file)) baselineTests.delete(id);
     }

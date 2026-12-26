@@ -471,7 +471,7 @@ test('shards and --list order a path alike whichever separator the platform writ
 test('a globalSetup in the root Vitest config counts as a shared resource for the lane limit', async () => {
   const { readFileSync } = await import('node:fs');
   const session = readFileSync(new URL('../src/standard-session.mjs', import.meta.url), 'utf8');
-  assert.match(session, /const projectHasSharedStateConfig = hasGlobalSetup\(baselineLane\.context\.config\) \|\| baselineLane\.context\.projects\.some\(/);
+  assert.match(session, /const projectHasSharedStateConfig = hasGlobalSetup\(baselineLane\.context\.config\) \|\| userSerialProjects \|\| baselineLane\.context\.projects\.some\(/);
 });
 
 // 0.11.8 ---------------------------------------------------------------------------------------------------------

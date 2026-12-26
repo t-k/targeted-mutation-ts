@@ -39,18 +39,21 @@ async function analyze(root: string, tests: string[], extra: string[] = []) {
 
 const boundaryOf = report => report.mutants.find(mutant => mutant.rule === 'comparison-boundary/v1' && mutant.replacement === '>');
 
-// A line at the top of a test file that records, per workspace copy, that the file was started.
+// A line at the top of a test file that records, per runner process and copy, that the file was started.
 const logStart = (log: string, file: string) =>
-  `import { appendFileSync as logTo } from 'node:fs';\nlogTo(${JSON.stringify(log)}, JSON.stringify([process.cwd(), ${JSON.stringify(file)}]) + '\\n');\n`;
+  `import { appendFileSync as logTo } from 'node:fs';\nlogTo(${JSON.stringify(log)}, JSON.stringify([process.cwd(), process.ppid, ${JSON.stringify(file)}]) + '\\n');\n`;
 
 // The files each run started, in order: the baseline first, then one entry per trial.
 function startedFiles(log: string): { baseline: string[]; trials: string[][] } {
-  const runs = new Map<string, string[]>();
+  const runs: Array<{ key: string; files: string[] }> = [];
   for (const line of readFileSync(log, 'utf8').trim().split('\n')) {
-    const [copy, file] = JSON.parse(line);
-    runs.set(copy, [...(runs.get(copy) ?? []), file]);
+    const [copy, ppid, file] = JSON.parse(line);
+    const key = `${copy}\0${ppid}`;
+    const existing = runs.find(entry => entry.key === key);
+    if (existing) existing.files.push(file);
+    else runs.push({ key, files: [file] });
   }
-  const [baseline, ...trials] = runs.values();
+  const [baseline, ...trials] = runs.map(entry => entry.files);
   return { baseline, trials };
 }
 
