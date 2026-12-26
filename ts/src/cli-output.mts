@@ -172,6 +172,7 @@ interface ReportedWorkerStop {
   testCount?: number;
   count?: number;
   mutants?: string[];
+  error?: string;
   expectedHits?: number;
   actualHits?: number;
 }
@@ -1345,7 +1346,8 @@ export function renderText(report: RenderableReport, { verbose = false, onlyGaps
           return loc ? `${printable(mid)} (${loc})` : printable(mid);
         }).join(', ')}${stop.mutants.length > 3 ? `, +${stop.mutants.length - 3} more` : ''})`
         : '';
-      lines.push(`  ${printable(stop.detail)} x${stop.count}: ${where}${hitsNote}${mutantNote}`);
+      const errorNote = stop.error ? ` — ${oneLine(stop.error)}` : '';
+      lines.push(`  ${printable(stop.detail)} x${stop.count}: ${where}${hitsNote}${mutantNote}${errorNote}`);
     }
     if (stops.length > shown.length) {
       lines.push(`  ... +${stops.length - shown.length} more worker stop location(s) (pass --verbose to list all ${stops.length})`);

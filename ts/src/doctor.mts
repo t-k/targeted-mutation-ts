@@ -770,25 +770,50 @@ function surveyFiles(root: string, options: DoctorOptions, runner: DoctorReport[
       if (!imports.has(path)) imports.set(path, ts.preProcessFile(readText(path), true, true).importedFiles.map(item => item.fileName));
       return imports.get(path)!;
     }
-    const playwrightImport = (name: string) => name === '@playwright/test' || name === 'playwright/test' || name.startsWith('@playwright/experimental-ct-');
+    const playwrightImport = (name: string) =>
+      name === '@playwright/test' || name === 'playwright' || name === 'playwright/test' || name.startsWith('@playwright/experimental-ct-');
+    const unitRunner = (name: string) => ['vitest', 'jest', '@jest/globals', 'node:test'].includes(name);
+    function classify(path: string): 'playwright' | 'unknown' | 'unit' {
+      const modules = dependencies(path);
+      if (modules.some(playwrightImport)) return 'playwright';
+      if (modules.some(unitRunner)) return 'unit';
+      // Empty placeholders and bare test() calls give no evidence of the runner.
+      let unknown = !modules.length && !/\b(?:describe|it)\s*\(/.test(readText(path));
+      for (const name of modules) {
+        if (unitRunner(name)) continue;
+        if (!name.startsWith('.')) {
+          unknown = true;
+          continue;
+        }
+        const local = resolve(dirname(path), name);
+        const base = local.replace(/\.([cm]?)js$/, '.$1ts');
+        const fixture = scripts.has(local) ? local : ['', '.ts', '.js', '.mts', '.mjs', '.cts', '.cjs', '.tsx', '.jsx', '/index.ts', '/index.js']
+          .map(suffix => base + suffix).find(candidate => scripts.has(candidate));
+        // Stop after one hop. A wrapper may delegate to another fixture.
+        if (fixture && dependencies(fixture).some(playwrightImport)) return 'playwright';
+        if (!fixture || dependencies(fixture).length) unknown = true;
+      }
+      return unknown ? 'unknown' : 'unit';
+    }
+    const units = new Set<string>();
+    let confirmed = false;
     tests = tests.filter(file => {
       const path = resolve(root, file);
       const inDir = roots.some(dir => dir !== null && path.startsWith(dir + sep));
       if (restrict && !inDir) return false;
-      const modules = dependencies(path);
-      // Inspect one local fixture hop, limited to files already found in the trial copy.
-      const browserTest = modules.some(playwrightImport) || modules.some(name => {
-        if (!name.startsWith('.')) return false;
-        const local = resolve(dirname(path), name);
-        if (scripts.has(local)) return dependencies(local).some(playwrightImport);
-        const base = local.replace(/\.([cm]?)js$/, '.$1ts');
-        return ['', '.ts', '.js', '.mts', '.mjs', '.cts', '.cjs', '.tsx', '.jsx', '/index.ts', '/index.js']
-          .some(suffix => scripts.has(base + suffix) && dependencies(base + suffix).some(playwrightImport));
-      });
-      if (!browserTest && modules.some(name => ['vitest', 'jest', '@jest/globals', 'node:test'].includes(name))) return false;
+      const kind = classify(path);
+      const browserTest = kind === 'playwright';
+      if (browserTest) confirmed = true;
+      if (kind === 'unit') {
+        if (dependencies(path).some(unitRunner)) return false;
+        units.add(file);
+      }
       testPriority.set(file, (inDir ? 2 : 0) + Number(browserTest));
       return true;
     });
+    if (confirmed) {
+      tests = tests.filter(file => !units.has(file));
+    }
   }
   const byBytes = bytes >= DEFAULT_LARGE_COPY_BYTES || files < DEFAULT_LARGE_COPY_FILES;
   const largest = [...byTop.values()].sort((a, b) => (byBytes ? b.bytes - a.bytes : b.files - a.files)).slice(0, 3);
@@ -1069,6 +1094,7 @@ export function matchingTest(
         && isCompatibleTestHierarchy(source, test.slice(suiteDir.length));
     });
   const best = candidates.sort((a, b) =>
+    ((priority.get(b.test) ?? 0) & 1) - ((priority.get(a.test) ?? 0) & 1) ||
     Number(b.imported) - Number(a.imported) ||
     (priority.get(b.test) ?? 0) - (priority.get(a.test) ?? 0) ||
     Number(b.sameName) - Number(a.sameName) ||
@@ -1089,6 +1115,27 @@ function scopePath(pkgRel: string | undefined, file: string, workspaceRoot?: str
   return negated ? `!${pkgRel}/${inner}` : `${pkgRel}/${inner}`;
 }
 
+function findSubpackageVitestConfig(root: string, file: string): { dir: string; relDir: string; config: string } | undefined {
+  let dir = dirname(resolve(root, file));
+  while (dir !== root && dir.startsWith(root + sep)) {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      break;
+    }
+    const configs = entries.filter(name => VITEST_CONFIG.test(name)).sort();
+    const chosen = defaultVitestConfig(configs);
+    if (chosen) {
+      return { dir, relDir: posix(relative(root, dir)), config: chosen };
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
+
 interface RecommendationInput {
   root?: string;
   testPriority: Map<string, number>;
@@ -1103,9 +1150,10 @@ interface RecommendationInput {
   explicitTests: boolean;
   externalTsconfig?: boolean;
   pkgRel?: string;
+  hasRootVitestConfig?: boolean;
 }
 
-function recommend({ root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, autoProject, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel }: RecommendationInput): DoctorReport['recommended'] & { selectedTest?: string } {
+function recommend({ root, testPriority, project, runner, tests, requested, estimate, copyFlags, selection, autoProject, explicitTests, externalTsconfig: hasExternalTsconfig, pkgRel, hasRootVitestConfig }: RecommendationInput): DoctorReport['recommended'] & { selectedTest?: string; nextProject?: string; nextConfig?: string } {
   const runnerFlags = runner === 'vitest' || runner === 'unknown' ? [] : ['--runner', runner];
   const rootTests = runner === 'node' ? tests.filter(file => ROOT_TEST.test(file)) : [];
   const pinned = !explicitTests && rootTests.length === tests.length ? rootTests : [];
@@ -1129,33 +1177,65 @@ function recommend({ root, testPriority, project, runner, tests, requested, esti
     const importCache = new Map<string, Set<string>>();
     const matches = entries.map(entry => ({ ...entry, test: matchingTest(entry.file, tests, testPriority, root, importCache, suiteDir) }));
     const withTest = matches.filter(entry => entry.test);
-    const imports = withTest.filter(entry => entry.test?.imported);
-    return (imports.length ? imports : withTest.length ? withTest : matches).sort((a, b) =>
+    const confirmedPw = withTest.filter(entry => Boolean((testPriority.get(entry.test?.test ?? '') ?? 0) & 1));
+    const pool = confirmedPw.length ? confirmedPw : withTest;
+    const imports = pool.filter(entry => entry.test?.imported);
+    return (imports.length ? imports : pool.length ? pool : matches).sort((a, b) =>
       (testPriority.get(b.test?.test ?? '') ?? 0) - (testPriority.get(a.test?.test ?? '') ?? 0) || distance(a) - distance(b) || (a.file < b.file ? -1 : 1))[0];
+  };
+  const subpackageCommand = (filesToRun: string[], reason: string, selectedTest?: string) => {
+    if (runner !== 'vitest' || pkgRel || !root || hasRootVitestConfig || explicitTests) return undefined;
+    const subPkgs = filesToRun.map(file => findSubpackageVitestConfig(root, file));
+    const firstSub = subPkgs[0];
+    if (!firstSub || !subPkgs.every(sub => sub && sub.dir === firstSub.dir)) return undefined;
+    const subHasExternalTsconfig = externalTsconfig(firstSub.dir);
+    if (subHasExternalTsconfig) {
+      const configPath = `${firstSub.relDir}/${firstSub.config}`;
+      const configFlag = ['--config', configPath];
+      return {
+        selectedTest,
+        nextConfig: configPath,
+        command: command('analyze', project, ...filesToRun.map(scopedPath), '--related', ...configFlag, ...tailWithAutoProject),
+        reason: withWorkspaceNote(reason),
+      };
+    }
+    const subProject = project === '.' ? firstSub.relDir : `${project.replace(/\/+$/, '')}/${firstSub.relDir}`;
+    const subFiles = filesToRun.map(file => posix(relative(firstSub.dir, resolve(root, file))));
+    return {
+      selectedTest,
+      nextProject: subProject,
+      command: command('analyze', subProject, ...subFiles, '--related', ...tailWithAutoProject),
+      reason: withWorkspaceNote(reason),
+    };
   };
   if (requested.length) {
     const first = pickBest(estimate.perFile.length ? estimate.perFile : requested.map(file => ({ file, edits: 0 })));
+    const subRec = subpackageCommand(requested, 'Runs the scope you named.', first?.test?.test);
+    if (subRec) return subRec;
     return {
       selectedTest: first?.test?.test,
       command: command('analyze', project, ...requested.map(scopedPath), ...runnerFlags, ...(runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tailWithAutoProject),
       reason: withWorkspaceNote('Runs the scope you named.'),
     };
   }
+  const production = estimate.perFile.filter(entry => !isInside(entry.file, NON_PRODUCTION_DIRECTORIES));
+  const first = pickBest(production.length ? production : estimate.perFile);
+  const test = first.test?.test;
+  const evidence = test ? first.test?.imported ? ` that ${printable(test)} tests` : ` whose name matches ${printable(test)}` : '';
+  const singleFileReason = `Starts with one file of ${plural(first.edits, 'edit')}${evidence}. Widen the scope once this works.`;
+  const subRec = subpackageCommand([first.file], singleFileReason, test);
+  if (subRec) return subRec;
   if (tests.length <= SMALL_SUITE_FILES && estimate.edits <= SMALL_SCOPE_EDITS && !copyFlags.length) {
     return {
       command: command('analyze', project, ...(pkgRel ? [pkgRel] : []), ...runnerFlags, ...(pkgRel && runner === 'vitest' && !explicitTests ? ['--related'] : []), ...tailWithAutoProject),
       reason: withWorkspaceNote(`The project is small enough to analyze as a whole: ${plural(estimate.edits, 'edit')}.`),
     };
   }
-  const production = estimate.perFile.filter(entry => !isInside(entry.file, NON_PRODUCTION_DIRECTORIES));
-  const first = pickBest(production.length ? production : estimate.perFile);
-  const test = first.test?.test;
-  const evidence = test ? first.test?.imported ? ` that ${printable(test)} tests` : ` whose name matches ${printable(test)}` : '';
   const autoTestFlags = explicitTests ? [] : runner === 'vitest' ? ['--related'] : test && !rootTests.length ? ['--test', scopedPath(test)] : [];
   return {
     selectedTest: test,
     command: command('analyze', project, scopedPath(first.file), ...runnerFlags, ...autoTestFlags, ...(autoTestFlags.includes('--test') ? tail : tailWithAutoProject)),
-    reason: withWorkspaceNote(`Starts with one file of ${plural(first.edits, 'edit')}${evidence}. Widen the scope once this works.`),
+    reason: withWorkspaceNote(singleFileReason),
   };
 }
 
@@ -1392,9 +1472,10 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
   ];
   const recommendedCopy = largeCopy && ignored.length
     ? copyFlags.map((arg, i) => copyFlags[i - 1] === '--copy-include' ? scoped(arg) : arg) : [];
-  const { selectedTest = tests[0], ...recommended } = recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection: baseSelection, autoProject: autoChromiumProject, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel });
+  const { selectedTest = tests[0], nextProject = projectArg, nextConfig, ...recommended } = recommend({ root, testPriority, project: projectArg, runner: incompatible ? 'unknown' : runner.name, tests, requested: files, estimate, selection: baseSelection, autoProject: autoChromiumProject, explicitTests: exclusionsOnly || Boolean(options.test?.length), copyFlags: recommendedCopy, externalTsconfig: hasExternalTsconfig, pkgRel: workspaceSuite ? undefined : pkgRel, hasRootVitestConfig: Boolean(options.config || runner.configFiles.length > 0) });
   const nextTest = runner.name === 'node' && tests.length > LARGE_SUITE_FILES && !testArgs.length && !options.test?.length
     ? ['--test', scoped(selectedTest)] : [];
+  const nextConfigFlags = nextConfig ? ['--config', nextConfig] : [];
   return {
     schemaVersion: 1,
     command: 'doctor',
@@ -1404,7 +1485,7 @@ export function diagnoseProject(project: string, files: string[] = [], options: 
     scope: { files: scope.length, edits: estimate.edits, estimated: estimate.estimated, scannedFiles: estimate.scannedFiles, largest: estimate.perFile.slice(0, 5) },
     warnings,
     recommended,
-    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', projectArg, ...(pkgRel && !workspaceSuite ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...baseSelection, ...nextTest, ...(pkgRel ? recommendedCopy : [])),
+    ...(git.base && !incompatible && runner.name !== 'unknown' ? { next: { command: command('analyze', nextProject, ...(pkgRel && !workspaceSuite ? [pkgRel] : []), '--since', git.base, ...(runner.name === 'vitest' ? [] : ['--runner', runner.name]), ...nextConfigFlags, ...baseSelection, ...nextTest, ...(pkgRel ? recommendedCopy : [])),
       reason: nextTest.length
         ? `Later: only the lines changed since ${printable(git.base)} (adjust --test to match the files you change).`
         : `Later: only the lines changed since ${printable(git.base)}.` } } : {}),

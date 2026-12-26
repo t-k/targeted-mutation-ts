@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { HOOK_ESCALATION_MS, HOOK_SUPERVISOR_GRACE_MS, hookTimeoutMs } from './timer-limit.mjs';
 import type { ReturnRecord } from './return-effects.mjs';
 import type { ThresholdShift } from './value-threshold.mjs';
@@ -154,6 +155,7 @@ export interface WorkerEvent {
   stop?: string | null;
   reason?: string;
   detail?: string;
+  error?: string;
   activeMutant?: string;
   failedTests?: string[];
   tests?: string[];
@@ -195,6 +197,7 @@ interface WorkerStopSource {
 interface WorkerStopBucket extends WorkerStopSource {
   count: number;
   mutants: string[];
+  error?: string;
   expectedHits?: number;
   actualHits?: number;
 }
@@ -733,12 +736,21 @@ function moduleFileOf(moduleKey: unknown, workspace: string): string {
   }
 }
 
+function sanitizeWorkerStopError(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const line = stripVTControlCharacters(value)
+    .split(/\r\n|[\n\r\u2028\u2029]/)
+    .map(part => part.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').trim())
+    .find(Boolean);
+  return line ? line.slice(0, 240) : undefined;
+}
+
 // Summarizes worker stop events by sub-reason, test location, and hit-count signature, ordered by
 // descending frequency (capped at `maxEntries`, default 10), so users can pinpoint which test leaked
 // state or changed hit counts during control checks.
 export function summarizeWorkerStops(events: readonly WorkerEvent[], tests: ReadonlyMap<string, Partial<TestIdentity>> = new Map(), workspace = '', maxEntries = 10) {
   const buckets = new Map<string, WorkerStopBucket>();
-  const touch = (key: string, init: WorkerStopSource, mutantId: string | null, hits: { expected: number; actual: number } | null) => {
+  const touch = (key: string, init: WorkerStopSource, mutantId: string | null, hits: { expected: number; actual: number } | null, error?: string) => {
     let bucket = buckets.get(key);
     if (!bucket) {
       bucket = { ...init, count: 0, mutants: [] };
@@ -747,6 +759,9 @@ export function summarizeWorkerStops(events: readonly WorkerEvent[], tests: Read
     bucket.count++;
     if (mutantId && !bucket.mutants.includes(mutantId) && bucket.mutants.length < 5) {
       bucket.mutants.push(mutantId);
+    }
+    if (error && bucket.error === undefined) {
+      bucket.error = error;
     }
     if (hits && bucket.expectedHits === undefined) {
       bucket.expectedHits = hits.expected;
@@ -762,6 +777,7 @@ export function summarizeWorkerStops(events: readonly WorkerEvent[], tests: Read
     const mutantId = typeof event.stop === 'string' && event.stop.length
       ? event.stop
       : (typeof event.activeMutant === 'string' && event.activeMutant.length ? event.activeMutant : null);
+    const error = sanitizeWorkerStopError(event.error);
     const hits = detail === 'control-hits-changed' && Number.isFinite(event.expectedHits) && Number.isFinite(event.actualHits)
       ? { expected: event.expectedHits!, actual: event.actualHits! }
       : null;
@@ -771,14 +787,14 @@ export function summarizeWorkerStops(events: readonly WorkerEvent[], tests: Read
         const info = tests?.get?.(testId);
         const file = info?.file ?? moduleFile;
         const test = info?.name ?? testId;
-        touch(JSON.stringify([detail, moduleKey, 'single', testId, hitsKey]), { detail, file, test }, mutantId, hits);
+        touch(JSON.stringify([detail, moduleKey, 'single', testId, hitsKey]), { detail, file, test }, mutantId, hits, error);
       }
     } else if (Array.isArray(event.tests) && event.tests.length === 1) {
       const testId = event.tests[0];
       const info = tests?.get?.(testId);
       const file = info?.file ?? moduleFile;
       const test = info?.name ?? testId;
-      touch(JSON.stringify([detail, moduleKey, 'single', testId, hitsKey]), { detail, file, test }, mutantId, hits);
+      touch(JSON.stringify([detail, moduleKey, 'single', testId, hitsKey]), { detail, file, test }, mutantId, hits, error);
     } else if (Array.isArray(event.tests) && event.tests.length > 1) {
       const firstInfo = tests?.get?.(event.tests[0]);
       const file = firstInfo?.file ?? moduleFile;
@@ -790,9 +806,10 @@ export function summarizeWorkerStops(events: readonly WorkerEvent[], tests: Read
         { detail, file, sampleTests, testCount: uniqueIds.length },
         mutantId,
         hits,
+        error,
       );
     } else {
-      touch(JSON.stringify([detail, moduleKey, 'file', hitsKey]), { detail, file: moduleFile }, mutantId, hits);
+      touch(JSON.stringify([detail, moduleKey, 'file', hitsKey]), { detail, file: moduleFile }, mutantId, hits, error);
     }
   }
   return [...buckets.values()]
@@ -805,6 +822,7 @@ export function summarizeWorkerStops(events: readonly WorkerEvent[], tests: Read
       ...(bucket.sampleTests?.length ? { tests: bucket.sampleTests, testCount: bucket.testCount } : {}),
       count: bucket.count,
       ...(bucket.mutants.length ? { mutants: bucket.mutants } : {}),
+      ...(bucket.error !== undefined ? { error: bucket.error } : {}),
       ...(bucket.expectedHits !== undefined ? { expectedHits: bucket.expectedHits, actualHits: bucket.actualHits } : {}),
     }));
 }

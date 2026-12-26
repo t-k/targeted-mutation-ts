@@ -1,7 +1,8 @@
 import { appendFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import * as vitestApi from 'vitest';
 import type { ReturnRecord, ReturnRecords } from './return-effects.mjs';
 import type { HitExpectation, KnownHits } from './trial-control.mjs';
@@ -58,12 +59,13 @@ interface EvaluatedModule {
 
 // The parts of Vitest's test runner that are used here, in Vitest 4 and 5.
 interface VitestRunner {
-  config: { name?: string; isolate?: boolean; [key: string]: unknown };
+  config: { root?: string; name?: string; isolate?: boolean; [key: string]: unknown };
   cancelRun: boolean;
   moduleRunner: { mocker?: { reset(): void } };
   workerState: { evaluatedModules: { idToModuleMap: Map<string, EvaluatedModule> }; current?: unknown };
   snapshotClient: { finish(path: string): Promise<unknown> };
   injectValue(key: string): unknown;
+  importFile(filepath: string, source: string): Promise<unknown>;
   onCollectStart(file: RunnerFile): unknown;
   onCollected?(files: RunnerFile[]): unknown;
   onAfterRunTask(test: RunnerTask): unknown;
@@ -73,9 +75,25 @@ interface VitestRunner {
 interface VitestRunnerConstructor {
   new (...args: unknown[]): VitestRunner;
   readonly prototype: VitestRunner;
+  getCurrentSuite?: RunnerModuleApi['getCurrentSuite'];
+  getSuiteHooks?: RunnerModuleApi['getHooks'];
 }
 
 type StartTests = (paths: string[], runner: VitestRunner) => Promise<RunnerFile[]>;
+type HookName = 'beforeAll' | 'afterAll' | 'beforeEach' | 'afterEach' | 'aroundAll' | 'aroundEach';
+type SuiteHooks = Partial<Record<HookName, unknown[]>>;
+interface SuiteCollector {
+  on?: (name: HookName, ...fn: unknown[]) => unknown;
+}
+interface RunnerModuleApi {
+  startTests: StartTests;
+  getCurrentSuite?: () => SuiteCollector | undefined;
+  getHooks?: (suite: RunnerSuite) => SuiteHooks | undefined;
+}
+interface PersistentHookState {
+  byCallsite: Map<string, Array<{ name: HookName; fn: unknown }>>;
+  reEvaluated: Set<string>;
+}
 
 interface TrialState {
   phase: string;
@@ -118,6 +136,7 @@ interface RunSummary {
   passed: number;
   failed: string[];
   errors: string[];
+  failureMessages?: string[];
   timeout: boolean;
   foreign: number;
   missing: number;
@@ -138,16 +157,89 @@ function canonicalRunnerPath(path: string): string {
 const VitestTestRunner: VitestRunnerConstructor = ((vitestApi as Record<string, unknown>).TestRunner as VitestRunnerConstructor | undefined) ?? (await import(
   /* @vite-ignore */ pathToFileURL(canonicalRunnerPath(createRequire(import.meta.url).resolve('vitest/runners'))).href
 )).VitestTestRunner;
+const vitestRunnerApiPromise: Promise<Partial<RunnerModuleApi>> = (async () => {
+  try {
+    const req = createRequire(import.meta.url);
+    const entry = canonicalRunnerPath(req.resolve('@vitest/runner'));
+    return await import(/* @vite-ignore */ pathToFileURL(entry).href) as Partial<RunnerModuleApi>;
+  } catch {
+    return {};
+  }
+})();
 
 const sessionKey = Symbol.for('targeted-mutation-ts/session');
 const trialKey = Symbol.for('targeted-mutation-ts/trial');
 const unhandledKey = Symbol.for('targeted-mutation-ts/unhandled');
+const persistentHooksKey = Symbol.for('targeted-mutation-ts/persistent-hooks');
 const immediate = setImmediate;
 const base = VitestTestRunner.prototype;
 const runs = (task: RunnerTask): boolean => task.mode === 'run' || task.mode === 'queued';
 const timeoutMessage = /^(?:(?:Hook|Test) timed out in \d+ms(?: while waiting for [^\n]+)?\.|The (?:setup|teardown) phase of "around(?:Each|All)" hook timed out after \d+ms\.)/;
 const vitestModule = /\/vitest\/dist\/|vitest-virtual-\w+\/dist|@vitest\/dist/;
-const timedOut = (error: TaskError): boolean => timeoutMessage.test(error?.message ?? '');
+const timedOut = (error: TaskError): boolean => typeof error?.message === 'string' && timeoutMessage.test(error.message);
+const HOOK_NAMES: readonly HookName[] = ['beforeAll', 'afterAll', 'beforeEach', 'afterEach', 'aroundAll', 'aroundEach'];
+const selfFile = (() => {
+  try {
+    return fileURLToPath(import.meta.url).replaceAll('\\', '/');
+  } catch {
+    return '';
+  }
+})();
+
+function firstErrorLine(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  let text: string;
+  try {
+    const message = (value as { message?: unknown }).message;
+    text = typeof value === 'string' ? value : typeof message === 'string' ? message : String(value);
+  } catch {
+    try { text = JSON.stringify(value); } catch { return undefined; }
+  }
+  if (!text) return undefined;
+  const line = stripVTControlCharacters(text)
+    .split(/\r\n|[\n\r\u2028\u2029]/)
+    .map(part => part.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').trim())
+    .find(Boolean);
+  return line ? line.slice(0, 240) : undefined;
+}
+
+function hookCallsite(stack: string | undefined, runner: VitestRunner): string | null {
+  if (!stack) return null;
+  const root = runner.config.root?.replaceAll('\\', '/').replace(/\/$/, '');
+  let key: string | undefined;
+  for (const rawLine of stack.split('\n').slice(1)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('at ')) continue;
+    const loc = /\((.+:\d+:\d+)\)$/.exec(line)?.[1] ?? line.slice(3).trim();
+    if (!loc || loc.startsWith('node:') || loc.includes('standard-runner') ||
+        loc.includes('@vitest/runner') || loc.includes('@vitest\\runner') ||
+        loc.includes('/vitest/dist/') || loc.includes('\\vitest\\dist\\')) continue;
+    const match = /^(.+?):(\d+):(\d+)$/.exec(loc);
+    const rawFile = match ? match[1] : loc;
+    let file = rawFile.split('?')[0];
+    if (file.startsWith('file://')) {
+      try { file = fileURLToPath(file); } catch { /* keep raw */ }
+    }
+    const normalizedFile = file.replaceAll('\\', '/');
+    if (selfFile && normalizedFile === selfFile) continue;
+    // A helper called by a re-evaluated test or setup file can register conditionally.
+    if (root && normalizedFile.startsWith(root + '/') && !normalizedFile.slice(root.length).includes('/node_modules/')) return null;
+    if (isResettableModule(file, runner.workerState.evaluatedModules.idToModuleMap)) return null;
+    key ??= loc;
+  }
+  return key ?? null;
+}
+
+function isResettableModule(file: string, modules: Map<string, EvaluatedModule>): boolean {
+  const normalized = file.replaceAll('\\', '/');
+  if (normalized.includes('/node_modules/')) return false;
+  if (modules.has(file) && !vitestModule.test(file)) return true;
+  for (const id of modules.keys()) {
+    if (vitestModule.test(id)) continue;
+    if (id.replaceAll('\\', '/').split('?')[0] === normalized) return true;
+  }
+  return false;
+}
 
 function watchUnhandled(): { count: number } {
   if (globals[unhandledKey]) return globals[unhandledKey] as { count: number };
@@ -208,7 +300,7 @@ function choose(suite: RunnerSuite, selected: Set<string>): boolean {
 function summarize(suite: RunnerSuite, summary: RunSummary, expected: Set<string>) {
   for (const error of suite.result?.errors ?? []) {
     if (timedOut(error)) summary.timeout = true;
-    else summary.errors.push(String(error.message ?? error));
+    else summary.errors.push(firstErrorLine(error) ?? 'Unknown suite error');
   }
   for (const task of suite.tasks) {
     if (task.type !== 'test') summarize(task as RunnerSuite, summary, expected);
@@ -219,6 +311,10 @@ function summarize(suite: RunnerSuite, summary: RunSummary, expected: Set<string
       else {
         summary.failed.push(task.id);
         summary.timeout ||= (task.result.errors ?? []).some(timedOut);
+        if (summary.failureMessages) for (const error of task.result.errors ?? []) {
+          const line = firstErrorLine(error);
+          if (line) summary.failureMessages.push(line);
+        }
       }
     }
   }
@@ -265,12 +361,62 @@ const isClean = (run: RunSummary & { unhandled: number }, expected: number): boo
   !run.timeout && !run.unhandled && !run.errors.length && !run.failed.length && !run.foreign && !run.missing && run.passed === expected;
 
 export default class StandardMutationRunner extends VitestTestRunner {
+  #baselineSuitePatch?: { suite: SuiteCollector; originalOn: (name: HookName, ...fn: unknown[]) => unknown };
+  #baselineSeen = new Set<string>();
+  #baselineRunnerApi?: Partial<RunnerModuleApi>;
+
+  #restoreBaselineSuiteOn() {
+    if (this.#baselineSuitePatch) {
+      this.#baselineSuitePatch.suite.on = this.#baselineSuitePatch.originalOn;
+      this.#baselineSuitePatch = undefined;
+    }
+  }
+
+  #hookBaselineSuite() {
+    const getCurrentSuite = VitestTestRunner.getCurrentSuite ?? this.#baselineRunnerApi?.getCurrentSuite;
+    if (!getCurrentSuite) return;
+    let current: SuiteCollector | undefined;
+    try { current = getCurrentSuite(); } catch { return; }
+    if (!current || typeof current.on !== 'function' || this.#baselineSuitePatch?.suite === current) return;
+    this.#restoreBaselineSuiteOn();
+    const origOn = current.on;
+    this.#baselineSuitePatch = { suite: current, originalOn: origOn };
+    const persistentHooks = (globals[persistentHooksKey] ??= { byCallsite: new Map(), reEvaluated: new Set() }) as PersistentHookState;
+    current.on = (name: HookName, ...fns: unknown[]) => {
+      if (HOOK_NAMES.includes(name) && fns.length) {
+        const site = hookCallsite(new Error().stack, this);
+        if (site && !persistentHooks.reEvaluated.has(site)) {
+          if (persistentHooks.byCallsite.has(site) && !this.#baselineSeen.has(site)) {
+            persistentHooks.byCallsite.delete(site);
+            persistentHooks.reEvaluated.add(site);
+          } else {
+            let list = persistentHooks.byCallsite.get(site);
+            if (!list) {
+              list = [];
+              persistentHooks.byCallsite.set(site, list);
+            }
+            for (const fn of fns) list.push({ name, fn });
+          }
+          this.#baselineSeen.add(site);
+        }
+      }
+      return origOn.call(current, name, ...fns);
+    };
+  }
+
+  async importFile(filepath: string, source: string) {
+    this.#hookBaselineSuite();
+    return base.importFile.call(this, filepath, source);
+  }
+
   // Every mutation planned for this test file runs here, in the worker that would otherwise run the file once.
   // A control run follows each mutation. When it differs from the baseline the file stops, and the session
   // gives that mutation and the remaining ones a fresh Vitest run each.
   async onBeforeCollect(paths: string[]) {
     const state = this.injectValue('tmtSession') as TrialsSession | undefined;
     if (state?.phase !== 'trials') {
+      this.#baselineRunnerApi = await vitestRunnerApiPromise;
+      this.#baselineSeen = new Set();
       // A project with `isolate: false` runs several test files in this worker. Each has its own record of what it
       // reaches, which would lack every module an earlier file had already loaded.
       if (this.config.isolate === false) Object.assign(resetWorker(this), { observed: undefined, loadedFiles: undefined });
@@ -279,6 +425,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
     // Vitest's own run of these files has nothing left to decide. Its tests are skipped, so a worker that the
     // mutations changed cannot fail it and end the run for the other test files.
     this.cancelRun = true;
+    const persistentHooks = (globals[persistentHooksKey] ??= { byCallsite: new Map(), reEvaluated: new Set() }) as PersistentHookState;
     for (const path of paths) {
       const module = JSON.stringify([this.config.name ?? '', path]);
       const plans = state.plans[module] ?? [];
@@ -286,8 +433,13 @@ export default class StandardMutationRunner extends VitestTestRunner {
       if (!plans.length) continue;
       let currentMutant: string | null = null;
       try {
-        const { startTests } = await import(state.runnerEntry) as { startTests: StartTests };
-        const inner = this.#engine(startTests, path);
+        const runnerApi = await import(state.runnerEntry) as RunnerModuleApi;
+        const fallback = await vitestRunnerApiPromise;
+        const inner = this.#engine({
+          startTests: runnerApi.startTests,
+          getCurrentSuite: VitestTestRunner.getCurrentSuite ?? runnerApi.getCurrentSuite ?? fallback.getCurrentSuite,
+          getHooks: VitestTestRunner.getSuiteHooks ?? runnerApi.getHooks ?? fallback.getHooks,
+        }, path, persistentHooks);
         const known = state.known?.[module];
         const rules = known ? await import(/* @vite-ignore */ state.controlRules) as typeof import('./trial-control.mjs') : undefined;
         let expectation: HitExpectation | undefined = known?.expectation;
@@ -373,11 +525,13 @@ export default class StandardMutationRunner extends VitestTestRunner {
                   : control.failed.length ? 'control-failed'
                     : (control.foreign || control.missing || control.passed !== expected) ? 'control-tests-changed'
                       : 'control-hits-changed';
+            const error = firstErrorLine(control.errors[0] ?? control.failureMessages?.[0]);
             emit({
               stop: plan.id,
               reason: 'control',
               detail,
               elapsed: Date.now() - began,
+              ...(error ? { error } : {}),
               ...(control.failed.length ? { failedTests: control.failed } : {}),
               ...(plan.tests?.length ? { tests: plan.tests } : {}),
               ...(detail === 'control-hits-changed' ? { expectedHits: plan.hits, actualHits: controlHits, seen } : {}),
@@ -399,14 +553,59 @@ export default class StandardMutationRunner extends VitestTestRunner {
   }
 
   onCollected(files: RunnerFile[]) {
+    this.#restoreBaselineSuiteOn();
     configureFastCheck(this.workerState.evaluatedModules.idToModuleMap, { endOnFailure: false });
     return super.onCollected?.(files);
   }
 
-  #engine(startTests: StartTests, path: string) {
+  #engine({ startTests, getCurrentSuite, getHooks }: RunnerModuleApi, path: string, persistentHooks: PersistentHookState) {
     const unhandled = watchUnhandled();
     const quiet = Object.create(this) as VitestRunner;
     let selected: Set<string> | undefined;
+    let seenThisRun = new Set<string>();
+    const setupHookCounts = new Map<HookName, number>();
+    let collectingSetup = false;
+    let patchedSuite: SuiteCollector | undefined;
+    let originalOn: ((name: HookName, ...fn: unknown[]) => unknown) | undefined;
+    const restoreSuiteOn = () => {
+      if (patchedSuite && originalOn) {
+        patchedSuite.on = originalOn;
+      }
+      patchedSuite = undefined;
+      originalOn = undefined;
+    };
+    const hookDefaultSuite = () => {
+      if (!getCurrentSuite || !getHooks) return;
+      let current: SuiteCollector | undefined;
+      try { current = getCurrentSuite(); } catch { return; }
+      if (!current || typeof current.on !== 'function' || patchedSuite === current) return;
+      restoreSuiteOn();
+      const origOn = current.on;
+      patchedSuite = current;
+      originalOn = origOn;
+      current.on = (name: HookName, ...fns: unknown[]) => {
+        if (HOOK_NAMES.includes(name) && fns.length) {
+          if (collectingSetup) setupHookCounts.set(name, (setupHookCounts.get(name) ?? 0) + fns.length);
+          const site = hookCallsite(new Error().stack, this);
+          if (site && !persistentHooks.reEvaluated.has(site)) {
+            if (persistentHooks.byCallsite.has(site) && !seenThisRun.has(site)) {
+              // This callsite ran again in a later startTests, so its module re-evaluates on its own.
+              persistentHooks.byCallsite.delete(site);
+              persistentHooks.reEvaluated.add(site);
+            } else {
+              let list = persistentHooks.byCallsite.get(site);
+              if (!list) {
+                list = [];
+                persistentHooks.byCallsite.set(site, list);
+              }
+              for (const fn of fns) list.push({ name, fn });
+            }
+            seenThisRun.add(site);
+          }
+        }
+        return origOn.call(current, name, ...fns);
+      };
+    };
     // The worker reports nothing of these runs to Vitest.
     Object.assign(quiet, {
       config: { ...this.config, bail: 0 },
@@ -414,7 +613,37 @@ export default class StandardMutationRunner extends VitestTestRunner {
       onTestAnnotate: async (_test: unknown, annotation: unknown) => annotation,
       onTestArtifactRecord: async (_test: unknown, artifact: unknown) => artifact,
       onCollectStart: (file: RunnerFile) => base.onCollectStart.call(quiet, file),
+      importFile: (filepath: string, source: string) => {
+        collectingSetup = source === 'setup';
+        hookDefaultSuite();
+        return base.importFile.call(quiet, filepath, source);
+      },
       onCollected: (files: RunnerFile[]) => {
+        restoreSuiteOn();
+        // Re-attach hooks registered once by external modules (such as @testing-library/* auto-cleanup)
+        // that Node's module cache does not re-evaluate on subsequent warm runs.
+        if (getHooks && persistentHooks.byCallsite.size > 0) {
+          for (const file of files) {
+            const fileHooks = getHooks(file);
+            if (!fileHooks) continue;
+            const missingByName = new Map<HookName, unknown[]>();
+            for (const [callsite, entries] of persistentHooks.byCallsite) {
+              if (seenThisRun.has(callsite) || persistentHooks.reEvaluated.has(callsite)) continue;
+              for (const { name, fn } of entries) {
+                let bucket = missingByName.get(name);
+                if (!bucket) {
+                  bucket = [];
+                  missingByName.set(name, bucket);
+                }
+                bucket.push(fn);
+              }
+            }
+            for (const [name, fns] of missingByName) {
+              const target = fileHooks[name];
+              if (Array.isArray(target)) target.splice(setupHookCounts.get(name) ?? 0, 0, ...fns);
+            }
+          }
+        }
         // The control run after a trial has the same parameters. A test that passes only with a shrunk counterexample
         // fails there, and its mutations go to fresh runs, which shrink as the project does.
         configureFastCheck(this.workerState.evaluatedModules.idToModuleMap, { endOnFailure: true });
@@ -439,16 +668,25 @@ export default class StandardMutationRunner extends VitestTestRunner {
     const inner = async (trial: TrialState, tests: string[] | undefined, baselineTests: string[]) => {
       await reset(trial);
       selected = tests ? new Set(tests) : undefined;
+      seenThisRun = new Set();
+      setupHookCounts.clear();
       const expected = new Set(baselineTests);
       quiet.cancelRun = false;
       const before = unhandled.count;
-      const files = await startTests([path], quiet);
-      await new Promise(resolve => immediate(resolve));
-      const summary: RunSummary = { passed: 0, failed: [], errors: [], timeout: false, foreign: 0, missing: expected.size };
-      for (const file of files) summarize(file, summary, expected);
-      return { ...summary, unhandled: unhandled.count - before };
+      try {
+        const files = await startTests([path], quiet);
+        await new Promise(resolve => immediate(resolve));
+        const summary: RunSummary = { passed: 0, failed: [], errors: [], ...(trial.phase === 'control' ? { failureMessages: [] } : {}), timeout: false, foreign: 0, missing: expected.size };
+        for (const file of files) summarize(file, summary, expected);
+        return { ...summary, unhandled: unhandled.count - before };
+      } finally {
+        restoreSuiteOn();
+      }
     };
-    inner.reset = () => reset();
+    inner.reset = () => {
+      restoreSuiteOn();
+      return reset();
+    };
     return inner;
   }
 

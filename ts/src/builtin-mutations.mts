@@ -1318,7 +1318,22 @@ export function collectMutations(
       const leftKind = isBinary(strip(node.left)) ? strip(strip(node.left).right) : strip(node.left);
       // Text is joined with `+`; another operator there is a type error and not a wrong program.
       if (isString(strip(node.right)) || isString(leftKind)) return;
-      for (const swap of arithmeticSwaps.get(operator)!) edit(targetedRules.arithmetic, swap, `(${grouped(node.left)} ${swap} ${grouped(node.right)})`);
+      const isAlwaysUnit = (expr: TsNode): boolean => {
+        const inner = strip(expr);
+        if (ts.isNumericLiteral(inner)) return Number(inner.text) === 1;
+        if (ts.isPrefixUnaryExpression(inner) && (inner.operator === K.MinusToken || inner.operator === K.PlusToken)) {
+          return isAlwaysUnit(inner.operand);
+        }
+        if (ts.isConditionalExpression(inner)) {
+          return isAlwaysUnit(inner.whenTrue) && isAlwaysUnit(inner.whenFalse);
+        }
+        return false;
+      };
+      const skipMulDivSwap = (operator === '*' || operator === '/') && isAlwaysUnit(node.right);
+      for (const swap of arithmeticSwaps.get(operator)!) {
+        if (skipMulDivSwap && (swap === '/' || swap === '*')) continue;
+        edit(targetedRules.arithmetic, swap, `(${grouped(node.left)} ${swap} ${grouped(node.right)})`);
+      }
       return;
     }
     if (isBinary(node) && ['===', '!==', '==', '!='].includes(operator)) {
