@@ -92,6 +92,7 @@ interface RunResult {
   reachedTests?: unknown[];
   // The run was to end at its first failing test and one failed, so other tests may not have run.
   bailed?: boolean;
+  bailedFile?: string;
   failedLoadFiles?: string[];
   [key: string]: unknown;
 }
@@ -716,6 +717,17 @@ function trialInventory(run: RunResult, baseline: { tests?: TestCaseInfo[] }) {
   // A run that ended at its first failure lists fewer tests, or lists tests it did not start as skipped. The tests
   // that ran must still be those of the baseline. A run that passed must have run them all.
   const failedTest = run.status === 'failed' && runTests.some(test => test.status === 'failed');
+  // Node runs files serially. Only the interrupted file and unstarted files may be incomplete.
+  if (failedTest && run.bailed && run.bailedFile) {
+    const completed = new Set(run.files);
+    completed.delete(run.bailedFile);
+    const presentByFile = new Set(runTests.map(test => `${test.testFile ?? test.file ?? ''}\0${identity(test)}`));
+    for (const [id, test] of baselineTests) {
+      const file = test.testFile ?? test.file;
+      if (!completed.has(file) && !presentByFile.has(`${file ?? ''}\0${id}`)) baselineTests.delete(id);
+    }
+    return { runTests, baselineTests, failedTest, bailed: false, partialAfterError: false };
+  }
   const bailed = failedTest && run.bailed === true;
   const partialAfterError = failedTest && Array.isArray(run.errors) && run.errors.length > 0;
   return { runTests, baselineTests, failedTest, bailed, partialAfterError };
@@ -736,6 +748,7 @@ export function verdict(run: RunResult, baseline: { tests?: TestCaseInfo[] }): s
     const id = identity(test);
     const original = baselineTests.get(id);
     if (!original || original.browser !== test.browser) return 'unstable';
+    if (run.bailed && run.bailedFile && original.testFile && test.testFile && original.testFile !== test.testFile) return 'unstable';
     baselineTests.delete(id); // A duplicate cannot stand in for a missing test.
     if (original.name !== test.name) {
       if (!allowRenames || !test.id || !test.file) return 'unstable';

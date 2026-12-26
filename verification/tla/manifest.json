@@ -844,6 +844,47 @@
       "expect": "violation",
       "deadlock": true,
       "violates": "NoLeak"
+    },
+    {
+      "cfg": "NodeTrialEarlyBail.cfg",
+      "module": "NodeTrialEarlyBail.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "NodeTrialEarlyBailBaselineCutBefore.cfg",
+      "module": "NodeTrialEarlyBail.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "NoBaselineCut"
+    },
+    {
+      "cfg": "NodeTrialEarlyBailStaleTimerBefore.cfg",
+      "module": "NodeTrialEarlyBail.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "NoStaleTimer"
+    },
+    {
+      "cfg": "NodeTrialEarlyBailEnvErrorKillBefore.cfg",
+      "module": "NodeTrialEarlyBail.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "NoEnvKill"
+    },
+    {
+      "cfg": "NodeTrialEarlyBailHookOnlyBefore.cfg",
+      "module": "NodeTrialEarlyBail.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "FailureRequired"
+    },
+    {
+      "cfg": "NodeTrialEarlyBailCompletedMissingBefore.cfg",
+      "module": "NodeTrialEarlyBail.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "CompletedInventoryIntact"
     }
   ]
 }

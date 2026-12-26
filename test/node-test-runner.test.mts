@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { analyzeNodeAsync, verdict } from '../src/analysis.mjs';
-import { classifyNodeTestEvents, runNodeTest } from '../src/node-test.mjs';
+import { alignNodeTrial, classifyNodeTestEvents, runNodeTest } from '../src/node-test.mjs';
 import { mergeProjectConfig } from '../src/project-config.mjs';
 
 const pictRows = readFileSync(new URL('../verification/pict/node-test-runner.tsv', import.meta.url), 'utf8')
@@ -443,3 +443,190 @@ test('file-only trials distinguish exit status, signals and errors inside long s
   assert.equal(run("throw new Error('ENOENT')").status, 'error');
   assert.equal(run("import test from 'node:test'; import assert from 'node:assert/strict'; test('logs enoent then fails', () => { console.error('warn: ENOENT config.json'); assert.equal(1, 2); });").status, 'failed');
 });
+
+// Pairwise coverage of execution mode, event and stderr, including the four required cases.
+for (const [mode, event, env] of [
+  ['trial', 'fail', 'clean'], ['baseline', 'fail', 'clean'],
+  ['trial', 'none', 'clean'], ['trial', 'fail', 'stderr'],
+  ['baseline', 'none', 'stderr'], ['baseline', 'todo', 'clean'], ['trial', 'todo', 'stderr'],
+  ['trial', 'todo', 'clean'], ['trial', 'fail', 'event'],
+]) {
+  test(`open handle after ${mode} ${event} (${env})`, async t => {
+    const root = mkdtempSync(join(tmpdir(), 'node-open-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(join(root, 'a.mjs'), `
+      import test from 'node:test';
+      import { writeFileSync } from 'node:fs';
+      writeFileSync('worker.pid', String(process.pid));
+      setInterval(() => {}, 1000);
+      test('first', { todo: ${event === 'todo'} }, () => {
+        ${env === 'stderr' ? "setTimeout(() => console.error('EADDRINUSE'), 20);" : ''}
+        ${event === 'none' ? '' : env === 'event' ? "throw new SyntaxError('invalid');" : "throw Error('failed');"}
+      });
+    `);
+    const early = mode === 'trial' && event === 'fail' && env === 'clean';
+    const start = Date.now();
+    if (mode === 'baseline' && event === 'fail') {
+      writeFileSync(join(root, 'target.mjs'), 'export const f = a => a > 1;');
+      const report = await analyzeNodeAsync(root, ['target.mjs'], { runner: 'node', test: ['a.mjs'], timeout: 1 });
+      assert.equal(report.evaluation, 'baseline_error');
+      assert.ok(Date.now() - start >= 900);
+      return;
+    }
+    const result = runNodeTest(root, root, { testFiles: ['a.mjs'], trial: mode === 'trial', timeout: early ? 10_000 : 800 });
+    assert.equal(result.status, early ? 'failed' : 'timeout');
+    if (early) {
+      assert.ok(Date.now() - start < 2000);
+      assert.throws(() => process.kill(Number(readFileSync(join(root, 'worker.pid'))), 0), { code: 'ESRCH' });
+      writeFileSync(join(root, 'a.mjs'), "import test from 'node:test'; test('first', () => {});");
+      assert.equal(verdict(result, runNodeTest(root, root, { testFiles: ['a.mjs'] })), 'killed');
+    }
+  });
+}
+
+for (const failure of ["JSON.parse('{')", "throw Object.assign(Error('missing'), { code: 'ENOENT' })", "throw Error('failed')"]) {
+  test(`completed trial keeps a test failure for ${failure}`, t => {
+    const root = mkdtempSync(join(tmpdir(), 'node-complete-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const testFiles = ['a.mjs', 'b.mjs'];
+    writeFileSync(join(root, 'a.mjs'), "import test from 'node:test'; test('log', () => console.error('ECONNREFUSED'));");
+    const write = (body: string) => writeFileSync(join(root, 'b.mjs'), `import test from 'node:test'; test('case', () => { ${body} });`);
+    write('');
+    const baseline = runNodeTest(root, root, { testFiles });
+    write(failure);
+    const result = runNodeTest(root, root, { testFiles, trial: true });
+    assert.equal(result.status, 'failed');
+    assert.ok(!result.bailed);
+    assert.equal(verdict(result, baseline), 'killed');
+  });
+}
+
+for (const [bail, nested, log] of [
+  [false, false, false], [true, true, true], [true, false, false], [false, true, false], [false, false, true],
+]) {
+  test(`cut after an empty file (bail=${bail}, nested=${nested}, log=${log})`, t => {
+    const root = mkdtempSync(join(tmpdir(), 'node-cut-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const testFiles = ['a.mjs', 'b.mjs'];
+    writeFileSync(join(root, 'a.mjs'), log ? "console.error('ECONNREFUSED')" : '');
+    const write = (fail: boolean) => writeFileSync(join(root, 'b.mjs'), `
+      import test, { describe } from 'node:test';
+      const child = () => { if (${fail}) throw Error('failed'); };
+      if (${nested}) describe('suite', () => test('parent', async t => {
+        await t.test('child', child);
+        if (${fail}) { setInterval(() => {}, 1000); await new Promise(() => {}); }
+      }));
+      else { test('child', child); if (${fail}) setInterval(() => {}, 1000); }
+    `);
+    write(false);
+    const baseline = runNodeTest(root, root, { testFiles });
+    write(true);
+    const result = runNodeTest(root, root, { testFiles, trial: true, bail, timeout: 5000 });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.bailed, true);
+    assert.equal(result.tests[1].testFile, 'b.mjs');
+    assert.equal(result.tests[1].id, baseline.tests[1].id);
+    const aligned = alignNodeTrial(result, baseline);
+    assert.equal(verdict({ ...result, tests: aligned.tests }, { tests: aligned.baselineTests }), 'killed');
+    assert.equal(verdict(result, baseline), 'killed');
+  });
+}
+
+test('completed failure clears the timer before the next slow file', t => {
+  const root = mkdtempSync(join(tmpdir(), 'node-slow-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'a.mjs'), "import test from 'node:test'; test('first', () => { throw Error('failed'); });");
+  writeFileSync(join(root, 'b.mjs'), "import test from 'node:test'; test('slow', () => new Promise(resolve => setTimeout(resolve, 250)));");
+  const result = runNodeTest(root, root, { testFiles: ['a.mjs', 'b.mjs'], trial: true });
+  assert.equal(result.status, 'failed');
+  assert.ok(!result.bailed);
+  assert.equal(result.tests[1].status, 'passed');
+});
+
+test('a JSON parse failure waits for the next slow test in the same file', t => {
+  const root = mkdtempSync(join(tmpdir(), 'node-json-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const testFiles = ['a.mjs'];
+  const write = (body: string) => writeFileSync(join(root, 'a.mjs'), `
+    import test from 'node:test';
+    test('parse', () => { ${body} });
+    test('slow', () => new Promise(resolve => setTimeout(resolve, 250)));
+  `);
+  write('');
+  const baseline = runNodeTest(root, root, { testFiles });
+  write("JSON.parse('{')");
+  const result = runNodeTest(root, root, { testFiles, trial: true });
+  assert.equal(verdict(result, baseline), 'killed');
+  assert.ok(!result.bailed);
+  assert.equal(result.tests[1].status, 'passed');
+});
+
+for (const missing of [true, false]) {
+  test(`early cut checks completed file inventory (missing=${missing})`, t => {
+    const root = mkdtempSync(join(tmpdir(), 'node-inventory-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const testFiles = ['a.mjs', 'b.mjs', 'c.mjs'];
+    const first = "import test from 'node:test'; test('first', () => {});";
+    const second = "test('second', () => {});";
+    for (const file of testFiles) writeFileSync(join(root, file), first + second);
+    const baseline = runNodeTest(root, root, { testFiles });
+    if (missing) writeFileSync(join(root, 'a.mjs'), first);
+    writeFileSync(join(root, 'b.mjs'), "import test from 'node:test'; test('first', () => { throw Error('failed'); }); setInterval(() => {}, 1000);");
+    const result = runNodeTest(root, root, { testFiles, trial: true, bail: true, timeout: 5000 });
+    assert.equal(result.bailed, true);
+    const expected = missing ? 'unstable' : 'killed';
+    assert.equal(verdict(result, baseline), expected);
+    const aligned = alignNodeTrial(result, baseline);
+    assert.equal(verdict({ ...result, tests: aligned.tests }, { tests: aligned.baselineTests }), expected);
+  });
+}
+
+test('suite after hook failure without a failed test does not early-cut subsequent slow tests', t => {
+  const root = mkdtempSync(join(tmpdir(), 'node-after-hook-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const testFiles = ['a.mjs'];
+  const write = (fail: boolean) => writeFileSync(join(root, 'a.mjs'), `
+    import test, { describe, after } from 'node:test';
+    describe('s', () => {
+      after(() => { if (${fail}) throw Error('boom'); });
+      test('c', () => {});
+    });
+    test('slow', () => new Promise(r => setTimeout(r, 250)));
+  `);
+  write(false);
+  const baseline = runNodeTest(root, root, { testFiles });
+  write(true);
+  for (const bail of [false, true]) {
+    const result = runNodeTest(root, root, { testFiles, trial: true, bail });
+    assert.equal(result.status, 'failed');
+    assert.ok(!result.bailed);
+    assert.equal(verdict(result, baseline), 'killed');
+    const aligned = alignNodeTrial(result, baseline);
+    assert.equal(verdict({ ...result, tests: aligned.tests }, { tests: aligned.baselineTests }), 'killed');
+  }
+});
+
+for (const missing of [true, false]) {
+  test(`early cut checks completed file inventory for shared helper tests (missing=${missing})`, t => {
+    const root = mkdtempSync(join(tmpdir(), 'node-shared-helper-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const testFiles = ['a.mjs', 'b.mjs'];
+    writeFileSync(join(root, 'helper.mjs'), `
+      import test from 'node:test';
+      export function registerShared(fail = false) {
+        test('shared', () => { if (fail) throw Error('failed'); });
+      }
+    `);
+    writeFileSync(join(root, 'a.mjs'), "import test from 'node:test'; import { registerShared } from './helper.mjs'; test('a-only', () => {}); registerShared(false);");
+    writeFileSync(join(root, 'b.mjs'), "import { registerShared } from './helper.mjs'; registerShared(false);");
+    const baseline = runNodeTest(root, root, { testFiles });
+    if (missing) writeFileSync(join(root, 'a.mjs'), "import test from 'node:test'; test('a-only', () => {});");
+    writeFileSync(join(root, 'b.mjs'), "import { registerShared } from './helper.mjs'; registerShared(true); setInterval(() => {}, 1000);");
+    const result = runNodeTest(root, root, { testFiles, trial: true, bail: true, timeout: 5000 });
+    assert.equal(result.bailed, true);
+    const expected = missing ? 'unstable' : 'killed';
+    assert.equal(verdict(result, baseline), expected);
+    const aligned = alignNodeTrial(result, baseline);
+    assert.equal(verdict({ ...result, tests: aligned.tests }, { tests: aligned.baselineTests }), expected);
+  });
+}

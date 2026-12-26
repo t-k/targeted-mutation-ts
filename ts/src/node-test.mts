@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { canonicalPath, copyEnvironment, inside } from './vitest.mjs';
 
 const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url));
+const trialScript = fileURLToPath(new URL('./node-test-events.mjs', import.meta.url));
 const runnerScript = fileURLToPath(new URL('./node-test-runner.mjs', import.meta.url));
 const preloadScriptUrl = pathToFileURL(fileURLToPath(new URL('./node-test-preload.mjs', import.meta.url))).href;
 
@@ -58,6 +59,7 @@ export interface NodeTestEvent {
 }
 
 export interface NodeTestReport {
+  bailed?: boolean;
   events?: NodeTestEvent[];
   error?: unknown;
   environmentFiles?: string[];
@@ -78,6 +80,8 @@ export type NodeTestCaseOutcome = {
   // The selected test file whose process ran the test. `file` names the helper when a helper registered it.
   testFile?: string;
   nodeAncestorIds?: string[];
+  // Preserve the file-specific key when the parent has no result to align later.
+  nodeFileInventoryId?: string;
 };
 
 // One snapshot of the preload (`node-test-preload.mts`), or the mark a Worker without one left behind.
@@ -98,6 +102,8 @@ export type NodeObservation = {
 };
 
 export type NodeTestOutcome = {
+  bailedFile?: string;
+  bailed?: boolean;
   suiteTimedOut?: boolean;
   status: string;
   statusReason?: string;
@@ -169,13 +175,14 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
   }
   // Because `concurrency: 1` runs one test file at a time, a single nesting stack keeps
   // helper-registered subtests attached to their enclosing suite even when `data.file` points to the helper.
-  let stack: Array<{ name: string; nesting: number; firstChild: number; hasChildren: boolean }> = [];
+  let stack: Array<{ file: string; suite: boolean; name: string; nesting: number; firstChild: number; hasChildren: boolean }> = [];
   let timedOut = false;
   // Tests seen since the last file summary: they belong to the file that the next one names.
   let unowned: NodeTestCaseOutcome[] = [];
 
   if (report.error) errors.push(String(report.error));
 
+  const openParents: NodeTestCaseOutcome[] = [];
   for (const event of report.events) {
     const file = event.file ? String(event.file) : '';
     if (event.type === 'test:diagnostic') {
@@ -196,6 +203,21 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
         if (typeof event.durationMs === 'number') fileDurations[file] = event.durationMs;
         for (const test of unowned) test.testFile = file;
       }
+      // The synthetic final summary can arrive before enclosing tests have a result.
+      if (report.bailed && event === report.events.at(-1)) {
+        while (stack.length) {
+          const parent = stack.pop()!;
+          if (parent.suite) continue;
+          const id = String(tests.length + openParents.length);
+          for (const child of tests.slice(parent.firstChild)) child.nodeAncestorIds!.push(id);
+          for (const child of openParents) child.nodeAncestorIds!.push(id);
+          openParents.push({
+            id, file: parent.file, testFile: file, project: '', nodeAncestorIds: [],
+            name: [...stack.map(frame => frame.name), parent.name].join(' > '),
+            status: 'pending', failures: [], timeout: false,
+          });
+        }
+      }
       unowned = [];
       stack = [];
       continue;
@@ -206,7 +228,7 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
     if (event.type === 'test:start') {
       while (stack.length && stack.at(-1)!.nesting >= nesting) stack.pop();
       if (stack.length) stack.at(-1)!.hasChildren = true;
-      stack.push({ name: String(event.name ?? ''), nesting, firstChild: tests.length, hasChildren: false });
+      stack.push({ file, suite: event.testType === 'suite', name: String(event.name ?? ''), nesting, firstChild: tests.length, hasChildren: false });
       continue;
     }
 
@@ -331,8 +353,11 @@ function classifyReport(report: NodeTestReport | null | undefined, exitCode: num
     else unowned.push(outcome);
   }
 
-  const ids = inventoryIds(tests, false);
+  const inventory = openParents.length ? [...tests, ...openParents] : tests;
+  const ids = inventoryIds(inventory, false);
+  const fileIds = openParents.length ? inventoryIds(inventory, true) : undefined;
   for (const test of tests) {
+    if (fileIds) test.nodeFileInventoryId = fileIds.get(test.id);
     test.id = ids.get(test.id)!;
     test.nodeAncestorIds = test.nodeAncestorIds!.map(id => ids.get(id)!);
   }
@@ -417,7 +442,7 @@ function inventoryIds(tests: NodeTestCaseOutcome[], byTestFile: boolean): Map<st
 
 function keyedByTestFile(tests: NodeTestCaseOutcome[]): Array<[string, NodeTestCaseOutcome]> {
   const ids = inventoryIds(tests, true);
-  return tests.map(test => [ids.get(test.id)!, test]);
+  return tests.map(test => [test.nodeFileInventoryId ?? ids.get(test.id)!, test]);
 }
 
 // A trial that ran only some of the test files, in its own order, against the baseline of all of them: the trial's
@@ -483,7 +508,7 @@ export function nodeTestCommand(
     expectedFiles,
     timeout,
     trial,
-    args: [supervisor, pid, String(timeout), runnerScript, manifest],
+    args: [supervisor, pid, String(timeout), trial ? trialScript : runnerScript, manifest],
     options: {
       cwd: root,
       env,
@@ -550,7 +575,8 @@ function nodeTestOutcome(
     const reason = classified.status === 'error' && oom();
     if (reason) classified.statusReason = reason;
     const observations = obsDir ? readNodeObservations(obsDir) : undefined;
-    return { ...classified, output, ...(observations !== undefined ? { observations } : {}) };
+    const cut = trial && parsed.bailed ? { bailed: true, bailedFile: parsed.events.at(-1)?.file } : {};
+    return { ...classified, ...cut, output, ...(observations !== undefined ? { observations } : {}) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return {

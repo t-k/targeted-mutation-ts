@@ -1,5 +1,6 @@
 import { workspaceName } from './vitest-reporter.mjs';
-import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 
 // The events of `node:test` in the form that `classifyNodeTestEvents` reads. The runner of a trial in processes of
@@ -99,3 +100,122 @@ export const lateTestError = /triggered an (?:uncaughtException|unhandledRejecti
 
 // Check every chunk before the runner discards the middle of long diagnostics.
 export const environmentError = /\b(?:EADDRINUSE|EADDRNOTAVAIL|ECONNREFUSED|ECONNRESET|ECONNABORTED|ENETUNREACH|EHOSTUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|EMFILE|ENFILE|ENOSPC|ENOMEM|EAGAIN|ENOENT|EACCES|EPERM|EROFS|EIO|EISDIR|ENOTDIR|EBUSY|ERR_DLOPEN_FAILED|ERR_UNKNOWN_BUILTIN_MODULE|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_PACKAGE_[A-Z_]+|ERR_UNSUPPORTED_DIR_IMPORT|ERR_UNKNOWN_FILE_EXTENSION|Cannot find (?:module|package)|SyntaxError|TSError|TransformError|Unable to compile TypeScript|(?:Transform|Build) failed with \d+ errors?|socket hang up|out of memory)\b/i;
+
+// Trial entry point. The supervisor owns process-group cleanup, including escalation to SIGKILL.
+async function runTrial(manifestPath: string) {
+  const { run } = await import('node:test');
+  const { workspace: root, files, timeout, report, bail, execArgv } = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    workspace: string; files: string[]; timeout: number; report: string; bail?: boolean; execArgv?: string[];
+  };
+  const workspace = canonicalPath(root);
+  const events: Array<RunnerEventEntry | Record<string, unknown>> = [];
+  const stderr = new Map<string, string>();
+  const environmentFiles = new Set<string>();
+  let suspectFailure = false;
+  const pending = new Set(files.map(file => normalizeFile(workspace, file)));
+  const suites = new Set<string>();
+  const location = (data: NodeTestEventData) => JSON.stringify([data.file, data.line, data.column, data.name, data.nesting]);
+  let success = true;
+  let timer: NodeJS.Timeout | undefined;
+  let fileHasFailedTest = false;
+
+  function finishFile() {
+    clearTimeout(timer);
+    timer = undefined;
+    suspectFailure = false;
+    fileHasFailedTest = false;
+    suites.clear();
+  }
+
+  function publish(cut: boolean, error?: string) {
+    const notRun = cut || bail ? [...pending] : [];
+    const payload = { workspace, events, summary: { success: success && !cut }, notRun, error,
+      environmentFiles: [...environmentFiles], fileStderr: Object.fromEntries(stderr), bailed: cut };
+    writeFileSync(report + '.part', JSON.stringify(payload));
+    renameSync(report + '.part', report);
+    process.exitCode = success && !cut && !error ? 0 : 1;
+  }
+
+  try {
+    for (const selected of bail && files.length ? files.map(file => [file]) : [files]) {
+      let current = bail ? normalizeFile(workspace, selected[0]) : undefined;
+      pending.delete(current);
+      let passed: boolean | undefined;
+      let runtimeFailure = false;
+      const stream = run({ cwd: workspace, isolation: 'process', concurrency: 1, timeout, execArgv,
+        ...(selected.length ? { files: selected } : {}) });
+      for await (const { type, data } of stream) {
+        if (type === 'test:dequeue') {
+          // File-only results have no per-file summary. Track the process as it starts.
+          if (!bail && data.nesting === 0 && data.line === 1 && data.column === 1) {
+            const file = normalizeFile(workspace, data.file);
+            if (pending.delete(file) || (!files.length && data.name === data.file)) {
+              finishFile();
+              current = file;
+            }
+          }
+          if (data.type === 'suite') suites.add(location(data));
+        } else if (type === 'test:stderr') {
+          const file = normalizeFile(workspace, data.file) ?? current ?? '';
+          const text = (stderr.get(file) ?? '') + data.message;
+          if (environmentError.test(text)) {
+            environmentFiles.add(file);
+            if (!current || file === current) clearTimeout(timer);
+          }
+          stderr.set(file, text.length <= 2000 ? text : text.slice(0, 1000) + '\n' + text.slice(-1000));
+        } else if (type === 'test:diagnostic' && lateTestError.test(data.message)) {
+          events.push({ type, file: normalizeFile(workspace, data.file), message: data.message });
+        } else if (type === 'test:summary') {
+          if (!data.file) passed = data.success;
+          else {
+            // A failure in a completed file must never cut the next file.
+            finishFile();
+            events.push({ type: 'test:file-summary', file: normalizeFile(workspace, data.file), durationMs: data.duration_ms });
+          }
+        } else if (isTestEvent(type)) {
+          const entry = serializeTestEvent(workspace, type, data);
+          if (type === 'test:start' && suites.has(location(data))) entry.testType = 'suite';
+          events.push(entry);
+          if (type !== 'test:fail' || entry.todo !== undefined || entry.skip !== undefined) continue;
+          const error = entry.error;
+          const kind = error?.failureType;
+          const runtime = kind === 'hookFailed' || kind === 'uncaughtException' || kind === 'unhandledRejection';
+          runtimeFailure ||= runtime;
+          const cause = (data.details?.error as { cause?: { name?: string } })?.cause;
+          suspectFailure ||= environmentError.test([cause?.name, error?.code, error?.message].join(' '));
+          const file = current ?? entry.file;
+          if (suspectFailure || environmentFiles.has(file ?? '')) {
+            clearTimeout(timer);
+            continue;
+          }
+          const isFailedTest = entry.testType === 'test' &&
+            error?.exitCode === undefined && !error?.signal && !(entry.name === entry.file && entry.line === 1);
+          if (isFailedTest) fileHasFailedTest = true;
+          if (!fileHasFailedTest) continue;
+          if (!runtime && (!isFailedTest || kind !== 'testCodeFailure')) continue;
+          // Drain simultaneous stderr and let a normally finishing file keep its complete inventory.
+          timer ??= setTimeout(() => {
+            events.push({ type: 'test:file-summary', file });
+            publish(true);
+            // Windows cannot enumerate descendants after their parent exits.
+            if (process.platform === 'win32') {
+              process.getBuiltinModule('node:child_process').spawnSync('taskkill', ['/PID', String(process.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+            }
+            process.exit(1);
+          }, 100);
+        }
+      }
+      finishFile();
+      if (passed === undefined) throw new Error('Node test runner did not report a final summary');
+      success &&= passed === true;
+      if (bail && (!passed || runtimeFailure)) break;
+    }
+  } catch (error) {
+    finishFile();
+    publish(false, String(error));
+    return;
+  }
+  publish(false);
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) await runTrial(process.argv[2]);
