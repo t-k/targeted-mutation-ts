@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.1
+
+### Fixed
+
+- **Monorepo `tmt doctor --runner playwright` suite isolation and `webServer` recommendations:** matched each Playwright configuration's `testDir`, `testMatch` (absolute POSIX globbing, mixed literal/regex arrays, and `testIgnore`), and `--project` filters within its own suite instead of combining a config from one package with tests or E2E test helpers (`__e2e__/test-utils.ts`) from another; aligned implicit root config resolution order with `playwright-config`; isolated `prebuilt-server` and `next-turbopack` diagnostics to the selected suite's nearest owning `package.json`; switched `recommended.command` to `--list` (and suppressed `next`) when `webServer` is missing/statically empty or when explicit `--project`/`--test` filters cannot be satisfied by a single config.
+- **Monorepo `tmt doctor` Vitest `projects`, AST warning scoping, and subpackage guidance:** extracted non-browser Vitest `projects` (including inline configs, `extends` inheritance, and glob references with `!` negations) so `tmt doctor` suggests `--project <name>` in `vitest-browser` warnings and initial unfiltered recommendations; scoped `vitest-no-isolate` and `vitest-shared-resources` AST checks to active `test` options across `defineConfig`, `mergeConfig`, function exports, and `defineWorkspace` (ignoring `test.experimental.diagnostics.*` and `*.bench.config.*`); guided monorepo subpackages without local runner configs to run from the workspace root.
+- **Serial `--concurrency 1` with `--audit` and Playwright:** accepted explicit `--concurrency 1` alongside `--audit` and `--runner playwright`, rejecting only parallel `--concurrency > 1` specifications.
+
 ## 0.19.0
 
 ### Added
