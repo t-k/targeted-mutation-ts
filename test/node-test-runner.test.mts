@@ -476,7 +476,7 @@ for (const [mode, event, env] of [
       assert.ok(Date.now() - start >= 900);
       return;
     }
-    const result = runNodeTest(root, root, { testFiles: ['a.mjs'], trial: mode === 'trial', timeout: early ? 10_000 : 800 });
+    const result = runNodeTest(root, root, { testFiles: ['a.mjs'], trial: mode === 'trial', timeout: early ? 10_000 : 1_800 });
     assert.equal(result.status, early ? 'failed' : 'timeout');
     if (!early) assert.match(result.statusReason, event === 'fail' ? /after a test failure/ : /without a test failure/);
     if (early) {

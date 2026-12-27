@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.21.1
+
+### Fixed
+
+- **Node 22 CI timeout-budget test stability:** adjusted `node:test` trial timeout test budgets to account for the 1s inner `node:test` supervisor margin (`timeout - 1000`), preventing flaky timeout misclassifications on Node 22.18.0 runners.
+
 ## 0.21.0
 
 ### Added

@@ -286,7 +286,7 @@ for (const explicit of [true, false]) {
       assert.match(mutant.statusReason, explicit ? /after 2s/ : /after (?:[5-9]|1\d)s/);
     } else {
       assert.match(mutant.statusReason ?? '', /Node test timeout/);
-      assert.ok(explicit ? mutant.durationMs < 4_500 : mutant.durationMs >= 4_500 && mutant.durationMs < 15_000, result.stdout);
+      assert.ok(explicit ? mutant.durationMs < 3_500 : mutant.durationMs >= 3_500 && mutant.durationMs < 15_000, result.stdout);
     }
   });
 }
