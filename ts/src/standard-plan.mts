@@ -567,6 +567,14 @@ export function laneCount(files: readonly FileLoad[], { maxLanes, workers, openL
 }
 
 // The caller owns the queue. A pull removes its entries synchronously before another lane can take them.
+export function takeLaneChunk(remaining: WorkerPlans, killed: ReadonlySet<string>,
+  options: Pick<Parameters<typeof takeNextChunk>[2], 'rate' | 'startMs' | 'minBatchSize'>, wanted: number, granted: number) {
+  const { chunk, files } = takeNextChunk(remaining, killed, {
+    ...options, targetChunkMs: wanted === 1 ? Infinity : 750, maxFiles: wanted === 1 ? Infinity : granted,
+  });
+  return { chunk, workers: Math.min(files, granted) };
+}
+
 export function takeNextChunk(remaining: WorkerPlans, killed: ReadonlySet<string>, { rate, startMs, targetChunkMs, minBatchSize, maxFiles }: {
   rate: number; startMs: (module: string) => number; targetChunkMs: number; minBatchSize: number; maxFiles: number;
 }): { chunk: WorkerPlans; files: number } {
@@ -732,7 +740,7 @@ export function chunkRetries(chunk: WorkerPlans, events: WorkerEvent[], plans: W
 }
 
 export async function withWorkerGrant(grant: Promise<number>, aborted: () => boolean, release: (count: number) => void,
-  run: (granted: number, retain: (taken: number) => void) => Promise<void>): Promise<void> {
+  run: (granted: number, retain: (taken: number) => void) => Promise<void>, onError?: (error: unknown) => void): Promise<void> {
   let held = await grant;
   try {
     if (aborted()) return;
@@ -742,6 +750,9 @@ export async function withWorkerGrant(grant: Promise<number>, aborted: () => boo
         held = taken;
       }
     });
+  } catch (error) {
+    onError?.(error);
+    throw error;
   } finally {
     release(held);
   }

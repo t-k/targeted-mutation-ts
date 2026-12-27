@@ -627,6 +627,18 @@ export default class StandardMutationRunner extends VitestTestRunner {
             }
           }
           pending.push({ plan, trial, hits, reached, returnedWithEdit, trialRunMs, trialElapsedMs: Date.now() - began, selectionKey });
+          // A delayed failure may belong to any earlier trial and leave the shared control clean.
+          if (pending.length > 1 && (trial.unhandled > 0 || trial.errors.length > 0)) {
+            emit({
+              batchStop: pending.map(entry => entry.plan.id),
+              batchElapsed: Object.fromEntries(pending.map(entry => [entry.plan.id, entry.trialElapsedMs])),
+              reason: 'control',
+              detail: trial.unhandled ? 'batch-unhandled' : 'batch-errors',
+              ...(trial.unhandled ? { controlUnhandled: 0 } : {}),
+            });
+            pending.length = 0;
+            break;
+          }
           const abnormal = trial.timeout || trial.unhandled || trial.errors.length || trial.foreign || trial.missing || hits > plan.hitLimit || hits === 0;
           if ((pending.length >= cap || abnormal) && !await flushBatch()) break;
         }
@@ -635,7 +647,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
         await inner.reset();
       } catch (error) {
         emit({
-          ...(pendingBatch.length ? {
+          ...(pendingBatch.length >= 2 ? {
             batchStop: pendingBatch.map(entry => entry.plan.id),
             batchElapsed: Object.fromEntries(pendingBatch.map(entry => [entry.plan.id, entry.trialElapsedMs])),
           } : { stop: null }),

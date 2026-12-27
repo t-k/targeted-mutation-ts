@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { compareReturns, returnDigest } from './return-effects.mjs';
 import type { ReturnComparison, ReturnEffect, ReturnRecords } from './return-effects.mjs';
-import { addWorkerDuration, chunkRetries, withWorkerGrant, changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, takeNextChunk, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
+import { addWorkerDuration, chunkRetries, withWorkerGrant, changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, takeLaneChunk, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
 import { capturePolicy, createHitLedger, groupPlansBySelection, resolveControlBatchLimit, withoutExplainedStops } from './trial-control.mjs';
 import type { CapturePolicy, KnownHits } from './trial-control.mjs';
 import { combinedTrialMs, createDeadlineGrant, createPlanningWaitGrant, planningWaitBudgetMs, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
@@ -374,7 +374,7 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
     limitWorkers(lane, workers);
     const read = follow(lane.events);
     const started = new Map<string, StartedTrial>();
-    const pending = new Map<string, number>();
+    const pending = new Map<string, Map<string, number>>();
     const rollback = (module: string, count: number) => {
       soloModules.add(module);
       grantDeadline((count * 2 + 1) * limit);
@@ -392,7 +392,11 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
         round.push(event);
         onEvent?.(event);
         const activeKey = JSON.stringify([lane.id, event.module]);
-        if (event.trialEnd !== undefined) pending.set(event.module, (pending.get(event.module) ?? 0) + 1);
+        if (event.trialEnd !== undefined) {
+          const elapsed = pending.get(event.module) ?? new Map<string, number>();
+          elapsed.set(event.trialEnd, event.trialRunMs ?? 0);
+          pending.set(event.module, elapsed);
+        }
         if (event.batchStop) rollback(event.module, event.batchStop.length);
         if (event.id !== undefined || event.stop !== undefined || event.batchStop) pending.delete(event.module);
         if (event.start !== undefined) {
@@ -435,12 +439,14 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
     }
     // A worker that hangs in the control run says nothing about the mutation, which then gets a fresh run.
     const [module, entry] = stuck;
-    const midBatch = !entry.control && (pending.get(module) ?? 0) > 0;
+    const elapsed = pending.get(module) ?? new Map<string, number>();
+    const midBatch = !entry.control && elapsed.size > 0;
     const retry = midBatch || (entry.controlBatch?.length ?? 0) >= 2;
     events.push(...annotateStops(round));
     if (retry) {
-      rollback(module, (pending.get(module) ?? 0) + Number(midBatch));
-      events.push({ module, batchStop: entry.controlBatch ?? [entry.id], detail: midBatch ? 'mid-batch-hang' : 'batch-control-hang' });
+      if (midBatch) elapsed.set(entry.id, Date.now() - entry.at);
+      rollback(module, elapsed.size);
+      events.push({ module, batchStop: entry.controlBatch ?? [...elapsed.keys()], batchElapsed: Object.fromEntries(elapsed), detail: midBatch ? 'mid-batch-hang' : 'batch-control-hang' });
     } else {
       events.push({ module, id: entry.id, elapsed: Date.now() - entry.at, ...(entry.control ? { stuckControl: true } : { stuck: true }) });
     }
@@ -898,6 +904,7 @@ try {
         // Mutations that some test file has killed. No other file has to run them again.
         const killed = new Set<string>();
         const inLanes = async (inputPlans: WorkerPlans) => {
+          if (abortSession) return [];
           const step = Object.fromEntries(Object.entries(inputPlans).map(([module, list]) => [module, groupPlansBySelection(list)]));
           if (!Object.keys(step).length) return [];
           if (!lanes.length) lanes.push(await openLane(++trialLaneSeq));
@@ -916,6 +923,9 @@ try {
             const judged = probes ? plans : chunk;
             for (const [id, { status }] of settleInThread(judged, answered, tests)) if (status === 'killed') killed.add(id);
             for (const event of answered) {
+              if (event.cleanRun && event.retried?.length) {
+                restarts.set(event.module, Math.max(0, (restarts.get(event.module) ?? 0) - event.retried.length));
+              }
               if (event.id !== undefined && event.elapsed !== undefined && !event.stuck && !event.stuckControl) {
                 observedElapsed += event.elapsed;
                 observedPaid += (plansById.get(event.id)?.[event.module]?.[0]?.cost ?? 0) + 1;
@@ -928,7 +938,7 @@ try {
           if (!baselineTiming && observedPaid === 0 && lanes.length <= 1) {
             const timed = timedRound(step, { sliceMs: 2_000, workers: concurrency, startMs });
             const answered = await runChunk(lanes[0], timed.plans, concurrency, Date.now() + timed.durationMs);
-            for (const event of answered) if (event.stop !== undefined) restarts.set(event.module, 1);
+            for (const event of withoutExplainedStops(answered)) if (event.stop !== undefined) restarts.set(event.module, 1);
             remaining = withoutMutations(unanswered(step, withoutExplainedStops(answered), 8), killed);
           }
           if (!Object.keys(remaining).length) return events;
@@ -953,6 +963,16 @@ try {
           });
           let activeLanes = 0;
           const sleeping = new Set<() => void>();
+          const wake = () => {
+            for (const resume of sleeping) resume();
+            sleeping.clear();
+          };
+          let failure: { error: unknown } | undefined;
+          const abort = (error: unknown) => {
+            failure ??= { error };
+            abortSession = true;
+            wake();
+          };
           const pull = async (lane: SessionLane) => {
             while (!abortSession) {
               const files = Object.keys(remaining).length;
@@ -962,17 +982,16 @@ try {
                 continue;
               }
               const desired = wanted === 1 ? Math.min(concurrency, files)
-                : Math.max(1, Math.min(files, Math.ceil(concurrency / Math.max(1, lanes.length))));
+                : Math.max(1, Math.min(files, Math.ceil(concurrency / Math.max(1, Math.min(wanted, lanes.length)))));
               activeLanes++;
               try {
                 await withWorkerGrant(acquireWorkers(lane.serial ? 1 : desired, 1), () => abortSession, releaseWorkers, async (granted, retain) => {
-                  const { chunk, files: taken } = takeNextChunk(remaining, killed, {
-                    rate: currentRate(), startMs, targetChunkMs: wanted === 1 ? Infinity : 750,
-                    minBatchSize: controlBatchMax, maxFiles: granted,
-                  });
-                  if (!taken) return;
-                  retain(taken);
-                  const answered = await runChunk(lane, chunk, taken);
+                  const { chunk, workers } = takeLaneChunk(remaining, killed, {
+                    rate: currentRate(), startMs, minBatchSize: controlBatchMax,
+                  }, wanted, granted);
+                  if (!workers) return;
+                  retain(workers);
+                  const answered = await runChunk(lane, chunk, workers);
                   const clean = withoutExplainedStops(answered);
                   const retry = chunkRetries(chunk, clean, plans);
                   const stopped = new Set(clean.filter(event => event.stop !== undefined).map(event => event.module));
@@ -985,11 +1004,10 @@ try {
                     if ((restarts.get(module) ?? 0) > 8) delete remaining[module];
                     else if (retry[module]) remaining[module] = retry[module].concat(remaining[module] ?? []);
                   }
-                });
+                }, abort);
               } finally {
                 activeLanes--;
-                for (const wake of sleeping) wake();
-                sleeping.clear();
+                wake();
               }
             }
           };
@@ -997,11 +1015,17 @@ try {
           const opening = Array.from({ length: wanted - ready.length }, async () => {
             const lane = await openLane(++trialLaneSeq).catch(() => null);
             if (lane) {
+              if (abortSession) {
+                await disposeLane(lane);
+                return;
+              }
               lanes.push(lane);
               await pull(lane);
             }
           });
-          await Promise.all([...ready.map(pull), ...opening]);
+          const results = await Promise.allSettled([...ready.map(pull), ...opening]);
+          if (failure) throw failure.error;
+          for (const result of results) if (result.status === 'rejected') throw result.reason;
           return events;
         };
         // Each mutation first runs in the test file where it is cheapest, then in the others, the slow ones last.
@@ -1286,8 +1310,17 @@ try {
     };
     const report = (mutant: SessionMutant, result: SessionResult) => mutant.index !== undefined
       ? record({ extra: mutant.index, ...result }) : record({ id: mutant.id, ...result });
-    const early = awaitsExtras && planningMode === 'recorded' && !abortSession ? await readExtras(300) : null;
+    let early: PendingEntry[] | null = null;
+    let earlyExtrasError: { error: unknown } | undefined;
+    if (awaitsExtras && planningMode === 'recorded' && !abortSession) {
+      try {
+        early = await readExtras(300);
+      } catch (error) {
+        earlyExtrasError = { error };
+      }
+    }
     await decide(early === null ? pending : pending.concat(early), report, true);
+    if (earlyExtrasError) throw earlyExtrasError.error;
     if (awaitsExtras && early === null && !abortSession) await decide((await readExtras())!, report);
     const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;
     const workerStopReasons = Object.keys(totals.workerStopReasons).length ? { ...totals.workerStopReasons } : undefined;

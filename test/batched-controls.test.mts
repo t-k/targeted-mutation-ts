@@ -94,3 +94,35 @@ test('durationMs includes rollback and solo retry without changing streamed resu
   addWorkerDuration(durations, streamed, { module: 'm', id: 'a', elapsed: 7 });
   assert.deepEqual(Object.fromEntries(durations), { done: 4, a: 19 });
 });
+
+test('a rejection from the first edit during the next trial invalidates both trials', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'tmt-delayed-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'subject.js'), `export function a(n) { return Math.max(n, 3); }
+export function b(n) { return Math.max(n, 4); }`);
+  writeFileSync(join(root, 'subject.test.js'), `
+    import { it } from 'vitest';
+    import { a, b } from './subject.js';
+    it('delayed rejection', async () => {
+      const changed = a(1) !== 3;
+      b(1);
+      if (changed) setTimeout(() => { void Promise.reject(new Error('late failure')); }, 15);
+      // A fresh fallback must also observe the rejection before exiting.
+      if (!changed || !globalThis[Symbol.for('targeted-mutation-ts/trial')])
+        await new Promise(resolve => setTimeout(resolve, 45));
+    });`);
+  const run = (batch: string) => {
+    const result = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.js', '--mutators', 'targeted', '--format', 'json'],
+      { encoding: 'utf8', timeout: 60000, env: { ...process.env, TMT_CONTROL_BATCH: batch } });
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.evaluation, 'evaluated', result.stderr);
+    return report.mutants.map((m: { status: string }) => m.status);
+  };
+  const solo = run('1');
+  assert.deepEqual(solo, ['killed', 'survived']);
+  assert.deepEqual(run('8'), solo);
+});

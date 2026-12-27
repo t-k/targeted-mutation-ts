@@ -262,30 +262,32 @@ it('detects persistent dirt', () => {
   assert.deepEqual(report.trials.verified?.mismatches, []);
 });
 
-test('batched controls compare surviving returns and run fewer slow controls', async () => {
+test('batched controls compare surviving returns and run fewer controls', async () => {
   const files = {
     'src/subject.ts': `export function visible(n: number) { return n || 7; }
 export function hidden(n: number) { const x = n || 1; return x >= 0 ? 'ok' : 'bad'; }
 export function checked(n: number) { return n || 9; }`,
     'test/subject.test.ts': `
 import { it, expect } from 'vitest';
+import { appendFileSync } from 'node:fs';
 import { visible, hidden, checked } from '../src/subject.ts';
-it('checks only one return', async () => {
+it('checks only one return', () => {
   visible(0); hidden(0);
   expect(checked(0)).toBe(9);
-  await new Promise(resolve => setTimeout(resolve, 25));
+  if (globalThis[Symbol.for('targeted-mutation-ts/trial')]?.phase === 'control')
+    appendFileSync(process.env.TMT_FIXTURE_LOG, JSON.stringify({ phase: 'control', file: 'subject', earlier: [] }) + '\\n');
 });`,
   };
   const args = ['--mutators', 'targeted'];
-  const { report } = await analyze(files, args);
-  const solo = (await analyze(files, args, '1')).report;
+  const { report, log } = await analyze(files, args);
+  const { report: solo, log: soloLog } = await analyze(files, args, '1');
   assert.deepEqual(verdicts(report), verdicts(solo));
   const effects = (r: Report) => r.diagnostics.map(({ rule, returnValue, effects }) => ({ rule, returnValue, effects }));
   assert.deepEqual(effects(report), effects(solo));
   const statuses = report.diagnostics.map(d => d.returnValue?.status);
   assert.ok(statuses.includes('changed') && statuses.includes('same'), JSON.stringify(statuses));
   assert.ok(report.mutants.some(m => m.status === 'killed'));
-  assert.ok(report.timings.controlRunMs < solo.timings.controlRunMs, JSON.stringify([report.timings, solo.timings]));
+  assert.ok(log.length > 0 && log.length < soloLog.length, JSON.stringify([log, soloLog]));
 });
 
 test('batched controls never combine a prerequisite with its dependent test', async () => {
