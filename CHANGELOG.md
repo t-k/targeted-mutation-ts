@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.21.0
+
+### Added
+
+- **Batched Vitest in-worker control runs (`TMT_CONTROL_BATCH`, default `8`, max `64`):** groups consecutive trials with identical test selections (exact sorted test IDs or file-load static key) and runs one shared unmutated control check with multi-ID switch and return-value capture, cutting `controlRunMs` by 71–79% in real-world Vitest benchmarks. Provisional verdicts are never committed or streamed until the shared control passes and matches every switch's baseline hits; on any control failure, hit-count mismatch, delayed unhandled/suite error, or mid-batch hang, the entire batch is rolled back and retried individually in a new worker (`BatchedControls.tla` with 6 negative counterexample models). Set `TMT_CONTROL_BATCH=1` (or `--after-failed-trial`, which forces `1`) to check after every trial, and `--verify-trials N` to audit sampled verdicts in fresh runs.
+- **Self-dogfooding CI gate and `@pulsec/lint` regex-parity rule:** added `npm run test:dogfood:self` (executed in CI on Ubuntu Node 24) and the `no-empty-regex-branch` rule in `lint.config.mts`, and expanded the Vitest 4.0 / 5.1 compatibility matrix to cover session handoff, batched controls, and dynamic parallel dispatch.
+
+### Changed
+
+- **Single warm-session Vitest comparison recording is now the default:** `TMT_VITEST_RECORDING` defaults to `session` on Vitest 4 and 5, eliminating the separate comparison-recording project copy and baseline run while preserving `recordingCopyMs` / `recordingStartMs` timing fields and short-circuiting unsupported Vitest configurations (Vitest 3, `typecheck.enabled`, `browser.enabled`, custom runners) directly to `source-rewrite` without redundant baseline runs. Set `TMT_VITEST_RECORDING=separate` to opt out to the independent recording run.
+- **Dynamic per-lane Vitest chunk dispatch and open-aware lane scaling:** replaced the fixed 6-second `LANE_WORK_MS` cap and synchronous round barriers with an open-lane/startup-aware `laneCount`, shared observed `rate` across steps and `extras`, skipping redundant single-lane `timedFirst` rounds when baseline timing is available, a worker-slot FIFO semaphore with dynamic per-lane chunk pulling (`SessionLanesDynamic.cfg` / `SessionLanesDynamicShared.cfg`), single-lane full-file dispatch, and bounded merging of recorded `extras` into the primary warm pass.
+
+### Fixed
+
+- **Vitest session resilience and diagnostics:** propagated `runnerEntry` into baseline runs for `getCurrentTest` resolution in non-hoisted / Vitest 5 setups, prevented zero-progress chunks from looping up to 9 retries, checked `abortSession` inside `runInThread` and immediately after worker-slot acquisition / lane opening, propagated `abortSession` before releasing slots on lane exceptions, preserved `durationMs` across batch rollbacks and watchdog hangs, and subtracted probe-explained `retried` stops from module restart budgets.
+
 ## 0.20.0
 
 ### Added
