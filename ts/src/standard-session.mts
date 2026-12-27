@@ -949,7 +949,7 @@ try {
           if (!Object.keys(remaining).length) return events;
           const wanted = limits.oneInstanceAtATime ? 1 : laneCount(Object.entries(remaining).map(([module, list]) => ({
             work: list.reduce((sum, plan) => sum + (plan.cost + 1) * currentRate(), 0), entries: list.length, startMs: startMs(module) })),
-          { maxLanes: limits.trialLanes, workers: concurrency, openLanes: lanes.length, openLaneMs: Math.max(300, sessionStartMs) });
+          { maxLanes: limits.trialLanes, workers: concurrency, openLanes: lanes.length, openLaneMs: Math.max(1_000, sessionStartMs) });
 
           let freeWorkers = concurrency;
           const waiters: { wanted: number; min: number; grant: (count: number) => void }[] = [];
