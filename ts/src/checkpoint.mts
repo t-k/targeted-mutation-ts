@@ -1,4 +1,4 @@
-import { resolveControlBatchLimit } from './trial-control.mjs';
+import { DEFAULT_CONTROL_BATCH_MAX, resolveControlBatchLimit } from './trial-control.mjs';
 import { resolveVitestRecordingRoute } from './comparison-handoff.mjs';
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync, truncateSync, writeFileSync } from 'node:fs';
@@ -343,13 +343,14 @@ export function computeCampaignContextDetails(
   const filesHash = createHash('sha256').update(sourceHash).update('\0').update(fixtureHash).digest('hex');
   const envHash = hashEnvKeys(declaredEnvKeys, env);
 
+  const controlBatch = resolveControlBatchLimit(env);
   const optionsPayload = JSON.stringify({
-    ...((options.runner ?? 'vitest') === 'vitest' ? { controlBatch: resolveControlBatchLimit(env) } : {}),
+    ...((options.runner ?? 'vitest') === 'vitest' && controlBatch !== DEFAULT_CONTROL_BATCH_MAX ? { controlBatch } : {}),
     // Another release can generate or decide the same edit differently, so its outcomes are not reused.
     toolVersion: toolVersion(),
     mutators: options.mutators ?? 'targeted',
     runner: options.runner ?? 'vitest',
-    ...((options.runner ?? 'vitest') === 'vitest' && resolveVitestRecordingRoute(env) === 'session' ? { vitestRecording: 'session' } : {}),
+    ...((options.runner ?? 'vitest') === 'vitest' && resolveVitestRecordingRoute(env) === 'separate' ? { vitestRecording: 'separate' } : {}),
     config: options.config ?? null,
     ...(options.project?.length ? { projects: options.project } : {}),
     test: options.test ?? null,

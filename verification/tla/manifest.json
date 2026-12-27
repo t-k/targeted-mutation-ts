@@ -717,6 +717,12 @@
       "deadlock": true
     },
     {
+      "cfg": "SessionLanesDynamicShared.cfg",
+      "module": "SessionLanes.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
       "cfg": "SharedWorkerSession.cfg",
       "module": "SharedWorkerSession.tla",
       "expect": "pass",

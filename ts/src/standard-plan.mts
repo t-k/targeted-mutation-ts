@@ -156,6 +156,8 @@ export interface WorkerEvent {
   trialUnhandled?: number;
   controlBatch?: string[];
   batchStop?: string[];
+  controlUnhandled?: number;
+  batchElapsed?: Record<string, number>;
   hitsChanged?: boolean;
   yielded?: boolean;
   stop?: string | null;
@@ -711,6 +713,47 @@ export function unanswered<Entry extends PlanEntry>(plans: PlansOf<Entry>, event
   return Object.fromEntries(Object.entries(plans).filter(([module]) => (stops.get(module)?.size ?? 0) <= restarts)
     .map(([module, list]) => [module, list.filter(plan => !done.has(JSON.stringify([module, plan.id])) && !stops.get(module)?.has(plan.id))])
     .filter(([, list]) => list.length));
+}
+
+export function chunkRetries(chunk: WorkerPlans, events: WorkerEvent[], plans: WorkerPlans): WorkerPlans {
+  const progress = new Set<string>();
+  const candidates: WorkerPlans = { ...chunk };
+  for (const event of events) {
+    const module = event.module;
+    if (event.id !== undefined || event.stop !== undefined || event.batchStop !== undefined || event.yielded) progress.add(module);
+    if (event.cleanRun && event.retried?.length) {
+      const ids = new Set(event.retried);
+      for (const plan of candidates[module]) ids.delete(plan.id);
+      candidates[module] = plans[module].filter(plan => ids.has(plan.id)).concat(candidates[module]);
+    }
+  }
+  for (const module of Object.keys(chunk)) if (!progress.has(module)) delete candidates[module];
+  return unanswered(candidates, events, 8);
+}
+
+export async function withWorkerGrant(grant: Promise<number>, aborted: () => boolean, release: (count: number) => void,
+  run: (granted: number, retain: (taken: number) => void) => Promise<void>): Promise<void> {
+  let held = await grant;
+  try {
+    if (aborted()) return;
+    await run(held, taken => {
+      if (taken > 0 && taken < held) {
+        release(held - taken);
+        held = taken;
+      }
+    });
+  } finally {
+    release(held);
+  }
+}
+
+export function addWorkerDuration(durations: Map<string, number>, streamed: ReadonlySet<string>, event: WorkerEvent) {
+  const add = (id: string, ms: number) => {
+    if (!streamed.has(id)) durations.set(id, (durations.get(id) ?? 0) + Math.max(0, Math.round(ms)));
+  };
+  if (event.batchElapsed) for (const [id, ms] of Object.entries(event.batchElapsed)) add(id, ms);
+  const id = event.id ?? event.stop;
+  if (typeof id === 'string' && typeof event.elapsed === 'number') add(id, event.elapsed);
 }
 
 // Why a worker left a mutation for a fresh run, for the report. The first reason found among its test files is given.

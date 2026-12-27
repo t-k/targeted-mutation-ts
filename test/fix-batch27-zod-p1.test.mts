@@ -15,8 +15,8 @@ const require = createRequire(import.meta.url);
 const sharedNodeModules = dirname(dirname(require.resolve('vitest/package.json')));
 const cliPath = fileURLToPath(new URL('../bin/tmt.mjs', import.meta.url));
 
-function runCli(args: string[], cwd?: string) {
-  return spawnSync(process.execPath, [cliPath, ...args], { cwd, encoding: 'utf8' });
+function runCli(args: string[], cwd?: string, env = process.env) {
+  return spawnSync(process.execPath, [cliPath, ...args], { cwd, env, encoding: 'utf8' });
 }
 
 function withTempProject<T>(files: Record<string, string>, fn: (root: string) => T, { linkNodeModules = false } = {}): T {
@@ -177,7 +177,7 @@ describe('P1-1: instrumented recording baseline failure details and hints', () =
       'src/a.ts': 'export function f(n: number) { return n > 0; }',
       'test/\u001b[31mred\u001b[0m\ninjected.test.ts': "import { it, expect } from 'vitest'; it('trace', () => expect(process.env.TMT_TRACE || '').toBe(''));",
     }, root => {
-      const res = runCli(['analyze', root, 'src/a.ts', '--format', 'json'], root);
+      const res = runCli(['analyze', root, 'src/a.ts', '--format', 'json'], root, { ...process.env, TMT_VITEST_RECORDING: 'separate' });
       assert.match(res.stderr, /Instrumented recording failed .*test\/red/);
       assert.doesNotMatch(res.stderr, /\u001b|\[31m|injected|--test '!/);
     }, { linkNodeModules: true });
@@ -202,7 +202,7 @@ describe('P1-1: instrumented recording baseline failure details and hints', () =
       ].join('\n'),
     };
     withTempProject(files, (root) => {
-      const res = runCli(['analyze', root, 'src/check.ts', '--format', 'json'], root);
+      const res = runCli(['analyze', root, 'src/check.ts', '--format', 'json'], root, { ...process.env, TMT_VITEST_RECORDING: 'separate' });
       assert.equal(res.status, 3, `expected exit 3 (incomplete), got ${res.status}\nstderr: ${res.stderr}\nstdout: ${res.stdout}`);
       const report = JSON.parse(res.stdout);
       assert.equal(report.evaluation, 'incomplete');
@@ -213,7 +213,7 @@ describe('P1-1: instrumented recording baseline failure details and hints', () =
       assert.equal(report.instrumented?.failedTestCount, 1);
       const flags = report.instrumented.hint.match(/(--related) (--test) '([^']+)'/);
       assert.ok(flags, report.instrumented.hint);
-      const retry = runCli(['analyze', root, 'src/check.ts', '--format', 'json', ...flags.slice(1)], root);
+      const retry = runCli(['analyze', root, 'src/check.ts', '--format', 'json', ...flags.slice(1)], root, { ...process.env, TMT_VITEST_RECORDING: 'separate' });
       assert.equal(retry.status, 2, retry.stderr + retry.stdout);
       const retried = JSON.parse(retry.stdout);
       assert.equal(retried.evaluation, 'evaluated');

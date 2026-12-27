@@ -467,6 +467,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
       const emit = (event: Record<string, unknown>) => appendFileSync(state.events, JSON.stringify({ module, ...event }) + '\n');
       if (!plans.length) continue;
       let currentMutant: string | null = null;
+      let pendingBatch: { plan: TrialPlan; trialElapsedMs: number }[] = [];
       try {
         const runnerApi = await import(state.runnerEntry) as RunnerModuleApi;
         const fallback = await vitestRunnerApiPromise;
@@ -507,9 +508,10 @@ export default class StandardMutationRunner extends VitestTestRunner {
         const maxCap = !rules || state.afterFailedTrial || state.soloModules?.includes(module) ? 1 : state.controlBatchMax ?? rules.DEFAULT_CONTROL_BATCH_MAX;
         let cap = Math.min(maxCap, state.initialBatchCaps?.[module] ?? 4);
         const pending: PendingBatchEntry[] = [];
+        pendingBatch = pending;
         const flushBatch = async (): Promise<boolean> => {
           if (!pending.length) return true;
-          const batch = pending.splice(0);
+          const batch = pending;
           const { plan } = batch[0];
           const expected = plan.tests.length;
           const ids = batch.map(entry => entry.plan.id);
@@ -530,6 +532,9 @@ export default class StandardMutationRunner extends VitestTestRunner {
             const matches = expectation && rules ? rules.controlMatches(candidate, expectation, seen) : controlHits === candidate.hits;
             return { matches, seen, controlHits };
           });
+          const share = (Date.now() - controlBegan) / batch.length;
+          const elapsedFor = (entry: PendingBatchEntry, index: number) =>
+            entry.trialElapsedMs + Math.round((index + 1) * share) - Math.round(index * share);
           if (!isClean(control, expected) || checks.some(check => !check.matches)) {
             const { seen, controlHits } = checks[0];
             const detail = control.timeout ? 'control-timeout'
@@ -540,8 +545,9 @@ export default class StandardMutationRunner extends VitestTestRunner {
                       : 'control-hits-changed';
             const error = firstErrorLine(control.errors[0] ?? control.failureMessages?.[0]);
             emit({
-              ...(batch.length > 1 ? { batchStop: ids, ...(detail === 'control-hits-changed' ? { hitsChanged: true } : {}) } : { stop: plan.id }),
+              ...(batch.length > 1 ? { batchStop: ids, batchElapsed: Object.fromEntries(batch.map((entry, index) => [entry.plan.id, elapsedFor(entry, index)])), ...(detail === 'control-hits-changed' ? { hitsChanged: true } : {}) } : { stop: plan.id }),
               controlRunMs,
+              ...(control.unhandled ? { controlUnhandled: control.unhandled } : {}),
               reason: 'control',
               detail,
               elapsed: batch[0].trialElapsedMs + Date.now() - controlBegan,
@@ -550,17 +556,18 @@ export default class StandardMutationRunner extends VitestTestRunner {
               ...(plan.tests?.length ? { tests: plan.tests } : {}),
               ...(batch.length === 1 && detail === 'control-hits-changed' ? { expectedHits: plan.hits, actualHits: controlHits, seen } : {}),
             });
+            pending.length = 0;
             return false;
           }
           cap = cap === 1 ? Math.min(4, maxCap) : maxCap;
-          const share = (Date.now() - controlBegan) / batch.length;
           for (const [index, entry] of batch.entries()) {
             const { plan: edit, trial, hits, reached, returnedWithEdit } = entry;
             const returned = reached && edit.returns ? returnedIn(edit, returnedWithEdit, globals.__stryker__!.returned) : undefined;
-            const elapsed = entry.trialElapsedMs + Math.round((index + 1) * share) - Math.round(index * share);
+            const elapsed = elapsedFor(entry, index);
             emit({ id: edit.id, ...(index === 0 ? { controlRunMs } : {}), expected, ...trial, hits, elapsed,
               ...(reached ? { reached } : {}), ...(returned ? { returned } : {}) });
           }
+          pending.length = 0;
           currentMutant = null;
           return true;
         };
@@ -627,7 +634,15 @@ export default class StandardMutationRunner extends VitestTestRunner {
         currentMutant = null;
         await inner.reset();
       } catch (error) {
-        emit({ stop: null, reason: String((error as Error | null | undefined)?.message ?? error), detail: 'runner-error', ...(currentMutant ? { activeMutant: currentMutant } : {}) });
+        emit({
+          ...(pendingBatch.length ? {
+            batchStop: pendingBatch.map(entry => entry.plan.id),
+            batchElapsed: Object.fromEntries(pendingBatch.map(entry => [entry.plan.id, entry.trialElapsedMs])),
+          } : { stop: null }),
+          reason: String((error as Error | null | undefined)?.message ?? error),
+          detail: 'runner-error',
+          ...(currentMutant ? { activeMutant: currentMutant } : {}),
+        });
       } finally {
         delete globals[trialKey];
       }

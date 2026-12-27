@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { batchControlPolicy, capturePolicy, controlMatches, createHitLedger, runHits, groupPlansBySelection, resolveControlBatchLimit, selectionKeyOf } from '../src/trial-control.mjs';
-import { unanswered } from '../src/standard-plan.mjs';
+import { addWorkerDuration, unanswered } from '../src/standard-plan.mjs';
 
 // Coverage ledger: policy boundaries, exact selection, independent capture scopes and rollback.
 // Vitest fixtures exercise worker decisions. BatchedControls.tla checks deferred commits and retries.
@@ -85,4 +85,12 @@ test('a changed batch schedules one clean probe without requeuing stops', () => 
   ledger.note([{ module, batchStop: ['x', 'y'], hitsChanged: true }], plans);
   assert.deepEqual(ledger.brief([plans]).known[0][module].probe, { rebase: false, stops: [] });
   assert.equal(ledger.brief([plans]).probes, 0);
+});
+
+test('durationMs includes rollback and solo retry without changing streamed results', () => {
+  const durations = new Map([['done', 4]]);
+  const streamed = new Set(['done']);
+  addWorkerDuration(durations, streamed, { module: 'm', batchStop: ['a', 'done'], batchElapsed: { a: 12, done: 9 } });
+  addWorkerDuration(durations, streamed, { module: 'm', id: 'a', elapsed: 7 });
+  assert.deepEqual(Object.fromEntries(durations), { done: 4, a: 19 });
 });

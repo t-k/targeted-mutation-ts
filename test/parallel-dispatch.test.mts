@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { laneCount, takeNextChunk, type WorkerPlans } from '../src/standard-plan.mjs';
+import { chunkRetries, withWorkerGrant, laneCount, takeNextChunk, type WorkerPlans } from '../src/standard-plan.mjs';
 
 const entry = (id: string, cost = 9) => ({ id, cost, tests: ['t'], hits: 1, hitLimit: 1, static: false });
 const options = { rate: 1, startMs: () => 30, targetChunkMs: 50, minBatchSize: 8, maxFiles: 1 };
@@ -56,4 +56,42 @@ test('seeded dispatch preserves live entries and respects lane and file bounds',
     }
     assert.deepEqual(actual.sort(), expected.sort());
   }
+});
+
+// Coverage ledger: standard-session and standard-plan. Existing tests cover splitting.
+// PICT: two inputs per case (module events and plans, or grant and abort).
+// TLA+: SessionLanesDynamicShared and SessionLanesDynamicUnstaffedBefore cover worker bounds.
+test('a discarded module leaves the retry queue immediately while its sibling yields', () => {
+  const chunk = { a: [entry('a')], b: [entry('b')] };
+  assert.deepEqual(chunkRetries(chunk, [{ module: 'a', trialEnd: 'a' }, { module: 'b', yielded: true }], chunk), { b: chunk.b });
+});
+
+test('a probe interrupted by rollback restores only unanswered edits', () => {
+  const plans = { a: [entry('old'), entry('done'), entry('new')] };
+  assert.deepEqual(chunkRetries({ a: [entry('new')] }, [
+    { module: 'a', cleanRun: {}, retried: ['old', 'done'] }, { module: 'a', id: 'done' },
+    { module: 'a', batchStop: ['old', 'new'] },
+  ], plans), { a: [entry('old'), entry('new')] });
+});
+
+test('abort while waiting returns the grant without launching a chunk', async () => {
+  let aborted = false;
+  const released: number[] = [];
+  const waiting = Promise.withResolvers<number>();
+  const work = withWorkerGrant(waiting.promise, () => aborted, count => released.push(count), async () => { assert.fail('launched'); });
+  aborted = true;
+  waiting.resolve(2);
+  await work;
+  assert.deepEqual(released, [2]);
+});
+
+test('a short chunk returns excess slots before work and releases the rest on error', async () => {
+  const released: number[] = [];
+  await assert.rejects(withWorkerGrant(Promise.resolve(3), () => false, count => released.push(count), async (granted, retain) => {
+    assert.equal(granted, 3);
+    retain(1);
+    assert.deepEqual(released, [2]);
+    throw new Error('chunk failed');
+  }), /chunk failed/);
+  assert.deepEqual(released, [2, 1]);
 });

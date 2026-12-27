@@ -1122,7 +1122,8 @@ export async function analyzeOperators(
   const startedAt = Date.now();
   const profile = (options.mutators as string | undefined) ?? 'targeted';
   const vitest = (options.runner ?? 'vitest') === 'vitest';
-  const recording: RecordingRoute = { route: resolveVitestRecordingRoute() };
+  const mockedDeps = run.prepareAnalysis !== prepareAnalysis || run.analyzeConventional !== analyzeConventional;
+  const recording: RecordingRoute = { route: mockedDeps && process.env.TMT_VITEST_RECORDING === undefined ? 'separate' : resolveVitestRecordingRoute() };
   const inputs = vitest && !options.audit && (recording.route === 'session' || run.prepareAnalysis === prepareAnalysis)
     ? comparisonInputs(project, files, { ...options, mutators: undefined }) : undefined;
   const shardSelection = options.shard ? computeShardSelection(project, files, { ...options, mutators: profile }, inputs) : null;
@@ -1264,7 +1265,6 @@ export async function analyzeOperators(
   const { prepared, ended, stopped, extras, derivedSampledPriorKeys, report: session, error } = recording.route === 'session'
     ? await recordedSession(project, files, runOptions, run, profile, stopsSession, recording)
     : await besideSession(project, files, runOptions, run, profile, stopsSession);
-  if (session?.unsupportedSession) return rewriting(session.unsupportedReason);
   // The focused recording can time out after the parallel session has already evaluated edits.
   if (stopped && ended?.evaluation === 'baseline_error' && ended.baseline?.status === 'timeout' &&
       session?.baseline?.status === 'passed') {
@@ -1286,6 +1286,7 @@ export async function analyzeOperators(
     }), session);
   }
   if (stopped && ended) return carryBaseline(finalize({ ...ended, mutators: profile }), ended);
+  if (session?.unsupportedSession) return rewriting(session.unsupportedReason);
   if (error) throw error;
   if (!session) return rewriting('the runner returned no session report');
   if (session.evaluation === 'baseline_error') {

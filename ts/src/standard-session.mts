@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { compareReturns, returnDigest } from './return-effects.mjs';
 import type { ReturnComparison, ReturnEffect, ReturnRecords } from './return-effects.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, takeNextChunk, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
+import { addWorkerDuration, chunkRetries, withWorkerGrant, changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, takeNextChunk, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
 import { capturePolicy, createHitLedger, groupPlansBySelection, resolveControlBatchLimit, withoutExplainedStops } from './trial-control.mjs';
 import type { CapturePolicy, KnownHits } from './trial-control.mjs';
 import { combinedTrialMs, createDeadlineGrant, createPlanningWaitGrant, planningWaitBudgetMs, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
@@ -264,9 +264,9 @@ function publishRecording(baseline: CompletedRun, recording: NonNullable<Session
   return outcome.status === 'recorded' ? 'recorded' : 'fallback';
 }
 
-async function extrasFromParent(mode: 'recorded' | 'fallback'): Promise<DerivedEdit[]> {
+async function extrasFromParent(mode: 'recorded' | 'fallback', waitMs?: number): Promise<DerivedEdit[] | null> {
   const path = resolve(temporary, 'extras.json');
-  const deadline = Date.now() + planningWaitBudgetMs(mode, baselineTimeout);
+  const deadline = Date.now() + (waitMs ?? planningWaitBudgetMs(mode, baselineTimeout));
   let delay = 2;
   while (Date.now() < deadline && !abortSession) {
     if (existsSync(path)) {
@@ -274,9 +274,10 @@ async function extrasFromParent(mode: 'recorded' | 'fallback'): Promise<DerivedE
       if (reply?.status === 'ready') return reply.extras as DerivedEdit[];
       throw new Error(reply?.reason ?? 'Missing extras reply');
     }
-    await new Promise(resolveWait => setTimeout(resolveWait, delay));
+    await new Promise(resolveWait => setTimeout(resolveWait, Math.min(delay, deadline - Date.now())));
     delay = delay === 2 ? 5 : Math.min(20, delay * 2);
   }
+  if (waitMs !== undefined) return null;
   throw new Error(abortSession ? 'Planning interrupted' : 'Planning timed out');
 }
 
@@ -420,7 +421,7 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
         : event);
     if (!stuck) {
       const committed = new Set(round.filter(event => event.id !== undefined).map(event => JSON.stringify([event.module, event.id])));
-      const flagged = round.reduce((sum, event) => sum + (event.trialEnd !== undefined
+      const flagged = round.reduce((sum, event) => sum + (event.controlUnhandled ?? 0) + (event.trialEnd !== undefined
         ? committed.has(JSON.stringify([event.module, event.trialEnd])) ? 0 : event.trialUnhandled ?? 0
         : event.unhandled ?? 0), 0);
       // An unhandled error nobody attributed to a mutation leaves this round's verdicts without a clean environment.
@@ -818,10 +819,7 @@ try {
         grantDeadline([...plansById.values()].reduce((sum, entry) => sum + furtherModulesGrantMs(Object.keys(entry).length, limit), 0));
         const liveEventsById = new Map<string, WorkerEvent[]>();
         const tryStreamSettled = (event: WorkerEvent) => {
-          const timedId = event.id ?? event.stop;
-          if (typeof timedId === 'string' && !streamedIds.has(timedId) && typeof event.elapsed === 'number') {
-            durations.set(timedId, (durations.get(timedId) ?? 0) + Math.max(0, Math.round(event.elapsed)));
-          }
+          addWorkerDuration(durations, streamedIds, event);
           if (event.id === undefined || streamedIds.has(event.id)) return;
           if (verifyTrials) return;
           const singlePlans = plansById.get(event.id);
@@ -956,7 +954,6 @@ try {
           let activeLanes = 0;
           const sleeping = new Set<() => void>();
           const pull = async (lane: SessionLane) => {
-            const capacity = lane.serial ? 1 : Math.max(1, Math.floor(concurrency / wanted));
             while (!abortSession) {
               const files = Object.keys(remaining).length;
               if (!files) {
@@ -964,30 +961,33 @@ try {
                 await new Promise<void>(wake => sleeping.add(wake));
                 continue;
               }
-              const granted = await acquireWorkers(Math.min(capacity, files), 1);
+              const desired = wanted === 1 ? Math.min(concurrency, files)
+                : Math.max(1, Math.min(files, Math.ceil(concurrency / Math.max(1, lanes.length))));
               activeLanes++;
               try {
-                const { chunk, files: taken } = takeNextChunk(remaining, killed, {
-                  rate: currentRate(), startMs, targetChunkMs: wanted === 1 ? Infinity : 750,
-                  minBatchSize: controlBatchMax, maxFiles: granted,
-                });
-                if (!taken) continue;
-                const answered = await runChunk(lane, chunk, granted);
-                const clean = withoutExplainedStops(answered);
-                const retry = unanswered(chunk, clean, 8);
-                const stopped = new Set(clean.filter(event => event.stop !== undefined).map(event => event.module));
-                const rolledBack = new Set(clean.filter(event => event.batchStop).map(event => event.module));
-                for (const module of Object.keys(chunk)) {
-                  // Batch rollback already switched the file to solo controls. Count stops even at chunk boundaries.
-                  if (stopped.has(module) || (retry[module] && !rolledBack.has(module))) {
-                    restarts.set(module, (restarts.get(module) ?? 0) + 1);
+                await withWorkerGrant(acquireWorkers(lane.serial ? 1 : desired, 1), () => abortSession, releaseWorkers, async (granted, retain) => {
+                  const { chunk, files: taken } = takeNextChunk(remaining, killed, {
+                    rate: currentRate(), startMs, targetChunkMs: wanted === 1 ? Infinity : 750,
+                    minBatchSize: controlBatchMax, maxFiles: granted,
+                  });
+                  if (!taken) return;
+                  retain(taken);
+                  const answered = await runChunk(lane, chunk, taken);
+                  const clean = withoutExplainedStops(answered);
+                  const retry = chunkRetries(chunk, clean, plans);
+                  const stopped = new Set(clean.filter(event => event.stop !== undefined).map(event => event.module));
+                  const rolledBack = new Set(clean.filter(event => event.batchStop && event.detail !== 'runner-error').map(event => event.module));
+                  for (const module of Object.keys(chunk)) {
+                    // Runner exceptions can recur even with solo controls, so count them against the restart limit.
+                    if (stopped.has(module) || (retry[module] && !rolledBack.has(module))) {
+                      restarts.set(module, (restarts.get(module) ?? 0) + 1);
+                    }
+                    if ((restarts.get(module) ?? 0) > 8) delete remaining[module];
+                    else if (retry[module]) remaining[module] = retry[module].concat(remaining[module] ?? []);
                   }
-                  if ((restarts.get(module) ?? 0) > 8) delete remaining[module];
-                  else if (retry[module]) remaining[module] = retry[module].concat(remaining[module] ?? []);
-                }
+                });
               } finally {
                 activeLanes--;
-                releaseWorkers(granted);
                 for (const wake of sleeping) wake();
                 sleeping.clear();
               }
@@ -1256,14 +1256,15 @@ try {
     };
     const trialsStarted = Date.now();
     record({ trialsStartedAt: trialsStarted });
-    const readExtras = async () => {
+    const grantPlanning = createPlanningWaitGrant(grantDeadline, baselineTimeout);
+    const readExtras = async (waitMs?: number) => {
       // Threshold edits of the focused analysis: each names a comparison and how far its right side moves.
       const extras: PendingEntry[] = [];
       const extrasWaitStartedAt = Date.now();
-      const grantPlanning = createPlanningWaitGrant(grantDeadline, baselineTimeout);
       grantPlanning(planningMode);
-      const derived = await extrasFromParent(planningMode);
-      extrasWaitMs = Date.now() - extrasWaitStartedAt;
+      const derived = await extrasFromParent(planningMode, waitMs);
+      extrasWaitMs += Date.now() - extrasWaitStartedAt;
+      if (derived === null) return null;
       for (const [index, extra] of derived.entries()) {
         const active = shiftSwitches.get(`${extra.file}:${extra.at}`);
         const plan = active === undefined ? null : baselineCoverage(active);
@@ -1285,9 +1286,9 @@ try {
     };
     const report = (mutant: SessionMutant, result: SessionResult) => mutant.index !== undefined
       ? record({ extra: mutant.index, ...result }) : record({ id: mutant.id, ...result });
-    const merge = awaitsExtras && planningMode === 'recorded' && !abortSession;
-    await decide(merge ? pending.concat(await readExtras()) : pending, report, true);
-    if (awaitsExtras && !merge && !abortSession) await decide(await readExtras(), report);
+    const early = awaitsExtras && planningMode === 'recorded' && !abortSession ? await readExtras(300) : null;
+    await decide(early === null ? pending : pending.concat(early), report, true);
+    if (awaitsExtras && early === null && !abortSession) await decide((await readExtras())!, report);
     const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;
     const workerStopReasons = Object.keys(totals.workerStopReasons).length ? { ...totals.workerStopReasons } : undefined;
     const workerStops = summarizeWorkerStops(totals.stopEvents, tests, workspace);
