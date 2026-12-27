@@ -37,6 +37,7 @@
     "typecheck": "node scripts/build-ts.mts --noEmit",
     "check:pulsec": "pulsec-check -p tsconfig.json",
     "lint": "pulsec-lint --config lint.config.mts --tsconfig tsconfig.json ts",
+    "test:dogfood:self": "node bin/tmt.mjs analyze . src/comparison-handoff.mjs --runner node --test test/vitest-session-recording.test.mts --lines src/comparison-handoff.mjs:1-15 --mutators targeted --concurrency 1 --copy-exclude docs.local --copy-exclude .worktree --copy-exclude proof --copy-exclude build --format text",
     "evidence:m0": "node scripts/evidence-m0.mts",
     "build:native": "node scripts/build-native.mts",
     "build:typescript-syntax": "node scripts/build-typescript-syntax.mts",

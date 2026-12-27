@@ -87,6 +87,26 @@ const noCopiedRuntimeImports = defineRule({
   },
 });
 
+// Avoid empty-branch regexes in ts/src/ (keeps StrykerJS Regex mutator parity tests clean).
+const noEmptyRegexBranch = defineRule({
+  name: 'no-empty-regex-branch',
+  typed: false,
+  create(ctx) {
+    if (!ctx.fileName.replaceAll('\\', '/').includes('/ts/src/')) return {};
+    return {
+      RegularExpressionLiteral(node) {
+        const text = node.getText();
+        if (/\(\?:[^)]*\|\)|\(\|/.test(text) || /\(\?:\|/.test(text)) {
+          ctx.report({
+            node,
+            message: 'Avoid empty alternation branches in ts/src/ regex literals to preserve StrykerJS parity.',
+          });
+        }
+      },
+    };
+  },
+});
+
 export default {
   rules: [
     ...recommended,
@@ -94,5 +114,6 @@ export default {
     noFunctionAsAny,
     noDirectVitestTestRunner,
     noCopiedRuntimeImports,
+    noEmptyRegexBranch,
   ],
 };

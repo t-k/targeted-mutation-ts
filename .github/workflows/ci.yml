@@ -97,6 +97,10 @@ jobs:
           node scripts/build-all.mts
           node --test --test-shard="$TEST_SHARD" test/*.test.mts
 
+      - name: Self-dogfood targeted-mutation on pure core module
+        if: matrix.os == 'ubuntu-24.04' && matrix.node == '24.14.0' && matrix.shard == '1/2'
+        run: npm run test:dogfood:self
+
       - name: Pack and test the installed packages
         if: startsWith(matrix.shard, '1/')
         env:
@@ -182,6 +186,9 @@ jobs:
             test/weakened-pairs.test.mts \
             test/vitest-hook-budget.test.mts \
             test/vitest-shared-workers.test.mts \
+            test/vitest-recording-handoff.test.mts \
+            test/batched-controls.test.mts \
+            test/parallel-dispatch.test.mts \
             test/trial-control.test.mts \
             test/commonjs-probe.test.mts \
             test/in-worker-trials.test.mts \

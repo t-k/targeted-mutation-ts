@@ -350,7 +350,7 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
   const events: WorkerEvent[] = [];
   let remaining: WorkerPlans = plans;
   let briefing = known;
-  while (Object.keys(remaining).length) {
+  while (!abortSession && Object.keys(remaining).length) {
     rmSync(lane.events, { force: true });
     lane.snapshot = null;
     clearVitestState(lane);
@@ -459,7 +459,12 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
     const closed = await closeContext(lane.context);
     if (!closed && closeMustFinish) throw teardownOverran();
     grantDeadline(Date.now() - closeStarted);
+    if (abortSession) break;
     lane.context = await createContext(lane);
+    if (abortSession) {
+      await closeContext(lane.context);
+      break;
+    }
     lane.specs = filterSelectedSpecs(await lane.context.globTestSpecifications(files));
   }
   return events;

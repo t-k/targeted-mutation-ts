@@ -634,7 +634,6 @@ export default class StandardMutationRunner extends VitestTestRunner {
               batchElapsed: Object.fromEntries(pending.map(entry => [entry.plan.id, entry.trialElapsedMs])),
               reason: 'control',
               detail: trial.unhandled ? 'batch-unhandled' : 'batch-errors',
-              ...(trial.unhandled ? { controlUnhandled: 0 } : {}),
             });
             pending.length = 0;
             break;
@@ -646,9 +645,11 @@ export default class StandardMutationRunner extends VitestTestRunner {
         currentMutant = null;
         await inner.reset();
       } catch (error) {
+        const rollbackIds = pendingBatch.map(entry => entry.plan.id);
+        if (currentMutant && !rollbackIds.includes(currentMutant)) rollbackIds.push(currentMutant);
         emit({
-          ...(pendingBatch.length >= 2 ? {
-            batchStop: pendingBatch.map(entry => entry.plan.id),
+          ...(rollbackIds.length >= 2 ? {
+            batchStop: rollbackIds,
             batchElapsed: Object.fromEntries(pendingBatch.map(entry => [entry.plan.id, entry.trialElapsedMs])),
           } : { stop: null }),
           reason: String((error as Error | null | undefined)?.message ?? error),
