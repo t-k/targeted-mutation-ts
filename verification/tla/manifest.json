@@ -698,7 +698,20 @@
       "violates": "WorkersBounded"
     },
     {
+      "cfg": "SessionLanesDynamicUnstaffedBefore.cfg",
+      "module": "SessionLanes.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "WorkersBounded"
+    },
+    {
       "cfg": "SessionLanesWorkers.cfg",
+      "module": "SessionLanes.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "SessionLanesDynamic.cfg",
       "module": "SessionLanes.tla",
       "expect": "pass",
       "deadlock": true

@@ -229,12 +229,12 @@ const wide = (count: number, work: number, startMs: number) => Array.from({ leng
 
 test('a further lane opens only where it finishes the test files sooner', () => {
   const lanes = (files: ReturnType<typeof load>[], maxLanes = 8, workers = 8) => laneCount(files, { maxLanes, workers });
-  // One long file: a lane for every six seconds, up to the limit and to the number of its entries.
+  // One long file: parallel starts are charged once, up to the lane and entry limits.
   assert.equal(lanes([]), 1);
   assert.equal(lanes([load(0)]), 1);
-  assert.equal(lanes([load(6_000)]), 1);
-  assert.equal(lanes([load(6_001)]), 2);
-  assert.equal(lanes([load(18_000)]), 3);
+  assert.equal(lanes([load(6_000)]), 8);
+  assert.equal(lanes([load(6_001)]), 8);
+  assert.equal(lanes([load(18_000)]), 8);
   assert.equal(lanes([load(90_000)]), 8);
   assert.equal(lanes([load(90_000)], 1), 1);
   assert.equal(lanes([load(90_000, 0, 3)]), 3);

@@ -10,10 +10,10 @@
 \* Mirrors laneLimits and staffLanes in src/standard-plan.mjs and the lane handling in src/standard-session.mjs.
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Concurrency, Shared, IsolatedTrials, MaxIds, Files, Staffed
+CONSTANTS Concurrency, Shared, IsolatedTrials, MaxIds, Files, Staffed, Dynamic
 
 \* workers[id]: how many workers the lane runs now.
-VARIABLES open, nextId, phase, workers
+VARIABLES open, nextId, phase, workers, queued
 
 TrialLanes == IF Shared THEN 1 ELSE Concurrency
 FreshLanes == IF ~Shared /\ ~IsolatedTrials /\ Concurrency > 1 THEN Concurrency ELSE 1
@@ -21,7 +21,8 @@ FreshLanes == IF ~Shared /\ ~IsolatedTrials /\ Concurrency > 1 THEN Concurrency 
 LaneZeroSerial == Concurrency = 1 \/ IsolatedTrials
 
 Lanes == [id : 0..MaxIds, serial : BOOLEAN]
-vars == <<open, nextId, phase, workers>>
+vars == <<open, nextId, phase, workers, queued>>
+InitialQueue == IF Dynamic THEN Concurrency ELSE 0
 
 RECURSIVE Sum(_, _)
 Sum(f, ids) == IF ids = {} THEN 0 ELSE LET id == CHOOSE i \in ids : TRUE IN f[id] + Sum(f, ids \ {id})
@@ -35,6 +36,7 @@ TrialOpen == {l \in open : ~l.serial}
 FreshOpen == {l \in open : l.serial}
 
 Init == /\ open = {[id |-> 0, serial |-> FALSE]}
+        /\ queued = InitialQueue
         /\ nextId = 1
         /\ phase = "warm"
         /\ workers = [id \in 0..MaxIds |-> 0]
@@ -43,14 +45,25 @@ Init == /\ open = {[id |-> 0, serial |-> FALSE]}
 \* counts every open lane here, fresh ones included (`wanted - lanes.length`), and uses them for in-worker trials.
 OpenTrialLane ==
   /\ phase = "warm"
-  /\ Idle
+  /\ (Dynamic \/ Idle)
   /\ nextId <= MaxIds
   /\ Cardinality(open) < TrialLanes
   /\ open' = open \cup {[id |-> nextId, serial |-> FALSE]}
   /\ nextId' = nextId + 1
   /\ UNCHANGED <<phase, workers>>
 
-\* runShares: the lanes that take a share start their runs together. The number of shares is at most TrialLanes.
+\* One atomic pull reserves staff and removes a chunk. A completion can return work for a retry.
+StartLaneRun ==
+  /\ queued > 0
+  /\ queued' = queued - 1
+  /\ phase = "warm"
+  /\ \E l \in open :
+       /\ workers[l.id] = 0
+       /\ \E staff \in 1..Most(l) :
+            /\ IF Staffed THEN Running + staff <= Concurrency ELSE staff = Most(l)
+            /\ workers' = [workers EXCEPT ![l.id] = staff]
+  /\ UNCHANGED <<open, nextId, phase>>
+
 StartRound ==
   /\ phase = "warm"
   /\ Idle
@@ -68,7 +81,7 @@ EndRun ==
   /\ \E id \in 0..MaxIds : workers[id] > 0 /\ workers' = [workers EXCEPT ![id] = 0]
   /\ UNCHANGED <<open, nextId, phase>>
 
-StartFresh == /\ phase = "warm" /\ Idle /\ phase' = "fresh" /\ UNCHANGED <<open, nextId, workers>>
+StartFresh == /\ queued = 0 /\ phase = "warm" /\ Idle /\ phase' = "fresh" /\ UNCHANGED <<open, nextId, workers>>
 
 \* A fresh trial or its control, in a serial lane or in lane 0 where that has a single worker anyway.
 RunFresh ==
@@ -94,11 +107,19 @@ BackToWarm ==
   /\ open' = IF open = {} THEN {[id |-> 0, serial |-> FALSE]} ELSE open
   /\ UNCHANGED <<nextId, workers>>
 
-Next == OpenTrialLane \/ StartRound \/ EndRun \/ RunFresh \/ StartFresh \/ OpenFreshLane \/ BackToWarm
+Next ==
+  \/ /\ OpenTrialLane \/ (~Dynamic /\ StartRound) \/ RunFresh \/ StartFresh \/ OpenFreshLane
+     /\ UNCHANGED queued
+  \/ /\ Dynamic
+     /\ StartLaneRun
+  \/ /\ EndRun
+     /\ queued' \in IF Dynamic /\ phase = "warm" THEN {queued, queued + 1} ELSE {queued}
+  \/ /\ BackToWarm
+     /\ queued' = InitialQueue
 
 Spec == Init /\ [][Next]_vars
 
-TypeOK == open \subseteq Lanes /\ nextId \in 1..(MaxIds + 1) /\ phase \in {"warm", "fresh"} /\ workers \in [0..MaxIds -> 0..Concurrency]
+TypeOK == queued \in 0..Concurrency /\ open \subseteq Lanes /\ nextId \in 1..(MaxIds + 1) /\ phase \in {"warm", "fresh"} /\ workers \in [0..MaxIds -> 0..Concurrency]
 OneInstanceWhenShared == Shared => Cardinality(open) <= 1
 TrialLanesBounded == Cardinality(TrialOpen) <= TrialLanes
 FreshLanesBounded == Cardinality(FreshOpen) <= FreshLanes

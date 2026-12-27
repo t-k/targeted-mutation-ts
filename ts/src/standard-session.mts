@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter.mjs';
 import { compareReturns, returnDigest } from './return-effects.mjs';
 import type { ReturnComparison, ReturnEffect, ReturnRecords } from './return-effects.mjs';
-import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, staffLanes, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
+import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, takeNextChunk, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
 import { capturePolicy, createHitLedger, groupPlansBySelection, resolveControlBatchLimit, withoutExplainedStops } from './trial-control.mjs';
 import type { CapturePolicy, KnownHits } from './trial-control.mjs';
 import { combinedTrialMs, createDeadlineGrant, createPlanningWaitGrant, planningWaitBudgetMs, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
@@ -206,6 +206,7 @@ interface SessionLane {
   failedModules?: string[];
 }
 const lanes: SessionLane[] = [];
+let trialLaneSeq = 0;
 let supportsIds: boolean;
 let createContext: (lane: SessionLane) => Promise<VitestContext>;
 let runnerEntry: string;
@@ -700,7 +701,7 @@ try {
       // The time a teardown takes is not the trials'.
       grantDeadline(Date.now() - closeStarted);
       lanes.length = 0;
-      lanes.push(await openLane(0));
+      lanes.push(await openLane(++trialLaneSeq));
     }
     // Trials change the worker they run in, so from here on every test file has its own, as with `isolate: true`.
     for (const lane of lanes) {
@@ -781,6 +782,10 @@ try {
       const { now, gone } = changedReach(reach, runs);
       return { now: named(now), gone: named(gone) };
     };
+    let observedElapsed = 0;
+    let observedPaid = 0;
+    const controlBatchMax = afterFailedTrial ? 1 : resolveControlBatchLimit();
+    const currentRate = () => observedPaid > 0 ? Math.max(0.1, observedElapsed / observedPaid) : (controlBatchMax > 1 ? 1.2 : 2);
     const decide = async (pending: PendingEntry[], report: (mutant: SessionMutant, result: SessionResult) => void, trackProgress = false) => {
       const soloModules = new Set<string>();
       const plans: WorkerPlans | null = isolatedTrials ? null : planInThread(baseline.records, tests, pending, workspace, baselineTiming);
@@ -894,56 +899,109 @@ try {
         };
         // Mutations that some test file has killed. No other file has to run them again.
         const killed = new Set<string>();
-        // The first lane starts alone with a deadline. Most plans end within it. What is left is timed by then, and
-        // further lanes open where they finish it sooner (see laneCount).
-        const UNTIMED_RATE = 2;
         const inLanes = async (inputPlans: WorkerPlans) => {
           const step = Object.fromEntries(Object.entries(inputPlans).map(([module, list]) => [module, groupPlansBySelection(list)]));
-          if (!lanes.length) lanes.push(await openLane(0));
-          // `rate` is how long a trial takes, with its control run, for each millisecond its baseline took.
-          const runShares = async (shares: WorkerPlans[], rate: number, deadline?: number) => {
-            // Every lane is a Vitest instance with a pool of its own. Together they start --concurrency workers at most.
-            const staff = staffLanes(shares.map((share, index) => ({
-              load: Object.entries(share).reduce((sum, [module, list]) => sum + startMs(module) + list.reduce((part, plan) => part + (plan.cost + 1) * rate, 0), 0),
-              files: lanes[index].serial ? 1 : Object.keys(share).length })), concurrency);
-            const { known, probes } = hitLedger.brief(shares);
-            for (const { probe } of known.flatMap(files => Object.values(files))) {
+          if (!Object.keys(step).length) return [];
+          if (!lanes.length) lanes.push(await openLane(++trialLaneSeq));
+          const events: WorkerEvent[] = [];
+          const restarts = new Map<string, number>();
+          const runChunk = async (lane: SessionLane, chunk: WorkerPlans, workers: number, deadline?: number) => {
+            const { known, probes } = hitLedger.brief([chunk]);
+            for (const { probe } of Object.values(known[0])) {
               if (probe) probe.stops = probe.stops.filter(({ plan }) => !killed.has(plan.id));
             }
-            // A clean run of the file comes on top of the trials the estimate counted.
             grantDeadline(probes * limit);
-            const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, staff[index], limit, known[index], soloModules, sharedProjects, deadline, onWorkerEvent, onProgressTick ?? undefined)))).flat();
+            const answered = await runInThread(lane, chunk, workers, limit, known[0], soloModules, sharedProjects, deadline, onWorkerEvent, onProgressTick ?? undefined);
+            events.push(...answered);
             hitLedger.note(answered, plans);
-            for (const [id, { status }] of settleInThread(plans, answered, tests)) if (status === 'killed') killed.add(id);
+            // A clean probe can bring back a stopped edit from an earlier chunk.
+            const judged = probes ? plans : chunk;
+            for (const [id, { status }] of settleInThread(judged, answered, tests)) if (status === 'killed') killed.add(id);
+            for (const event of answered) {
+              if (event.id !== undefined && event.elapsed !== undefined && !event.stuck && !event.stuckControl) {
+                observedElapsed += event.elapsed;
+                observedPaid += (plansById.get(event.id)?.[event.module]?.[0]?.cost ?? 0) + 1;
+              }
+              tryStreamSettled(event);
+            }
             return answered;
           };
-          if (!Object.keys(step).length) return [];
-          const timedFirst = timedRound(step, { sliceMs: 2_000, workers: concurrency, startMs });
-          const events = await runShares([timedFirst.plans], UNTIMED_RATE, Date.now() + timedFirst.durationMs);
-          for (const ev of events) tryStreamSettled(ev);
-          // Each further round takes what is left: entries the deadline cut off, and test files that start again
-          // in a new worker after a control run differed.
-          for (let round = 0; round < 12 + soloModules.size; round++) {
-            const left = withoutMutations(unanswered(step, withoutExplainedStops(events), 8), killed);
-            const entries = Object.values(left).flat();
-            if (!entries.length) break;
-            const timed = events.filter(event => event.id !== undefined && event.elapsed !== undefined && !event.stuck && !event.stuckControl);
-            const planned = new Map(Object.entries(step).flatMap(([module, list]) => list.map(plan => [JSON.stringify([module, plan.id]), plan])));
-            const paid = timed.reduce((sum, event) => sum + (planned.get(JSON.stringify([event.module, event.id]))?.cost ?? 0) + 1, 0);
-            // Before anything was timed, an entry is taken as its baseline cost twice: a trial and a control run.
-            const rate = timed.length ? timed.reduce((sum, event) => sum + event.elapsed!, 0) / paid : UNTIMED_RATE;
-            const wanted = laneCount(Object.entries(left).map(([module, list]) => ({
-              work: list.reduce((sum, plan) => sum + (plan.cost + 1) * rate, 0), entries: list.length, startMs: startMs(module) })),
-            { maxLanes: limits.trialLanes, workers: concurrency });
-            const opened = await Promise.all(Array.from({ length: Math.max(0, wanted - lanes.length) },
-              (_, index) => openLane(lanes.length + index).catch(() => null)));
-            lanes.push(...opened.filter((lane): lane is SessionLane => lane !== null));
-            const shares = sharePlans(left, Math.min(wanted, lanes.length));
-            const answered = await runShares(shares, rate);
-            if (!answered.some(event => event.id !== undefined || event.stop !== undefined || event.batchStop)) break;
-            events.push(...answered);
-            for (const ev of answered) tryStreamSettled(ev);
+          let remaining: WorkerPlans = step;
+          if (!baselineTiming && observedPaid === 0 && lanes.length <= 1) {
+            const timed = timedRound(step, { sliceMs: 2_000, workers: concurrency, startMs });
+            const answered = await runChunk(lanes[0], timed.plans, concurrency, Date.now() + timed.durationMs);
+            for (const event of answered) if (event.stop !== undefined) restarts.set(event.module, 1);
+            remaining = withoutMutations(unanswered(step, withoutExplainedStops(answered), 8), killed);
           }
+          if (!Object.keys(remaining).length) return events;
+          const wanted = limits.oneInstanceAtATime ? 1 : laneCount(Object.entries(remaining).map(([module, list]) => ({
+            work: list.reduce((sum, plan) => sum + (plan.cost + 1) * currentRate(), 0), entries: list.length, startMs: startMs(module) })),
+          { maxLanes: limits.trialLanes, workers: concurrency, openLanes: lanes.length, openLaneMs: Math.max(300, sessionStartMs) });
+
+          let freeWorkers = concurrency;
+          const waiters: { wanted: number; min: number; grant: (count: number) => void }[] = [];
+          const releaseWorkers = (count: number) => {
+            freeWorkers += count;
+            while (waiters.length && freeWorkers >= waiters[0].min) {
+              const next = waiters.shift()!;
+              const granted = Math.min(next.wanted, freeWorkers);
+              freeWorkers -= granted;
+              next.grant(granted);
+            }
+          };
+          const acquireWorkers = (wanted: number, min: number) => new Promise<number>(grant => {
+            waiters.push({ wanted, min, grant });
+            releaseWorkers(0);
+          });
+          let activeLanes = 0;
+          const sleeping = new Set<() => void>();
+          const pull = async (lane: SessionLane) => {
+            const capacity = lane.serial ? 1 : Math.max(1, Math.floor(concurrency / wanted));
+            while (!abortSession) {
+              const files = Object.keys(remaining).length;
+              if (!files) {
+                if (!activeLanes) return;
+                await new Promise<void>(wake => sleeping.add(wake));
+                continue;
+              }
+              const granted = await acquireWorkers(Math.min(capacity, files), 1);
+              activeLanes++;
+              try {
+                const { chunk, files: taken } = takeNextChunk(remaining, killed, {
+                  rate: currentRate(), startMs, targetChunkMs: wanted === 1 ? Infinity : 750,
+                  minBatchSize: controlBatchMax, maxFiles: granted,
+                });
+                if (!taken) continue;
+                const answered = await runChunk(lane, chunk, granted);
+                const clean = withoutExplainedStops(answered);
+                const retry = unanswered(chunk, clean, 8);
+                const stopped = new Set(clean.filter(event => event.stop !== undefined).map(event => event.module));
+                const rolledBack = new Set(clean.filter(event => event.batchStop).map(event => event.module));
+                for (const module of Object.keys(chunk)) {
+                  // Batch rollback already switched the file to solo controls. Count stops even at chunk boundaries.
+                  if (stopped.has(module) || (retry[module] && !rolledBack.has(module))) {
+                    restarts.set(module, (restarts.get(module) ?? 0) + 1);
+                  }
+                  if ((restarts.get(module) ?? 0) > 8) delete remaining[module];
+                  else if (retry[module]) remaining[module] = retry[module].concat(remaining[module] ?? []);
+                }
+              } finally {
+                activeLanes--;
+                releaseWorkers(granted);
+                for (const wake of sleeping) wake();
+                sleeping.clear();
+              }
+            }
+          };
+          const ready = lanes.slice(0, wanted);
+          const opening = Array.from({ length: wanted - ready.length }, async () => {
+            const lane = await openLane(++trialLaneSeq).catch(() => null);
+            if (lane) {
+              lanes.push(lane);
+              await pull(lane);
+            }
+          });
+          await Promise.all([...ready.map(pull), ...opening]);
           return events;
         };
         // Each mutation first runs in the test file where it is cheapest, then in the others, the slow ones last.
@@ -1198,8 +1256,7 @@ try {
     };
     const trialsStarted = Date.now();
     record({ trialsStartedAt: trialsStarted });
-    await decide(pending, (mutant, result) => record({ id: mutant.id, ...result }), true);
-    if (awaitsExtras && !abortSession) {
+    const readExtras = async () => {
       // Threshold edits of the focused analysis: each names a comparison and how far its right side moves.
       const extras: PendingEntry[] = [];
       const extrasWaitStartedAt = Date.now();
@@ -1224,8 +1281,13 @@ try {
       }
       // Derived edits arrive after the estimate was made; each gets the same share as a planned edit.
       grantDeadline(plannedEditShareMs(runTimeout) * extras.length);
-      await decide(extras, (mutant, result) => record({ extra: mutant.index, ...result }));
-    }
+      return extras;
+    };
+    const report = (mutant: SessionMutant, result: SessionResult) => mutant.index !== undefined
+      ? record({ extra: mutant.index, ...result }) : record({ id: mutant.id, ...result });
+    const merge = awaitsExtras && planningMode === 'recorded' && !abortSession;
+    await decide(merge ? pending.concat(await readExtras()) : pending, report, true);
+    if (awaitsExtras && !merge && !abortSession) await decide(await readExtras(), report);
     const fallbackReasons = Object.keys(totals.fallbackReasons).length ? { ...totals.fallbackReasons } : undefined;
     const workerStopReasons = Object.keys(totals.workerStopReasons).length ? { ...totals.workerStopReasons } : undefined;
     const workerStops = summarizeWorkerStops(totals.stopEvents, tests, workspace);

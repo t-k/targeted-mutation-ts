@@ -1,3 +1,4 @@
+import { selectionKeyOf } from './trial-control.mjs';
 import { inventoryReason } from './test-inventory.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { relative, resolve } from 'node:path';
@@ -528,13 +529,10 @@ export interface FileLoad {
   startMs: number;
 }
 
-// A further lane is a further Vitest instance with its own transforms. It has to have this much of the longest file.
-const LANE_WORK_MS = 6_000;
-
 // How many lanes finish the given test files soonest. A lane already runs its files beside each other, so another one
 // only shortens the longest file, and it starts another worker for every file that is cut. All lanes together get
 // through `workers` files at a time: where the files and their starts fill those workers, more lanes only add starts.
-export function laneCount(files: readonly FileLoad[], { maxLanes, workers }: { maxLanes: number; workers: number }): number {
+export function laneCount(files: readonly FileLoad[], { maxLanes, workers, openLanes = 1, openLaneMs = 500 }: { maxLanes: number; workers: number; openLanes?: number; openLaneMs?: number }): number {
   const longest = Math.max(0, ...files.map(({ work }) => work));
   const elapsed = (count: number): number => {
     let slowest = 0;
@@ -550,13 +548,57 @@ export function laneCount(files: readonly FileLoad[], { maxLanes, workers }: { m
       }
     }
     const staff = staffLanes(lanes, workers);
-    return Math.max(slowest, ...lanes.map(({ load }, lane) => load / staff[lane]));
+    const overhead = count > openLanes ? Math.max(0, openLaneMs) : 0;
+    return overhead + Math.max(slowest, ...lanes.map(({ load }, lane) => load / staff[lane]));
   };
+  const totalEntries = files.reduce((sum, file) => sum + file.entries, 0);
   let best = 1;
-  for (let lanes = 2; lanes <= Math.min(maxLanes, workers, Math.ceil(longest / LANE_WORK_MS)); lanes++) {
-    if (elapsed(lanes) < elapsed(best)) best = lanes;
+  let fastest = elapsed(best);
+  for (let lanes = 2; lanes <= Math.min(maxLanes, workers, totalEntries); lanes++) {
+    const duration = elapsed(lanes);
+    if (duration < fastest) {
+      best = lanes;
+      fastest = duration;
+    }
   }
   return best;
+}
+
+// The caller owns the queue. A pull removes its entries synchronously before another lane can take them.
+export function takeNextChunk(remaining: WorkerPlans, killed: ReadonlySet<string>, { rate, startMs, targetChunkMs, minBatchSize, maxFiles }: {
+  rate: number; startMs: (module: string) => number; targetChunkMs: number; minBatchSize: number; maxFiles: number;
+}): { chunk: WorkerPlans; files: number } {
+  const loads = [];
+  for (const [module, entries] of Object.entries(remaining)) {
+    const list = killed.size ? entries.filter(plan => !killed.has(plan.id)) : entries;
+    if (!list.length) delete remaining[module];
+    else {
+      remaining[module] = list;
+      loads.push({ module, work: listWeight(list) * rate });
+    }
+  }
+  const chosen = loads.sort((a, b) => b.work - a.work).slice(0, maxFiles);
+  const chunk: WorkerPlans = {};
+  for (const { module, work } of chosen) {
+    const list = remaining[module];
+    const target = Math.max(targetChunkMs, 3 * startMs(module));
+    let count = list.length;
+    if (work > target) {
+      let sum = 0;
+      count = 0;
+      do { sum += weightOf(list[count++]) * rate; } while (sum < target && count < list.length);
+      count = Math.ceil(count / minBatchSize) * minBatchSize;
+      // Finish a short selection group if the next batch boundary coincides with its end.
+      if (count < list.length && selectionKeyOf(list[count - 1]) === selectionKeyOf(list[count])) {
+        const end = count + minBatchSize;
+        if (end <= list.length && selectionKeyOf(list[end - 1]) === selectionKeyOf(list[count]) &&
+            (end === list.length || selectionKeyOf(list[end]) !== selectionKeyOf(list[count]))) count = end;
+      }
+    }
+    chunk[module] = list.splice(0, count);
+    if (!list.length) delete remaining[module];
+  }
+  return { chunk, files: chosen.length };
 }
 
 // The part of the plan that a first, timed round runs, and when that round ends. A file whose worker starts after the

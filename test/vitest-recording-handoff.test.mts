@@ -451,3 +451,29 @@ test('interrupted boundary keeps the matching settled swap exactly once', async 
   assert.deepEqual(report.mutants.map(m => m.status), ['survived']);
   assert.equal(report.unevaluatedCount, 0);
 });
+
+test('heavy and light files agree across dynamic lanes including recorded thresholds', t => {
+  const run = fixture(t, `
+    import * as subject from './subject.mjs';
+    it('heavy', async () => {
+      for (let i = 0; i < 16; i++) {
+        const compare = subject['compare' + i];
+        expect(compare(7)).toBe(false);
+        expect(compare(i % 2 ? 10 : 12)).toBe(true);
+      }
+      await new Promise(resolve => setTimeout(resolve, 65));
+    });`);
+  const functions = Array.from({ length: 16 }, (_, i) => `export function compare${i}(n) { return n >= 10; }`);
+  writeFileSync(join(run.root, 'subject.mjs'), ['export function check(n) { return n >= 10; }', ...functions].join('\n'));
+  for (const name of ['b', 'c']) writeFileSync(join(run.root, name + '.test.mjs'),
+    "import { it, expect } from 'vitest'; import { check } from './subject.mjs'; it('light', () => expect(check(12)).toBe(true));");
+  const serial = run(undefined, '--concurrency', '1');
+  const parallel = run(undefined, '--concurrency', '4');
+  assert.equal(parallel.trials.comparisonRecording.route, 'session');
+  assert.ok(parallel.trials.workers > 1, JSON.stringify(parallel.trials));
+  type Edit = { rule: string; status: string; location: { line: number }; replacement?: string };
+  const verdicts = (edits: Edit[]) => edits.map(e => [e.location.line, e.rule, e.replacement, e.status].join('/')).sort();
+  assert.ok(parallel.mutants.some((e: Edit) => e.rule === 'comparison-threshold/v1'));
+  for (const status of ['killed', 'survived']) assert.ok(parallel.mutants.some((e: Edit) => e.status === status));
+  assert.deepEqual(verdicts(parallel.mutants), verdicts(serial.mutants));
+});
