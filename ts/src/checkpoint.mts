@@ -1,3 +1,4 @@
+import { resolveControlBatchLimit } from './trial-control.mjs';
 import { resolveVitestRecordingRoute } from './comparison-handoff.mjs';
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync, truncateSync, writeFileSync } from 'node:fs';
@@ -343,6 +344,7 @@ export function computeCampaignContextDetails(
   const envHash = hashEnvKeys(declaredEnvKeys, env);
 
   const optionsPayload = JSON.stringify({
+    ...((options.runner ?? 'vitest') === 'vitest' ? { controlBatch: resolveControlBatchLimit(env) } : {}),
     // Another release can generate or decide the same edit differently, so its outcomes are not reused.
     toolVersion: toolVersion(),
     mutators: options.mutators ?? 'targeted',

@@ -79,7 +79,7 @@ function ${name}(${params('key, value, args, thrown')}) {
   var scope = ${scope}, ns = scope.__stryker__;
   if (!ns || !ns.returned || !ns.currentTestId) return value;
   var capture = ns.captureReturns;
-  if (capture === 'none' || (capture && typeof capture === 'object' && capture.only !== key)) return value;
+  if (capture === 'none' || (capture && typeof capture === 'object' && (capture.ids ? !scope.Object.prototype.hasOwnProperty.call(capture.ids, key) : capture.only !== key))) return value;
   try {
     var byKey = ns.returned[ns.currentTestId] || (ns.returned[ns.currentTestId] = {});
     var entry = byKey[key] || (byKey[key] = { n: 0, hash: '' });

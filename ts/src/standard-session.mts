@@ -7,7 +7,7 @@ import { failedTests, snapshotVitestRun, timeVitestRun } from './vitest-reporter
 import { compareReturns, returnDigest } from './return-effects.mjs';
 import type { ReturnComparison, ReturnEffect, ReturnRecords } from './return-effects.mjs';
 import { changedReach, indexAgreement, indexCoverage, indexReach, laneLimits, reachOfRecords, assessTrial, cheapestFirst, fastestFirst, laneCount, openReasons, planInThread, reachedTestsMs, runAfterFailedTrialHookAsync, sampleSettled, settleInThread, sharePlans, staffLanes, summarizeWorkerStops, timedRound, unanswered, withoutMutations, workerStarts, workerStopDetails } from './standard-plan.mjs';
-import { capturePolicy, createHitLedger, withoutExplainedStops } from './trial-control.mjs';
+import { capturePolicy, createHitLedger, groupPlansBySelection, resolveControlBatchLimit, withoutExplainedStops } from './trial-control.mjs';
 import type { CapturePolicy, KnownHits } from './trial-control.mjs';
 import { combinedTrialMs, createDeadlineGrant, createPlanningWaitGrant, planningWaitBudgetMs, freshRunGrantMs, furtherModulesGrantMs, inWorkerWatchdogLimit, plannedEditShareMs, workerWatchdogExpired } from './session-deadline.mjs';
 import type { AgreementEntry, CoveragePlan, ReachedRun, StartedModule, TestIdentity, TrialRun, TrialVerdict, WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
@@ -146,6 +146,7 @@ interface ActiveMutant {
 }
 
 interface StartedTrial {
+  controlBatch?: string[];
   id: string;
   at: number;
   control?: boolean;
@@ -343,7 +344,7 @@ function limitWorkers(lane: SessionLane, workers: number): void {
 
 // Runs a lane's share of the planned mutations inside its workers, one Vitest run per round. A worker that stops
 // answering is replaced, its mutation is a timeout, and the rest continue in the next round.
-async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: number, limit: number, known: Record<string, KnownHits>, deadline?: number, onEvent?: (event: WorkerEvent) => void, onTick?: () => void): Promise<WorkerEvent[]> {
+async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: number, limit: number, known: Record<string, KnownHits>, soloModules: Set<string>, sharedProjects: Set<string>, deadline?: number, onEvent?: (event: WorkerEvent) => void, onTick?: () => void): Promise<WorkerEvent[]> {
   const events: WorkerEvent[] = [];
   let remaining: WorkerPlans = plans;
   let briefing = known;
@@ -354,6 +355,9 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
     lane.context.provide('tmtSession', {
       phase: 'trials',
       plans: remaining,
+      controlBatchMax: afterFailedTrial ? 1 : resolveControlBatchLimit(),
+      soloModules: [...soloModules],
+      initialBatchCaps: Object.fromEntries(Object.keys(remaining).map(module => [module, sharedProjects.has(JSON.parse(module)[0]) ? 1 : 4])),
       events: lane.events,
       runnerEntry,
       deadline,
@@ -368,6 +372,11 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
     limitWorkers(lane, workers);
     const read = follow(lane.events);
     const started = new Map<string, StartedTrial>();
+    const pending = new Map<string, number>();
+    const rollback = (module: string, count: number) => {
+      soloModules.add(module);
+      grantDeadline((count * 2 + 1) * limit);
+    };
     const round: WorkerEvent[] = [];
     let finished = false;
     let stuck: [string, StartedTrial] | undefined;
@@ -381,6 +390,9 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
         round.push(event);
         onEvent?.(event);
         const activeKey = JSON.stringify([lane.id, event.module]);
+        if (event.trialEnd !== undefined) pending.set(event.module, (pending.get(event.module) ?? 0) + 1);
+        if (event.batchStop) rollback(event.module, event.batchStop.length);
+        if (event.id !== undefined || event.stop !== undefined || event.batchStop) pending.delete(event.module);
         if (event.start !== undefined) {
           started.set(event.module, { id: event.start, at: Date.now() });
           activeInWorker.set(activeKey, { id: event.start });
@@ -388,7 +400,7 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
           // Losing a worker after its tests returned makes the control inconclusive.
           started.set(event.module, { id: event.hook, at: Date.now(), control: true, hook: true });
         } else if (event.control !== undefined) {
-          started.set(event.module, { id: event.control, at: Date.now(), control: true });
+          started.set(event.module, { id: event.control, at: Date.now(), control: true, controlBatch: event.controlBatch });
           activeInWorker.set(activeKey, { id: event.control });
         } else {
           started.delete(event.module);
@@ -406,22 +418,34 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
         ? { ...event, laneIds: remaining[event.module].map((plan) => plan.id) }
         : event);
     if (!stuck) {
-      const flagged = round.reduce((sum, event) => sum + (event.unhandled ?? 0), 0);
+      const committed = new Set(round.filter(event => event.id !== undefined).map(event => JSON.stringify([event.module, event.id])));
+      const flagged = round.reduce((sum, event) => sum + (event.trialEnd !== undefined
+        ? committed.has(JSON.stringify([event.module, event.trialEnd])) ? 0 : event.trialUnhandled ?? 0
+        : event.unhandled ?? 0), 0);
       // An unhandled error nobody attributed to a mutation leaves this round's verdicts without a clean environment.
       // A test file that fails outside its trials loses its own answers, unless it had already stopped: a worker
       // that a mutation changed can fail Vitest's own load of the file afterwards, and its earlier answers each
       // passed their control.
-      const stopped = new Set(round.filter(event => event.stop !== undefined).map(event => event.module));
+      const stopped = new Set(round.filter(event => event.stop !== undefined || event.batchStop).map(event => event.module));
       const distrusted = new Set((lane.failedModules ?? []).filter((module: string) => !stopped.has(module)));
       if (lane.snapshot && (lane.unhandled ?? 0) <= flagged) events.push(...annotateStops(round.filter(event => !distrusted.has(event.module))));
       break;
     }
     // A worker that hangs in the control run says nothing about the mutation, which then gets a fresh run.
-    events.push(...annotateStops(round), { module: stuck[0], id: stuck[1].id, elapsed: Date.now() - stuck[1].at, ...(stuck[1].control ? { stuckControl: true } : { stuck: true }) });
+    const [module, entry] = stuck;
+    const midBatch = !entry.control && (pending.get(module) ?? 0) > 0;
+    const retry = midBatch || (entry.controlBatch?.length ?? 0) >= 2;
+    events.push(...annotateStops(round));
+    if (retry) {
+      rollback(module, (pending.get(module) ?? 0) + Number(midBatch));
+      events.push({ module, batchStop: entry.controlBatch ?? [entry.id], detail: midBatch ? 'mid-batch-hang' : 'batch-control-hang' });
+    } else {
+      events.push({ module, id: entry.id, elapsed: Date.now() - entry.at, ...(entry.control ? { stuckControl: true } : { stuck: true }) });
+    }
     const answered = new Set(round.filter(event => event.id !== undefined).map(event => JSON.stringify([event.module, event.id])));
-    const stopped = new Set(round.filter(event => event.stop !== undefined).map(event => event.module));
+    const stopped = new Set(round.filter(event => event.stop !== undefined || event.batchStop).map(event => event.module));
     remaining = Object.fromEntries(Object.entries(remaining).filter(([module]) => !stopped.has(module))
-      .map(([module, list]) => [module, (list as WorkerPlan[]).filter((plan) => plan.id !== stuck[1].id && !answered.has(JSON.stringify([module, plan.id])))])
+      .map(([module, list]) => [module, (list as WorkerPlan[]).filter((plan) => (retry || module !== stuck[0] || plan.id !== stuck[1].id) && !answered.has(JSON.stringify([module, plan.id])))])
       .filter(([, list]) => list.length));
     const closeStarted = Date.now();
     const closed = await closeContext(lane.context);
@@ -758,6 +782,7 @@ try {
       return { now: named(now), gone: named(gone) };
     };
     const decide = async (pending: PendingEntry[], report: (mutant: SessionMutant, result: SessionResult) => void, trackProgress = false) => {
+      const soloModules = new Set<string>();
       const plans: WorkerPlans | null = isolatedTrials ? null : planInThread(baseline.records, tests, pending, workspace, baselineTiming);
       const streamedIds = new Set<string>();
       const durations = new Map<string, number>();
@@ -872,7 +897,8 @@ try {
         // The first lane starts alone with a deadline. Most plans end within it. What is left is timed by then, and
         // further lanes open where they finish it sooner (see laneCount).
         const UNTIMED_RATE = 2;
-        const inLanes = async (step: WorkerPlans) => {
+        const inLanes = async (inputPlans: WorkerPlans) => {
+          const step = Object.fromEntries(Object.entries(inputPlans).map(([module, list]) => [module, groupPlansBySelection(list)]));
           if (!lanes.length) lanes.push(await openLane(0));
           // `rate` is how long a trial takes, with its control run, for each millisecond its baseline took.
           const runShares = async (shares: WorkerPlans[], rate: number, deadline?: number) => {
@@ -886,7 +912,7 @@ try {
             }
             // A clean run of the file comes on top of the trials the estimate counted.
             grantDeadline(probes * limit);
-            const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, staff[index], limit, known[index], deadline, onWorkerEvent, onProgressTick ?? undefined)))).flat();
+            const answered = (await Promise.all(shares.map((share, index) => runInThread(lanes[index], share, staff[index], limit, known[index], soloModules, sharedProjects, deadline, onWorkerEvent, onProgressTick ?? undefined)))).flat();
             hitLedger.note(answered, plans);
             for (const [id, { status }] of settleInThread(plans, answered, tests)) if (status === 'killed') killed.add(id);
             return answered;
@@ -897,7 +923,7 @@ try {
           for (const ev of events) tryStreamSettled(ev);
           // Each further round takes what is left: entries the deadline cut off, and test files that start again
           // in a new worker after a control run differed.
-          for (let round = 0; round < 12; round++) {
+          for (let round = 0; round < 12 + soloModules.size; round++) {
             const left = withoutMutations(unanswered(step, withoutExplainedStops(events), 8), killed);
             const entries = Object.values(left).flat();
             if (!entries.length) break;
@@ -914,7 +940,7 @@ try {
             lanes.push(...opened.filter((lane): lane is SessionLane => lane !== null));
             const shares = sharePlans(left, Math.min(wanted, lanes.length));
             const answered = await runShares(shares, rate);
-            if (!answered.some(event => event.id !== undefined || event.stop !== undefined)) break;
+            if (!answered.some(event => event.id !== undefined || event.stop !== undefined || event.batchStop)) break;
             events.push(...answered);
             for (const ev of answered) tryStreamSettled(ev);
           }

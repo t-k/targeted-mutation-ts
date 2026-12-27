@@ -1,7 +1,46 @@
 import { relative } from 'node:path';
 import type { WorkerEvent, WorkerPlan, WorkerPlans } from './standard-plan.mjs';
 
-export type CaptureScope = 'all' | 'none' | { only: string };
+type SingleScope = 'all' | 'none' | { only: string };
+export type CaptureScope = SingleScope | { ids: Record<string, true> };
+
+export const DEFAULT_CONTROL_BATCH_MAX = 8;
+
+export function resolveControlBatchLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const value = env.TMT_CONTROL_BATCH;
+  if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) return DEFAULT_CONTROL_BATCH_MAX;
+  const limit = Number(value);
+  return limit > 0 ? Math.min(64, limit) : DEFAULT_CONTROL_BATCH_MAX;
+}
+
+type Selection = Pick<WorkerPlan, 'static' | 'tests'>;
+
+export function selectionKeyOf(plan: Selection): string {
+  return plan.static ? 'static' : JSON.stringify([...plan.tests].sort());
+}
+
+export function groupPlansBySelection<Entry extends Selection>(plans: readonly Entry[]): Entry[] {
+  const groups = new Map<string, Entry[]>();
+  for (const plan of plans) {
+    const key = selectionKeyOf(plan);
+    const group = groups.get(key);
+    if (group) group.push(plan);
+    else groups.set(key, [plan]);
+  }
+  return [...groups.values()].flat();
+}
+
+function captureIds(values: readonly string[]): CaptureScope {
+  const ids = [...new Set(values)];
+  if (!ids.length) return 'none';
+  if (ids.length === 1) return { only: ids[0] };
+  return { ids: Object.fromEntries(ids.map(id => [id, true])) };
+}
+
+export function batchControlPolicy(plans: ReadonlyArray<{ id?: string; active?: string; returns?: string }>, returnIds: readonly string[]): CapturePolicy {
+  return { coverage: captureIds(plans.map(plan => plan.active ?? plan.id).filter(id => id !== undefined)), returns: captureIds(returnIds) };
+}
+
 export interface CapturePolicy { coverage: CaptureScope; returns: CaptureScope }
 export type CaptureRun = 'baseline' | 'trial' | 'control' | 'probe' | 'dependents';
 
@@ -9,7 +48,7 @@ export function capturePolicy(
   run: CaptureRun,
   plan?: { id?: string; active?: string; effects?: boolean; returns?: string },
   compared?: boolean,
-): CapturePolicy {
+): Record<keyof CapturePolicy, SingleScope> {
   if (run === 'baseline') return { coverage: 'all', returns: 'all' };
   if (run === 'probe') return { coverage: 'all', returns: 'none' };
   if (run === 'control') {
@@ -155,6 +194,9 @@ export function createHitLedger({ records, tests, workspace, sharedProjects }: L
         } else if (event.probeFailed) {
           const file = knowledgeOf(event.module);
           if (file) file.fruitless++;
+        } else if (event.batchStop && event.hitsChanged) {
+          const file = knowledgeOf(event.module);
+          if (file && file.fruitless < MAX_FRUITLESS_PROBES) file.probeDue = true;
         } else if (event.stop && event.detail === 'control-hits-changed' && event.seen) {
           const file = knowledgeOf(event.module);
           const plan = plans[event.module]?.find(({ id }) => id === event.stop);

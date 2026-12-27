@@ -19,7 +19,8 @@ interface Report {
   evaluation: string;
   sessionFailure?: unknown;
   mutants: ReportedMutant[];
-  trials: { inWorker: number; isolated: number; fallbackReasons?: Record<string, number>; workerStops?: Array<{ detail: string }> };
+  diagnostics: Array<{ rule: string; returnValue?: { status: string }; effects?: unknown }>;
+  trials: { verified?: { sampled: number; mismatches: unknown[] }; inWorker: number; isolated: number; fallbackReasons?: Record<string, number>; workerStops?: Array<{ detail: string }> };
 }
 
 interface LoggedFile { phase: string; file: string; earlier: string[] }
@@ -50,7 +51,7 @@ function linkVitest(root: string): void {
   }
 }
 
-async function analyze(files: Record<string, string>, args: string[] = []): Promise<{ report: Report; log: LoggedFile[] }> {
+async function analyze(files: Record<string, string>, args: string[] = [], batch = '8'): Promise<{ report: Report; log: LoggedFile[] }> {
   const root = mkdtempSync(join(tmpdir(), 'tmt-shared-workers-'));
   const log = join(root, '..', `${root.split('/').at(-1)}.log`);
   try {
@@ -61,7 +62,7 @@ async function analyze(files: Record<string, string>, args: string[] = []): Prom
     }
     linkVitest(root);
     const child = spawn(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'src/subject.ts', '--mutators', 'full', '--timeout', '20', '--format', 'json', ...args], {
-      env: { ...process.env, TMT_FIXTURE_LOG: log }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+      env: { ...process.env, TMT_CONTROL_BATCH: batch, TMT_FIXTURE_LOG: log }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
@@ -232,4 +233,76 @@ it('fails once the worker is broken', () => { expect((globalThis as any).fixture
     assert.ok(details.has('control-hits-changed'), JSON.stringify([...details]));
     assert.ok(details.has('control-failed'), JSON.stringify([...details]));
   });
+});
+
+test('batched controls retry all four edits when only the second dirties the worker', async () => {
+  const files = {
+    'src/subject.ts': 'export function values(n: number) { return [\n Math.max(n, 2),\n Math.max(n, 3),\n Math.max(n, 4),\n Math.max(n, 5),\n]; }',
+    'test/subject.test.ts': `
+import { it, expect } from 'vitest';
+import { values } from '../src/subject.ts';
+import { appendFileSync } from 'node:fs';
+it('detects persistent dirt', () => {
+  const trial = (globalThis as any)[Symbol.for('targeted-mutation-ts/trial')];
+  if (trial) appendFileSync(process.env.TMT_FIXTURE_LOG!, JSON.stringify({ phase: trial.phase }) + '\\n');
+  const result = values(1);
+  if (result[1] !== 3) (globalThis as any).dirty = true;
+  expect((globalThis as any).dirty).toBeUndefined();
+  expect(result).toEqual([2,3,4,5]);
+});`,
+  };
+  const args = ['--mutators', 'targeted', '--lines', 'src/subject.ts:2-5', '--verify-trials', '4'];
+  const { report, log } = await analyze(files, args);
+  assert.deepEqual(log.slice(0, 5).map(e => e.phase), ['trial', 'trial', 'trial', 'trial', 'control']);
+  const solo = await analyze(files, args, '1');
+  assert.deepEqual(verdicts(report), verdicts(solo.report));
+  assert.equal(report.trials.inWorker, 3, JSON.stringify(report.trials));
+  assert.equal(report.trials.isolated, 1);
+  assert.deepEqual(report.mutants.map(m => m.fallback), [undefined, 'control-differs', undefined, undefined]);
+  assert.deepEqual(report.trials.verified?.mismatches, []);
+});
+
+test('batched controls compare surviving returns and run fewer slow controls', async () => {
+  const files = {
+    'src/subject.ts': `export function visible(n: number) { return n || 7; }
+export function hidden(n: number) { const x = n || 1; return x >= 0 ? 'ok' : 'bad'; }
+export function checked(n: number) { return n || 9; }`,
+    'test/subject.test.ts': `
+import { it, expect } from 'vitest';
+import { visible, hidden, checked } from '../src/subject.ts';
+it('checks only one return', async () => {
+  visible(0); hidden(0);
+  expect(checked(0)).toBe(9);
+  await new Promise(resolve => setTimeout(resolve, 25));
+});`,
+  };
+  const args = ['--mutators', 'targeted'];
+  const { report } = await analyze(files, args);
+  const solo = (await analyze(files, args, '1')).report;
+  assert.deepEqual(verdicts(report), verdicts(solo));
+  const effects = (r: Report) => r.diagnostics.map(({ rule, returnValue, effects }) => ({ rule, returnValue, effects }));
+  assert.deepEqual(effects(report), effects(solo));
+  const statuses = report.diagnostics.map(d => d.returnValue?.status);
+  assert.ok(statuses.includes('changed') && statuses.includes('same'), JSON.stringify(statuses));
+  assert.ok(report.mutants.some(m => m.status === 'killed'));
+  assert.ok(report.timings.controlRunMs < solo.timings.controlRunMs, JSON.stringify([report.timings, solo.timings]));
+});
+
+test('batched controls never combine a prerequisite with its dependent test', async () => {
+  const files = {
+    'src/subject.ts': `export function first(n: number) { return Math.max(n, 3); }
+export function second(n: number) { return Math.max(n, 4); }`,
+    'test/subject.test.ts': `
+import { it, expect } from 'vitest';
+import { first, second } from '../src/subject.ts';
+let ready = false;
+it('t1', () => { ready = true; expect(first(1)).toBe(3); });
+it('t2', () => { const value = second(1); expect(ready).toBe(true); expect(value).toBe(4); });`,
+  };
+  const args = ['--mutators', 'targeted'];
+  const { report } = await analyze(files, args);
+  const solo = (await analyze(files, args, '1')).report;
+  assert.deepEqual(verdicts(report), verdicts(solo));
+  assert.equal(report.trials.inWorker, 1);
+  assert.equal(atLine(report, 2)[0].fallback, 'control-differs');
 });

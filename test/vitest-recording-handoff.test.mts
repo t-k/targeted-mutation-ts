@@ -123,6 +123,9 @@ test('checkpoint context separates the opt-out route only for Vitest', () => {
   const session = { TMT_VITEST_RECORDING: 'session' };
   assert.notEqual(hash({}), hash({ TMT_VITEST_RECORDING: 'separate' }));
   assert.equal(hash({}), hash(session));
+  assert.equal(hash({}), hash({ TMT_CONTROL_BATCH: '8' }));
+  assert.notEqual(hash({}), hash({ TMT_CONTROL_BATCH: '1' }));
+  assert.equal(hash({}, 'node'), hash({ TMT_CONTROL_BATCH: '1' }, 'node'));
   assert.equal(hash({ TMT_VITEST_RECORDING: 'separate' }, 'node'), hash(session, 'node'));
 });
 

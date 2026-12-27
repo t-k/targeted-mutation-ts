@@ -151,6 +151,11 @@ export interface WorkerEvent {
   hookMs?: number;
   failedHook?: boolean;
   control?: string;
+  trialEnd?: string;
+  trialUnhandled?: number;
+  controlBatch?: string[];
+  batchStop?: string[];
+  hitsChanged?: boolean;
   yielded?: boolean;
   stop?: string | null;
   reason?: string;

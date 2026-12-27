@@ -169,7 +169,7 @@ function ${cover}(${annotation ? '..._ids: string[]' : ''}) {
   var counts = ns.currentTestId ? (coverage.perTest[ns.currentTestId] || (coverage.perTest[ns.currentTestId] = {})) : coverage.static;
   for (var i = 0; i < arguments.length; i++) {
     var id = arguments[i];
-    if (capture && typeof capture === 'object' && capture.only !== id) continue;
+    if (capture && typeof capture === 'object' && (capture.ids ? !scope.Object.prototype.hasOwnProperty.call(capture.ids, id) : capture.only !== id)) continue;
     counts[id] = (counts[id] || 0) + 1;
   }
 }

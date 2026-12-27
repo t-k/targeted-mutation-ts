@@ -138,6 +138,9 @@ interface TrialsSession {
   // What earlier rounds learned about the hits of a test file, and the module that compares them.
   known?: Record<string, KnownHits>;
   controlRules?: string;
+  controlBatchMax?: number;
+  soloModules?: string[];
+  initialBatchCaps?: Record<string, number>;
 }
 
 interface RunSummary {
@@ -434,8 +437,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
   }
 
   // Every mutation planned for this test file runs here, in the worker that would otherwise run the file once.
-  // A control run follows each mutation. When it differs from the baseline the file stops, and the session
-  // gives that mutation and the remaining ones a fresh Vitest run each.
+  // A failed shared control leaves the entire batch unanswered for individual retries in a new worker.
   async onBeforeCollect(paths: string[]) {
     const state = this.injectValue('tmtSession') as TrialsSession | { phase: 'baseline'; foreignMarker?: string; runnerEntry?: string } | undefined;
     if (state?.phase !== 'trials') {
@@ -492,22 +494,94 @@ export default class StandardMutationRunner extends VitestTestRunner {
             queue.unshift(...retried);
           } else emit({ cleanProbeMs, probeFailed: true });
         }
+        interface PendingBatchEntry {
+          plan: TrialPlan;
+          trial: Awaited<ReturnType<typeof inner>>;
+          hits: number;
+          reached?: Record<string, string[]>;
+          returnedWithEdit?: ReturnRecords;
+          trialRunMs: number;
+          trialElapsedMs: number;
+          selectionKey: string;
+        }
+        const maxCap = !rules || state.afterFailedTrial || state.soloModules?.includes(module) ? 1 : state.controlBatchMax ?? rules.DEFAULT_CONTROL_BATCH_MAX;
+        let cap = Math.min(maxCap, state.initialBatchCaps?.[module] ?? 4);
+        const pending: PendingBatchEntry[] = [];
+        const flushBatch = async (): Promise<boolean> => {
+          if (!pending.length) return true;
+          const batch = pending.splice(0);
+          const { plan } = batch[0];
+          const expected = plan.tests.length;
+          const ids = batch.map(entry => entry.plan.id);
+          emit({ control: plan.id, ...(batch.length > 1 ? { controlBatch: ids } : {}) });
+          const controlBegan = Date.now();
+          const returnIds = batch.flatMap(entry => entry.reached && entry.plan.returns ? [entry.plan.returns] : []);
+          const capture = rules?.batchControlPolicy(batch.map(entry => entry.plan), returnIds);
+          const controlStarted = performance.now();
+          const control = await inner({ phase: 'control', capture }, plan.static ? undefined : plan.tests, plan.tests);
+          const controlRunMs = performance.now() - controlStarted;
+          const coverage = globals.__stryker__!.mutantCoverage;
+          const checks = batch.map(({ plan: candidate }) => {
+            const active = candidate.active ?? candidate.id;
+            const outside = coverage?.static?.[active] ?? 0;
+            const seen: Record<string, number> = { ...(outside ? { '': outside } : {}),
+              ...Object.fromEntries(Object.entries(coverage?.perTest ?? {}).filter(([, counts]) => counts[active]).map(([test, counts]) => [test, counts[active]])) };
+            const controlHits = Object.values(seen).reduce((sum, count) => sum + count, 0);
+            const matches = expectation && rules ? rules.controlMatches(candidate, expectation, seen) : controlHits === candidate.hits;
+            return { matches, seen, controlHits };
+          });
+          if (!isClean(control, expected) || checks.some(check => !check.matches)) {
+            const { seen, controlHits } = checks[0];
+            const detail = control.timeout ? 'control-timeout'
+              : control.unhandled ? 'control-unhandled'
+                : control.errors.length ? 'control-errors'
+                  : control.failed.length ? 'control-failed'
+                    : (control.foreign || control.missing || control.passed !== expected) ? 'control-tests-changed'
+                      : 'control-hits-changed';
+            const error = firstErrorLine(control.errors[0] ?? control.failureMessages?.[0]);
+            emit({
+              ...(batch.length > 1 ? { batchStop: ids, ...(detail === 'control-hits-changed' ? { hitsChanged: true } : {}) } : { stop: plan.id }),
+              controlRunMs,
+              reason: 'control',
+              detail,
+              elapsed: batch[0].trialElapsedMs + Date.now() - controlBegan,
+              ...(error ? { error } : {}),
+              ...(control.failed.length ? { failedTests: control.failed } : {}),
+              ...(plan.tests?.length ? { tests: plan.tests } : {}),
+              ...(batch.length === 1 && detail === 'control-hits-changed' ? { expectedHits: plan.hits, actualHits: controlHits, seen } : {}),
+            });
+            return false;
+          }
+          cap = cap === 1 ? Math.min(4, maxCap) : maxCap;
+          const share = (Date.now() - controlBegan) / batch.length;
+          for (const [index, entry] of batch.entries()) {
+            const { plan: edit, trial, hits, reached, returnedWithEdit } = entry;
+            const returned = reached && edit.returns ? returnedIn(edit, returnedWithEdit, globals.__stryker__!.returned) : undefined;
+            const elapsed = entry.trialElapsedMs + Math.round((index + 1) * share) - Math.round(index * share);
+            emit({ id: edit.id, ...(index === 0 ? { controlRunMs } : {}), expected, ...trial, hits, elapsed,
+              ...(reached ? { reached } : {}), ...(returned ? { returned } : {}) });
+          }
+          currentMutant = null;
+          return true;
+        };
         for (const plan of queue) {
+          const selectionKey = rules?.selectionKeyOf(plan) ?? plan.id;
+          if (pending.length && pending[0].selectionKey !== selectionKey && !await flushBatch()) break;
           // Past the deadline the session takes the rest back and decides how many workers it is worth.
           if (state.deadline !== undefined && Date.now() > state.deadline) {
-            emit({ yielded: true });
+            if (await flushBatch()) emit({ yielded: true });
             break;
           }
           currentMutant = plan.id;
           const began = Date.now();
           emit({ start: plan.id });
-          const expected = plan.tests.length;
           const selected = plan.static ? undefined : plan.tests;
           const active = plan.active ?? plan.id;
           const trialStarted = performance.now();
           const trial = await inner({ phase: 'trial', capture: rules?.capturePolicy('trial', plan), active, shift: plan.shift, hitLimit: plan.hitLimit, staticActivation: plan.static }, selected, plan.tests);
           const trialRunMs = performance.now() - trialStarted;
-          const hits = globals.__stryker__!.hitCount;
+          emit({ trialEnd: plan.id, trialRunMs, ...(trial.unhandled ? { trialUnhandled: trial.unhandled } : {}) });
+          const hits = globals.__stryker__!.hitCount ?? 0;
           // For an edit whose tests all passed, the switches each test reached say what the edit changed on the way.
           const reachedIds = (counts: SwitchCounts | undefined) => Object.entries(counts ?? {}).filter(([, count]) => count).map(([id]) => id);
           const coverage = globals.__stryker__!.mutantCoverage;
@@ -520,7 +594,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
           const needsHook = state.afterFailedTrial && (trial.failed.length || trial.timeout || trial.unhandled || trial.errors.length);
           if (needsHook) {
             const hookReason = trial.timeout ? 'timeout' : trial.failed.length ? 'failed' : 'error';
-            emit({ hook: plan.id, trialRunMs });
+            emit({ hook: plan.id });
             const started = performance.now();
             // This runner is copied to the project. The helper and its supervisor stay in tmt's package.
             const { runAfterFailedTrialHookAsync } = await import(/* @vite-ignore */ state.hookRunner);
@@ -545,43 +619,11 @@ export default class StandardMutationRunner extends VitestTestRunner {
               break;
             }
           }
-          emit({ control: plan.id, trialRunMs: needsHook ? undefined : trialRunMs });
-          // The same tests without the mutation, directly afterwards. They must behave as in the baseline, or the
-          // trial ran in an environment that an earlier run, or the trial itself, had changed. Once clean runs of
-          // this file have been compared, the hits are judged per test, with those that vary by themselves known.
-          const controlStarted = performance.now();
-          const control = await inner({ phase: 'control', capture: rules?.capturePolicy('control', plan, Boolean(reached)) }, selected, plan.tests);
-          const controlRunMs = performance.now() - controlStarted;
-          const perTest = globals.__stryker__!.mutantCoverage?.perTest ?? {};
-          const outside = globals.__stryker__!.mutantCoverage?.static?.[active] ?? 0;
-          const seen: Record<string, number> = { ...(outside ? { '': outside } : {}),
-            ...Object.fromEntries(Object.entries(perTest).filter(([, counts]) => counts[active]).map(([test, counts]) => [test, counts[active]])) };
-          const controlHits = Object.values(seen).reduce((sum, count) => sum + count, 0);
-          const hitsMatch = expectation && rules ? rules.controlMatches(plan, expectation, seen) : controlHits === plan.hits;
-          if (!isClean(control, expected) || !hitsMatch) {
-            const detail = control.timeout ? 'control-timeout'
-              : control.unhandled ? 'control-unhandled'
-                : control.errors.length ? 'control-errors'
-                  : control.failed.length ? 'control-failed'
-                    : (control.foreign || control.missing || control.passed !== expected) ? 'control-tests-changed'
-                      : 'control-hits-changed';
-            const error = firstErrorLine(control.errors[0] ?? control.failureMessages?.[0]);
-            emit({
-              stop: plan.id, controlRunMs,
-              reason: 'control',
-              detail,
-              elapsed: Date.now() - began,
-              ...(error ? { error } : {}),
-              ...(control.failed.length ? { failedTests: control.failed } : {}),
-              ...(plan.tests?.length ? { tests: plan.tests } : {}),
-              ...(detail === 'control-hits-changed' ? { expectedHits: plan.hits, actualHits: controlHits, seen } : {}),
-            });
-            break;
-          }
-          const returned = reached && plan.returns ? returnedIn(plan, returnedWithEdit, globals.__stryker__!.returned) : undefined;
-          emit({ id: plan.id, controlRunMs, expected, ...trial, hits, elapsed: Date.now() - began, ...(reached ? { reached } : {}), ...(returned ? { returned } : {}) });
-          currentMutant = null;
+          pending.push({ plan, trial, hits, reached, returnedWithEdit, trialRunMs, trialElapsedMs: Date.now() - began, selectionKey });
+          const abnormal = trial.timeout || trial.unhandled || trial.errors.length || trial.foreign || trial.missing || hits > plan.hitLimit || hits === 0;
+          if ((pending.length >= cap || abnormal) && !await flushBatch()) break;
         }
+        await flushBatch();
         currentMutant = null;
         await inner.reset();
       } catch (error) {

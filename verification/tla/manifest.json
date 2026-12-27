@@ -1,6 +1,54 @@
 {
   "models": [
     {
+      "cfg": "BatchedControls.cfg",
+      "module": "BatchedControls.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "BatchedControlsCommitBeforeControlBefore.cfg",
+      "module": "BatchedControls.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "NoUnverifiedCommit"
+    },
+    {
+      "cfg": "BatchedControlsPartialAcceptBefore.cfg",
+      "module": "BatchedControls.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SoundVerdicts"
+    },
+    {
+      "cfg": "BatchedControlsStuckMidBatchBefore.cfg",
+      "module": "BatchedControls.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SoundVerdicts"
+    },
+    {
+      "cfg": "BatchedControlsResidueHealsBefore.cfg",
+      "module": "BatchedControls.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SoundVerdicts"
+    },
+    {
+      "cfg": "BatchedControlsHookMasksBefore.cfg",
+      "module": "BatchedControls.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "SoundVerdicts"
+    },
+    {
+      "cfg": "BatchedControlsStopCountsRestartBefore.cfg",
+      "module": "BatchedControls.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "InnocentStaysInWorker"
+    },
+    {
       "cfg": "JsonCompact.cfg",
       "module": "JsonCompact.tla",
       "expect": "pass",
