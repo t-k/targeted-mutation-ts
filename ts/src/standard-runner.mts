@@ -437,7 +437,7 @@ export default class StandardMutationRunner extends VitestTestRunner {
   // A control run follows each mutation. When it differs from the baseline the file stops, and the session
   // gives that mutation and the remaining ones a fresh Vitest run each.
   async onBeforeCollect(paths: string[]) {
-    const state = this.injectValue('tmtSession') as TrialsSession | { phase: 'baseline'; foreignMarker?: string } | undefined;
+    const state = this.injectValue('tmtSession') as TrialsSession | { phase: 'baseline'; foreignMarker?: string; runnerEntry?: string } | undefined;
     if (state?.phase !== 'trials') {
       this.#baselineRunnerApi = await vitestRunnerApiPromise;
       this.#baselineSeen = new Set();
@@ -445,7 +445,11 @@ export default class StandardMutationRunner extends VitestTestRunner {
       // reaches, which would lack every module an earlier file had already loaded.
       if (this.config.isolate === false) Object.assign(resetWorker(this), { observed: undefined, loadedFiles: undefined });
       if (state?.phase === 'baseline' && state.foreignMarker) {
-        const current = VitestTestRunner.getCurrentTest ?? this.#baselineRunnerApi.getCurrentTest;
+        let current = VitestTestRunner.getCurrentTest ?? this.#baselineRunnerApi.getCurrentTest;
+        if (!current && state.runnerEntry) {
+          const runnerApi = await import(/* @vite-ignore */ state.runnerEntry) as RunnerModuleApi;
+          current = runnerApi.getCurrentTest;
+        }
         const namespace = switchNamespace();
         if (current) namespace.comparisonTest = () => current()?.id;
       }

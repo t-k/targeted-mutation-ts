@@ -25,6 +25,8 @@ import { canonicalPath, copyEnvironment, inside, checkRunnerBeforeCopy, withCopy
 export const failedTestCountSymbol = Symbol('failedTestCount');
 
 interface SessionEvent {
+  unsupportedSession?: boolean;
+  unsupportedReason?: string;
   durationMs?: number;
   failedTestCount?: number;
   baseline?: { status: string; tests?: number; elapsedMs?: number; output?: string; [key: string]: unknown };
@@ -252,7 +254,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     const inserted = new Set(runtimeComparisonKeys);
     const reason = !sessionRunnable.some(mutant => !mutant.parametric) ? 'no-static-mutants'
       : options.comparisonKeys?.some(key => !inserted.has(key)) ? 'missing-recorder' : undefined;
-    if (reason) return { ...report, unsupportedSession: true, unsupportedReason: reason };
+    if (reason) return { ...report, recordingUnavailableReason: reason };
   }
   const hasDerivedExtras = Boolean(awaitsExtras && options.derivedShardKeys?.size && prepared.some(mutant => mutant.parametric));
   if (!mutants.length && !hasDerivedExtras) {
@@ -601,6 +603,10 @@ export async function analyzeConventional(project: string, files: string[], opti
           mutants: partialMutants,
           diagnostics: [],
         };
+      }
+      const unsupported = events.find(event => event.unsupportedSession);
+      if (unsupported) {
+        return { ...report, unsupportedSession: true, unsupportedReason: unsupported.unsupportedReason ?? baselineErrorText, evaluation: 'baseline_error', baseline };
       }
       return { ...report, evaluation: 'baseline_error', baseline, [failedTestCountSymbol]: baselineEvent?.failedTestCount };
     }

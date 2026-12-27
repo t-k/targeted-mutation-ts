@@ -25,7 +25,7 @@ function fixture(t: test.TestContext, body: string, isolate = true) {
     writeFileSync(join(root, 'vitest.config.mjs'), 'export default { test: { isolate: false, maxWorkers: 1 } };');
     writeFileSync(join(root, 'b.test.mjs'), "import { it, expect } from 'vitest'; import { other } from './subject.mjs'; it('second', () => expect(other(8)).toBe(false));");
   }
-  const run = (route: string, ...args: string[]) => {
+  const run = (route: string | undefined, ...args: string[]) => {
     const run = spawnSync(process.execPath, ['bin/tmt.mjs', 'analyze', root, 'subject.mjs', '--runner', 'vitest', '--format', 'json', '--no-fail-on-gaps', ...args], {
       env: { ...process.env, TMT_VITEST_RECORDING: route }, encoding: 'utf8', timeout: 120_000,
     });
@@ -46,7 +46,7 @@ for (const row of matrix) {
     const run = fixture(t, "it('boundary', () => { expect(check(7)).toBe(false); expect(check(12)).toBe(true); });", isolate === 'true');
     const args = ['--mutators', profile, '--concurrency', concurrency];
     const previous = run('separate', ...args);
-    const current = run('session', ...args);
+    const current = run(undefined, ...args);
     assert.equal(current.trials.comparisonRecording.route, 'session');
     assert.equal(current.timings.recordingMs, 0);
     assert.deepEqual(stable(current), stable(previous));
@@ -118,12 +118,12 @@ test('shared workers write each comparison once, including cleanup', async t => 
   assert.deepEqual(counts.sort(), [1, 2]);
 });
 
-test('checkpoint context separates the opt-in route only for Vitest', () => {
+test('checkpoint context separates the opt-out route only for Vitest', () => {
   const hash = (env, runner = 'vitest') => computeCampaignContextDetails([], { runner }, null, env).context;
   const session = { TMT_VITEST_RECORDING: 'session' };
-  assert.equal(hash({}), hash({ TMT_VITEST_RECORDING: 'separate' }));
-  assert.notEqual(hash({}), hash(session));
-  assert.equal(hash({}, 'node'), hash(session, 'node'));
+  assert.notEqual(hash({}), hash({ TMT_VITEST_RECORDING: 'separate' }));
+  assert.equal(hash({}), hash(session));
+  assert.equal(hash({ TMT_VITEST_RECORDING: 'separate' }, 'node'), hash(session, 'node'));
 });
 
 test('abort before planning retains unevaluated comparisons', async t => {
@@ -243,6 +243,34 @@ test('SIGINT during plain baseline after independent recording', async t => {
 const unexpected = async () => { throw new Error('Unexpected execution'); };
 const unused = { analyze: unexpected, completeAnalysis: unexpected, prepareAnalysis: unexpected };
 const foreign = { version: 1, status: 'unavailable', reason: 'foreign-realm' } as const;
+
+for (const route of ['session', 'separate']) {
+  test(`unsupported ${route} session goes directly to source rewrite`, async t => {
+    recordingRoute(t, route);
+    const { root } = fixture(t, "it('unexpected baseline', () => { throw new Error('unexpected'); });");
+    const calls: string[] = [];
+    const messages: string[] = [];
+    const report = await analyzeOperators(root, ['subject.mjs'], { runner: 'vitest', onProgress: message => messages.push(message) }, {
+      ...unused,
+      runPlainTests: unexpected,
+      async prepareAnalysis() {
+        calls.push('prepare');
+        return { report: { mutants: [], evaluation: 'no_sites' } };
+      },
+      async analyzeConventional() {
+        calls.push('session');
+        return { mutants: [], evaluation: 'baseline_error', baseline: { status: 'error', tests: 0 }, unsupportedSession: true, unsupportedReason: 'unsupported typecheck' };
+      },
+      async analyze() {
+        calls.push('rewrite');
+        return { mutants: [], evaluation: 'no_sites' };
+      },
+    });
+    assert.deepEqual(calls, route === 'session' ? ['session', 'rewrite'] : ['session', 'prepare', 'rewrite']);
+    assert.equal(report.operatorExecution, 'source-rewrite');
+    assert.ok(messages.some(message => message.includes('unsupported typecheck')));
+  });
+}
 
 test('parallel preparation exception is rethrown once after session exit', async t => {
   recordingRoute(t, 'session');

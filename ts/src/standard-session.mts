@@ -552,7 +552,11 @@ try {
   const { createVitest } = await import(pathToFileURL(require.resolve('vitest/node')).href);
   const version = require('vitest/package.json').version;
   const versionSupport = classifyVitestSessionSupport(version);
-  if (!versionSupport.supported) throw new Error(versionSupport.reason ?? 'Unsupported Vitest version');
+  if (!versionSupport.supported) {
+    const unsupportedReason = versionSupport.reason ?? 'Unsupported Vitest version';
+    record({ unsupportedSession: true, unsupportedReason });
+    throw new Error(unsupportedReason);
+  }
   const fsModuleCacheDir = resolve(temporary, 'vitest-fs-cache');
   supportsIds = versionSupport.supportsIds;
   runnerEntry = resolveVitestRunnerEntry(vitestPkgPath);
@@ -589,8 +593,10 @@ try {
     disableProjectFsModuleCache(version, null, created);
     const configSupport = classifyVitestSessionSupport(version, created.projects.map((project) => project.config));
     if (!configSupport.supported) {
+      const unsupportedReason = configSupport.reason ?? 'Unsupported Vitest configuration';
+      record({ unsupportedSession: true, unsupportedReason });
       await created.close();
-      throw new Error(configSupport.reason ?? 'Unsupported Vitest configuration');
+      throw new Error(unsupportedReason);
     }
     if (lane.sharesWorkers) {
       userSerialProjects = created.config?.fileParallelism === false ||
@@ -624,7 +630,7 @@ try {
   }
   for (const { name, config } of baselineLane.context.projects) if (config.isolate === false) sharedProjects.add(name);
   const sessionStartMs = performance.now() - sessionStarted;
-  const baselineState = { phase: 'baseline', foreignMarker: input.recording?.foreignMarker, capture: capturePolicy('baseline') };
+  const baselineState = { phase: 'baseline', foreignMarker: input.recording?.foreignMarker, runnerEntry, capture: capturePolicy('baseline') };
   const baselineStarted = Date.now();
   const baseline = await run(specs, baselineState, baselineLane, baselineTimeout) as CompletedRun;
   const baselineTiming = baselineLane.timing;

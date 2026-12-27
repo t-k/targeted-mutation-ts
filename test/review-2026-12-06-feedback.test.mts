@@ -168,7 +168,7 @@ test('config workerEnv: used without --worker-env, replaced by it', () => {
 
 test('serial concurrency e2e: --concurrency 1 never runs two suites at once (fixed port)', () => temporaryProject(root => {
   portProject(root, 47331);
-  const run = tmt(['analyze', root, 'subject.ts', '--concurrency', '1', '--format', 'json', '--progress']);
+  const run = tmt(['analyze', root, 'subject.ts', '--concurrency', '1', '--format', 'json', '--progress'], { TMT_VITEST_RECORDING: 'separate' });
   assert.equal(run.status, 2, run.stderr);
   const report = JSON.parse(run.stdout);
   assert.equal(report.evaluation, 'evaluated', run.stderr);

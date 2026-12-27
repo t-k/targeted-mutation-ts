@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { analyzeOperators, shiftTrials } from '../src/operator-analysis.mjs';
 
+// These mocks provide independent preparation and virtual source paths.
+process.env.TMT_VITEST_RECORDING = 'separate';
+
 const location = (file, start) => ({ file, line: 1, column: start + 1, start, end: start + 2 });
 const comparison = { site: 'c', location: location('a.ts', 20), rule: 'comparison-boundary/v1', operator: '>=', edit: [20, 22], replacement: '>', status: 'survived' };
 const focusedReport = { schemaVersion: 1, runner: 'vitest', extraction: [{ file: 'a.ts', path: 'fast' }], mutants: [comparison],

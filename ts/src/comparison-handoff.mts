@@ -5,7 +5,7 @@ export { writeAtomicJson } from './comparison-handoff-io.mjs';
 export type VitestRecordingRoute = 'separate' | 'session';
 
 export function resolveVitestRecordingRoute(env: NodeJS.ProcessEnv = process.env): VitestRecordingRoute {
-  return env.TMT_VITEST_RECORDING === 'session' ? 'session' : 'separate';
+  return env.TMT_VITEST_RECORDING === 'separate' ? 'separate' : 'session';
 }
 
 const reasons = ['foreign-realm', 'values-capped', 'payload-failed', 'session-ended'] as const;

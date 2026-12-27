@@ -158,7 +158,9 @@ Several FILE or glob arguments are analyzed together in one run: one copy of the
 
 #### Suites that bind ports or share external state
 
-Every run works in temporary copies of the project, and more than one copy can run tests at the same time (the focused recording run beside the mutation session, and parallel trials). Processes started in each copy see:
+On Vitest 4 and 5, comparison recording shares the warm mutation session by default. Set `TMT_VITEST_RECORDING=separate` to use an independent recording run.
+
+Every run works in temporary copies of the project. Parallel trials and independent recording can run tests in multiple copies at the same time. Processes started in each copy see:
 
 - `TMT_WORKER_INDEX`: a 0-based index, distinct among the copies running at the same time.
 - `TMT_WORKER_TMPDIR`: a temporary directory of that copy's own, removed with it.

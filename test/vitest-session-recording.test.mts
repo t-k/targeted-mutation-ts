@@ -7,12 +7,22 @@ const malformed = { version: 1, status: 'failed', reason: 'malformed-extras-repl
 const ready = { version: 1, status: 'ready', extras: [] };
 const recorded = { version: 1, status: 'recorded', tests: [], files: [] };
 
-test('session recording requires explicit opt-in', () => {
-  for (const value of [undefined, 'separate', 'SESSION', 'session ', '']) {
-    assert.equal(resolveVitestRecordingRoute({ TMT_VITEST_RECORDING: value }), 'separate');
+test('only the exact separate opt-out disables session recording', () => {
+  for (const value of [undefined, 'session', 'SESSION', 'session ', 'SEPARATE', 'separate ', '']) {
+    assert.equal(resolveVitestRecordingRoute({ TMT_VITEST_RECORDING: value }), 'session');
   }
-  assert.equal(resolveVitestRecordingRoute({ TMT_VITEST_RECORDING: 'session' }), 'session');
-  assert.equal(resolveVitestRecordingRoute(), process.env.TMT_VITEST_RECORDING === 'session' ? 'session' : 'separate');
+  assert.equal(resolveVitestRecordingRoute({ TMT_VITEST_RECORDING: 'separate' }), 'separate');
+  assert.equal(resolveVitestRecordingRoute(), process.env.TMT_VITEST_RECORDING === 'separate' ? 'separate' : 'session');
+});
+
+test('seeded recording route property', () => {
+  let seed = 0xabc123;
+  const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+  for (let i = 0; i < 256; i++) {
+    const suffix = next().toString(36);
+    const value = [undefined, 'separate', 'session', suffix, 'separate' + suffix, suffix + 'separate'][(next() >>> 8) % 6];
+    assert.equal(resolveVitestRecordingRoute({ TMT_VITEST_RECORDING: value }), value === 'separate' ? 'separate' : 'session');
+  }
 });
 
 test('recording fields and unavailability reasons are validated', () => {

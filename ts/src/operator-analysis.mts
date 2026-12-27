@@ -99,6 +99,7 @@ interface SessionReport extends Partial<AnalysisReport> {
   unloadedFiles?: string[];
   trials?: unknown;
   sourceApplication?: string;
+  recordingUnavailableReason?: string;
   unsupportedSession?: boolean;
   unsupportedReason?: string;
   baselineSnapshot?: { status: string; tests: TestCaseResult[] };
@@ -572,7 +573,8 @@ async function recordedSession(project: string, files: string[], options: AnyRec
     return { prepared: { report: ended }, ended, extras, derivedSampledPriorKeys, report: { ...session, evaluation: 'incomplete' } };
   };
   if (!prepared?.trials && (signal?.aborted || (session.interrupted && !sessionAbort.signal.aborted))) return interruptedSession();
-  if (session.unsupportedSession) return separate(session.unsupportedReason ?? 'missing-recorder');
+  if (session.recordingUnavailableReason) return separate(session.recordingUnavailableReason);
+  if (session.unsupportedSession) return { prepared: { report: session }, ended: null, extras, derivedSampledPriorKeys, report: session };
   if (session.evaluation === 'baseline_error') {
     if (session.baseline?.status === 'timeout') return separate('baseline-timeout');
     const suspects = suspectTestFiles(session);
@@ -1262,6 +1264,7 @@ export async function analyzeOperators(
   const { prepared, ended, stopped, extras, derivedSampledPriorKeys, report: session, error } = recording.route === 'session'
     ? await recordedSession(project, files, runOptions, run, profile, stopsSession, recording)
     : await besideSession(project, files, runOptions, run, profile, stopsSession);
+  if (session?.unsupportedSession) return rewriting(session.unsupportedReason);
   // The focused recording can time out after the parallel session has already evaluated edits.
   if (stopped && ended?.evaluation === 'baseline_error' && ended.baseline?.status === 'timeout' &&
       session?.baseline?.status === 'passed') {

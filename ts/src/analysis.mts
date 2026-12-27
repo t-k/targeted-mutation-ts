@@ -2770,7 +2770,7 @@ export function prepareAnalysisFromTrace(project: string, files: string[] | unde
     configurable: true,
   });
   if (report.runner === 'vitest') {
-    report.timings = { ...options.comparisonPlan?.report.timings, recordingMs: 0 };
+    report.timings = { ...options.comparisonPlan?.report.timings, recordingMs: 0, recordingCopyMs: 0, recordingStartMs: 0 };
     report.capabilities = { operandRecording: !!recordedBaseline.trace, thresholdSynthesis: !!recordedBaseline.trace };
   }
   const allScopedSubjects = report.runner === 'vitest' ? subjects : selectScope(root, files, options).map(({ file }) => {
