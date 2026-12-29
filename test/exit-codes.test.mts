@@ -74,7 +74,7 @@ describe('exit codes of analyze', { concurrency: 3 }, () => {
   }));
 
   it('recording a baseline still reports its gaps with 2, and the run against it passes', () => withProject(project(subject, gapTest), async root => {
-    const baseline = join(root, 'baseline.json');
+    const baseline = join(root, 'new', 'baseline.json');
     assert.equal((await analyze(root, '--write-baseline', baseline)).status, 2);
     assert.ok(existsSync(baseline));
     const run = await analyze(root, '--baseline', baseline);
@@ -106,6 +106,17 @@ describe('exit codes of analyze', { concurrency: 3 }, () => {
     }
   });
 
+  it('rejects unwritable destinations before starting analysis', () => withProject(project(subject, gapTest), async root => {
+    const checkpoint = join(root, 'run.jsonl');
+    for (const flag of ['--json-out', '--sarif-out', '--write-baseline']) {
+      const run = await analyze(root, '--progress', '--checkpoint', checkpoint, flag, root);
+      assert.equal(run.status, 1, run.stderr);
+      assert.match(run.stderr, /EISDIR/);
+      assert.doesNotMatch(run.stderr, /Running baseline/);
+      assert.equal(existsSync(checkpoint), false, flag);
+    }
+  }));
+
   // The JSON report names the exit code, so it must not be left behind by a run that ends with another one.
   it('no report and no baseline is written when one of the outputs cannot be', () => withProject(project(subject, gapTest), async root => {
     const [json, sarif, baseline] = ['report.json', 'report.sarif', 'baseline.json'].map(name => join(root, name));
@@ -119,6 +130,10 @@ describe('exit codes of analyze', { concurrency: 3 }, () => {
       assert.match(run.stderr, /EISDIR|ENOTDIR|EEXIST/);
       assert.deepEqual([json, sarif, baseline].filter(output => existsSync(output)), [], `${flag} ${path}`);
     }
+    const nested = join(root, 'reports', 'baseline.json');
+    const conflict = await analyze(root, '--json-out', join(root, 'reports'), '--write-baseline', nested);
+    assert.equal(conflict.status, 1, conflict.stderr);
+    assert.equal(existsSync(nested), false);
     // What an earlier run has written stays, too.
     writeFileSync(json, 'earlier');
     assert.equal((await analyze(root, '--json-out', json, '--sarif-out', join(root, 'taken'))).status, 1);
@@ -134,7 +149,7 @@ describe('exit codes of analyze', { concurrency: 3 }, () => {
   }));
 
   it('all outputs of one run are written, over existing files and into new directories', () => withProject(project(subject, gapTest), async root => {
-    const [json, sarif, baseline, todos] = ['new/report.json', 'report.sarif', 'baseline.json', 'new/todos/gaps.test.mjs'].map(name => join(root, name));
+    const [json, sarif, baseline, todos] = ['new/report.json', 'report.sarif', 'new/baseline.json', 'new/todos/gaps.test.mjs'].map(name => join(root, name));
     writeFileSync(sarif, 'x'.repeat(100_000));
     const run = await analyze(root, '--json-out', json, '--sarif-out', sarif, '--write-baseline', baseline, '--emit-todos', todos);
     assert.equal(run.status, 2, run.stderr);
@@ -292,7 +307,6 @@ describe('exit codes of analyze', { concurrency: 3 }, () => {
   ), async root => {
     // The report cannot be written to a directory, so the interrupted run ends with an error.
     const output = join(root, 'report.json');
-    mkdirSync(output);
     const ready = join(root, 'ready');
     const child = spawn(process.execPath, [cli, 'analyze', root, '--runner', 'node', '--json-out', output],
       { env: { ...process.env, TMT_READY: ready }, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -303,6 +317,8 @@ describe('exit codes of analyze', { concurrency: 3 }, () => {
       const deadline = Date.now() + 30_000;
       while (!existsSync(ready) && child.exitCode === null && Date.now() < deadline) await pause(20);
       assert.ok(existsSync(ready), stderr);
+      // The destination can become unwritable after preflight.
+      mkdirSync(output);
       child.kill('SIGTERM');
       assert.equal(await closed, 143, stderr);
       assert.match(stderr, /EISDIR/);

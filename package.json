@@ -1,6 +1,6 @@
 {
   "name": "targeted-mutation",
-  "version": "0.21.1",
+  "version": "0.22.0",
   "description": "Find the tests a JavaScript or TypeScript suite is missing by trying small, targeted source edits against it.",
   "keywords": [
     "mutation-testing",
@@ -74,6 +74,7 @@
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@types/node": "^24.10.0",
     "pulsec": "^0.10.2",
+    "smol-toml": "1.9.1",
     "typescript-7": "npm:typescript@^7.1.2",
     "vitest": "4.1.12",
     "yuku-parser": "0.19.0"

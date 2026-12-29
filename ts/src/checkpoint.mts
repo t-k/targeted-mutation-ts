@@ -2,7 +2,8 @@ import { DEFAULT_CONTROL_BATCH_MAX, resolveControlBatchLimit } from './trial-con
 import { resolveVitestRecordingRoute } from './comparison-handoff.mjs';
 import { createHash } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync, truncateSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { canonicalOutputKeys, pathKey, PROTECTED_OUTPUT_NAME_RE, SOURCE_OR_TEST_EXT_RE } from './output-files.mjs';
 import type { ByteSpan, DiagnosticRecord, ScopeSubject, SourceLocation } from './types.mjs';
 import { canonicalPath, copyPathIsExcluded, isLinkedWorktree, nestedWorktreeOf, resolveCopyExclusions, resolveCopyInclusions } from './vitest.mjs';
 
@@ -98,76 +99,38 @@ function toolVersion(): string {
   return cachedToolVersion!;
 }
 
-const normalizePathKey = (value: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? value.toLowerCase() : value);
-const PROTECTED_INPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright|e2e)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
-const SOURCE_OR_TEST_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
-
-function addProtectedPath(set: Set<string>, inodes: Set<string>, fullPath: string): void {
-  set.add(normalizePathKey(fullPath));
-  const st = statSync(fullPath, { throwIfNoEntry: false });
-  if (st?.isFile()) inodes.add(`${st.dev}:${st.ino}`);
-  if (existsSync(fullPath)) {
-    try {
-      set.add(normalizePathKey(canonicalPath(fullPath)));
-    } catch {
-      // Ignore unreadable path.
-    }
-  }
-}
-
 function resolveOutputPathKeys(options: CheckpointOptions = {}, targets: CheckpointTarget[] = [], root: string | null = null): Set<string> {
   const protectedKeys = new Set<string>();
-  const protectedInodes = new Set<string>();
+  const addProtectedPath = (path: string) => {
+    for (const key of canonicalOutputKeys(path)) protectedKeys.add(key);
+  };
   if (root && existsSync(root)) {
     const canonicalRoot = canonicalPath(root);
     for (const target of targets ?? []) {
-      if (target?.file) addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, target.file));
+      if (target?.file) addProtectedPath(resolve(canonicalRoot, target.file));
     }
     for (const testFile of options.test ?? []) {
-      if (testFile) addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, testFile));
+      if (testFile) addProtectedPath(resolve(canonicalRoot, testFile));
     }
     for (const optKey of ['config', 'tsconfig', 'spec'] as const) {
       const optVal = options[optKey];
       if (typeof optVal === 'string' && optVal.trim()) {
-        addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, optVal));
+        addProtectedPath(resolve(canonicalRoot, optVal));
       }
     }
     for (const extraFile of normalizeDeclaredList(options['checkpoint-file'] ?? options.checkpointFiles)) {
-      addProtectedPath(protectedKeys, protectedInodes, resolve(canonicalRoot, extraFile));
+      addProtectedPath(resolve(canonicalRoot, extraFile));
     }
   }
   const keys = new Set<string>();
   for (const flag of ['checkpoint', 'json-out', 'sarif-out', 'write-baseline']) {
     const raw = options[flag];
     if (typeof raw !== 'string' || !raw.trim()) continue;
-    const abs = resolve(raw);
-    const baseName = abs.split(/[\\/]/).at(-1) ?? '';
-    if (PROTECTED_INPUT_NAME_RE.test(baseName) || SOURCE_OR_TEST_EXT_RE.test(baseName)) {
+    const baseName = basename(raw);
+    if (PROTECTED_OUTPUT_NAME_RE.test(baseName) || SOURCE_OR_TEST_EXT_RE.test(baseName)) {
       throw new Error(`Refusing to use project input file as --${flag} output: ${raw}`);
     }
-    const outStat = statSync(abs, { throwIfNoEntry: false });
-    if (outStat?.isFile() && protectedInodes.has(`${outStat.dev}:${outStat.ino}`)) {
-      throw new Error(`Refusing to use analysis input file as --${flag} output: ${raw}`);
-    }
-    const candidates = [abs];
-    if (existsSync(abs)) {
-      try {
-        candidates.push(canonicalPath(abs));
-      } catch {
-        // Ignore unreadable paths; lexical absolute path is already checked.
-      }
-    } else {
-      const parent = dirname(abs);
-      if (existsSync(parent)) {
-        try {
-          candidates.push(resolve(canonicalPath(parent), relative(parent, abs)));
-        } catch {
-          // Ignore unreadable parent.
-        }
-      }
-    }
-    for (const candidate of candidates) {
-      const key = normalizePathKey(candidate);
+    for (const key of canonicalOutputKeys(raw)) {
       if (protectedKeys.has(key)) {
         throw new Error(`Refusing to use analysis input file as --${flag} output: ${raw}`);
       }
@@ -205,7 +168,7 @@ function collectProjectContextFiles(
     if (entry.isDirectory() && (CONTEXT_TOOL_STATE_DIRS.has(entry.name) ||
         (entry.name === 'coverage' && (dir === root || existsSync(resolve(dir, 'package.json')))))) continue;
     const full = resolve(dir, entry.name);
-    if (ignoredOutputs.has(normalizePathKey(full))) continue;
+    if (ignoredOutputs.has(`path:${pathKey(full)}`)) continue;
     if (copyPathIsExcluded(root, full, exclusions, inclusions)) continue;
     // Not in the copy either (see `nestedWorktreeOf`): work in another checkout does not change this campaign.
     if (entry.isDirectory() && isLinkedWorktree(full) && nestedWorktreeOf(root, full, inclusions)) continue;
@@ -343,8 +306,15 @@ export function computeCampaignContextDetails(
   const filesHash = createHash('sha256').update(sourceHash).update('\0').update(fixtureHash).digest('hex');
   const envHash = hashEnvKeys(declaredEnvKeys, env);
 
-  const controlBatch = resolveControlBatchLimit(env);
+  const afterFailedTrial = options['after-failed-trial'] ?? options.afterFailedTrial;
+  const controlBatch = afterFailedTrial ? 1 : resolveControlBatchLimit(env);
   const optionsPayload = JSON.stringify({
+    // Earlier Vitest sessions could publish controlled answers before the round was accepted.
+    ...((options.runner ?? 'vitest') === 'vitest' ? { acceptedRounds: true } : {}),
+    // Older checkpoints did not distinguish these trial conditions, even when a hook was active.
+    afterFailedTrial: afterFailedTrial || null,
+    fastCheckSeed: env.TMT_FAST_CHECK_SEED ? Number(env.TMT_FAST_CHECK_SEED) : null,
+    fastCheckShrink: ['1', 'true'].includes(env.TMT_FAST_CHECK_SHRINK ?? ''),
     ...((options.runner ?? 'vitest') === 'vitest' && controlBatch !== DEFAULT_CONTROL_BATCH_MAX ? { controlBatch } : {}),
     // Another release can generate or decide the same edit differently, so its outcomes are not reused.
     toolVersion: toolVersion(),
@@ -449,6 +419,8 @@ export function openCheckpoint(path: string, context: string, metadata: Checkpoi
         } else if (parsed.event === 'campaign_started' && typeof parsed.context === 'string') {
           logContext = parsed.context;
           logMetadata = parsed.metadata ?? null;
+        } else if (parsed.event === 'outcome_retracted' && parsed.context === context) {
+          candidateOutcomes.delete(parsed.key);
         } else if (parsed.event === 'outcome' && typeof parsed.key === 'string' && parsed.context === context &&
             parsed.outcome && REUSABLE_STATUSES.has(parsed.outcome.status)) {
           // Each line names the context it was produced under. Another run sharing the file may still append
@@ -563,6 +535,15 @@ export function openCheckpoint(path: string, context: string, metadata: Checkpoi
       recordedKeys.add(key);
       recorded++;
       return true;
+    },
+    // A late Vitest round failure invalidates the affected live verdicts. Keep the log
+    // append-only so a retry can record a new outcome without rewriting unrelated keys.
+    retract(key: string): void {
+      if (!recordedKeys.has(key)) return;
+      appendFileSync(path, JSON.stringify({ event: 'outcome_retracted', key, context }) + '\n', 'utf8');
+      stored.delete(key);
+      recordedKeys.delete(key);
+      recorded--;
     },
     complete() {
       appendFileSync(path, JSON.stringify({ event: 'campaign_completed', context }) + '\n', 'utf8');

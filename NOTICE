@@ -5,6 +5,8 @@ This product is licensed under the Apache License, Version 2.0.
 
 The main package includes the TypeScript compiler and a syntax parser generated from it (Copyright Microsoft Corporation, Apache License 2.0). The license and third-party notices are in build/typescript/ and build/typescript-syntax/.
 
+The main package includes smol-toml (Copyright (c) Squirrel Chat et al., BSD-3-Clause). Its license is in build/smol-toml/LICENSE.
+
 The platform packages (@targeted-mutation/tmt-<os>-<cpu>) contain an
 executable linked with the Lean 4 runtime and the libraries it bundles,
 including GMP (LGPL-3.0-or-later or GPL-2.0-or-later) and libuv (MIT).

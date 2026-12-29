@@ -1064,6 +1064,27 @@
       "violates": "PlanGrantedOnce"
     },
     {
+      "cfg": "VitestLiveCheckpointNoAck.cfg",
+      "module": "VitestLiveCheckpoint.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "DurableBeforeNextRound"
+    },
+    {
+      "cfg": "VitestLiveCheckpointPremature.cfg",
+      "module": "VitestLiveCheckpoint.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "NoUnacceptedReuse"
+    },
+    {
+      "cfg": "VitestLiveCheckpointWaitForChunk.cfg",
+      "module": "VitestLiveCheckpoint.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "WarmChunkDurable"
+    },
+    {
       "cfg": "VitestLiveCheckpointResultFirstBefore.cfg",
       "module": "VitestLiveCheckpoint.tla",
       "expect": "violation",
@@ -1082,6 +1103,26 @@
       "expect": "violation",
       "deadlock": true,
       "violates": "FrozenEvidence"
+    },
+    {
+      "cfg": "ProgressLog.cfg",
+      "module": "ProgressLog.tla",
+      "expect": "pass",
+      "deadlock": true
+    },
+    {
+      "cfg": "ProgressLogDropTail.cfg",
+      "module": "ProgressLog.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "OutputPrefix"
+    },
+    {
+      "cfg": "ProgressLogSkipBad.cfg",
+      "module": "ProgressLog.tla",
+      "expect": "violation",
+      "deadlock": true,
+      "violates": "OutputPrefix"
     }
   ]
 }

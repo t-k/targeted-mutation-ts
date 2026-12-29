@@ -1,0 +1,4 @@
+Mode: serial, workerEnv, globalSetup, parallel
+Signal: SIGINT, SIGTERM, SIGKILL
+Batch: 1, 4
+Hold: trial, collection

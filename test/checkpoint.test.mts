@@ -36,6 +36,26 @@ describe('--checkpoint durable JSONL resume', () => {
     }
   });
 
+  it('withdraws only this run’s rejected answers and accepts their replacements', t => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'tmt-ckpt-reject-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = resolve(dir, 'checkpoint.jsonl');
+    openCheckpoint(file, 'ctx').record('cached', { status: 'killed' });
+    const store = openCheckpoint(file, 'ctx');
+    store.record('retry', { status: 'survived' });
+    store.retract('cached');
+    store.retract('retry');
+    store.retract('retry');
+    assert.equal(store.recorded, 0);
+    assert.equal(store.has('retry'), false);
+    const resumed = openCheckpoint(file, 'ctx');
+    assert.equal(resumed.reused, 1);
+    assert.equal(resumed.get('cached').status, 'killed');
+    assert.equal(resumed.record('retry', { status: 'killed' }), true);
+    appendFileSync(file, JSON.stringify({ event: 'outcome_retracted', key: 'retry', context: 'other' }) + '\n');
+    assert.equal(openCheckpoint(file, 'ctx').get('retry').status, 'killed');
+  });
+
   it('recovers safely from a truncated trailing JSONL line after a simulated crash', () => {
     const dir = mkdtempSync(resolve(tmpdir(), 'tmt-ckpt-crash-'));
     try {

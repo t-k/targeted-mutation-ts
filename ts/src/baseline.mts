@@ -1401,21 +1401,25 @@ function* readPriorReports(paths: string[], root: string | null) {
   }
 }
 
+function addPriorKills(map: Map<string, PriorKilledEntry>, filePath: string, parsed: BaselineReport, unchanged: (file: string) => boolean): void {
+  for (const mutant of parsed.mutants!) {
+    if (mutant?.status !== 'killed') continue;
+    const relFile = normalizePosixPath(mutant.location?.file ?? '');
+    if (!unchanged(relFile)) continue;
+    const entry: PriorKilledEntry = {
+      tests: Array.isArray(mutant.tests) ? mutant.tests : undefined,
+      source: filePath,
+    };
+    for (const key of priorKilledKeysForMutant(mutant)) {
+      if (!map.has(key)) map.set(key, entry);
+    }
+  }
+}
+
 export function loadKilledMutantsFromReports(paths: string[] = [], { root = null }: { root?: string | null } = {}): Map<string, PriorKilledEntry> {
   const map = new Map<string, PriorKilledEntry>();
   for (const { filePath, parsed, unchanged } of readPriorReports(paths, root)) {
-    for (const mutant of parsed.mutants!) {
-      if (mutant?.status !== 'killed') continue;
-      const relFile = normalizePosixPath(mutant.location?.file ?? '');
-      if (!unchanged(relFile)) continue;
-      const entry: PriorKilledEntry = {
-        tests: Array.isArray(mutant.tests) ? mutant.tests : undefined,
-        source: filePath,
-      };
-      for (const key of priorKilledKeysForMutant(mutant)) {
-        if (!map.has(key)) map.set(key, entry);
-      }
-    }
+    addPriorKills(map, filePath, parsed, unchanged);
   }
   return map;
 }
@@ -1495,10 +1499,12 @@ function mergePinnedSurvivors(entries: PriorSurvivorEntry[]): PriorSurvivorEntry
 
 // Survivors of the `--skip-killed-from` reports, by place: the edits that survived there and the gaps reported
 // for them. The first report with survivors at a place wins.
-export function loadPriorSurvivorsFromReports(paths: string[] = [], { root = null }: { root?: string | null } = {}): Map<string, PriorSurvivorEntry> {
+export function loadPriorSurvivorsFromReports(paths: string[] = [], { root = null, killed }: { root?: string | null; killed?: Map<string, PriorKilledEntry> } = {}): Map<string, PriorSurvivorEntry> {
   const map = new Map<string, PriorSurvivorEntry>();
   const pinned = new Set<string>();
   for (const { filePath, parsed, unchanged } of readPriorReports(paths, root)) {
+    // Read each input once, including non-seekable process substitutions.
+    if (killed) addPriorKills(killed, filePath, parsed, unchanged);
     const found = new Map<string, { source: string; mutants: BaselineMutant[]; diagnostics: BaselineDiagnostic[] }>();
     for (const mutant of parsed.mutants!) {
       const observed = recordsPinnedBoundary(parsed, mutant);

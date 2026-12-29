@@ -1,5 +1,6 @@
 import { readExtrasReplyFile, writeAtomicJson, type RecordingOutcome } from './comparison-handoff.mjs';
-import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, rmSync } from 'node:fs';
+import { followJsonl } from './progress-log.mjs';
+import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire, enableCompileCache } from 'node:module';
 import { relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -43,6 +44,7 @@ interface SessionInput {
   workerRunner: string;
   output: string;
   temporary: string;
+  checkpointAck?: string;
   isolatedTrials?: boolean;
   concurrency?: number;
   workerEnv?: boolean;
@@ -189,6 +191,19 @@ const { workspace, originalRoot, config, files, selectedSpecs, mutants, setup, w
 const grantDeadline = createDeadlineGrant(deadlineExtensionFile);
 const destination = resolve(temporary, 'coverage.jsonl');
 const record = (event: Record<string, unknown>): void => appendFileSync(output, JSON.stringify(event) + '\n');
+// The parent owns the checkpoint. Do not start the next round on this lane until
+// every verdict through this position in the shared session log is on disk.
+let checkpointRound = 0;
+async function waitForCheckpoint(): Promise<void> {
+  if (!input.checkpointAck) return;
+  const round = ++checkpointRound;
+  record({ checkpointRound: round });
+  while (!abortSession) {
+    if (existsSync(input.checkpointAck) && Number(readFileSync(input.checkpointAck, 'utf8')) >= round) return;
+    await new Promise(resolveAck => setTimeout(resolveAck, 10));
+  }
+}
+
 interface SessionLane {
   id: string;
   snapshot: SessionSnapshot | null;
@@ -283,28 +298,6 @@ async function extrasFromParent(mode: 'recorded' | 'fallback', waitMs?: number):
 
 const laneTimes = { trialRunMs: 0, controlRunMs: 0, cleanProbeMs: 0, freshRunMs: 0 };
 
-// Reads the lines appended since the last call, so a long trial log is never read twice.
-function follow(path: string): () => (WorkerEvent & Partial<typeof laneTimes>)[] {
-  let position = 0;
-  let rest = '';
-  return () => {
-    if (!existsSync(path)) return [];
-    const descriptor = openSync(path, 'r');
-    try {
-      const chunks = [];
-      const buffer = Buffer.alloc(65536);
-      for (let read; (read = readSync(descriptor, buffer, 0, buffer.length, position)) > 0; position += read) {
-        chunks.push(Buffer.from(buffer.subarray(0, read)));
-      }
-      const lines = (rest + Buffer.concat(chunks).toString('utf8')).split('\n');
-      rest = lines.pop() ?? '';
-      return lines.filter(Boolean).map(line => JSON.parse(line));
-    } finally {
-      closeSync(descriptor);
-    }
-  };
-}
-
 function filterSelectedSpecs(allSpecs: VitestSpec[]): VitestSpec[] {
   if (selectedSpecs?.length) return selectVitestSpecs(workspace, allSpecs, selectedSpecs);
   if (files.length) return selectExactVitestFiles(workspace, allSpecs, files);
@@ -372,7 +365,7 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
     const chosen = (lane.specs ?? []).filter((spec) => remaining[JSON.stringify([spec.project.name, spec.moduleId])]);
     if (!chosen.length) break;
     limitWorkers(lane, workers);
-    const read = follow(lane.events);
+    const read = followJsonl<WorkerEvent & Partial<typeof laneTimes>>(lane.events);
     const started = new Map<string, StartedTrial>();
     const pending = new Map<string, Map<string, number>>();
     const rollback = (module: string, count: number) => {
@@ -413,6 +406,7 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
           activeInWorker.delete(activeKey);
         }
       }
+      read.throwIfFailed();
       onTick?.();
       if (ended) break;
       stuck = [...started].find(([, entry]) => workerWatchdogExpired(entry, Date.now(), limit, runTimeout));
@@ -434,7 +428,8 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
       // passed their control.
       const stopped = new Set(round.filter(event => event.stop !== undefined || event.batchStop).map(event => event.module));
       const distrusted = new Set((lane.failedModules ?? []).filter((module: string) => !stopped.has(module)));
-      if (lane.snapshot && (lane.unhandled ?? 0) <= flagged) events.push(...annotateStops(round.filter(event => !distrusted.has(event.module))));
+      const trusted = lane.snapshot && (lane.unhandled ?? 0) <= flagged;
+      if (trusted) events.push(...annotateStops(round.filter(event => !distrusted.has(event.module))));
       break;
     }
     // A worker that hangs in the control run says nothing about the mutation, which then gets a fresh run.
@@ -442,13 +437,19 @@ async function runInThread(lane: SessionLane, plans: WorkerPlans, workers: numbe
     const elapsed = pending.get(module) ?? new Map<string, number>();
     const midBatch = !entry.control && elapsed.size > 0;
     const retry = midBatch || (entry.controlBatch?.length ?? 0) >= 2;
-    events.push(...annotateStops(round));
+    // The watchdog never saw a completed Vitest run. Keep stop information for scheduling,
+    // but leave the controlled answers to be retried. Only the watchdog can decide a timeout.
+    events.push(...annotateStops(round.filter(event => event.id === undefined)));
     if (retry) {
       if (midBatch) elapsed.set(entry.id, Date.now() - entry.at);
       rollback(module, elapsed.size);
-      events.push({ module, batchStop: entry.controlBatch ?? [...elapsed.keys()], batchElapsed: Object.fromEntries(elapsed), detail: midBatch ? 'mid-batch-hang' : 'batch-control-hang' });
+      const stopped = { module, batchStop: entry.controlBatch ?? [...elapsed.keys()], batchElapsed: Object.fromEntries(elapsed), detail: midBatch ? 'mid-batch-hang' : 'batch-control-hang' };
+      events.push(stopped);
+      onEvent?.(stopped);
     } else {
-      events.push({ module, id: entry.id, elapsed: Date.now() - entry.at, ...(entry.control ? { stuckControl: true } : { stuck: true }) });
+      const timeout = { module, id: entry.id, elapsed: Date.now() - entry.at, ...(entry.control ? { stuckControl: true } : { stuck: true }) };
+      events.push(timeout);
+      onEvent?.(timeout);
     }
     const answered = new Set(round.filter(event => event.id !== undefined).map(event => JSON.stringify([event.module, event.id])));
     const stopped = new Set(round.filter(event => event.stop !== undefined || event.batchStop).map(event => event.module));
@@ -922,6 +923,10 @@ try {
             }
             grantDeadline(probes * limit);
             const answered = await runInThread(lane, chunk, workers, limit, known[0], soloModules, sharedProjects, deadline, onWorkerEvent, onProgressTick ?? undefined);
+            // Only the answers retained after Vitest's module and unhandled-error checks can
+            // reach the session log, the partial report or the parent's checkpoint.
+            const before = streamedIds.size;
+            for (const event of answered) tryStreamSettled(event);
             events.push(...answered);
             hitLedger.note(answered, plans);
             // A clean probe can bring back a stopped edit from an earlier chunk.
@@ -935,14 +940,19 @@ try {
                 observedElapsed += event.elapsed;
                 observedPaid += (plansById.get(event.id)?.[event.module]?.[0]?.cost ?? 0) + 1;
               }
-              tryStreamSettled(event);
             }
+            if (streamedIds.size > before) await waitForCheckpoint();
             return answered;
           };
+          // Start with the runner's initial four-edit control window. Amortize worker
+          // startup on subsequent rounds without giving one worker the entire campaign.
+          const checkpointLimit = () => input.checkpointAck ? (observedPaid === 0 ? 4 : 32) : undefined;
           let remaining: WorkerPlans = step;
           if (!baselineTiming && observedPaid === 0 && lanes.length <= 1) {
             const timed = timedRound(step, { sliceMs: 2_000, workers: concurrency, startMs });
-            const answered = await runChunk(lanes[0], timed.plans, concurrency, Date.now() + timed.durationMs);
+            const initial = input.checkpointAck ? Object.fromEntries(Object.entries(timed.plans).slice(0, concurrency)
+              .map(([module, list]) => [module, list.slice(0, checkpointLimit())])) : timed.plans;
+            const answered = await runChunk(lanes[0], initial, concurrency, Date.now() + timed.durationMs);
             for (const event of withoutExplainedStops(answered)) if (event.stop !== undefined) restarts.set(event.module, 1);
             remaining = withoutMutations(unanswered(step, withoutExplainedStops(answered), 8), killed);
           }
@@ -992,7 +1002,7 @@ try {
               try {
                 await withWorkerGrant(acquireWorkers(lane.serial ? 1 : desired, 1), () => abortSession, releaseWorkers, async (granted, retain) => {
                   const { chunk, workers } = takeLaneChunk(remaining, killed, {
-                    rate: currentRate(), startMs, minBatchSize: controlBatchMax,
+                    rate: currentRate(), startMs, minBatchSize: controlBatchMax, maxEntries: checkpointLimit(),
                   }, wanted, granted);
                   if (!workers) return;
                   retain(workers);
@@ -1088,6 +1098,7 @@ try {
           freshQueue.push(entry);
         }
       }
+      if (persistedWarm > streamedIds.size && freshQueue.length) await waitForCheckpoint();
       const trialTimeoutSeconds = Math.max(1, Math.round(runTimeout / 1000));
       let freshDone = 0;
       let nextFreshIndex = 0;

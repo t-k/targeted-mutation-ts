@@ -1,0 +1,4 @@
+Scope: Top, Ts, Override
+Gate: True, False
+Foreign: None, Rust, Go, C, Kotlin, Swift, Python, Fstar
+Cli: Default, Enable, Disable

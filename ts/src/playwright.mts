@@ -1,3 +1,4 @@
+import { SessionProgress } from './progress-log.mjs';
 import { loadTypeScript } from './typescript-compiler.mjs';
 import { browserStartupHints } from './browser-diagnostics.mjs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -7,7 +8,7 @@ import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { latestTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatDurationEstimate, formatSessionFailure } from './cli-output.mjs';
+import { latestTrialDetail, createRemainingEta, formatBaselineElapsed, formatInitialEta, formatDurationEstimate, formatSessionFailure } from './cli-output.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { readProcessStartSignature } from './playwright-bridge.mjs';
 import { resolvePlaywrightConfig, warnCiDependentWebServer } from './playwright-config.mjs';
@@ -599,13 +600,6 @@ function playwrightOutcome(
   }
 }
 
-function readJsonlEvents(path: string): PlaywrightSessionEvent[] {
-  if (!existsSync(path)) return [];
-  const input = readFileSync(path, 'utf8');
-  const completeLines = input.split('\n').slice(0, -1);
-  return completeLines.filter(Boolean).map(line => JSON.parse(line) as PlaywrightSessionEvent);
-}
-
 function supervisePlaywrightSession(
   workspace: string,
   temp: string,
@@ -964,14 +958,12 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     list.push(mutant);
   }
   const persistedSessionIds = new Set<string>();
-  let liveOutputPath: string | null = null;
+  let liveProgress: SessionProgress<PlaywrightSessionEvent> | undefined;
   let liveSessionFinished = false;
-  const syncLiveCheckpoint = (currentEvents: PlaywrightSessionEvent[]) => {
-    if (!ckpt || !currentEvents?.length) return;
-    const base = currentEvents.find(event => event.baseline !== undefined)?.baseline;
-    if (base?.status !== 'passed') return;
-    if (!currentEvents.some(event => event.id !== undefined)) return;
-    const liveObserved = currentEvents.find(event => event.observed)?.observed ?? {};
+  const syncLiveCheckpoint = (progress: SessionProgress<PlaywrightSessionEvent>) => {
+    const currentEvents = progress.poll();
+    if (!ckpt || !currentEvents.length || progress.baselineEvent?.baseline?.status !== 'passed') return;
+    const liveObserved = progress.observed ?? {};
     for (const event of currentEvents) {
       if (event.id === undefined || persistedSessionIds.has(event.id)) continue;
       const group = mutantsBySessionId.get(event.id);
@@ -1009,7 +1001,8 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     await warnCiDependentWebServer(workspace, temp, { config: options.config, original: root });
     const manifest = resolve(temp, 'playwright-session.json');
     const output = resolve(temp, 'playwright-session.jsonl');
-    liveOutputPath = output;
+    const progress = new SessionProgress<PlaywrightSessionEvent>(output);
+    liveProgress = progress;
     const pidsFile = resolve(temp, 'pw-pids.jsonl');
     const extrasPath = resolve(temp, 'extras.json');
     const deadlineExtensionFile = resolve(temp, 'session-deadline.json');
@@ -1092,27 +1085,26 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     let lastReportAt = baselineStartedAt;
     let planReported = false;
     let trialsStartedAt = 0;
+    const remainingEta = createRemainingEta();
 
     let warnedControlFallback = false;
     const pollSession = ({ final = false } = {}) => {
       if (finished && !final) return;
       const now = Date.now();
-      const current = readJsonlEvents(output);
-      if (options.onProgress && !warnedControlFallback && current.some(event => event.controlFallback)) {
+      try {
+        syncLiveCheckpoint(progress);
+        progress.throwIfFailed();
+      } catch (error) {
+        checkpointError ??= error;
+        if (!finished && !sessionAbort.signal.aborted) sessionAbort.abort();
+        return;
+      }
+      if (options.onProgress && !warnedControlFallback && progress.controlFallback) {
         warnedControlFallback = true;
         options.onProgress('Warm session trials fell back to isolated runs (control-differs); consider --isolated-trials.');
       }
-      try {
-        syncLiveCheckpoint(current);
-      } catch (writeError) {
-        if (!finished && !sessionAbort.signal.aborted) {
-          checkpointError = writeError;
-          sessionAbort.abort();
-        }
-        return;
-      }
       if (!baselineDispatched) {
-        const baseEvent = current.find(event => event.baseline !== undefined);
+        const baseEvent = progress.baselineEvent;
         const base = baseEvent?.baseline;
         if (baseEvent && base) {
           baselineDispatched = true;
@@ -1155,16 +1147,10 @@ export async function analyzePlaywrightSession(project: string, files: string[],
         }
       }
       if (options.onProgress && baselineDispatched && extrasReady && totalExpected > 0) {
-        const sessionComplete = current.some(event => event.complete === true);
-        const planEvent = current.find(event => event.plan);
-        const detail = latestTrialDetail(current, mutantsBySessionId, extraLocations);
-        const doneEvents = current.filter(event => event.id !== undefined || event.extra !== undefined).length;
-        let latestProgress = 0;
-        for (const event of current) {
-          if (typeof event.progress?.completed === 'number' && event.progress.completed > latestProgress) {
-            latestProgress = event.progress.completed;
-          }
-        }
+        const sessionComplete = progress.complete;
+        const planEvent = progress.planEvent;
+        const detail = latestTrialDetail(progress.lastTrial ? [progress.lastTrial] : [], mutantsBySessionId, extraLocations);
+        const { recorded: doneEvents, completed: latestProgress } = progress;
         const provisionalCap = Math.max(0, totalExpected - 1);
         const done = Math.min(totalExpected, Math.max(doneEvents, Math.min(latestProgress, provisionalCap)));
         if (planEvent?.plan) {
@@ -1174,7 +1160,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
           const activeDone = Math.max(0, Math.min(activeTotal, doneEvents - settled));
           if (!planReported) {
             planReported = true;
-            trialsStartedAt = current.find(event => event.trialsStartedAt !== undefined)?.trialsStartedAt ?? now;
+            trialsStartedAt = progress.startedAt ?? now;
             lastReportAt = now;
             lastDone = doneEvents;
             // Derived edits are not in the session's plan; each is taken to cost as much as a planned one.
@@ -1187,7 +1173,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
             options.onProgress(`Settled ${settled} edit(s) from baseline coverage; running ${activeTotal} active trial(s)${activeEta}...`);
             if (activeTotal > 0 && (final || activeDone > 0)) {
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
-              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed${detail} (${elapsedSec}s elapsed${formatRemainingEta(now - trialsStartedAt, activeDone, activeTotal)})`);
+              options.onProgress(`Trials: ${activeDone}/${activeTotal} completed${detail} (${elapsedSec}s elapsed${remainingEta(now - trialsStartedAt, activeDone, activeTotal)})`);
             }
           } else if (activeTotal > 0) {
             const throttleMs = options.progressIntervalMs !== undefined
@@ -1200,7 +1186,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
               lastDone = doneEvents;
               lastReportAt = now;
               const elapsedSec = Math.max(1, Math.round((now - trialsStartedAt) / 1000));
-              const etaPart = formatRemainingEta(now - trialsStartedAt, activeDone, activeTotal);
+              const etaPart = remainingEta(now - trialsStartedAt, activeDone, activeTotal);
               options.onProgress(`Trials: ${activeDone}/${activeTotal} completed${detail} (${elapsedSec}s elapsed${etaPart})`);
             }
           }
@@ -1234,7 +1220,9 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     if (extrasError) throw extrasError;
     if (checkpointError) throw checkpointError;
 
-    const events = readJsonlEvents(output);
+    progress.poll();
+    progress.throwIfFailed();
+    const events = progress.events;
     const interrupted = Boolean(options.signal?.aborted);
     const unsupported = events.find(event => event.unsupportedSession)?.unsupportedSession;
     if (unsupported) {
@@ -1364,7 +1352,7 @@ export async function analyzePlaywrightSession(project: string, files: string[],
     include: options['copy-include'],
     onProgress: options.onProgress,
     onBeforeCleanup: () => {
-      if (!liveSessionFinished && liveOutputPath) syncLiveCheckpoint(readJsonlEvents(liveOutputPath));
+      if (!liveSessionFinished && liveProgress) syncLiveCheckpoint(liveProgress);
     },
   });
 }

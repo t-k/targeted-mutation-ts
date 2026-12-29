@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chunkRetries, withWorkerGrant, laneCount, takeLaneChunk, takeNextChunk, type WorkerPlans } from '../src/standard-plan.mjs';
+import { chunkRetries, withWorkerGrant, laneCount, takeLaneChunk, takeNextChunk } from '../src/standard-plan.mjs';
+import type { WorkerPlans } from '../ts/src/standard-plan.mts';
 
 const entry = (id: string, cost = 9) => ({ id, cost, tests: ['t'], hits: 1, hitLimit: 1, static: false });
 const options = { rate: 1, startMs: () => 30, targetChunkMs: 50, minBatchSize: 8, maxFiles: 1 };
@@ -110,7 +111,15 @@ test('a throwing lane aborts before its release can start a waiting chunk', asyn
 test('one lane takes every file in one pass within its worker grant', () => {
   const remaining = Object.fromEntries(['a', 'b', 'c'].map(id => [id, Array.from({ length: 20 }, () => entry(id, 500))]));
   const { chunk, workers } = takeLaneChunk(remaining, new Set(), options, 1, 2);
-  assert.deepEqual(Object.values(chunk).map(list => list.length), [20, 20, 20]);
+  assert.deepEqual(Object.values<WorkerPlans[string]>(chunk).map(list => list.length), [20, 20, 20]);
   assert.deepEqual(remaining, {});
+  assert.equal(workers, 2);
+});
+
+test('a checkpoint round bounds both files and edits without losing the rest of the queue', () => {
+  const remaining = Object.fromEntries(['a', 'b', 'c'].map(id => [id, Array.from({ length: 20 }, (_, i) => entry(id + i, 500))]));
+  const { chunk, workers } = takeLaneChunk(remaining, new Set(), { ...options, maxEntries: 4 }, 1, 2);
+  assert.deepEqual(Object.values<WorkerPlans[string]>(chunk).map(list => list.length), [4, 4]);
+  assert.deepEqual(Object.values(remaining).map(list => list.length), [16, 16, 20]);
   assert.equal(workers, 2);
 });

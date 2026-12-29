@@ -128,6 +128,15 @@ try {
   mkdirSync(join(installed, 'node_modules/unrelated'), { recursive: true });
   const entry = join(installed, 'bin/tmt.mjs');
   assert.match(run(process.execPath, [entry, '--help']), /^Usage: targeted-mutation /);
+  // Only the private parser is available before installing the test runners.
+  assert.ok(existsSync(join(installed, 'build/smol-toml/index.cjs')));
+  const configured = join(cwd, 'configured');
+  mkdirSync(configured);
+  writeFileSync(join(configured, 'tmt.toml'), '[ts]\nrunner = "node"\nfiles = ["gate.js"]\n');
+  writeFileSync(join(configured, 'gate.js'), 'export const gate = n => n > 2;');
+  const preview = JSON.parse(run(process.execPath, [entry, 'analyze', 'configured', '--list', '--format', 'json']));
+  assert.equal(preview.runner, 'node');
+  assert.equal(preview.extraction[0].file, 'gate.js');
   writeFileSync(join(cwd, 'broad.ts'), 'export const a = {}; export const b = a <number>().value < 2;');
   const hook = join(cwd, 'reject-full-parser.mjs');
   writeFileSync(hook, `import { registerHooks } from 'node:module';

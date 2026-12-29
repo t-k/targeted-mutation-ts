@@ -20,9 +20,28 @@ export function editDistance(a: string, b: string): number {
   return dp[m][n];
 }
 
-export function formatRemainingEta(elapsedMs: number, done: number, total: number): string {
+export function formatRemainingEta(elapsedMs: number, done: number, total: number, rate?: number): string {
   if (done <= 0 || done >= total || elapsedMs <= 0) return '';
-  return `, ~${Math.max(1, Math.round(elapsedMs / done * (total - done) / 1000))}s remaining`;
+  const perSecond = rate ?? done * 1000 / elapsedMs;
+  return `, ~${Math.max(1, Math.round((total - done) / perSecond))}s remaining`;
+}
+
+// Each scheduler owns its throughput history. Group bursts of concurrent completions into
+// samples spanning at least a second, and include idle time in the next completion sample.
+export function createRemainingEta() {
+  let previousMs = 0;
+  let previousDone = 0;
+  let rate: number | undefined;
+  return (elapsedMs: number, done: number, total: number): string => {
+    const span = elapsedMs - previousMs;
+    if (done > previousDone && span >= 1000) {
+      const sample = (done - previousDone) * 1000 / span;
+      rate = rate === undefined ? sample : 0.7 * rate + 0.3 * sample;
+      previousMs = elapsedMs;
+      previousDone = done;
+    }
+    return formatRemainingEta(elapsedMs, done, total, rate);
+  };
 }
 
 function omissionNote(rows: FunctionSummaryRow[] & { omittedKilled?: number }): string {
@@ -320,7 +339,7 @@ Scope (analyze):
                                 Enabled automatically when strictNullChecks is active; use --no-type-check to disable.
   --no-type-check               Disable automatic TypeScript type-based nullish suppression (or "typeCheck": false).
   --tsconfig FILE               Explicit tsconfig.json path for --type-check (defaults to nearest per file / references).
-  --no-config                   Ignore targeted-mutation.config.{json,mjs} and package.json#targetedMutation.
+  --no-config                   Ignore tmt.toml, targeted-mutation.config.{json,mjs} and package.json#targetedMutation.
   --progress                    Print progress updates to stderr (automatic with --audit).
   --quiet, --no-progress        Suppress progress updates, including during --audit.
 

@@ -66,8 +66,13 @@ function packMain() {
     const compiler = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
     if (JSON.parse(readFileSync(join(compiler, 'package.json'), 'utf8')).version !== '6.0.3') throw new Error('Packing requires TypeScript 6.0.3');
     cpSync(compiler, join(staging, 'build/typescript'), { recursive: true });
+    const parser = createRequire(import.meta.url).resolve('smol-toml');
+    const toml = join(staging, 'build/smol-toml');
+    mkdirSync(toml, { recursive: true });
+    copyFileSync(parser, join(toml, 'index.cjs'));
+    copyFileSync(join(dirname(parser), '../LICENSE'), join(toml, 'LICENSE'));
     for (const file of manifest.files) {
-      if (file === syntax || file === 'build/typescript/') continue;
+      if (file === syntax || file === 'build/typescript/' || file === 'build/smol-toml/') continue;
       const target = join(staging, file);
       mkdirSync(dirname(target), { recursive: true });
       cpSync(resolve(file), target, { recursive: true });

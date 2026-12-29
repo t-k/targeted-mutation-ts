@@ -19,7 +19,7 @@ export function mainManifest(root: PackageManifest): PackageManifest & { files: 
   const { typescript: _compiler, ...runtime } = (dependencies ?? {}) as Record<string, string>;
   return {
     ...published,
-    files: [...(root.files ?? []), 'build/typescript/'],
+    files: [...(root.files ?? []), 'build/typescript/', 'build/smol-toml/'],
     ...(Object.keys(runtime).length ? { dependencies: runtime } : {}),
     optionalDependencies: Object.fromEntries(supportedTargets.map((target: string) => {
       const [platform, arch] = target.split('-');

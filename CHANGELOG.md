@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.22.0
+
+### Changed
+
+- The CLI now reads project-root `tmt.toml`. Put TypeScript options under `[ts]` and move language-specific defaults into their respective language tables. Unknown top-level options or multiple active configuration sources cause an error. Use `--no-config` to skip project configuration.
+- Existing checkpoints are invalidated once because the campaign fingerprint now covers trial hooks and fast-check settings. Vitest also distinguishes checkpoints written after round validation. Resume with the same `--checkpoint` path to start a fresh campaign.
+- Output checks now reject aliases of copied sources, tests and configuration files, including files outside the selected scope. To refresh a JSON report in place, give `--skip-killed-from` and `--json-out` the same path.
+
+### Fixed
+
+- Vitest saves warm verdicts after each accepted round. Interrupting a later round keeps earlier results and leaves its unconfirmed edits unevaluated for the next run.
+- Output checks and checkpoint exclusions now follow directory links before resolving `..`. Linux process substitution works for baseline and prior-report inputs.
+
 ## 0.21.1
 
 ### Fixed

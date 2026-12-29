@@ -4,7 +4,7 @@ import { analyzeNodeAsync, collectComparisons, nodeBaselineError, baselineRunSym
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, selectSampledPriorIds } from './baseline.mjs';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
-import { formatTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
+import { formatTrialDetail, createRemainingEta, formatBaselineElapsed, formatInitialEta } from './cli-output.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { extract } from './extract.mjs';
 import { inParallel } from './in-parallel.mjs';
@@ -998,7 +998,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       if (result.status !== 'unevaluated') options.checkpointStore.record(checkpointKeyForTrial(trial), result, gap ?? undefined);
     }
     done++;
-    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
+    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${remainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
   };
 
   const runNonComparison = async ({ mutant, cov, isAuditIgnore }: (typeof nonCompTasks)[number], lane?: RewriteLane) => {
@@ -1054,7 +1054,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
       }
     }
     done++;
-    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
+    options.onProgress?.(`Mutants: ${done}/${totalActive} completed${formatTrialDetail(trial.site.location, status, durationMs)}${remainingEta(Date.now() - trialsStartedAt, done, totalActive)}`);
   };
 
   // One queue, so that no lane waits for the last comparison trial before the other edits start.
@@ -1063,6 +1063,7 @@ export async function analyzeNodeInstrumentedAsync(project: string, files: strin
     ...nonCompTasks.map(task => (lane?: RewriteLane) => runNonComparison(task, lane)),
   ];
   const trialsStartedAt = Date.now();
+  const remainingEta = createRemainingEta();
   const lanes: RewriteLane[] = [];
   const stopWorkers = () => { void persistent?.close(); };
   options.signal?.addEventListener('abort', stopWorkers, { once: true });

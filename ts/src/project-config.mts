@@ -1,4 +1,5 @@
 import { editDistance } from './cli-output.mjs';
+import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { existsSync, globSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -9,6 +10,7 @@ import { assertValidConfig, isPlainObject, RUNNER_SECTION_KEYS, sanitizeText, ty
 import { workerEnvFromConfig } from './worker-env.mjs';
 
 const GLOB_CHARS = /[*?[\]{]/;
+const CONFIG_TOML = 'tmt.toml';
 const CONFIG_JSON = 'targeted-mutation.config.json';
 const CONFIG_MJS = 'targeted-mutation.config.mjs';
 const CONFIG_PACKAGE = 'package.json#targetedMutation';
@@ -79,9 +81,18 @@ function isRelativeInsideCurrentDir(rawPath: unknown): boolean {
 const PROJECT_CONFIG_FILE_RE = /^(?:vite|vitest|playwright|e2e|stryker)(?:\.[^.]+)*\.config\.[cm]?[jt]s$/i;
 const TEST_FILE_RE = /\.(?:test|spec|e2e)\.[cm]?[jt]sx?$/i;
 
-function hasProjectConfigMarkers(dir: string): boolean {
+function hasProjectConfigMarkers(dir: string, noConfig = false): boolean {
   for (const marker of ['package.json', 'tsconfig.json', CONFIG_JSON, CONFIG_MJS]) {
     if (existsSync(resolve(dir, marker))) return true;
+  }
+  const toml = resolve(dir, CONFIG_TOML);
+  if (!noConfig && existsSync(toml)) {
+    try {
+      if (Object.keys(projectTomlDocument(readFileSync(toml, 'utf8'))).length) return true;
+    } catch {
+      // Let the loader report invalid TOML unless --no-config bypasses it.
+      return true;
+    }
   }
   try {
     for (const entry of readdirSync(dir)) {
@@ -98,8 +109,8 @@ function hasProjectConfigMarkers(dir: string): boolean {
   return false;
 }
 
-function hasProjectMarkers(dir: string): boolean {
-  if (hasProjectConfigMarkers(dir)) return true;
+function hasProjectMarkers(dir: string, noConfig = false): boolean {
+  if (hasProjectConfigMarkers(dir, noConfig)) return true;
   for (const marker of ['test', 'tests', 'e2e', '__tests__']) {
     if (existsSync(resolve(dir, marker))) return true;
   }
@@ -125,7 +136,7 @@ function lexicalRelativeInsideRoot(root: string, rawPath: string): string | null
 
 // Resolve `analyze [PROJECT] [FILE...]` positionals so file paths, globs, negated patterns,
 // and non-project subdirectories inside the current project automatically default PROJECT to ".".
-export function resolveAnalyzePositionals(positionals: string[] = [], cwd = '.'): { project: string; files: string[] } {
+export function resolveAnalyzePositionals(positionals: string[] = [], cwd = '.', noConfig = false): { project: string; files: string[] } {
   if (!positionals.length) return { project: '.', files: [] };
   const [first, ...rest] = positionals;
   if (first === '.' || first === './' || first === '.\\') {
@@ -165,7 +176,7 @@ export function resolveAnalyzePositionals(positionals: string[] = [], cwd = '.')
     // For relative paths, keep lexical inside-cwd detection so symlinks escaping the project root are
     // still routed through `inside()` validation rather than accepted as standalone project roots.
     const dirInsideCwd = isAbsolute(first) ? canonicalInsideCwd : isInsideCwd(first);
-    if (dirInsideCwd && !hasProjectConfigMarkers(firstCanonical) && hasProjectMarkers(cwdRoot)) {
+    if (dirInsideCwd && !hasProjectConfigMarkers(firstCanonical, noConfig) && hasProjectMarkers(cwdRoot, noConfig)) {
       const isInsideFirst = (candidatePath: string): boolean => {
         const relToFirst = relative(firstCanonical, candidatePath);
         return Boolean(relToFirst) && !isAbsolute(relToFirst) && relToFirst !== '..' && !relToFirst.startsWith('..' + sep);
@@ -187,7 +198,7 @@ export function resolveAnalyzePositionals(positionals: string[] = [], cwd = '.')
     }
     return { project: first, files: rest };
   }
-  if (isInsideCwd(first) && (hasGlobPattern(first) || (SOURCE_FILE_EXT.test(first) && hasProjectMarkers(cwdRoot)))) {
+  if (isInsideCwd(first) && (hasGlobPattern(first) || (SOURCE_FILE_EXT.test(first) && hasProjectMarkers(cwdRoot, noConfig)))) {
     return { project: '.', files: positionals };
   }
   return { project: first, files: rest };
@@ -469,7 +480,8 @@ export function validateAndExpandInputs(project: string, files: string[] = [], o
     );
   }
   const root = canonicalPath(project);
-  if (!files.length && isRelativeInsideCurrentDir(project) && !hasProjectMarkers(root) && hasProjectMarkers(canonicalPath('.'))) {
+  const noConfig = options['no-config'] === true;
+  if (!files.length && isRelativeInsideCurrentDir(project) && !hasProjectMarkers(root, noConfig) && hasProjectMarkers(canonicalPath('.'), noConfig)) {
     const cleanProject = sanitizeText(project);
     throw new Error(
       `Directory "${cleanProject}" has no package.json, runner config, or test directory.\n` +
@@ -681,15 +693,63 @@ function parseConfigJson(text: string): unknown {
   }
 }
 
-// Load project defaults from `targeted-mutation.config.json`, `targeted-mutation.config.mjs`,
-// or `package.json`'s `targetedMutation` field.
-// When `allowCodeConfig` is false (e.g. `--list`), only data-only JSON configs are loaded.
+const FOREIGN_TABLES = new Set(['rust', 'go', 'c', 'kotlin', 'swift', 'python', 'fstar']);
+
+function projectTomlDocument(text: string): ProjectConfigRecord {
+  // The published CLI carries the parser privately alongside TypeScript.
+  const bundled = new URL('../build/smol-toml/index.cjs', import.meta.url);
+  const require = createRequire(import.meta.url);
+  const { parse, TomlError } = require(existsSync(bundled) ? '../build/smol-toml/index.cjs' : 'smol-toml') as typeof import('smol-toml');
+  let document: ProjectConfigRecord;
+  try {
+    document = parse(text);
+  } catch (error) {
+    // Parser diagnostics may quote worker environment values.
+    const where = error instanceof TomlError ? ` (line ${error.line}, column ${error.column})` : '';
+    throw new Error(`Invalid configuration in ${CONFIG_TOML}: invalid TOML${where}`);
+  }
+  for (const name of FOREIGN_TABLES) {
+    if (isPlainObject(document[name])) delete document[name];
+  }
+  return document;
+}
+
+function parseProjectToml(text: string): ProjectConfigRecord | null {
+  const { ts = {}, ...shared } = projectTomlDocument(text);
+  if (!isPlainObject(ts)) throw new Error(`Invalid configuration in ${CONFIG_TOML}: expected a [ts] table`);
+  function settings(table: ProjectConfigRecord, section: 'shared' | 'ts' | 'runner'): ProjectConfigRecord {
+    const result: ProjectConfigRecord = Object.create(null);
+    for (const [name, value] of Object.entries(table)) {
+      const key = name.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase());
+      if (Object.hasOwn(result, key)) throw new Error(`Invalid configuration in ${CONFIG_TOML}: duplicate key "${sanitizeText(name)}"`);
+      if (section === 'ts' && RUNNER_SECTION_KEYS.has(key) && isPlainObject(value)) {
+        result[key] = settings(value, 'runner');
+      } else if (isPlainObject(value) && key !== 'workerEnv') {
+        throw new Error(`Invalid configuration in ${CONFIG_TOML}: unknown section [${sanitizeText(name)}]`);
+      } else {
+        result[key] = value;
+      }
+    }
+    if (section !== 'runner') assertValidConfig(result, CONFIG_TOML, toolVersion());
+    return result;
+  }
+  const config = { ...settings(shared, 'shared'), ...settings(ts, 'ts') };
+  return Object.keys(config).length ? config : null;
+}
+
+// Only data files are eligible when executable project configuration is disabled.
 export async function loadProjectConfig(project: string, { allowCodeConfig = true }: { allowCodeConfig?: boolean } = {}): Promise<{ source: string | null; config: ProjectConfigRecord | null; skippedCodeConfig?: string | null } | null> {
   const st = statSync(project, { throwIfNoEntry: false });
   if (!st?.isDirectory()) return null;
   const root = canonicalPath(project);
+  const tomlPath = resolve(root, CONFIG_TOML);
+  const toml = existsSync(tomlPath) ? parseProjectToml(readFileSync(tomlPath, 'utf8')) : null;
+  function checkConflict(source: string) {
+    if (toml) throw new Error(`Duplicate project configuration in ${CONFIG_TOML} and ${source}. Configure TypeScript in only one file.`);
+  }
   const jsonPath = resolve(root, CONFIG_JSON);
   if (existsSync(jsonPath)) {
+    checkConflict(CONFIG_JSON);
     const data = parseConfigJson(readFileSync(jsonPath, 'utf8'));
     if (!isPlainObject(data)) {
       throw new Error(`Invalid configuration in ${CONFIG_JSON}: expected a JSON object`);
@@ -699,6 +759,7 @@ export async function loadProjectConfig(project: string, { allowCodeConfig = tru
   const mjsPath = resolve(root, CONFIG_MJS);
   const mjsExists = existsSync(mjsPath);
   if (allowCodeConfig && mjsExists) {
+    checkConflict(CONFIG_MJS);
     const mod = await import(pathToFileURL(mjsPath).href);
     const data = mod.default;
     if (!isPlainObject(data)) {
@@ -718,6 +779,7 @@ export async function loadProjectConfig(project: string, { allowCodeConfig = tru
       // Ignore invalid package.json here; downstream runner will report if needed.
     }
     if (pkgConfig !== undefined) {
+      checkConflict(CONFIG_PACKAGE);
       if (!isPlainObject(pkgConfig)) {
         throw new Error(`Invalid configuration in ${CONFIG_PACKAGE}: expected an object`);
       }
@@ -728,6 +790,7 @@ export async function loadProjectConfig(project: string, { allowCodeConfig = tru
       };
     }
   }
+  if (toml) return { source: CONFIG_TOML, config: toml, ...(skippedCodeConfig ? { skippedCodeConfig } : {}) };
   return skippedCodeConfig ? { source: null, config: null, skippedCodeConfig } : null;
 }
 

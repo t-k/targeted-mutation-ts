@@ -1,0 +1,5 @@
+Scope	Gate	Foreign	Cli
+Top	True	None	Default
+Ts	False	Rust	Default
+Override	True	Go	Disable
+Ts	False	Python	Enable

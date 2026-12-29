@@ -15,7 +15,7 @@ import { RewriteLane, copyEnvironment, createCopy } from '../src/vitest.mjs';
 import { diagnoseProject } from '../src/doctor.mjs';
 import { sessionPassThrough } from '../src/operator-analysis.mjs';
 
-test('seeded bounds, monotonicity and legacy campaign identity', () => {
+test('seeded bounds, monotonicity and checkpoint campaign identity', () => {
   let seed = 7123;
   const next = () => seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
   const toolVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -31,9 +31,14 @@ test('seeded bounds, monotonicity and legacy campaign identity', () => {
     assert.equal(e2eTrialEstimate(ms), ms + 2500);
     assert.ok(e2eTrialEstimate(ms + 1) >= e2eTrialEstimate(ms) && e2eTrialEstimate(ms) >= ms);
     const config = String(next());
-    const hash = (project?: string[]) => computeCampaignContextDetails([], { config, project }).optionsHash;
+    const hash = (project?: string[]) => computeCampaignContextDetails([], { config, project }, null, {}).optionsHash;
     const legacy = { toolVersion, mutators: 'targeted', runner: 'vitest', config, test: null, lines: null, since: null, shard: null, sharding: 'slice', deterministic: false, displaceThresholds: false, excludeRules: null, timeout: null, copyExclude: null, isolatedTrials: false };
-    assert.equal(hash(), createHash('sha256').update(JSON.stringify(legacy)).digest('hex'));
+    // An older checkpoint cannot tell whether a trial hook or fast-check overrides were active.
+    const provisional = { afterFailedTrial: null, fastCheckSeed: null, fastCheckShrink: false, ...legacy };
+    const defaults = { acceptedRounds: true, ...provisional };
+    assert.notEqual(hash(), createHash('sha256').update(JSON.stringify(provisional)).digest('hex'));
+    assert.equal(hash(), createHash('sha256').update(JSON.stringify(defaults)).digest('hex'));
+    assert.notEqual(hash(), createHash('sha256').update(JSON.stringify(legacy)).digest('hex'));
     assert.equal(hash(), hash([]));
     assert.notEqual(hash([config]), hash([config, 'main']));
     assert.notEqual(serializeSuiteSelection({ project: [config] }), serializeSuiteSelection({ project: ['main'] }));

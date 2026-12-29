@@ -12,7 +12,7 @@ import { createLoopCounterLookup, subjectReachability, filterReachableThresholdG
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { suppressEnclosingDiagnostics } from './enclosing-suppression.mjs';
 import { sanitizeText } from './config-schema.mjs';
-import { formatTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatInstrumentedFailure } from './cli-output.mjs';
+import { formatTrialDetail, createRemainingEta, formatBaselineElapsed, formatInitialEta, formatInstrumentedFailure } from './cli-output.mjs';
 import { isSampledPriorMutant, matchPriorKilled, matchTmtIgnoreDetail, normalizeComparisonExpression, priorProvenance, selectSampledPriorIds, tmtIgnoreDirectives, tmtIgnoreLineSymbol } from './baseline.mjs';
 import { applyAfterFailedTrialTotals, ensureAfterFailedTrialTracker, recordAfterFailedTrialResult, runAfterFailedTrialHook, runAfterFailedTrialHookAsync } from './standard-plan.mjs';
 import { shiftedReplacement, tightenComparison } from './displacement.mjs';
@@ -1920,10 +1920,11 @@ async function analyzeBrowserRewrites(root: string, subjects: AnalysisSubject[],
   report.evaluation = 'evaluated';
   report.instrumented = { status: 'unavailable', reason: 'browser-observations-unavailable' };
   const trialsStartedAt = Date.now();
+  const remainingEta = createRemainingEta();
   let completed = 0;
   const trialCompleted = (site: CandidateSite, status: string, ms: number) => {
     completed++;
-    const eta = formatRemainingEta(Date.now() - trialsStartedAt, completed, runnableCount);
+    const eta = remainingEta(Date.now() - trialsStartedAt, completed, runnableCount);
     options.onProgress?.(`Trials: ${completed}/${runnableCount} completed (${sanitizeText(site.location.file)}:${site.location.line} ${status}, ${(ms / 1000).toFixed(1)}s)${eta}`);
   };
   for (const item of planned) {
@@ -2435,6 +2436,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
   options.onProgress?.(`Baseline passed (${baseline.tests!.length} tests${formatBaselineElapsed(baselineMs)}). Running ${runnableCount} mutant(s)${eta}...`);
   let done = 0;
   const trialsStartedAt = Date.now();
+  const remainingEta = createRemainingEta();
   let executed = 0;
   const indexedEntries = entries.map((entry, idx) => ({ ...entry, idx }));
   const lanes: RewriteLane[] = [];
@@ -2502,7 +2504,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
     if (ignored !== undefined) {
       const auditStatus = built.result.status;
       done++;
-      options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, ++executed, runnableCount)}`);
+      options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}${remainingEta(Date.now() - trialsStartedAt, ++executed, runnableCount)}`);
       return {
         result: {
           ...ignoredSiteResult(site, ignored).result,
@@ -2517,7 +2519,7 @@ export async function analyzeNodeAsync(project: string, files: string[] | undefi
       options.checkpointStore.record(checkpointKeyForTrial(built.result), built.result, built.diagnostic ?? undefined);
     }
     done++;
-    options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}${formatRemainingEta(Date.now() - trialsStartedAt, ++executed, runnableCount)}`);
+    options.onProgress?.(`Mutants: ${done}/${entries.length} completed${formatTrialDetail(site.location, built.result.status, mutant.durationMs)}${remainingEta(Date.now() - trialsStartedAt, ++executed, runnableCount)}`);
     return built;
   }).finally(() => { for (const lane of lanes) lane?.dispose(); });
   report.timings = { ...report.timings, baselineMs, trialsMs: Date.now() - trialsStartedAt };
@@ -2942,6 +2944,7 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
   const inputByFile = new Map<string, Buffer>((subjects ?? []).map((subject) => [subject.file, subject.input]));
 
   const phaseStart = Date.now();
+  const remainingEta = createRemainingEta();
   const totalTrials = trials.length;
   const initialMutants = report.mutants.length;
   let rewriteRunMs = 0;
@@ -3164,7 +3167,7 @@ async function finishTrials({ root, report, options, attempt, baseline, baseline
     completedTrials++;
     if (options.audit || rewriteCount > 0) {
       const elapsedSec = ((Date.now() - phaseStart) / 1000).toFixed(1);
-      options.onProgress?.(`${phaseLabel}: ${completedTrials}/${totalTrials} completed${formatTrialDetail(result.location, result.auditStatus ?? result.status, result.durationMs)} (${elapsedSec}s elapsed${options.signal?.aborted ? '' : formatRemainingEta(Date.now() - phaseStart, rewriteCount, runnable)})`);
+      options.onProgress?.(`${phaseLabel}: ${completedTrials}/${totalTrials} completed${formatTrialDetail(result.location, result.auditStatus ?? result.status, result.durationMs)} (${elapsedSec}s elapsed${options.signal?.aborted ? '' : remainingEta(Date.now() - phaseStart, rewriteCount, runnable)})`);
     }
   }
   if (options.audit) report.audit = { reexecuted: rewriteCount };

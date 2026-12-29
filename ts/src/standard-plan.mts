@@ -568,15 +568,15 @@ export function laneCount(files: readonly FileLoad[], { maxLanes, workers, openL
 
 // The caller owns the queue. A pull removes its entries synchronously before another lane can take them.
 export function takeLaneChunk(remaining: WorkerPlans, killed: ReadonlySet<string>,
-  options: Pick<Parameters<typeof takeNextChunk>[2], 'rate' | 'startMs' | 'minBatchSize'>, wanted: number, granted: number) {
+  options: Pick<Parameters<typeof takeNextChunk>[2], 'rate' | 'startMs' | 'minBatchSize' | 'maxEntries'>, wanted: number, granted: number) {
   const { chunk, files } = takeNextChunk(remaining, killed, {
-    ...options, targetChunkMs: wanted === 1 ? Infinity : 750, maxFiles: wanted === 1 ? Infinity : granted,
+    ...options, targetChunkMs: wanted === 1 ? Infinity : 750, maxFiles: wanted === 1 && options.maxEntries === undefined ? Infinity : granted,
   });
   return { chunk, workers: Math.min(files, granted) };
 }
 
-export function takeNextChunk(remaining: WorkerPlans, killed: ReadonlySet<string>, { rate, startMs, targetChunkMs, minBatchSize, maxFiles }: {
-  rate: number; startMs: (module: string) => number; targetChunkMs: number; minBatchSize: number; maxFiles: number;
+export function takeNextChunk(remaining: WorkerPlans, killed: ReadonlySet<string>, { rate, startMs, targetChunkMs, minBatchSize, maxFiles, maxEntries = Infinity }: {
+  rate: number; startMs: (module: string) => number; targetChunkMs: number; minBatchSize: number; maxFiles: number; maxEntries?: number;
 }): { chunk: WorkerPlans; files: number } {
   const loads = [];
   for (const [module, entries] of Object.entries(remaining)) {
@@ -605,7 +605,7 @@ export function takeNextChunk(remaining: WorkerPlans, killed: ReadonlySet<string
             (end === list.length || selectionKeyOf(list[end]) !== selectionKeyOf(list[count]))) count = end;
       }
     }
-    chunk[module] = list.splice(0, count);
+    chunk[module] = list.splice(0, Math.min(count, maxEntries));
     if (!list.length) delete remaining[module];
   }
   return { chunk, files: chosen.length };

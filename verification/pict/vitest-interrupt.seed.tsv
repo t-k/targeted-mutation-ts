@@ -1,0 +1,6 @@
+Mode	Signal	Batch	Hold
+serial	SIGINT	4	trial
+workerEnv	SIGTERM	4	trial
+globalSetup	SIGINT	4	trial
+serial	SIGKILL	1	collection
+parallel	SIGTERM	4	collection

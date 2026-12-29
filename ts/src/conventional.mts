@@ -1,3 +1,4 @@
+import { SessionProgress } from './progress-log.mjs';
 import { readRecordingOutcomeFile, writeAtomicJson, type RecordingOutcome, type ExtrasReply } from './comparison-handoff.mjs';
 import { warmNodeOptions, warmOomReason } from './trial-memory.mjs';
 import { spawn } from 'node:child_process';
@@ -7,7 +8,7 @@ import { availableParallelism } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareBuiltinSwitches, targetedOrBoundary } from './builtin-switches.mjs';
-import { latestTrialDetail, formatRemainingEta, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
+import { latestTrialDetail, createRemainingEta, formatBaselineElapsed, formatInitialEta, formatSessionFailure } from './cli-output.mjs';
 import { fullBuiltinGap, inapplicableReason, targetedGap } from './targeted-gaps.mjs';
 import { checkpointKeyForTrial, checkpointRestoredSymbol } from './checkpoint.mjs';
 import { matchPriorKilled, priorKilledKeysForMutant, priorProvenance, sampledPriorKeysSymbol, selectSampledPriorIds } from './baseline.mjs';
@@ -33,6 +34,8 @@ interface SessionEvent {
   plan?: { baselineSettled?: number; pendingTrials?: number; reachedMs?: number };
   observed?: Record<string, unknown>;
   id?: string;
+  retract?: string;
+  checkpointRound?: number;
   status?: string;
   evidence?: string;
   tests?: unknown;
@@ -96,6 +99,7 @@ interface ConventionalOptions {
   derivedShardKeys?: Set<string>;
   checkpointStore?: {
     get: (key: string) => (Record<string, unknown> & { evidence?: string; diagnostic?: DiagnosticRecord }) | undefined;
+    retract?: (key: string) => void;
     record: (key: string, outcome: Record<string, unknown>, diagnostic?: DiagnosticRecord) => boolean;
   };
   skipKilledMap?: Map<string, PriorKilledEntry>;
@@ -119,12 +123,6 @@ const supervisor = fileURLToPath(new URL('./runner-process.mjs', import.meta.url
 const session = fileURLToPath(new URL('./standard-session.mjs', import.meta.url));
 const setupSource = new URL('./standard-setup.mjs', import.meta.url);
 const runnerSource = new URL('./standard-runner.mjs', import.meta.url);
-
-function readEvents(path: string): SessionEvent[] {
-  if (!existsSync(path)) return [];
-  const input = readFileSync(path, 'utf8');
-  return input.split('\n').slice(0, -1).filter(Boolean).map(line => JSON.parse(line) as SessionEvent);
-}
 
 // The session runs beside its caller, which may block while it waits for other runs.
 function superviseSession(workspace: string, temp: string, manifest: string, limit: number, signal: AbortSignal, extensionFile: string): Promise<{ status: number | null; signal: NodeJS.Signals | null; error?: Error; stderr: string }> {
@@ -318,18 +316,18 @@ export async function analyzeConventional(project: string, files: string[], opti
     list.push(mutant);
   }
   const persistedSessionIds = new Set();
-  let liveOutputPath: string | null = null;
+  let liveProgress: SessionProgress<SessionEvent> | undefined;
   let liveSessionFinished = false;
-  const syncLiveCheckpoint = (currentEvents: SessionEvent[]) => {
-    if (!ckpt || !currentEvents?.length) return;
-    const base = currentEvents.find(event => event.baseline)?.baseline;
-    if (base?.status !== 'passed') return;
-    // Wait until at least one settled mutant event is present: `standard-session.mjs` always appends
-    // `{ observed }` (when non-empty) before any `{ id }` result, so reading `observed` once a result
-    // exists avoids caching `{}` during the gap between `{ baseline }` and `{ observed }`.
-    if (!currentEvents.some(event => event.id !== undefined)) return;
-    const liveObserved = currentEvents.find(event => event.observed)?.observed ?? {};
+  const syncLiveCheckpoint = (progress: SessionProgress<SessionEvent>) => {
+    const currentEvents = progress.poll();
+    if (!ckpt || !currentEvents.length || progress.baselineEvent?.baseline?.status !== 'passed') return;
+    let savedRound: number | undefined;
+    const liveObserved = progress.observed ?? {};
     for (const event of currentEvents) {
+      if (event.checkpointRound !== undefined) savedRound = event.checkpointRound;
+      if (event.retract !== undefined && persistedSessionIds.delete(event.retract)) {
+        for (const mutant of mutantsBySessionId.get(event.retract) ?? []) ckpt.retract?.(checkpointKeyForTrial(mutant));
+      }
       if (event.id === undefined || persistedSessionIds.has(event.id)) continue;
       persistedSessionIds.add(event.id);
       const group = mutantsBySessionId.get(event.id);
@@ -349,6 +347,7 @@ export async function analyzeConventional(project: string, files: string[], opti
         ckpt.record(checkpointKeyForTrial(judgedMutant), judgedMutant, gap ?? undefined);
       }
     }
+    return savedRound;
   };
 
   const sessionPrepareMs = performance.now() - prepareStarted - typeCheckMs;
@@ -369,7 +368,9 @@ export async function analyzeConventional(project: string, files: string[], opti
     const manifest = resolve(temp, 'mutation-session.json');
     const deadlineExtensionFile = resolve(temp, 'session-deadline.json');
     const output = resolve(temp, 'mutation-session.jsonl');
-    liveOutputPath = output;
+    const checkpointAck = ckpt ? resolve(temp, 'accepted-round.json') : undefined;
+    const progress = new SessionProgress<SessionEvent>(output);
+    liveProgress = progress;
     const runTimeoutMs = options.timeout ? options.timeout * 1000 : 60_000;
     const baselineTimeoutMs = options['baseline-timeout'] ? options['baseline-timeout'] * 1000 : runTimeoutMs;
     const baseRunnable = sessionRunnable.filter(mutant => !mutant.parametric).length;
@@ -389,6 +390,7 @@ export async function analyzeConventional(project: string, files: string[], opti
         ...(targeted ? { effects: true } : {}),
         ...(targeted && returnSites.has(id) ? { returns: returnSites.get(id)!.key } : {}),
       })),
+      checkpointAck,
       isolatedTrials: options['isolated-trials'] === true,
       concurrency: sessionConcurrency,
       ...(workerEnvGiven() ? { workerEnv: true } : {}),
@@ -416,7 +418,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     let finished = false;
     let extraLocations: unknown[] = [];
     let extrasError = null;
-    let checkpointError = null;
+    let checkpointError: unknown = null;
     let recordingTimer: ReturnType<typeof setTimeout> | undefined;
     let planning: Promise<void> | undefined;
     const reply = (payload: ExtrasReply) => {
@@ -462,7 +464,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     let pollProgress = null;
     if (options.onProgress || ckpt) {
       const progressIntervalMs = options.progressIntervalMs ?? 5_000;
-      const pollIntervalMs = options.onProgress
+      const pollIntervalMs = ckpt ? 20 : options.onProgress
         ? Math.min(200, Math.max(50, Math.floor(progressIntervalMs / 2)))
         : 200;
       const etaConcurrency = options['isolated-trials'] === true ? 1 : sessionConcurrency;
@@ -471,6 +473,7 @@ export async function analyzeConventional(project: string, files: string[], opti
       let lastReportAt = baselineStartedAt;
       options.onProgress?.('Running baseline tests...');
       let baselineReported = false;
+      const remainingEta = createRemainingEta();
       let lastDone = -1;
       let lastStageKey = '';
       const formatStageSuffix = (stage?: string, stageReason?: string, trialTimeoutSeconds?: number, elapsed?: number) => {
@@ -486,24 +489,24 @@ export async function analyzeConventional(project: string, files: string[], opti
       };
       pollProgress = ({ final = false } = {}) => {
         const now = Date.now();
-        const current = readEvents(output);
         // Flush any newly settled session verdicts to the durable checkpoint BEFORE emitting
         // isolated-fallback progress so an immediate SIGINT always sees settled warm results.
         try {
-          syncLiveCheckpoint(current);
-        } catch (writeError) {
-          if (!finished && !sessionAbort.signal.aborted) {
-            checkpointError = writeError;
-            sessionAbort.abort();
-          }
+          const savedRound = syncLiveCheckpoint(progress);
+          progress.throwIfFailed();
+          // Session log order is shared by all lanes. Acknowledge only a fully saved prefix.
+          if (checkpointAck && savedRound !== undefined && !checkpointError && !final) writeAtomicJson(checkpointAck, savedRound);
+        } catch (error) {
+          checkpointError ??= error;
+          if (!finished && !sessionAbort.signal.aborted) sessionAbort.abort();
           return;
         }
         if (!options.onProgress) return;
         const totalRunnable = baseRunnable + extraLocations.length;
-        const sessionComplete = current.some(event => event.complete === true);
+        const sessionComplete = progress.complete;
         if (!baselineReported) {
-          const base = current.find(event => event.baseline)?.baseline;
-          const planEvent = current.find(event => event.plan);
+          const base = progress.baselineEvent?.baseline;
+          const planEvent = progress.planEvent;
           if (base?.status === 'passed' && (planEvent || final || sessionComplete)) {
             baselineReported = true;
             baselineDoneAt = now;
@@ -523,27 +526,14 @@ export async function analyzeConventional(project: string, files: string[], opti
           }
         }
         if (baselineReported && totalRunnable > 0) {
-          const detail = latestTrialDetail(current, mutantsBySessionId, extraLocations);
-          const recordedDone = current.filter(event => event.id !== undefined || event.extra !== undefined).length;
-          let latestProgress = 0;
-          let latestStage;
-          let latestStageReason;
-          let latestTrialTimeoutSeconds;
-          for (const event of current) {
-            if (typeof event.progress?.completed === 'number' && event.progress.completed > latestProgress) {
-              latestProgress = event.progress.completed;
-            }
-            if (event.progress?.stage !== undefined) {
-              latestStage = event.progress.stage;
-              latestStageReason = event.progress.reason ?? latestStageReason;
-              latestTrialTimeoutSeconds = event.progress.trialTimeoutSeconds;
-            }
-          }
+          const detail = latestTrialDetail(progress.lastTrial ? [progress.lastTrial] : [], mutantsBySessionId, extraLocations);
+          const { recorded: recordedDone, completed: latestProgress } = progress;
+          const { stage: latestStage, reason: latestStageReason, trialTimeoutSeconds: latestTrialTimeoutSeconds } = progress.stage ?? {};
           const provisionalCap = Math.max(0, totalRunnable - 1);
           const done = Math.min(totalRunnable, Math.max(recordedDone, Math.min(latestProgress, provisionalCap)));
-          const settled = current.find(event => event.plan)?.plan?.baselineSettled ?? 0;
-          const start = current.find(event => event.trialsStartedAt !== undefined)?.trialsStartedAt ?? baselineDoneAt;
-          const eta = formatRemainingEta(now - start, done - settled, totalRunnable - settled);
+          const settled = progress.planEvent?.plan?.baselineSettled ?? 0;
+          const start = progress.startedAt ?? baselineDoneAt;
+          const eta = remainingEta(now - start, done - settled, totalRunnable - settled);
           const stageKey = `${latestStage ?? ''}:${latestStageReason ?? ''}:${latestTrialTimeoutSeconds ?? ''}`;
           if ((done > lastDone && done > 0) || (stageKey !== lastStageKey && latestStage === 'isolated')) {
             lastDone = Math.max(lastDone, done);
@@ -575,7 +565,9 @@ export async function analyzeConventional(project: string, files: string[], opti
     }
     if (extrasError) throw extrasError;
     if (checkpointError) throw checkpointError;
-    const events = readEvents(output);
+    progress.poll();
+    progress.throwIfFailed();
+    const events = progress.events;
     const trialsMs = sessionTrialsMs(events, Date.now());
     const interrupted = Boolean(options.signal?.aborted);
     const completed = !interrupted && run.status === 0 && events.at(-1)?.complete === true;
@@ -730,7 +722,7 @@ export async function analyzeConventional(project: string, files: string[], opti
     onProgress: options.onProgress,
     reuseCopy: options.reusableCopy,
     onBeforeCleanup: () => {
-      if (!liveSessionFinished && liveOutputPath) syncLiveCheckpoint(readEvents(liveOutputPath));
+      if (!liveSessionFinished && liveProgress) syncLiveCheckpoint(liveProgress);
     },
   });
 }

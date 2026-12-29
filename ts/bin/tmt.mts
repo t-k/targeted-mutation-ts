@@ -2,14 +2,14 @@
 import { serializeReportJson } from '../src/json-compact.mjs';
 import { sanitizeText } from '../src/config-schema.mjs';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { browserBaselineSummary, changedScopeHints, chooseFormat, countGateGaps, editDistance, formatInstrumentedFailure, instrumentedLine, formatProgressSummary, renderMarkdown, renderText, usage } from '../src/cli-output.mjs';
 import { enablePreparedTypeScript } from '../src/typescript-compiler.mjs';
 import type { AnalysisReport, DiagnosticRecord, ExtractionRecord, MutantRecord, WeakenedSummary } from '../src/types.mjs';
 import { evaluateAnalyzeGate, signalExitCode } from '../src/cli-gate.mjs';
-import { assertWritable } from '../src/output-files.mjs';
+import { assertWritable, canonicalEntry, canonicalOutputKeys, pathKey, PROTECTED_OUTPUT_NAME_RE, SOURCE_OR_TEST_EXT_RE } from '../src/output-files.mjs';
 import type { AnalyzeGateSummary, InterruptSignal } from '../src/cli-gate.mjs';
 
 interface RelatedSpec {
@@ -304,7 +304,7 @@ try {
       resolveAnalyzePositionals,
       validateAndExpandInputs,
     } = await import('../src/project-config.mjs');
-    const { project, files: rawFiles } = resolveAnalyzePositionals(positionals);
+    const { project, files: rawFiles } = resolveAnalyzePositionals(positionals, '.', values['no-config'] === true);
     if (values['type-check'] && values['no-type-check']) throw new Error('--type-check cannot be combined with --no-type-check');
     if (values.related && values['no-related']) throw new Error('--related cannot be combined with --no-related');
     if (values['fail-on-gaps'] && values['no-fail-on-gaps']) throw new Error('--fail-on-gaps cannot be combined with --no-fail-on-gaps');
@@ -455,29 +455,18 @@ try {
       runValues['exclude-rule'] = validateExcludeRules(rawRules);
     }
     const format = chooseFormat(runValues.format, process.stdout.isTTY === true);
-    const canonicalOutputKeys = (filePath: string): string[] => {
-      const abs = resolve(filePath);
-      const keys: string[] = [];
-      // Walk up to the nearest existing ancestor so symlinks above uncreated subdirectories resolve identically.
-      const tail: string[] = [];
-      let cursor = abs;
-      while (!existsSync(cursor)) {
-        const parent = dirname(cursor);
-        if (parent === cursor) break;
-        tail.unshift(basename(cursor));
-        cursor = parent;
-      }
-      const resolvedPath = existsSync(cursor) ? resolve(realpathSync(cursor), ...tail) : abs;
-      const normPath = process.platform === 'win32' || process.platform === 'darwin' ? resolvedPath.toLowerCase() : resolvedPath;
-      keys.push(`path:${normPath}`);
-      const st = statSync(abs, { throwIfNoEntry: false });
-      if (st?.isFile()) keys.push(`ino:${st.dev}:${st.ino}`);
-      return keys;
-    };
+    const validated = validateAndExpandInputs(project, merged.files, runValues);
     const seenOutputs = new Map<string, string>();
-    const PROTECTED_OUTPUT_NAME_RE = /^(?:package\.json|package-lock\.json|tsconfig(?:\.[^.]+)?\.json|targeted-mutation\.config\.(?:json|mjs)|(?:vite|vitest|playwright|e2e)(?:\.[^.]+)*\.config\.[cm]?[jt]s)$/i;
-    const SOURCE_OR_TEST_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
+    const outputFlags = ['json-out', 'sarif-out', 'write-baseline', 'checkpoint', 'emit-todos'] as const;
     const protectedInputKeys = new Set<string>();
+    if (outputFlags.some(flag => runValues[flag] !== undefined)) {
+      const configs = readdirSync(validated.root).filter(name => PROTECTED_OUTPUT_NAME_RE.test(name));
+      for (const input of [...configs, ...(validated.tests ?? [])]) {
+        for (const key of canonicalOutputKeys(resolve(validated.root, input))) protectedInputKeys.add(key);
+      }
+    }
+    const priorReports = (runValues['skip-killed-from'] ?? []).map(path => ({ path, keys: canonicalOutputKeys(path) }));
+    const baselineKeys = new Set(runValues.baseline ? canonicalOutputKeys(runValues.baseline) : []);
     for (const inputFlag of ['config', 'tsconfig', 'spec'] as const) {
       const inputVal = runValues[inputFlag];
       if (typeof inputVal === 'string' && inputVal.trim()) {
@@ -494,7 +483,7 @@ try {
         }
       }
     }
-    for (const flag of ['json-out', 'sarif-out', 'write-baseline', 'checkpoint', 'emit-todos'] as const) {
+    for (const flag of outputFlags) {
       const flagValue = runValues[flag];
       if (flagValue === undefined) continue;
       if (!flagValue.trim() || flagValue.includes('\0')) {
@@ -504,11 +493,14 @@ try {
       if (PROTECTED_OUTPUT_NAME_RE.test(outBase) || (flag !== 'emit-todos' && SOURCE_OR_TEST_EXT_RE.test(outBase))) {
         throw new Error(`Refusing to use project input file as --${flag} output: ${flagValue}`);
       }
-      if (flag === 'emit-todos' && lstatSync(resolve(flagValue), { throwIfNoEntry: false })) {
+      if (flag === 'emit-todos' && lstatSync(flagValue, { throwIfNoEntry: false })) {
         throw new Error(`Refusing to overwrite existing file with --emit-todos: ${flagValue}`);
       }
+      const refresh = flag === 'write-baseline' && runValues.baseline && pathKey(canonicalEntry(runValues.baseline)) === pathKey(canonicalEntry(flagValue));
       for (const key of canonicalOutputKeys(flagValue)) {
-        if (protectedInputKeys.has(key)) {
+        const overwritesPrior = priorReports.some(report => report.keys.has(key) &&
+          (flag !== 'json-out' || pathKey(canonicalEntry(report.path)) !== pathKey(canonicalEntry(flagValue))));
+        if (protectedInputKeys.has(key) || overwritesPrior || (!refresh && baselineKeys.has(key))) {
           throw new Error(`Refusing to use project input file as --${flag} output: ${flagValue}`);
         }
         if (seenOutputs.has(key)) {
@@ -526,49 +518,23 @@ try {
     const sharding = parseShardingStrategy(runValues.sharding);
     const { carryPriorSurvivors, collectAuditedKilledTmtIgnores, collectReportUnusedTmtIgnores, loadBaselineWithReasons, loadKilledMutantsFromReports, loadPriorSurvivorsFromReports, writeBaseline, applyBaseline } = await import('../src/baseline.mjs');
     const baselineData = runValues.baseline ? loadBaselineWithReasons(runValues.baseline) : null;
-    // Validate project paths and expand any globs before copying the project to a temporary directory.
-    const validated = validateAndExpandInputs(project, merged.files, runValues);
     let priorSurvivors: ReturnType<typeof loadPriorSurvivorsFromReports> | null = null;
     if (runValues['skip-killed-from']?.length) {
-      const priorKills = loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
-      if (!runValues.audit) {
-        runValues.skipKilledMap = priorKills;
-        priorSurvivors = loadPriorSurvivorsFromReports(runValues['skip-killed-from'], { root: validated.root });
+      if (runValues.audit) {
+        loadKilledMutantsFromReports(runValues['skip-killed-from'], { root: validated.root });
+      } else {
+        const killed = new Map();
+        priorSurvivors = loadPriorSurvivorsFromReports(runValues['skip-killed-from'], { root: validated.root, killed });
+        runValues.skipKilledMap = killed;
       }
     }
     const files = validated.files;
-    // What the sources were when the run began. A report vouches for its kills through these digests, so a file
-    // that is edited while the run is under way must not be recorded with the digest of its later content.
-    const digestOf = (relFile: string): string => createHash('sha256').update(readFileSync(resolve(validated.root, relFile))).digest('hex');
-    const digestsAtStart = new Map<string, string>();
-    let digestScope = files;
-    if (!files.length && !runValues.list) {
-      // Without file arguments the scope is discovered later; every source it can select is under the root.
-      const { listSource } = await import('../src/scope.mjs');
-      try {
-        digestScope = listSource(validated.root);
-      } catch {}
-    }
-    for (const relFile of digestScope) {
-      try {
-        // Keyed the way a report names files, whatever the argument was spelled like (`./src/a.ts`).
-        digestsAtStart.set(relative(validated.root, resolve(validated.root, relFile)).replaceAll('\\', '/'), digestOf(relFile));
-      } catch {}
-    }
     if (validated.emptyScope) runValues.emptyScope = true;
-    if (runValues['emit-todos'] !== undefined && files?.length) {
-      const todoKeys = new Set(canonicalOutputKeys(runValues['emit-todos']));
-      for (const srcFile of files) {
-        for (const key of canonicalOutputKeys(resolve(validated.root, srcFile))) {
-          if (todoKeys.has(key)) {
-            throw new Error(`Refusing to overwrite analyzed source file with --emit-todos: ${runValues['emit-todos']}`);
-          }
-        }
-      }
-    }
     if (validated.exclude?.length) runValues.exclude = validated.exclude;
     if (validated.tests) runValues.test = validated.tests;
     else if (validated.testExclude) delete runValues.test;
+    let activeExclusions: string[] = [];
+    let activeInclusions: string[] = [];
     let gitignoredExclusions: string[] = [];
     if (runValues['copy-exclude-gitignore']) {
       gitignoredExclusions = gitignoredCopyExclusions(validated.root);
@@ -579,7 +545,7 @@ try {
     if (runValues['copy-exclude']?.length || runValues['copy-include']?.length) {
       const { resolveCopyExclusions, resolveCopyInclusions } = await import('../src/vitest.mjs');
       if (runValues['copy-include']?.length) {
-        const activeInclusions = resolveCopyInclusions(validated.root, runValues['copy-include'], {
+        activeInclusions = resolveCopyInclusions(validated.root, runValues['copy-include'], {
           onMissing: (path: string) => {
             const safePath = /[\x00-\x1f\x7f]/.test(path) ? JSON.stringify(path) : path;
             process.stderr.write(`Warning: Copy inclusion does not exist, skipping: ${safePath}\n`);
@@ -588,7 +554,7 @@ try {
         runValues['copy-include'] = activeInclusions.map((entry: string) => relative(validated.root, entry));
       }
       if (runValues['copy-exclude']?.length) {
-        const activeExclusions = resolveCopyExclusions(validated.root, runValues['copy-exclude'], {
+        activeExclusions = resolveCopyExclusions(validated.root, runValues['copy-exclude'], {
           onMissing: (path: string) => {
             const safePath = /[\x00-\x1f\x7f]/.test(path) ? JSON.stringify(path) : path;
             process.stderr.write(`Warning: Copy exclusion does not exist, skipping: ${safePath}\n`);
@@ -597,7 +563,6 @@ try {
         runValues['copy-exclude'] = activeExclusions.map((entry: string) => relative(validated.root, entry));
       }
       if (gitignoredExclusions.length && runValues['copy-include']?.length) {
-        const activeInclusions = resolveCopyInclusions(validated.root, runValues['copy-include']);
         const normKey = (value: string): string => (process.platform === 'win32' ? value.toLowerCase() : value);
         gitignoredExclusions = gitignoredExclusions.filter(entry => {
           const entryAbs = normKey(resolve(validated.root, entry));
@@ -608,6 +573,76 @@ try {
             return entryAbs === incAbs || entryAbs.startsWith(incAbs + (process.platform === 'win32' ? '\\' : '/'));
           });
         });
+      }
+    }
+    // Any copied source, test or config can affect a run, including hidden custom
+    // test directories and dependencies outside an explicit file selection.
+    if ([...seenOutputs.keys()].some(key => key.startsWith('ino:'))) {
+      const { copyPathIsExcluded, isLinkedWorktree, nestedWorktreeOf } = await import('../src/vitest.mjs');
+      const { root } = validated;
+      const checkAliases = (dir: string): void => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const path = resolve(dir, entry.name);
+          if (copyPathIsExcluded(root, path, activeExclusions, activeInclusions)) continue;
+          if (entry.isDirectory()) {
+            if (isLinkedWorktree(path) && nestedWorktreeOf(root, path, activeInclusions)) continue;
+            checkAliases(path);
+          } else if (SOURCE_OR_TEST_EXT_RE.test(entry.name) || PROTECTED_OUTPUT_NAME_RE.test(entry.name)) {
+            const st = statSync(path, { bigint: true, throwIfNoEntry: false });
+            const flag = st?.isFile() && seenOutputs.get(`ino:${st.dev}:${st.ino}`);
+            if (flag) throw new Error(`Refusing to overwrite project input (source, test or config) with --${flag}: ${runValues[flag]}`);
+          }
+        }
+      };
+      checkAliases(root);
+    }
+    // What the sources were when the run began. A report vouches for its kills through these digests, so a file
+    // that is edited while the run is under way must not be recorded with the digest of its later content.
+    const digestOf = (relFile: string): string => createHash('sha256').update(readFileSync(resolve(validated.root, relFile))).digest('hex');
+    const digestsAtStart = new Map<string, string>();
+    let digestScope = files;
+    if (!files.length && (!runValues.list || seenOutputs.size)) {
+      // Without file arguments the scope is discovered later; every source it can select is under the root.
+      const { listSource, selectScope } = await import('../src/scope.mjs');
+      if (seenOutputs.size && runValues.lines?.length) {
+        digestScope = selectScope(validated.root, [], runValues).map(entry => entry.file);
+      } else {
+        try {
+          digestScope = listSource(validated.root, activeExclusions, validated.root, activeInclusions);
+        } catch (error) {
+          // Digest collection is best-effort, but an output must never bypass collision checks.
+          if (seenOutputs.size) throw error;
+        }
+      }
+    }
+    for (const relFile of digestScope) {
+      if (seenOutputs.size) {
+        for (const key of canonicalOutputKeys(resolve(validated.root, relFile))) {
+          const flag = seenOutputs.get(key);
+          if (flag) throw new Error(`Refusing to overwrite analyzed source file with --${flag}: ${runValues[flag]}`);
+        }
+      }
+      if (runValues.list && !files.length) continue;
+      try {
+        // Keyed the way a report names files, whatever the argument was spelled like (`./src/a.ts`).
+        digestsAtStart.set(relative(validated.root, resolve(validated.root, relFile)).replaceAll('\\', '/'), digestOf(relFile));
+      } catch {}
+    }
+    // Check after all input aliases have been ruled out, before copying or running the suite.
+    // Leave missing report directories for the writer, and recheck there in case permissions change.
+    for (const flag of outputFlags) {
+      const path = runValues[flag];
+      if (!path || (runValues.list && flag !== 'json-out' && flag !== 'sarif-out')) continue;
+      if (lstatSync(path, { throwIfNoEntry: false })) {
+        assertWritable(path);
+      } else {
+        let parent = dirname(path);
+        while (!existsSync(parent) && dirname(parent) !== parent) {
+          const other = seenOutputs.get(`path:${pathKey(canonicalEntry(parent))}`);
+          if (other) throw new Error(`Cannot use --${other} output as a directory for --${flag}: ${parent}`);
+          parent = dirname(parent);
+        }
+        accessSync(parent, constants.W_OK | constants.X_OK);
       }
     }
     runValues.progress = !runValues.quiet && !runValues['no-progress'] && Boolean(runValues.progress || runValues.audit);
@@ -1149,7 +1184,10 @@ try {
     const { countExercisedMutants, reportRecordsReachability } = await import('../src/exercise-gate.mjs');
     const sarif = format === 'sarif' || format === 'jsonl' || runValues['sarif-out'] ? await import('../src/sarif.mjs') : null;
     const todos = runValues['emit-todos'] ? await import('../src/explain.mjs') : null;
+    const baselineOutput = !runValues.list && !interruption.signal && !hasAnalysisError && result.evaluation !== 'incomplete'
+      ? runValues['write-baseline'] : undefined;
     const outputPaths: string[] = [];
+    if (baselineOutput) outputPaths.push(baselineOutput);
     if (runValues['sarif-out']) outputPaths.push(runValues['sarif-out']);
     if (todos && runValues['emit-todos'] && (result.diagnostics?.length ?? 0) > 0) outputPaths.push(runValues['emit-todos']);
     if (runValues['json-out']) outputPaths.push(runValues['json-out']);
@@ -1158,8 +1196,6 @@ try {
     // Yield one turn after synchronous output pre-checks so any pending SIGINT/SIGTERM is delivered before committing.
     await new Promise<void>((resolve) => setImmediate(resolve));
     if (interruption.signal && !result.interrupted) result = asInterrupted(result);
-    const baselineOutput = !runValues.list && !interruption.signal && !hasAnalysisError && result.evaluation !== 'incomplete'
-      ? runValues['write-baseline'] : undefined;
     const gateGapCount = countGateGaps(result.diagnostics, { ignoreLikelyEquivalent: runValues['ignore-likely-equivalent'] === true });
     const mutantsForGate = result.mutants ?? [];
     let hasReachability = true;
@@ -1227,7 +1263,7 @@ try {
     // The last one, because it names the exit code: an error in writing another output changes that to 1.
     if (runValues['json-out']) reports.push({ path: runValues['json-out'], content: jsonPayload + '\n', flag: 'w' });
     // Before the reports, so that a baseline that cannot be read or written leaves none of them behind.
-    if (baselineOutput) recordBaseline(baselineOutput);
+    if (baselineOutput && !interruption.signal) recordBaseline(baselineOutput);
     for (const { path, content, flag } of reports) writeFileSync(path, content, { encoding: 'utf8', flag });
     console.log(text);
     if (requireExercisedError) {
@@ -1245,7 +1281,7 @@ try {
     enablePreparedTypeScript();
     const { loadProjectConfig, mergeProjectConfig, resolveAnalyzePositionals, validateAndExpandInputs } = await import('../src/project-config.mjs');
     const { diagnoseProject, renderDoctor } = await import('../src/doctor.mjs');
-    const { project, files } = resolveAnalyzePositionals(positionals);
+    const { project, files } = resolveAnalyzePositionals(positionals, '.', values['no-config'] === true);
     // Only data is read here, as with --list: a configuration written as code does not run.
     const loaded = values['no-config'] ? null : await loadProjectConfig(project, { allowCodeConfig: false });
     const merged = mergeProjectConfig(loaded?.config, values, files, { sourceName: loaded?.source });
